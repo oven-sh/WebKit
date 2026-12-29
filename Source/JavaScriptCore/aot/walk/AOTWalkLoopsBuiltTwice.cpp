@@ -7884,6 +7884,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             count(StatisticID::LoopsReversionedForOtherIndexingType);
             SetForScope forAnotherKind(m_walksCopyForAnotherKindOfStorage, true);
             SetForScope forBoxedNumbers(m_walksLoopOverBoxedNumbers, listsRead.lists.containsIf([](const HoistedArrayGuard& list) { return list.isNextWalkedForBoxedNumbers && list.hasAlternateStorage; }));
+            SetForScope forDoubles(m_walksLoopOverDoublesOfMixedLists, listsRead.lists.containsIf([](const HoistedArrayGuard& list) { return list.isNextWalkedForDoubles && list.hasAlternateStorage; }));
             SetForScope loopOfOtherKind(m_loopOfOtherKind, std::pair { static_cast<uint32_t>(m_frames.size()), inputHead });
             SetForScope walkWasKept(m_walkOfLoopWasKept, m_walkOfLoopWasKept);
             if (sharedCopyIsPlainWalk) {

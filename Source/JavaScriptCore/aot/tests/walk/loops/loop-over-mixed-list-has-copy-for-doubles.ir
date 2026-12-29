@@ -1,0 +1,532 @@
+# A list that is written as mixed has Int32 or Double storage if it was made of numbers alone. A loop that only reads lists has a second copy for that, and the first stays as it is.
+# -- source: main.ts
+# declare function register(...loops: ((list: any, other: any) => unknown)[]): void;
+# type Mixed = (number | string)[];
+# const get = (list: Mixed, i: number) => list[i];
+# const has = (list: Mixed, x: number) => { for (let i = 0; i < list.length; i++) if (list[i] === x) return true; return false; };
+# const second = (pair: [number, string]) => pair[1];
+# register(
+#   function indexed(list: Mixed) {
+#     let sum = 0;
+#     for (let i = 0; i < list.length; i++) {
+#       const v = list[i];
+#       if (typeof v === "number") { sum += v; sum += v * 2; } else sum += v.length;
+#     }
+#     return sum;
+#   },
+#   function stepped(list: Mixed) { let sum = 0; for (const v of list) if (typeof v === "number") sum += v; return sum; },
+#   function throughCallee(list: Mixed) { let sum = 0; for (let i = 0; i < list.length; i++) { const v = get(list, i); if (typeof v === "number") sum += v; } return sum; },
+#   function throughAt(list: Mixed) { let sum = 0; for (let i = 0; i < list.length; i++) { const v = list.at(i); if (typeof v === "number") sum += v; } return sum; },
+#   function fixedKeyFirst(list: Mixed) { let count = 0; for (let i = 0; i < list.length; i++) if (list[0] === list[i]) count++; return count; },
+#   function throughCalleeWithLoop(list: Mixed) { let count = 0; for (let i = 0; i < list.length; i++) if (has(list, i)) count++; return count; },
+#   function tupleThroughCallee(list: string[], other: [number, string]) { let count = other.length; for (let i = 0; i < list.length; i++) if (list[i] === second(other)) count++; return count; },
+#   function pushed(list: Mixed) { const out: Mixed = []; for (const v of list) out.push(v); return out; },
+#   function withoutNumbers(list: (boolean | string)[]) { let count = 0; for (let i = 0; i < list.length; i++) if (typeof list[i] !== "string") count++; return count; },
+#   function tuple(list: string[], other: [number, string]) { let count = other.length; for (let i = 0; i < list.length; i++) if (list[i] === other[1]) count++; return count; },
+#   function storedInto(list: Mixed, other: Mixed) { for (let i = 0; i < list.length && i < other.length; i++) if (other[i] !== list[i]) other[i] = "differs"; return 0; },
+#   function bornBoxed(first: number) { const list: Mixed = [first, "a", 1, "b", 2, "c", 3, "d", 4, "e", 5, "f", 6, "g", 7, "h", 8, "i"]; register(list as any); let sum = 0; for (let i = 0; i < list.length; i++) { const v = list[i]; if (typeof v === "number") sum += v; } return sum; },
+# );
+# -- end of source
+# RUN: run-in-shell globalThis.register = (indexed, stepped, throughCallee, throughAt) => { for (const list of [[1.5, 2.25], [1, 2], [1.5, "ab"], []]) print(indexed(list), stepped(list), throughCallee(list), throughAt(list)); const withHole = [1.5, , 2.5]; print(stepped(withHole), throughCallee(withHole), throughAt(withHole)); };
+# CHECK: 11.25 3.75 3.75 3.75
+# CHECK-NEXT: 9 3 3 3
+# CHECK-NEXT: 6.5 1.5 1.5 1.5
+# CHECK-NEXT: 0 0 0 0
+# CHECK-NEXT: 4 4 4
+# RUN(INDEXED): walk f4 mechanisms=all
+# INDEXED: = HasArrayStorage {{*}} arrayStorage=Contiguous traits=
+# INDEXED: = HasArrayStorage {{*}} arrayStorage=Double [admitsInt32Storage]
+# INDEXED: = GetArrayElement {{*}} arrayStorage=Double level=Proven
+# RUN(STEPPED): walk f5 mechanisms=all
+# STEPPED: = HasArrayStorage {{*}} arrayStorage=Contiguous traits=
+# STEPPED: = HasArrayStorage {{*}} arrayStorage=Double [admitsInt32Storage]
+# STEPPED: = GetArrayElement {{*}} arrayStorage=Double level=Proven
+# RUN(CALLEE): walk f6 mechanisms=all
+# CALLEE: = HasArrayStorage {{*}} arrayStorage=Contiguous traits=
+# CALLEE: = HasArrayStorage {{*}} arrayStorage=Double [admitsInt32Storage]
+# CALLEE: = GetArrayElement {{*}} arrayStorage=Double level=Proven
+# RUN(AT): walk f7 mechanisms=all
+# AT: = HasArrayStorage {{*}} arrayStorage=Contiguous traits=
+# AT: = HasArrayStorage {{*}} arrayStorage=Double [admitsInt32Storage]
+# AT: = GetArrayElement {{*}} arrayStorage=Double level=Proven
+# RUN(FIXED): walk f8 mechanisms=all
+# FIXED: = HasArrayStorage {{*}} arrayStorage=Contiguous traits=
+# FIXED: = HasArrayStorage {{*}} arrayStorage=Double [admitsInt32Storage]
+# FIXED: = GetArrayElement {{*}} arrayStorage=Double level=Proven
+# RUN(NEST): walk f9 mechanisms=all
+# NEST: = HasArrayStorage {{*}} arrayStorage=Contiguous traits=
+# NEST: = HasArrayStorage {{*}} arrayStorage=Double [admitsInt32Storage]
+# NEST: = GetArrayElement {{*}} arrayStorage=Double level=Proven
+# NEST: = GetArrayElement {{*}} arrayStorage=Double level=Proven
+# RUN(OTHERS): walk f12 mechanisms=all
+# OTHERS: = HasArrayStorage {{*}} arrayStorage=Contiguous traits=
+# OTHERS-NOT: arrayStorage=Double
+# RUN(TUPLE): walk f13 mechanisms=all
+# TUPLE: = HasArrayStorage {{*}} arrayStorage=Contiguous traits=
+# TUPLE-NOT: arrayStorage=Double
+# RUN(PAIR): walk f10 mechanisms=all
+# PAIR: = HasArrayStorage {{*}} arrayStorage=Contiguous traits=
+# PAIR-NOT: arrayStorage=Double
+# RUN(BOXED): walk f15 mechanisms=all
+# BOXED: = HasArrayStorage {{*}} arrayStorage=Contiguous traits=
+# BOXED-NOT: arrayStorage=Double
+# RUN(STORED): walk f14 mechanisms=all
+# STORED: = HasArrayStorage {{*}} arrayStorage=Contiguous traits=
+# STORED-NOT: arrayStorage=Double
+# RUN(PUSHED): walk f11 mechanisms=all
+# PUSHED: isLoopHead=true
+# PUSHED: isLoopHead=true
+# PUSHED-NOT: isLoopHead=true
+
+module m0 path="main.ts" displayPath="main.ts" body=f0 namespaceLayout=L(m0)
+entry module=m0
+data d0 root=Array{contents=undefined|null|number|string} module=m0
+variable g0 name="get" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=3
+variable g1 name="has" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=4
+variable g2 name="second" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=5
+function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1 @129
+    PutModuleVariable v0 variable=g0 @123
+    v2 = NewClosure function=f2 @178
+    PutModuleVariable v2 variable=g1 @172
+    v4 = NewClosure function=f3 @310
+    PutModuleVariable v4 variable=g2 @301
+    v6 = Builtin builtin=GlobalThis @347
+    v7 = PropGet v6 key="register" [isFreeName] @347
+    v8 = NewClosure function=f4 @359
+    v9 = NewClosure function=f5 @589
+    v10 = NewClosure function=f6 @710
+    v11 = NewClosure function=f7 @881
+    v12 = NewClosure function=f8 @1046
+    v13 = NewClosure function=f9 @1190
+    v14 = NewClosure function=f10 @1335
+    v15 = NewClosure function=f11 @1529
+    v16 = NewClosure function=f12 @1635
+    v17 = NewClosure function=f13 @1803
+    v18 = NewClosure function=f14 @1979
+    v19 = NewClosure function=f15 @2149
+    v20 = Call v7, -, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19 calleeName="register" @347
+    v21 = Undefined @347
+    Return v21 @347
+}
+function f1 name="get" module=m0 position=129 kind=Arrow flags=[IsChecked] length=2 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}, {type=number}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|number|string>, v1: number):
+    v2 = ElemGet v0, v1 @157
+    Return v2 @157
+}
+function f2 name="has" module=m0 position=178 kind=Arrow flags=[IsChecked] length=2 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}, {type=number}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|number|string>, v1: number):
+    v2 = Integer @221
+    v3 = Convert v2 declared={type=number} @221
+    Jump -> next b1(v3) @217
+  b1(v4: number):
+    LoopHint @217
+    v6 = PropGet v0 key="length" @228
+    v7 = Less v4, v6 @224
+    Branch v7 -> taken b2(), notTaken b5() @224
+  b2():
+    v8 = ElemGet v0, v4 @250
+    v9 = StrictEq v8, v1 @250
+    Branch v9 -> taken b3(), notTaken b4() @250
+  b3():
+    v10 = Boolean boolean=true @272
+    Return v10 @272
+  b4():
+    v11 = Increment v4 @241
+    v12 = Convert v11 declared={type=number} @241
+    Jump -> next b1(v12) @241
+  b5():
+    v13 = Boolean @285
+    Return v13 @285
+}
+function f3 name="second" module=m0 position=310 kind=Arrow flags=[IsChecked] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|number|string>):
+    v1 = Integer integer=1 @338
+    v2 = ElemGet v0, v1 @338
+    Return v2 @338
+}
+function f4 name="indexed" module=m0 position=359 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|number|string>):
+    v1 = Integer @405
+    v2 = Convert v1 declared={type=number} @405
+    v3 = Integer @425
+    v4 = Convert v3 declared={type=number} @425
+    Jump -> next b1(v2, v4) @421
+  b1(v5: number, v6: number):
+    LoopHint @421
+    v8 = PropGet v0 key="length" @432
+    v9 = Less v6, v8 @428
+    Branch v9 -> taken b2(), notTaken b6() @428
+  b2():
+    v10 = ElemGet v0, v6 @468
+    v11 = TypeTest v10 testedType=number @487
+    Branch v11 -> taken b3(| 0), notTaken b4(| 0) @487
+  b3(v12):
+    v13 = NarrowByTest v10, v12 @487
+    v14 = Add v5, v13 @519
+    v15 = Convert v14 declared={type=number} @512
+    v16 = Integer integer=2 @533
+    v17 = Mul v13, v16 @529
+    v18 = Add v15, v17 @529
+    v19 = Convert v18 declared={type=number} @522
+    Jump -> next b5(v19) @522
+  b4(v20):
+    v21 = NarrowByTest v10, v20 @487
+    v22 = PropGet v21 key="length" @550
+    v23 = Add v5, v22 @550
+    v24 = Convert v23 declared={type=number} @543
+    Jump -> next b5(v24) @543
+  b5(v25: number):
+    v26 = Increment v6 @445
+    v27 = Convert v26 declared={type=number} @445
+    Jump -> next b1(v25, v27) @445
+  b6():
+    Return v5 @577
+}
+function f5 name="stepped" module=m0 position=589 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|number|string>):
+    v1 = Integer @631
+    v2 = Convert v1 declared={type=number} @631
+    v3 = IteratorOpen v0 @645
+    Jump -> next b1(v2) @645
+  b1(v4: number):
+    LoopHint @645
+    v6 = IteratorResume v3 @645
+    v7 = ResultAt v6 @645
+    v8 = ResultAt v6 index=1 @645
+    Branch v7 -> taken b2(), notTaken b3() @645
+  b2():
+    Return v4 @700
+  b3():
+    Jump -> next b4() @645
+  b4() handler=b8():
+    v9 = Convert v8 declared={type=undefined|null|number|string flags=[IsExpected]} @645
+    v10 = TypeTest v9 testedType=number @660
+    Branch v10 -> taken b5(| 0), notTaken b6(| 0) @660
+  b5(v11) handler=b8():
+    v12 = NarrowByTest v9, v11 @660
+    v13 = Add v4, v12 @690
+    v14 = Convert v13 declared={type=number} @683
+    Jump -> next b7(v14) @683
+  b6(v15) handler=b8():
+    Jump -> next b7(v4) @660
+  b7(v16: number) handler=b8():
+    Jump -> next b1(v16) @683
+  b8() role=IterationCleanup subject=v3:
+    v17 = CatchException @645
+    IteratorClose v3 completion=Throw @645
+    Rethrow v17 @645
+}
+function f6 name="throughCallee" module=m0 position=710 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|number|string>):
+    v1 = Integer @758
+    v2 = Convert v1 declared={type=number} @758
+    v3 = Integer @774
+    v4 = Convert v3 declared={type=number} @774
+    Jump -> next b1(v2, v4) @770
+  b1(v5: number, v6: number):
+    LoopHint @770
+    v8 = PropGet v0 key="length" @781
+    v9 = Less v6, v8 @777
+    Branch v9 -> taken b2(), notTaken b5() @777
+  b2():
+    v10 = GetModuleVariable variable=g0 @811
+    v11 = CheckInitialized v10 name="get" @811
+    v12 = Call v11, -, v0, v6 calleeName="get" @811
+    v13 = TypeTest v12 testedType=number @829
+    Branch v13 -> taken b3(| 0), notTaken b4(v5) @829
+  b3(v14):
+    v15 = NarrowByTest v12, v14 @829
+    v16 = Add v5, v15 @859
+    v17 = Convert v16 declared={type=number} @852
+    Jump -> next b4(v17) @852
+  b4(v18: number):
+    v19 = Increment v6 @794
+    v20 = Convert v19 declared={type=number} @794
+    Jump -> next b1(v18, v20) @794
+  b5():
+    Return v5 @871
+}
+function f7 name="throughAt" module=m0 position=881 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|number|string>):
+    v1 = Integer @925
+    v2 = Convert v1 declared={type=number} @925
+    v3 = Integer @941
+    v4 = Convert v3 declared={type=number} @941
+    Jump -> next b1(v2, v4) @937
+  b1(v5: number, v6: number):
+    LoopHint @937
+    v8 = PropGet v0 key="length" @948
+    v9 = Less v6, v8 @944
+    Branch v9 -> taken b2(), notTaken b5() @944
+  b2():
+    v10 = PropGet v0 key="at" @978
+    v11 = Call v10, v0, v6 calleeKey="at" calleeName="list.at" @983
+    v12 = Convert v11 declared={type=undefined|null|number|string flags=[OmitsNull]} illTypedCause=FromLooseType @978
+    v13 = TypeTest v12 testedType=number @994
+    Branch v13 -> taken b3(| 0), notTaken b4(v5) @994
+  b3(v14):
+    v15 = NarrowByTest v12, v14 @994
+    v16 = Add v5, v15 @1024
+    v17 = Convert v16 declared={type=number} @1017
+    Jump -> next b4(v17) @1017
+  b4(v18: number):
+    v19 = Increment v6 @961
+    v20 = Convert v19 declared={type=number} @961
+    Jump -> next b1(v18, v20) @961
+  b5():
+    Return v5 @1036
+}
+function f8 name="fixedKeyFirst" module=m0 position=1046 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|number|string>):
+    v1 = Integer @1096
+    v2 = Convert v1 declared={type=number} @1096
+    v3 = Integer @1112
+    v4 = Convert v3 declared={type=number} @1112
+    Jump -> next b1(v2, v4) @1108
+  b1(v5: number, v6: number):
+    LoopHint @1108
+    v8 = PropGet v0 key="length" @1119
+    v9 = Less v6, v8 @1115
+    Branch v9 -> taken b2(), notTaken b5() @1115
+  b2():
+    v10 = Integer @1141
+    v11 = ElemGet v0, v10 @1141
+    v12 = ElemGet v0, v6 @1153
+    v13 = StrictEq v11, v12 @1141
+    Branch v13 -> taken b3(), notTaken b4(v5) @1141
+  b3():
+    v14 = Increment v5 @1162
+    v15 = Convert v14 declared={type=number} @1162
+    Jump -> next b4(v15) @1162
+  b4(v16: number):
+    v17 = Increment v6 @1132
+    v18 = Convert v17 declared={type=number} @1132
+    Jump -> next b1(v16, v18) @1132
+  b5():
+    Return v5 @1178
+}
+function f9 name="throughCalleeWithLoop" module=m0 position=1190 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|number|string>):
+    v1 = Integer @1248
+    v2 = Convert v1 declared={type=number} @1248
+    v3 = Integer @1264
+    v4 = Convert v3 declared={type=number} @1264
+    Jump -> next b1(v2, v4) @1260
+  b1(v5: number, v6: number):
+    LoopHint @1260
+    v8 = PropGet v0 key="length" @1271
+    v9 = Less v6, v8 @1267
+    Branch v9 -> taken b2(), notTaken b5() @1267
+  b2():
+    v10 = GetModuleVariable variable=g1 @1293
+    v11 = CheckInitialized v10 name="has" @1293
+    v12 = Call v11, -, v0, v6 calleeName="has" @1293
+    v13 = ToBoolean v12 @1293
+    Branch v13 -> taken b3(| 0), notTaken b4(v5) @1293
+  b3(v14):
+    v15 = Increment v5 @1307
+    v16 = Convert v15 declared={type=number} @1307
+    Jump -> next b4(v16) @1307
+  b4(v17: number):
+    v18 = Increment v6 @1284
+    v19 = Convert v18 declared={type=number} @1284
+    Jump -> next b1(v17, v19) @1284
+  b5():
+    Return v5 @1323
+}
+function f10 name="tupleThroughCallee" module=m0 position=1335 flags=[IsChecked, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|string> flags=[OmitsNull, OmitsUndefined]}, {type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|string>, v1: undefined|null|Array<undefined|null|number|string>):
+    v2 = PropGet v1 key="length" @1418
+    v3 = Convert v2 declared={type=2} @1418
+    v4 = Integer @1445
+    v5 = Convert v4 declared={type=number} @1445
+    Jump -> next b1(v3, v5) @1441
+  b1(v6: 2, v7: number):
+    LoopHint @1441
+    v9 = PropGet v0 key="length" @1452
+    v10 = Less v7, v9 @1448
+    Branch v10 -> taken b2(), notTaken b5() @1448
+  b2():
+    v11 = ElemGet v0, v7 @1474
+    v12 = GetModuleVariable variable=g2 @1486
+    v13 = CheckInitialized v12 name="second" @1486
+    v14 = Call v13, -, v1 calleeName="second" @1486
+    v15 = StrictEq v11, v14 @1474
+    Branch v15 -> taken b3(), notTaken b4(v6) @1474
+  b3():
+    v16 = Increment v6 @1501
+    v17 = Convert v16 declared={type=2} @1501
+    Jump -> next b4(v17) @1501
+  b4(v18: 2):
+    v19 = Increment v7 @1465
+    v20 = Convert v19 declared={type=number} @1465
+    Jump -> next b1(v18, v20) @1465
+  b5():
+    Return v6 @1517
+}
+function f11 name="pushed" module=m0 position=1529 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|number|string>):
+    v1 = Data data=d0 @1579
+    v2 = Convert v1 declared={type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]} @1579
+    v3 = IteratorOpen v0 @1594
+    Jump -> next b1() @1594
+  b1():
+    LoopHint @1594
+    v5 = IteratorResume v3 @1594
+    v6 = ResultAt v5 @1594
+    v7 = ResultAt v5 index=1 @1594
+    Branch v6 -> taken b2(), notTaken b3() @1594
+  b2():
+    Return v2 @1625
+  b3():
+    Jump -> next b4() @1594
+  b4() handler=b5():
+    v8 = Convert v7 declared={type=undefined|null|number|string flags=[IsExpected]} @1594
+    v9 = PropGet v2 key="push" @1605
+    v10 = Call v9, v2, v8 calleeKey="push" calleeName="out.push" @1609
+    v11 = Convert v10 declared={type=number} illTypedCause=DeclarationWithoutBody @1605
+    Jump -> next b1() @1605
+  b5() role=IterationCleanup subject=v3:
+    v12 = CatchException @1594
+    IteratorClose v3 completion=Throw @1594
+    Rethrow v12 @1594
+}
+function f12 name="withoutNumbers" module=m0 position=1635 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|boolean|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|boolean|string>):
+    v1 = Integer @1701
+    v2 = Convert v1 declared={type=number} @1701
+    v3 = Integer @1717
+    v4 = Convert v3 declared={type=number} @1717
+    Jump -> next b1(v2, v4) @1713
+  b1(v5: number, v6: number):
+    LoopHint @1713
+    v8 = PropGet v0 key="length" @1724
+    v9 = Less v6, v8 @1720
+    Branch v9 -> taken b2(), notTaken b5() @1720
+  b2():
+    v10 = ElemGet v0, v6 @1753
+    v11 = TypeTest v10 testedType=string @1746
+    Branch v11 -> taken b4(v5), notTaken b3(| 0) @1746
+  b3(v12):
+    v13 = Increment v5 @1775
+    v14 = Convert v13 declared={type=number} @1775
+    Jump -> next b4(v14) @1775
+  b4(v15: number):
+    v16 = Increment v6 @1737
+    v17 = Convert v16 declared={type=number} @1737
+    Jump -> next b1(v15, v17) @1737
+  b5():
+    Return v5 @1791
+}
+function f13 name="tuple" module=m0 position=1803 flags=[IsChecked, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|string> flags=[OmitsNull, OmitsUndefined]}, {type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|string>, v1: undefined|null|Array<undefined|null|number|string>):
+    v2 = PropGet v1 key="length" @1873
+    v3 = Convert v2 declared={type=2} @1873
+    v4 = Integer @1900
+    v5 = Convert v4 declared={type=number} @1900
+    Jump -> next b1(v3, v5) @1896
+  b1(v6: 2, v7: number):
+    LoopHint @1896
+    v9 = PropGet v0 key="length" @1907
+    v10 = Less v7, v9 @1903
+    Branch v10 -> taken b2(), notTaken b5() @1903
+  b2():
+    v11 = ElemGet v0, v7 @1929
+    v12 = Integer integer=1 @1941
+    v13 = ElemGet v1, v12 @1941
+    v14 = StrictEq v11, v13 @1929
+    Branch v14 -> taken b3(), notTaken b4(v6) @1929
+  b3():
+    v15 = Increment v6 @1951
+    v16 = Convert v15 declared={type=2} @1951
+    Jump -> next b4(v16) @1951
+  b4(v17: 2):
+    v18 = Increment v7 @1920
+    v19 = Convert v18 declared={type=number} @1920
+    Jump -> next b1(v17, v19) @1920
+  b5():
+    Return v6 @1967
+}
+function f14 name="storedInto" module=m0 position=1979 flags=[IsChecked, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}, {type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|number|string>, v1: undefined|null|Array<undefined|null|number|string>):
+    v2 = Integer @2041
+    v3 = Convert v2 declared={type=number} @2041
+    Jump -> next b1(v3) @2037
+  b1(v4: number):
+    LoopHint @2037
+    v6 = PropGet v0 key="length" @2048
+    v7 = Less v4, v6 @2044
+    Branch v7 -> taken b2(), notTaken b6() @2044
+  b2():
+    v8 = PropGet v1 key="length" @2067
+    v9 = Less v4, v8 @2063
+    Branch v9 -> taken b3(), notTaken b6() @2063
+  b3():
+    v10 = ElemGet v1, v4 @2090
+    v11 = ElemGet v0, v4 @2103
+    v12 = StrictEq v10, v11 @2090
+    Branch v12 -> taken b5(), notTaken b4() @2090
+  b4():
+    v13 = String string="differs" @2123
+    ElemSet v1, v4, v13 @2112
+    Jump -> next b5() @2112
+  b5():
+    v15 = Increment v4 @2081
+    v16 = Convert v15 declared={type=number} @2081
+    Jump -> next b1(v16) @2081
+  b6():
+    v17 = Integer @2141
+    Return v17 @2141
+}
+function f15 name="bornBoxed" module=m0 position=2149 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=number}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: number):
+    v1 = String string="a" @2213
+    v2 = Integer integer=1 @2218
+    v3 = String string="b" @2221
+    v4 = Integer integer=2 @2226
+    v5 = String string="c" @2229
+    v6 = Integer integer=3 @2234
+    v7 = String string="d" @2237
+    v8 = Integer integer=4 @2242
+    v9 = String string="e" @2245
+    v10 = Integer integer=5 @2250
+    v11 = String string="f" @2253
+    v12 = Integer integer=6 @2258
+    v13 = String string="g" @2261
+    v14 = Integer integer=7 @2266
+    v15 = String string="h" @2269
+    v16 = Integer integer=8 @2274
+    v17 = String string="i" @2277
+    v18 = NewArray v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17 contents=undefined|null|number|string @2205
+    v19 = Convert v18 declared={type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]} @2205
+    v20 = Builtin builtin=GlobalThis @2283
+    v21 = PropGet v20 key="register" [isFreeName] @2283
+    v22 = Call v21, -, v19 calleeName="register" @2283
+    v23 = Integer @2316
+    v24 = Convert v23 declared={type=number} @2316
+    v25 = Integer @2332
+    v26 = Convert v25 declared={type=number} @2332
+    Jump -> next b1(v24, v26) @2328
+  b1(v27: number, v28: number):
+    LoopHint @2328
+    v30 = PropGet v19 key="length" @2339
+    v31 = Less v28, v30 @2335
+    Branch v31 -> taken b2(), notTaken b5() @2335
+  b2():
+    v32 = ElemGet v19, v28 @2369
+    v33 = TypeTest v32 testedType=number @2382
+    Branch v33 -> taken b3(| 0), notTaken b4(v27) @2382
+  b3(v34):
+    v35 = NarrowByTest v32, v34 @2382
+    v36 = Add v27, v35 @2412
+    v37 = Convert v36 declared={type=number} @2405
+    Jump -> next b4(v37) @2405
+  b4(v38: number):
+    v39 = Increment v28 @2352
+    v40 = Convert v39 declared={type=number} @2352
+    Jump -> next b1(v38, v40) @2352
+  b5():
+    Return v27 @2424
+}

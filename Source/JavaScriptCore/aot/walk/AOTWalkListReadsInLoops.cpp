@@ -3193,9 +3193,15 @@ static bool turnMayAppendToTextInListReadsInLoops(Walker& walker, BlockID inputH
             ValueID user = index.onlyUsingValue(operation.id());
             if (user && !index.isParameter(user) && cutsToNumber.contains(index.opcodeOf(user)))
                 continue;
+            auto isOnlyUsedBy = [&](Opcode opcode) { return user && !index.isParameter(user) && index.opcodeOf(user) == opcode; };
+            if (isOnlyUsedBy(Opcode::Convert)) {
+                DeclaredType declared = index.value(user).as<Opcode::Convert>().declared();
+                if (declared.written() && !declared.isExpected() && walker.types().at(declared.written()).isNumber())
+                    continue;
+            }
             size_t place = operation.id().index() - preview.firstValue;
             TypeID joined = operation.id().index() >= preview.firstValue && place < preview.typesOfValues.size() ? preview.typesOfValues[place] : TypeID();
-            if (!joined || walker.types().at(joined).isAnyString())
+            if (joined ? walker.types().at(joined).isAnyString() : !isOnlyUsedBy(Opcode::Add))
                 return true;
         }
     }
@@ -3713,18 +3719,53 @@ Vector<ValueID, 2> NamesBeforeLoop::findNamesOf(Reference value)
     return names;
 }
 
-static ArrayStorage predictedArrayStorage(Walker& walker, TypeID list)
+static TypeID predictedElementsOfList(Walker& walker, TypeID list)
 {
     TypeArena& types = walker.types();
     if (!list || holdsOnlyPrimitives(list))
-        return ArrayStorage::Other;
+        return { };
     const ClassPart* part = singleBuiltinClassOf(types, types.at(list));
     if (!part || part->builtinClass != BuiltinClasses::Array)
-        return ArrayStorage::Other;
+        return { };
     TypeID elements = part->expectedContentsAt(walker.program().builtins(), ContentsSlot::Element).predicted();
-    if (!elements || types.at(elements).isAnything())
+    return elements && !types.at(elements).isAnything() ? elements : TypeID();
+}
+
+static ArrayStorage predictedArrayStorage(Walker& walker, TypeID list)
+{
+    return arrayStorageHolding(walker.types(), predictedElementsOfList(walker, list));
+}
+
+// A list that is written as mixed, like (number | string)[], has Int32 or Double storage if it was made of numbers alone.
+static ArrayStorage numericStorageOfMixedList(Walker& walker, TypeID list, ValueID input, TypeID seenByLink)
+{
+    TypeArena& types = walker.types();
+    TypeID elements = predictedElementsOfList(walker, list);
+    if (TypeID expected = elements ? TypeID() : findExpectation(walker, input).type)
+        elements = predictedElementsOfList(walker, types.withoutNullish(expected));
+    if (arrayStorageHolding(types, elements) != ArrayStorage::Contiguous)
         return ArrayStorage::Other;
-    return arrayStorageHolding(types, elements);
+    TypeID numbers = types.intersectionOf(types.intersectionOf(elements, TypeTable::number), seenByLink ? seenByLink : elements);
+    return isNeverType(numbers) ? ArrayStorage::Other : arrayStorageHolding(types, numbers);
+}
+
+static bool takesRemainderByVariable(Walker& walker, FunctionID function, const BodyIndex& body, BlockID block, unsigned callsLeft)
+{
+    return std::ranges::any_of(body.block(block).values(), [&](BodyValue operation) {
+        if (operation.opcode() == Opcode::Mod) {
+            ValueID divisor = body.stripCasts(operation.operand(1));
+            return body.isParameter(divisor) || body.opcodeOf(divisor) != Opcode::Integer;
+        }
+        FunctionID callee = callsLeft && operation.opcode() == Opcode::Call ? walker.facts().linked().calleeAt(function, operation.id()) : FunctionID();
+        const BodyIndex* bodyOfCallee = callee ? walker.facts().bodies().find(callee) : nullptr;
+        if (!bodyOfCallee || !copyOfCalleeCalledInLoopPays(walker, callee, operation.as<Opcode::Call>().argumentsOperands().size()))
+            return false;
+        for (uint32_t place = 0; place < bodyOfCallee->numberOfBlocks(); ++place) {
+            if (takesRemainderByVariable(walker, callee, *bodyOfCallee, BlockID(place), callsLeft - 1))
+                return true;
+        }
+        return false;
+    });
 }
 
 static bool onlyUserStoresWhatIsReadIntoListInListReadsInLoops(const BodyIndex& index, const BodyValue& read)
@@ -4567,8 +4608,11 @@ template<typename TypeInLook>
 static bool surelyEndsWhatIsShownOfListsInListReadsInLoops(Walker& walker, const BodyValue& operation, uint32_t firstValueOfLoop, const TypeInLook& typeInLook, bool usesIterationGuards)
 {
     TypeArena& types = walker.types();
+    auto ranNoOtherCode = [&] {
+        return walker.previewOutOfRow() && !std::ranges::contains(walker.operationsThatRanOtherCodeOfRow(), operation.id());
+    };
     if (operation.opcode() == Opcode::Call) {
-        if (walker.previewOutOfRow() && std::ranges::find(walker.operationsThatRanOtherCodeOfRow(), operation.id()) == walker.operationsThatRanOtherCodeOfRow().end())
+        if (ranNoOtherCode())
             return false;
         const LinkTables& linked = walker.facts().linked();
         FunctionID known = linked.calleeAt(walker.currentFunction(), operation.id());
@@ -4595,8 +4639,9 @@ static bool surelyEndsWhatIsShownOfListsInListReadsInLoops(Walker& walker, const
         ValueID stepValue = index.stripCasts(operation.objectOperand());
         if (findIterationThatGivesElement(walker, index, stepValue))
             return false;
+        // A value has no type in the look if the walk did not get to it.
         TypeID object = typeInLook(operation.objectOperand());
-        return !object || types.at(object).isAnything();
+        return object ? types.at(object).isAnything() : !ranNoOtherCode();
     }
     return false;
 }
@@ -5517,6 +5562,7 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
     struct ListsReadByText {
         HashSet<uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> all;
         HashSet<uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> ofIntegersByLink;
+        HashSet<uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> underChangingKeys;
     };
     std::optional<ListsReadByText> listsReadByTextOfLoop;
     auto findListsReadByText = [&]() -> const ListsReadByText& {
@@ -5532,6 +5578,8 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
                 if (!name)
                     continue;
                 listsReadByTextOfLoop->all.add(name.bits());
+                if (!isRowKeyInvariant(index, read.propertyOperand(), firstValueOfLoop, 2))
+                    listsReadByTextOfLoop->underChangingKeys.add(name.bits());
                 TypeID seen = walker.facts().linked().resultOfReadByKey(walker.currentFunction(), read.id());
                 if (seen && !isNeverType(seen) && types.at(types.withoutNullish(seen)).isNumberWithoutFraction())
                     listsReadByTextOfLoop->ofIntegersByLink.add(name.bits());
@@ -5563,6 +5611,20 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
     };
     auto textOfLoopStoresIntoList = [&](Reference name) {
         return findListsStoredInto().contains(name);
+    };
+    Vector<std::pair<Reference, ArrayStorage>, 2> numericStoragesOfMixedLists;
+    auto storageInThisCopy = [&](Reference name, ArrayStorage written, TypeID list, ValueID input, TypeID seenByLink) {
+        ArrayStorage numeric = written == ArrayStorage::Contiguous ? numericStorageOfMixedList(walker, list, input, seenByLink) : ArrayStorage::Other;
+        if (numeric == ArrayStorage::Other || isBornBoxed(walker, name))
+            return written;
+        if (walker.walksLoopOverDoublesOfMixedLists(inputHead))
+            return numeric;
+        numericStoragesOfMixedLists.append({ name, numeric });
+        return written;
+    };
+    // A tuple has the type of a mixed list too. A list that is read under fixed keys alone is taken for one.
+    auto isReadLikeTuple = [&](Reference name, ValueID key) {
+        return isRowKeyInvariant(index, key, firstValueOfLoop, 2) && !findListsReadByText().underChangingKeys.contains(name.bits());
     };
     auto storesOnlyIntoUnreadLists = [&] {
         const Vector<Reference, 4>& stored = findListsStoredInto();
@@ -5941,6 +6003,8 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
                         ArrayStorage written = predictedArrayStorage(walker, types.withoutNullish(proven));
                         if (TypeID expected = written == ArrayStorage::Other ? findExpectation(walker, receiver).type : TypeID())
                             written = predictedArrayStorage(walker, types.withoutNullish(expected));
+                        if (!isReadLikeTuple(name, operation.as<Opcode::Call>().argumentsOperands()[0]))
+                            written = storageInThisCopy(name, written, types.withoutNullish(proven), receiver, TypeID());
                         if (written != ArrayStorage::Other)
                             found.lists.append(HoistedArrayGuard { name, isNumericStorage(written) ? ArrayStorage::Double : written, isNumericStorage(written) });
                     }
@@ -5986,6 +6050,7 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
                     written = predictedArrayStorage(walker, types.withoutNullish(expected));
                 TypeID seenByLink = stepped->isEntryPairElided ? stepped->elementsProven : walker.facts().linked().resultOfReadByKey(walker.currentFunction(), operation.id());
                 written = kindWrittenOrSeenByLinkInListReadsInLoops(types, written, seenByLink);
+                written = storageInThisCopy(name, written, types.withoutNullish(walker.ownTypeOf(name)), iterated, seenByLink);
                 bool isNumeric = isNumericStorage(written);
                 if (seenByLink && (types.at(seenByLink).isInt32OrNullish() || holdsKeysOfLoopInListReadsInLoops(walker, element, seenByLink)))
                     found.lists.append(HoistedArrayGuard { name, ArrayStorage::Int32, false });
@@ -6042,6 +6107,9 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
                     written = kindWrittenOrSeenByLinkInListReadsInLoops(types, written, seenByLink);
                     if (written == ArrayStorage::Other)
                         return;
+                    const BodyIndex& bodyOfReader = walker.facts().bodies().at(reader);
+                    if (key ? !isReadLikeTuple(name, key) : !isRowKeyInvariant(bodyOfReader, bodyOfReader.value(read).propertyOperand(), 0, 2))
+                        written = storageInThisCopy(name, written, list, input, seenByLink);
                     bool isNumeric = isNumericStorage(written);
                     if (isNumeric && !index.loop(loop).parent && !walker.walksCopyForAnotherKindOfStorage() && !walker.isInt32VersionRejected() && readsCarriedKey(walker, walker.facts().bodies().at(reader), read)) {
                         found.lists.append(HoistedArrayGuard { name, ArrayStorage::Int32, false });
@@ -6480,6 +6548,8 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
             written = kindWrittenOrSeenByLinkInListReadsInLoops(types, written, seenByLink);
             if (written == ArrayStorage::Other && (elementIsOnlyReadByKeyInListReadsInLoops(index, operation) || isElementReadByName(walker, operation)))
                 written = ArrayStorage::Contiguous;
+            if (keyAsWritten && !isReadLikeTuple(name, keyAsWritten))
+                written = storageInThisCopy(name, written, list, input, seenByLink);
             bool isNumeric = isNumericStorage(written);
             if (keyIsCounterAskedInFront && written == ArrayStorage::Contiguous && operation.opcode() == Opcode::ElemGet && isElementReadByName(walker, operation))
                 objectArraysUnderCheckedCounters.append(name);
@@ -6782,6 +6852,22 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
         return findListsReadInLoopInListReadsInLoops(walker, inputHead, preview, entering, guesses, keysOfReadsTakeNotes, someReadHasNotedKey, namesOfCountersAskedInFront);
     if (found.lists.isEmpty())
         return { };
+    // The copy for doubles would give Double storage to the lists that it stores into.
+    auto onlyReadsLists = [&] { return !turnsStoreIntoLists && findListsStoredInto().isEmpty() && walker.pushesOntoLiteralsOf(loop).empty(); };
+    // It would also take the remainder of two Int32s with a 64-bit division, which on x64 is slower than the generic copy.
+    auto takesRemainder = [&](BlockID member) { return takesRemainderByVariable(walker, walker.currentFunction(), index, member, 2); };
+    if (!numericStoragesOfMixedLists.isEmpty() && !walker.walksCopyForAnotherKindOfStorage() && !walker.isInt32VersionRejected() && std::ranges::none_of(found.lists, &HoistedArrayGuard::hasAlternateStorage) && onlyReadsLists() && std::ranges::none_of(index.membersOf(loop), takesRemainder)) {
+        for (auto [name, numeric] : numericStoragesOfMixedLists) {
+            auto list = std::ranges::find(found.lists, name, &HoistedArrayGuard::name);
+            if (list == found.lists.end() || list->storage != ArrayStorage::Contiguous || (numeric == ArrayStorage::Int32 && list->admitsInt32Storage))
+                continue;
+            list->hasAlternateStorage = true;
+            list->alternateStorage = ArrayStorage::Double;
+            list->keepsStorageWithoutAlternate = true;
+            list->isNextWalkedForDoubles = true;
+            walker.noteInt32Version();
+        }
+    }
 
     NamesBeforeLoop namesBeforeLoop(walker, inputHead);
     for (const HoistedArrayGuard& list : found.lists) {
