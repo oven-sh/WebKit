@@ -670,6 +670,10 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
 void Collector::beginCollectionInEachHeap(GCConductor conn, CollectionScope scope, MonotonicTime startTime)
 {
     HeapVersion markingVersion = m_heaps.first()->objectSpace().markingVersion();
+    bool areAllIdle = false;
+#if USE(BUN_JSC_ADDITIONS)
+    areAllIdle = m_currentRequest.isIdle;
+#endif
     forEachHeap([&](Heap& heap) {
         assertIsConductorWithWorldStopped(conn);
         // SlotVisitor caches one marking version and uses it for every heap, so they must all have the
@@ -687,6 +691,7 @@ void Collector::beginCollectionInEachHeap(GCConductor conn, CollectionScope scop
         heap.m_bytesAllocatedSinceLastActiveCollection += heap.totalBytesAllocatedThisCycle();
         // That the embedder is idle says nothing of a Thread, which may compute for long without allocating.
         bool isBusyThread = heap.vm().isThreadVM() && VMGroup::carrierHasRunThreadSinceLastCall(heap.vm());
+        areAllIdle &= !isBusyThread;
         if (isBusyThread || heap.m_bytesAllocatedSinceLastActiveCollection > Options::optimizedCodeAgingQuietAllocationMB() * MB) {
             heap.m_bytesAllocatedSinceLastActiveCollection = 0;
             heap.m_lastActiveCollectionTime.store(heap.m_currentGCStartApproximateTime, std::memory_order_relaxed);
@@ -699,6 +704,12 @@ void Collector::beginCollectionInEachHeap(GCConductor conn, CollectionScope scop
         heap.willStartCollection(scope);
         heap.beginMarking();
     });
+
+    if (m_group && scope == CollectionScope::Full) {
+        // What was kept alive last time, as by an inlined call, will be found old again, and must not crowd out the rest.
+        size_t limit = m_group->numberOfOldCopies.exchange(0) + Options::maxCodeBlocksToAgeOutWithThreads();
+        m_group->limitOfOldCopies = areAllIdle ? SIZE_MAX : limit;
+    }
 }
 
 void Collector::createParallelSlotVisitors()

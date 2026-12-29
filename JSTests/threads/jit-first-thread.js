@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--fireNoThreadsWatchpointAtStart=0")
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--fireNoThreadsWatchpointAtStart=0", "--forceSharedOptimizedCode=0")
 load("./resources/harness.js", "caller relative");
 load("./resources/tiers.js", "caller relative");
 

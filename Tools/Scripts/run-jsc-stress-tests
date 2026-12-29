@@ -1732,7 +1732,7 @@ THREADS_JIT_MODES = {
 def threadsJITModes
     THREADS_JIT_MODES.select { | _, (tier) | $jitTests and (tier < 3 or $isFTLPlatform) }.map {
         | kind, (tier, *options) |
-        [kind, tier, ["--useJSThreadsJIT=true", "--fireNoThreadsWatchpointAtStart=true", *options, "-e", "globalThis.requiredTier=#{tier}"]]
+        [kind, tier, ["--useJSThreadsJIT=true", "--fireNoThreadsWatchpointAtStart=true", "--jsThreadsAnswerRequests=false", *options, "-e", "globalThis.requiredTier=#{tier}"]]
     }
 end
 
@@ -1781,7 +1781,7 @@ def runInThreads
     }
 end
 
-# Of the JIT modes, only those that pass. JSTests/threads-jit.yaml has all.
+# Without the JIT, then in every JIT mode. JSTests/threads-jit.yaml has the JIT modes alone.
 def defaultRunThreads
     unless supportsJSThreads?
         skip

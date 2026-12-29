@@ -1231,6 +1231,9 @@ private:
         case GetValidatedButterfly:
             compileGetValidatedButterfly();
             break;
+        case CheckReload:
+            compileCheckReload();
+            break;
         case CheckButterfly:
             compileCheckButterfly();
             break;
@@ -13504,6 +13507,12 @@ IGNORE_CLANG_WARNINGS_END
         return result;
     }
 
+    void compileCheckReload()
+    {
+        auto bitsOf = [&](Edge edge) { return edge->hasDoubleResult() ? m_out.bitCast(lowDouble(edge), Int64) : lowJSValue(edge); };
+        speculate(BadConstantValue, noValue(), nullptr, m_out.notEqual(bitsOf(m_node->child1()), bitsOf(m_node->child2())));
+    }
+
     void compileStripGoesOn()
     {
         if (m_node->stripEndsAtTrap())
@@ -17474,7 +17483,7 @@ IGNORE_CLANG_WARNINGS_END
                     AllowMacroScratchRegisterUsage allowScratch(jit);
                     if (!CodeInvalidation::fencesOtherThreads())
                         jit.loadFence();
-                    auto shouldExit = jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::AbsoluteAddress(state->jitCode->common.addressOfShouldExit()));
+                    auto shouldExit = state->jitCode->common.branchIfShouldExit(jit);
                     params.addLatePath([=](CCallHelpers& jit) {
                         shouldExit.link(&jit);
                         if (isInWrite)
@@ -23188,6 +23197,48 @@ IGNORE_CLANG_WARNINGS_END
         return patchpoint;
     }
 
+    // These two give the empty value if an inline cache has to take over.
+    LValue tryLoadArrayLengthWithThreads(LValue cell)
+    {
+        PatchpointValue* patchpoint = m_out.patchpoint(Int64);
+        patchpoint->appendSomeRegister(cell);
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+        patchpoint->numGPScratchRegisters = 1;
+        patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister };
+        patchpoint->setGenerator([](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            GPRReg result = params[0].gpr();
+            GPRReg base = params[1].gpr();
+            CCallHelpers::JumpList failed = jit.branchTest8(CCallHelpers::Zero, CCallHelpers::Address(base, JSCell::indexingTypeAndMiscOffset()), CCallHelpers::TrustedImm32(IsArray));
+            failed.append(ElementAssembler::loadLength(jit, base, result, params.gpScratch(0)));
+            jit.boxInt32(result, result, DoNotHaveTagRegisters);
+            params.addLatePath([=, done = jit.label()](CCallHelpers& jit) {
+                failed.link(&jit);
+                jit.moveTrustedValue(JSValue(), result);
+                jit.jump().linkTo(done, &jit);
+            });
+        });
+        return patchpoint;
+    }
+
+    LValue tryLoadMegamorphicWithThreads(const HandlerCacheAccess& access)
+    {
+        PatchpointValue* patchpoint = m_out.patchpoint(Int64);
+        patchpoint->append(access.base, ValueRep::reg(MegamorphicLoad::baseGPR));
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+        for (GPRReg gpr : MegamorphicLoad::scratchGPRs)
+            patchpoint->clobberLate(RegisterSet { gpr });
+#if CPU(ARM64)
+        patchpoint->clobberLate(RegisterSet { MacroAssembler::linkRegister });
+#endif
+        patchpoint->resultConstraints = { ValueRep::reg(MegamorphicLoad::resultGPR) };
+        patchpoint->setGenerator([uid = access.identifier.uid()](CCallHelpers& jit, const StackmapGenerationParams&) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            MegamorphicLoad::emitCall(jit, uid);
+        });
+        return patchpoint;
+    }
+
     NEVER_INLINE LValue getByIdWithThreads(const HandlerCacheAccess& access)
     {
         bool isLength = access.identifier == Identifiers::lengthAtom();
@@ -23197,30 +23248,7 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock slowPath = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
-        PatchpointValue* patchpoint = m_out.patchpoint(Int64);
-        patchpoint->appendSomeRegister(access.base);
-        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-        patchpoint->numGPScratchRegisters = isLength ? 1 : 3;
-        patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister };
-        patchpoint->setGenerator([isLength, uid = access.identifier.uid()](CCallHelpers& jit, const StackmapGenerationParams& params) {
-            AllowMacroScratchRegisterUsage allowScratch(jit);
-            GPRReg result = params[0].gpr();
-            GPRReg base = params[1].gpr();
-            CCallHelpers::JumpList failed;
-            if (isLength) {
-                failed.append(jit.branchTest8(CCallHelpers::Zero, CCallHelpers::Address(base, JSCell::indexingTypeAndMiscOffset()), CCallHelpers::TrustedImm32(IsArray)));
-                failed.append(ElementAssembler::loadLength(jit, base, result, params.gpScratch(0)));
-                jit.boxInt32(result, result, DoNotHaveTagRegisters);
-            } else {
-                jit.move(CCallHelpers::TrustedImmPtr(uid), params.gpScratch(0));
-                failed.append(loadMegamorphicPropertyWithThreads(jit, base, params.gpScratch(0), result, params.gpScratch(1), params.gpScratch(2)));
-            }
-            params.addLatePath([=, done = jit.label()](CCallHelpers& jit) {
-                failed.link(&jit);
-                jit.moveTrustedValue(JSValue(), result);
-                jit.jump().linkTo(done, &jit);
-            });
-        });
+        LValue patchpoint = isLength ? tryLoadArrayLengthWithThreads(access.base) : tryLoadMegamorphicWithThreads(access);
         ValueFromBlock fastResult = m_out.anchor(patchpoint);
         m_out.branch(m_out.isZero64(patchpoint), rarely(slowPath), usually(continuation));
 

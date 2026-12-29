@@ -48,6 +48,9 @@ bool performLocalCSE(Graph&);
 // has no limits on how far it will look for load-elimination opportunities.
 bool performGlobalCSE(Graph&);
 
+// With threads, for what only the order of loads keeps from being eliminated. See SharedHeap::mayCompareWithOlderValue().
+bool performGlobalCSEWithReloads(Graph&);
+
 } // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

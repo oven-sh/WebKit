@@ -147,6 +147,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Size, maximumCachedAssemblerDataCapacity, 4 * MB, Normal, "When useCachedAssemblerDataCapacityLimit is true, a thread does not keep an AssemblerData buffer larger than this cached for reuse. (In bytes.)"_s) \
     \
     v(Bool, forceCodeBlockLiveness, false, Normal, nullptr) \
+    v(Unsigned, maxCodeBlocksToAgeOutWithThreads, 20000, Normal, "Roughly, in one collection, unless all threads are idle. They are destroyed in its pause."_s) \
     v(Bool, forceICFailure, false, Normal, nullptr) \
     v(Bool, forceUnlinkedDFG, false, Normal, nullptr) \
     \
@@ -547,6 +548,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, maxEdenSizePerJSThread, 32 * MB, Normal, "most bytes that each allocating thread adds to what is allocated between two collections"_s) \
     v(Unsigned, maxJSThreads, 4096, Normal, "most native threads that carry the Threads of one VMGroup"_s) \
     v(Unsigned, jsThreadCarriers, 0, Normal, "Threads that wait share a VM once there are this many. 0 is one for each core."_s) \
+    v(Bool, jsThreadsAnswerRequests, true, Normal, "Whether somebody outside of the process may be waiting for a Thread, unless the embedder knows."_s) \
     v(Unsigned, jsThreadsKeptApart, UINT_MAX, Normal, "While there are at most this many Threads, none waits for the VM of another. The default is 512, or 0 if jsThreadCarriers is set."_s) \
     v(Unsigned, jsThreadSpareCarriers, UINT_MAX, Normal, "further VMs for Threads that have waited long for their start, at most jsThreadCarriers"_s) \
     v(Unsigned, jsThreadStacksPerCarrier, 0, Normal, "stacks that the Threads of one VM take turns on, which is faster but can deadlock. With 0 each has its own addresses."_s) \

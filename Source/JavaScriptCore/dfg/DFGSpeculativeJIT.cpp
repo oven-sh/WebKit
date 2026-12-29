@@ -624,7 +624,7 @@ void SpeculativeJIT::compileInvalidationPoint(Node* node)
     if (m_graph.usesThreads()) {
         if (!CodeInvalidation::fencesOtherThreads())
             loadFence();
-        auto exitJump = branchTest8(NonZero, AbsoluteAddress(jitCode()->common.addressOfShouldExit()));
+        auto exitJump = jitCode()->common.branchIfShouldExit(*this);
         speculationCheck(UncountableInvalidation, JSValueSource(), nullptr, exitJump);
         noResult(node);
         return;

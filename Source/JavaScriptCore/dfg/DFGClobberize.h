@@ -789,7 +789,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
             return;
         }
         if (access.kind == SharedElementAccess::Kind::Advance) {
-            AbstractHeap index(JSInternalFields, static_cast<unsigned>(JSArrayIterator::Field::Index));
+            AbstractHeap index(JSInternalFields, static_cast<int64_t>(JSArrayIterator::Field::Index));
             read(index);
             write(index);
             return;
@@ -1703,6 +1703,10 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case RetestStructure:
         read(JSCell_structureID);
         write(SideState);
+        return;
+
+    case CheckReload:
+        def(PureValue(node));
         return;
 
     case CheckButterfly:

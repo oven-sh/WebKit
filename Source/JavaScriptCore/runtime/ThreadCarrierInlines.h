@@ -183,12 +183,6 @@ ALWAYS_INLINE JSThread::JSThread(VM& vm, Structure* structure, uint64_t id)
 {
 }
 
-inline const void* JSThread::identityOfFunction() const
-{
-    JSCell* callee = m_values[0].get().asCell();
-    return callee->type() == JSFunctionType ? static_cast<JSFunction*>(callee)->executable() : nullptr;
-}
-
 ALWAYS_INLINE JSThread* JSThread::create(VM& vm, Structure* structure, const ArgList& functionAndArguments)
 {
     size_t numberOfArguments = functionAndArguments.size() - 1;

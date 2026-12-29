@@ -7670,6 +7670,13 @@ public:
         return branchTest8(cond, BaseIndex(scratchRegister(), address.base, TimesOne), mask8);
     }
 
+    Jump branchIfByteIsSetAtLowAddress(uint32_t address)
+    {
+        ASSERT(address <= INT32_MAX);
+        m_assembler.cmpb_im(0, address);
+        return Jump(m_assembler.jCC(x86Condition(NonZero)));
+    }
+
     Jump branchTest8(ResultCondition cond, AbsoluteAddress address, TrustedImm32 mask = TrustedImm32(-1))
     {
         TrustedImm32 mask8(static_cast<int8_t>(mask.m_value));
