@@ -14,8 +14,11 @@
 
     const { add, load, notify, wait } = Atomics;
     const gate = { ready: 0 };
-    const threads = Array.from({ length: count }, () => {
-        const realm = count > 1 ? createGlobalObject() : globalThis;
+    const realms = Array.from({ length: count }, () => count > 1 ? createGlobalObject() : globalThis);
+    // The timers of a realm that is collected never fire.
+    if (count > 1)
+        globalThis.realms = realms;
+    const threads = realms.map(realm => {
         const thread = new Thread(() => {
             const tier = helpers.warmUp(probe);
             add(gate, "ready", 1);
