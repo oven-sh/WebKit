@@ -455,7 +455,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         const isRead = i => /reads|scans/.test(trace[i].group) || findsNothing[i], descriptorOf = (object, key) => Object(attempt(Object.getOwnPropertyDescriptor, object, key));
         let code;
 
-        function replay(ours, times, now, tracksRetired)
+        function replay(ours, times, now, mayOverlap, tracksRetired)
         {
             if (!code || changesScript)
                 code = keptCold((changesRealm(program) ? compile(program) : instantiate)());
@@ -467,6 +467,10 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
             };
             const keyOf = i => code.keys[trace[i].site](trace[i].turn, index), placeOf = i => `${show(objectOf(i), world)} ${keyOf(i)}`;
             const run = (i, object) => showResult(trace[i], attempt(code.cold[trace[i].site], object, trace[i].turn, index), world);
+            // An operation that was under way during Thread.restrict() may finish later (see Threads.md). So all before it came before that step.
+            const wasLetThrough = i => mayOverlap && ours[i] !== "ConcurrentAccessError"
+                && Math.max(0, ...times.slice(0, i)) <= steps.findIndex(({ text, cell }) => /restrict/.test(text) && world[cell] === objectOf(i));
+            const finish = i => wasLetThrough(i) ? onChanger(() => run(i, objectOf(i))) : run(i, objectOf(i));
             const find = i => isUnfencedDelete(i) ? `${descriptorOf(objectOf(i), keyOf(i)).configurable}` : trace[i].group !== "overwrites" ? "" : (keyOf(i) === undefined ? code.isWritable(/\b[GH]\b/.exec(trace[i].text)?.[0]) : descriptorOf(objectOf(i), keyOf(i)).writable) ? "writable"
                 : `${Object.keys(descriptorOf(objectOf(i), keyOf(i)))} ${attempt(Object.isExtensible, objectOf(i))} ${!descriptorOf(code.base, keyOf(i)).set}`;
             const makesCall = i => trace[i].form === "behind a call" || /Atomics/.test(trace[i].text);
@@ -488,14 +492,14 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
                 if (isRead(i))
                     return;
                 found[i] = find(i);
-                if (run(i, objectOf(i)) !== ours[i])
+                if (finish(i) !== ours[i])
                     found[i] = "something else";
                 if (tracksRetired && !descriptorOf(objectOf(i), keyOf(i)).get)
                     retired.delete(placeOf(i));
             });
             advanceTo(now);
             const readRetired = i => !makesCall(i) && retired.has(placeOf(i)) && /\bo\.[XYZM]|get\(o/.test(trace[i].text) && run(i, { [keyOf(i)]: retired.get(placeOf(i)) });
-            return { world, theirs, found, objectOf, keyOf, run, find, readRetired };
+            return { world, theirs, found, objectOf, keyOf, run, finish, find, readRetired };
         }
 
         function runAll({ run, objectOf })
@@ -507,34 +511,32 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         }
 
         // What a scan returns comes from one of the states, or from a step or a getter in between.
-        function couldScan(ours, times)
+        function couldScan(ours, times, mayOverlap)
         {
             const i = times.length, valuesIn = text => text.match(/[\w.<>-]+/g) ?? [];
-            const known = [...steps, 0].flatMap((_, time) => {
-                const { run, objectOf } = replay(ours, times, time);
-                return valuesIn(run(i, objectOf(i)));
-            }).concat("undefined", steps.flatMap(({ text }) => /get:/.test(text) ? ["5", "6"] : valuesIn(text.replace(/thing(\d)|\{ id: (\d+) \}/, "<$1$2>").replace(/splice\(1, 0|copyWithin.*/, "").split(/ = |, /).slice(1).join())));
+            const known = [...steps, 0].flatMap((_, time) => valuesIn(replay(ours, times, time, mayOverlap).finish(i)))
+                .concat("undefined", steps.flatMap(({ text }) => /get:/.test(text) ? ["5", "6"] : valuesIn(text.replace(/thing(\d)|\{ id: (\d+) \}/, "<$1$2>").replace(/splice\(1, 0|copyWithin.*/, "").split(/ = |, /).slice(1).join())));
             return valuesIn(ours[i]).every(value => known.includes(value));
         }
 
         // The results before an exception that was not caught are unknown.
         function allows(outcome, mayReadRetired, unknown = 0)
         {
-            const { theirs, state, again, uncaught } = outcome, ours = uncaught ? [...Array(unknown), uncaught] : outcome.ours, foundWhenStored = [];
+            const { theirs, state, again, uncaught, mayOverlap } = outcome, ours = uncaught ? [...Array(unknown), uncaught] : outcome.ours, foundWhenStored = [];
             function extend(times, earliestRead, earliestWrite)
             {
                 const i = times.length;
                 if (i === ours.length) {
-                    const end = replay(ours, times, steps.length);
+                    const end = replay(ours, times, steps.length, mayOverlap);
                     outcome.timeOfLastRead = earliestRead;
                     return `${end.theirs}` === `${theirs}` && stateOf(code, end.world, asChanger) === state
                         && (!again || again === (isError(again) ? runAll(end).at(-1) : `${runAll(end)} / ${stateOf(code, end.world, asChanger)}`));
                 }
                 const isScan = trace[i].group === "scans" && i >= unknown && !isError(ours[i]);
-                if (isScan && !couldScan(ours, times))
+                if (isScan && !couldScan(ours, times, mayOverlap))
                     return false;
                 for (let time = (isRead(i) && !/Atomics/.test(trace[i].text)) || isUnfencedDelete(i) ? earliestRead : earliestWrite; time <= steps.length; ++time) {
-                    const { found, objectOf, keyOf, run, find, readRetired } = replay(ours, times, time, mayReadRetired);
+                    const { found, objectOf, keyOf, finish, find, readRetired } = replay(ours, times, time, mayOverlap, mayReadRetired);
                     const mayPassOnSameObject = at => program.races && found[at] !== "writable" ? `${keyOf(at)}` === `${keyOf(i)}` || !/\bo(\.[XYZM]\b|\[)|\(o, | in o/.test(trace[i].text) : found[at] === "writable" && (mayReadRetired || program.races);
                     if (times.some((other, at) => other > time && (found[at] !== foundWhenStored[at] || (objectOf(at) === objectOf(i) && !mayPassOnSameObject(at)))))
                         continue;
@@ -542,7 +544,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
                     findsNothing[i] = isUnfencedDelete(i) && foundWhenStored[i] !== "true";
                     if (time < earliestWrite && !isRead(i))
                         continue;
-                    const result = run(i, objectOf(i));
+                    const result = finish(i);
                     if (isScan || i < unknown ? isError(result) : result !== ours[i] && !(isRead(i) && readRetired(i) === ours[i]))
                         continue;
                     if (i < unknown)
@@ -650,6 +652,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         const catches = program.catches || oracle.resultsByTime.flat().some(isError), source = sourceOfHot(program, catches);
         const born = cells.map(({ name }) => name).filter(name => source.includes(`born_${name}`));
         const isUsedUp = program.firesFirst || isUnfired(program) || oracle.changesScript || source.includes("constant_");
+        const mayHoldArray = requiredTier > 2 && trace.some(({ isInLoop, text }) => isInLoop && /\] = |set\(o, [^"]/.test(text));
         let code, verdict = ["exits"];
 
         // Returns nothing if the search has to end.
@@ -673,7 +676,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
                         return distance;
                 }
             }
-            const { result, results = [result], stepsBefore = [0], didMeet, wasLate, instructions } = call(code.hot, operands, program.firesFirst ? code.steps.map(step => () => resultsOfSteps.push(attempt(step, world)))
+            const { result, results = [result], stepsBefore = [0], didMeet, wasLate, mayHaveGivenUp, instructions } = call(code.hot, operands, program.firesFirst ? code.steps.map(step => () => resultsOfSteps.push(attempt(step, world)))
                 : program.races ? () => void resultsOfSteps.push(...code.allSteps(world)) : makeSteps);
             while (resultsOfSteps.length < steps.length)
                 onChanger(makeSteps);
@@ -682,14 +685,16 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
             const theirs = resultsOfSteps.map(value => show(value, world)), state = stateOf(code, world, asChanger);
             const second = program.firesFirst ? onChanger(() => code.call(operands)) : !born.length && (isUsedUp || (!didMeet && !program.races)) && code.call(operands);
             const again = second && (isError(second) ? second : `${resultsIn(second)} / ${stateOf(code, world, asChanger)}`);
+            // In a real race no step follows a restriction. That of a RegExp stops the other threads.
+            const mayOverlap = !program.races && asChanger === onChanger && cells.every(({ aspect }) => aspect !== "regExp") && (mayHaveGivenUp || mayHoldArray);
             let earliest = 0;
             for (const [i, result] of results.entries()) {
                 earliest = Math.max(earliest, stepsBefore[i]);
-                const outcome = { ...isError(result) ? { uncaught: result } : { ours: resultsIn(result) }, theirs, state, again, earliest };
+                const outcome = { ...isError(result) ? { uncaught: result } : { ours: resultsIn(result) }, theirs, state, again, earliest, mayOverlap };
                 const text = `${earliest ? `behind step ${earliest}: ` : ""}${outcome.ours ?? `uncaught ${result}`} / ${theirs} / ${state}${second ? `, then ${again}` : ""}`;
                 const isIncomplete = (catches && [result, second].some(isError)) || (outcome.ours?.length < trace.length && !isError(outcome.ours.at(-1)));
                 const [found, timeOfLastRead] = isIncomplete ? ["wrong"]
-                    : verdicts.getOrInsertComputed(text, () => [oracle.allows(outcome, false) ? "right" : oracle.allows(outcome, true) ? "retired" : "wrong", outcome.timeOfLastRead]);
+                    : verdicts.getOrInsertComputed(`${mayOverlap} ${text}`, () => [oracle.allows(outcome, false) ? "right" : oracle.allows(outcome, true) ? "retired" : "wrong", outcome.timeOfLastRead]);
                 earliest = timeOfLastRead;
                 if (found !== "right")
                     verdict = [found, `${text}${program.races ? "" : ` at gap ${distances.join("+")}`}${result[1] === true ? "" : ", not all in the tier"}`];
