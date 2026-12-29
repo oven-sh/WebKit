@@ -270,6 +270,7 @@ private:
         case NumberSpace::ArrayProfile:
         case NumberSpace::ReadGroupCache:
         case NumberSpace::EnvironmentHandedBack:
+        case NumberSpace::CoverageCounts:
         case NumberSpace::ClassRank:
         case NumberSpace::HeirLookedAt:
         case NumberSpace::ClosureFunction:

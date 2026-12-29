@@ -166,6 +166,7 @@ static std::span<const uint32_t> arenaIDsInUnitMentionKey(NumberSpace space, std
     case NumberSpace::ArrayProfile:
     case NumberSpace::ReadGroupCache:
     case NumberSpace::EnvironmentHandedBack:
+    case NumberSpace::CoverageCounts:
     case NumberSpace::ClassGuard:
     case NumberSpace::ClassRank:
     case NumberSpace::HeirLookedAt:

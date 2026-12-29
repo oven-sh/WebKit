@@ -30,6 +30,7 @@ enum class PureOperation : uint16_t {
     VectorOfFixedView,
     ModuleNamespace,
     ModuleBuiltinCell,
+    CoverageCounts,
     SingletonClosure,
     ClampToByte,
 };

@@ -5349,7 +5349,8 @@ protected:
     // 19: CachedFunctionExecutable::IsInferredName (329740@main): a function executable's name slot may hold a name inferred
     // from the property the function is assigned to, which is not the function's name. Upstream's link-time constant
     // functionProtoToString (329149@main; the numbering of the link-time constants after it).
-    static constexpr uint32_t cachedTypesFormatRevision = 19;
+    // 20: op_count_coverage (opcode numbering), and 14 is undone.
+    static constexpr uint32_t cachedTypesFormatRevision = 20;
     static uint32_t currentCacheVersion() { return computeJSCBytecodeCacheVersion() ^ (cachedTypesFormatRevision * 0x9E3779B9u); }
 
     GenericCacheEntry(Encoder& encoder, CachedCodeBlockTag tag)

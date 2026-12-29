@@ -26,6 +26,7 @@
 
 #pragma once
 
+#include "CoverageCounters.h"
 #include "ExecutableInfo.h"
 #include "ParserModes.h"
 #include "UnlinkedSourceCode.h"
@@ -44,11 +45,12 @@ public:
     SourceCodeFlags(
         SourceCodeType codeType, LexicallyScopedFeatures lexicallyScopedFeatures, JSParserScriptMode scriptMode,
         DerivedContextType derivedContextType, EvalContextType evalContextType, bool isArrowFunctionContext,
-        OptionSet<CodeGenerationMode> codeGenerationMode)
+        OptionSet<CodeGenerationMode> codeGenerationMode, bool countsCoverage)
         : m_flags(
 #if USE(BUN_JSC_ADDITIONS)
             (lexicallyScopedFeatures & TaintedByWithScopeLexicallyScopedFeature ? taintedByWithScope : 0) |
 #endif
+            (countsCoverage ? countsCoverageFlag : 0) |
             (static_cast<unsigned>(codeGenerationMode.toRaw()) << 6) |
             (static_cast<unsigned>(scriptMode) << 5) |
             (static_cast<unsigned>(isArrowFunctionContext) << 4) |
@@ -63,18 +65,21 @@ public:
     friend bool operator==(const SourceCodeFlags&, const SourceCodeFlags&) = default;
 
     unsigned bits() { return m_flags; }
+    bool countsCoverage() const { return m_flags & countsCoverageFlag; }
     JSParserScriptMode scriptMode() const { return static_cast<JSParserScriptMode>((m_flags >> 5) & 1); }
 
     // Set for code with the with-scope taint (TaintedByWithScopeLexicallyScopedFeature). Such code may run inside a `with`
     // scope, and a scope extension of the global object is one: a bare call whose callee is found on the scope's object
     // gets that object as `this`. Code without the taint passes undefined, so the CodeCache keeps the two kinds apart.
     // The key that a bytecode payload stores does not have the bit (CachedSourceCodeKey).
-    // It is the top bit, which no other field reaches: the highest of them, the CodeGenerationMode set, starts at bit 6.
+    // It is the top bit, which no other field reaches.
     static constexpr unsigned taintedByWithScope = 1u << 31;
-    static_assert(6 + 8 * sizeof(OptionSet<CodeGenerationMode>::StorageType) <= 31, "The CodeGenerationMode set must end below taintedByWithScope");
     bool isTaintedByWithScope() const { return m_flags & taintedByWithScope; }
 
 private:
+    static constexpr unsigned countsCoverageFlag = 1u << 30;
+    static_assert(6 + 8 * sizeof(OptionSet<CodeGenerationMode>::StorageType) <= 30, "The CodeGenerationMode set, which starts at bit 6, must end below countsCoverageFlag");
+
     unsigned m_flags { 0 };
 };
 
@@ -93,7 +98,7 @@ public:
         OptionSet<CodeGenerationMode> codeGenerationMode, std::optional<int> functionConstructorParametersEndPosition)
             : m_sourceCode(sourceCode)
             , m_name(name)
-            , m_flags(codeType, lexicallyScopedFeatures, scriptMode, derivedContextType, evalContextType, isArrowFunctionContext, codeGenerationMode)
+            , m_flags(codeType, lexicallyScopedFeatures, scriptMode, derivedContextType, evalContextType, isArrowFunctionContext, codeGenerationMode, sourceCode.provider().coverageCounters())
             , m_functionConstructorParametersEndPosition(functionConstructorParametersEndPosition.value_or(-1))
             , m_hash(sourceCode.hash() ^ m_flags.bits())
     {
@@ -133,7 +138,7 @@ public:
             && m_functionConstructorParametersEndPosition == other.m_functionConstructorParametersEndPosition
             && m_name == other.m_name
             && host() == other.host()
-            && (m_sourceCode == other.m_sourceCode || string() == other.string());
+            && (m_sourceCode == other.m_sourceCode || (string() == other.string() && countsLike(other)));
     }
 
     struct HashTraits : SimpleClassHashTraits<SourceCodeKey> {
@@ -142,6 +147,17 @@ public:
     };
 
 private:
+    bool countsLike(const SourceCodeKey& other) const
+    {
+        if (!m_flags.countsCoverage()) [[likely]]
+            return true;
+        auto* counters = m_sourceCode.provider().coverageCounters();
+        auto* otherCounters = other.m_sourceCode.provider().coverageCounters();
+        return counters && otherCounters
+            && m_sourceCode.startOffset() == other.m_sourceCode.startOffset()
+            && std::ranges::equal(counters->places, otherCounters->places);
+    }
+
     UnlinkedSourceCode m_sourceCode;
     String m_name;
     SourceCodeFlags m_flags;

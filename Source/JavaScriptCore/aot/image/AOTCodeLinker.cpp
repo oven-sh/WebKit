@@ -180,6 +180,7 @@ struct CodeLinker {
         AOT_NAME_OF_NUMBER_SPACE(ArrayProfile)
         AOT_NAME_OF_NUMBER_SPACE(ReadGroupCache)
         AOT_NAME_OF_NUMBER_SPACE(EnvironmentHandedBack)
+        AOT_NAME_OF_NUMBER_SPACE(CoverageCounts)
         AOT_NAME_OF_NUMBER_SPACE(ClassGuard)
         AOT_NAME_OF_NUMBER_SPACE(ClassRank)
         AOT_NAME_OF_NUMBER_SPACE(HeirLookedAt)

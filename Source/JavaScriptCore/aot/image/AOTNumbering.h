@@ -142,6 +142,7 @@ enum class NumberSpace : uint8_t {
     ArrayProfile,
     ReadGroupCache,
     EnvironmentHandedBack,
+    CoverageCounts,
     ClassGuard,
     ClassRank,
     HeirLookedAt,
@@ -158,7 +159,7 @@ enum class NumberSpace : uint8_t {
     MethodSelector,
     RegExp,
 };
-inline constexpr unsigned numberOfNumberSpaces = 38;
+inline constexpr unsigned numberOfNumberSpaces = 39;
 static_assert(static_cast<unsigned>(NumberSpace::RegExp) + 1 == numberOfNumberSpaces);
 
 enum class GlobalBindingFlags : uint8_t {
@@ -358,6 +359,7 @@ constexpr bool mayHaveUnitsBehind(NumberSpace space)
     case NumberSpace::ArrayProfile:
     case NumberSpace::ReadGroupCache:
     case NumberSpace::EnvironmentHandedBack:
+    case NumberSpace::CoverageCounts:
     case NumberSpace::ClassGuard:
     case NumberSpace::HeirLookedAt:
     case NumberSpace::PropertyRun:
@@ -485,6 +487,7 @@ struct PlacedStatics {
     Vector<PlacedClassGuardCount> classGuardCounts;
     Vector<PlacedGuardOfClassGuardCount> guardsOfClassGuardCounts;
     Vector<uint32_t> environmentHandedBackOffsets;
+    Vector<uint32_t> coverageCountsOffsets;
     Vector<uint32_t> subclassStructuresOffsets;
     Vector<uint32_t> roots;
     Vector<StaticsRange> clearedEachCollection;
@@ -726,6 +729,7 @@ constexpr bool hasOneIDAsKey(NumberSpace space)
     case NumberSpace::DataStorage:
     case NumberSpace::DataElements:
     case NumberSpace::EnvironmentHandedBack:
+    case NumberSpace::CoverageCounts:
     case NumberSpace::ClassRank:
     case NumberSpace::HeirLookedAt:
     case NumberSpace::ClosureFunction:

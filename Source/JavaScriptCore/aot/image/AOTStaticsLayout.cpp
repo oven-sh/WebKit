@@ -59,6 +59,7 @@ public:
             && placeArrayProfiles()
             && placeRowsOfReads()
             && placeEnvironmentsHandedBack()
+            && placeCoverageCounts()
             && placeSubclassStructures()
             && placeMethodTable()
             && finish();
@@ -227,6 +228,7 @@ private:
         m_statics.arrayProfileOffsets = withoutOffsets(m_mentions.keys(NumberSpace::ArrayProfile).size());
         m_statics.readGroupCacheOffsets = withoutOffsets(m_mentions.keys(NumberSpace::ReadGroupCache).size());
         m_statics.environmentHandedBackOffsets = withoutOffsets(m_program.layouts.size());
+        m_statics.coverageCountsOffsets = withoutOffsets(m_program.modules.size());
         m_statics.subclassStructuresOffsets = withoutOffsets(m_program.layouts.size());
         m_statics.classGuardBits = Vector<uint32_t>(FillWith { }, m_program.layouts.size() * numberOfClassSides, noClassGuardBit);
     }
@@ -542,6 +544,13 @@ private:
             return false;
         m_statics.clearedEachCollection.append({ first, static_cast<uint32_t>(m_end - first) });
         return true;
+    }
+
+    bool placeCoverageCounts()
+    {
+        for (size_t module : m_mentions.byID(NumberSpace::CoverageCounts).isMentioned)
+            m_statics.coverageCountsOffsets[module] = allocate(wordSize, wordSize);
+        return fitsWithin(m_limit);
     }
 
     bool placeSubclassStructures()

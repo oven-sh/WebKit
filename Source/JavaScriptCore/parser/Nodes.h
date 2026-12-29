@@ -26,6 +26,7 @@
 #pragma once
 
 #include "BytecodeIntrinsicRegistry.h"
+#include "CoverageCounters.h"
 #include "ImplementationVisibility.h"
 #include "JITCode.h"
 #include "Label.h"
@@ -223,6 +224,9 @@ namespace JSC {
         virtual bool isArgumentsLengthAccess() const { return false; }
         virtual bool isArguments() const { return false; }
 
+        // To look at, not to emit in the place of this.
+        virtual ExpressionNode* withoutCounters() { return this; }
+
         virtual void emitBytecodeInConditionContext(BytecodeGenerator&, Label&, Label&, FallThroughMode);
 
         ResultType resultDescriptor() const { return m_resultType; }
@@ -254,6 +258,7 @@ namespace JSC {
 
         virtual bool hasCompletionValue() const { return true; }
         virtual bool hasEarlyBreakOrContinue() const { return false; }
+        virtual bool hasText() const { return true; }
 
         virtual bool isEmptyStatement() const { return false; }
         virtual bool isDebuggerStatement() const { return false; }
@@ -1668,6 +1673,35 @@ namespace JSC {
         CommaNode* m_next { nullptr };
     };
     
+    class CountedExpressionNode final : public ExpressionNode {
+    public:
+        CountedExpressionNode(const JSTokenLocation&, CoverageCounters::Places, ExpressionNode*);
+
+    private:
+        ExpressionNode* withoutCounters() final { return m_expr->withoutCounters(); }
+        bool isPure(BytecodeGenerator& generator) const final { return m_expr->isPure(generator); }
+        RefPtr<RegisterID> emitBytecode(BytecodeGenerator&, RegisterID* = nullptr) final;
+        void emitBytecodeInConditionContext(BytecodeGenerator&, Label& trueTarget, Label& falseTarget, FallThroughMode) final;
+
+        CoverageCounters::Places m_places;
+        ExpressionNode* m_expr;
+    };
+
+    class CountedStatementNode final : public StatementNode {
+    public:
+        CountedStatementNode(const JSTokenLocation&, CoverageCounters::Places, StatementNode*);
+
+    private:
+        void emitBytecode(BytecodeGenerator&, RegisterID* = nullptr) final;
+
+        bool hasCompletionValue() const final { return m_statement && m_statement->hasCompletionValue(); }
+        bool hasEarlyBreakOrContinue() const final { return m_statement && m_statement->hasEarlyBreakOrContinue(); }
+        bool hasText() const final { return m_statement; }
+
+        CoverageCounters::Places m_places;
+        StatementNode* m_statement;
+    };
+
     class SourceElements final : public ParserArenaFreeable {
     public:
         SourceElements();
@@ -2534,14 +2568,14 @@ namespace JSC {
             Element,
             RestElement
         };
-        void appendEntry(const JSTokenLocation&, UniquedStringImpl* identifier, bool wasString, DestructuringPatternNode* pattern, ExpressionNode* defaultValue, BindingType bindingType)
+        void appendEntry(const JSTokenLocation&, UniquedStringImpl* identifier, bool wasString, DestructuringPatternNode* pattern, ExpressionNode* defaultValue, BindingType bindingType, StatementNode* counters)
         {
-            m_targetPatterns.append(Entry { identifier, nullptr, wasString, pattern, defaultValue, bindingType });
+            m_targetPatterns.append(Entry { identifier, nullptr, counters, pattern, defaultValue, bindingType, wasString });
         }
 
         void appendEntry(const JSTokenLocation&, ExpressionNode* propertyExpression, DestructuringPatternNode* pattern, ExpressionNode* defaultValue, BindingType bindingType)
         {
-            m_targetPatterns.append(Entry { nullptr, propertyExpression, false, pattern, defaultValue, bindingType });
+            m_targetPatterns.append(Entry { nullptr, propertyExpression, nullptr, pattern, defaultValue, bindingType, false });
         }
         
         void setContainsRestElement(bool containsRestElement)
@@ -2561,10 +2595,11 @@ namespace JSC {
         struct Entry {
             SUPPRESS_UNCOUNTED_MEMBER UniquedStringImpl* const propertyName;
             ExpressionNode* propertyExpression;
-            bool wasString;
+            StatementNode* counters;
             DestructuringPatternNode* pattern;
             ExpressionNode* defaultValue;
             BindingType bindingType;
+            bool wasString;
         };
         bool m_containsRestElement { false };
         bool m_containsComputedProperty { false };

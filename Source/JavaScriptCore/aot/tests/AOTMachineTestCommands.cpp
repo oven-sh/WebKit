@@ -583,6 +583,7 @@ static WordOfMentionKey wordOfMentionKeyAt(NumberSpace space, std::span<const ui
         return WordOfMentionKey::Variable;
     case NumberSpace::ModuleValue:
     case NumberSpace::ModuleNamespace:
+    case NumberSpace::CoverageCounts:
         return WordOfMentionKey::Module;
     case NumberSpace::ModuleBuiltinCell:
         return index ? WordOfMentionKey::Module : WordOfMentionKey::Builtin;
