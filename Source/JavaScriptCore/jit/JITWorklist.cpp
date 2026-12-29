@@ -541,7 +541,7 @@ NEVER_INLINE void JITWorklist::cancelOptimizingPlans(VM& vm)
     JSC_REMOVABLE_DEFINITION(JIT, &JITWorklist::cancelOptimizingPlans);
     suspendAllThreads();
     removeMatchingPlansForVM(vm, [](JITPlan& plan) {
-        return plan.tier() != JITPlan::Tier::Baseline;
+        return plan.tier() != JITPlan::Tier::Baseline && !plan.safepointKeepsDependenciesLive();
     });
     for (CheckedRef slot : m_slots) {
         slot->m_rightToRun.assertIsOwner();

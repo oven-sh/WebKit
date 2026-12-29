@@ -675,7 +675,7 @@ CompilationResult Plan::finalize()
 
         if (!reallyAdd(m_codeBlock->jitCode()->dfgCommon())) {
             CODEBLOCK_LOG_EVENT(m_codeBlock, "dfgFinalize", ("invalidated"));
-            if (m_watchpoints.hasInvalidatedSingleton())
+            if (m_watchpoints.hasInvalidatedSingleton() || (threadsEnabled() && !usesThreads() && !m_vm->group()->noThreadsWatchpointIsValid()))
                 reoptimizationMode = DontCountReoptimization;
             return CompilationResult::CompilationInvalidated;
         }

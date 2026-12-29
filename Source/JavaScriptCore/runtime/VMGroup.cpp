@@ -187,7 +187,7 @@ void VMGroup::fireNoThreadsWatchpoint()
     ASSERT(s_currentVM == &m_rootVM);
     SuspendLocksScope suspendLocks;
 #if ENABLE(JIT)
-    // They read the heap as if nothing raced, and to fail later would count as a reoptimization.
+    // One that is emitting its code cannot be cancelled, and fails when it is finalized.
     if (m_rootVM.numberOfActiveJITPlans())
         JITWorklist::ensureGlobalWorklist().cancelOptimizingPlans(m_rootVM);
 #endif

@@ -23,7 +23,7 @@ const ways = {
 
 function scenario(statement) {
     const makeState = turns => ({ turns, list: [], regExp: /a/g, stop: turns < 10, isStarted: false, rounds: 0, tierBefore: 0, tierBehind: 0 });
-    let real = null, other = null;
+    let real = null, other = null, newRetries;
     // It is run before and behind the start, by both threads.
     const work = `
         for (let i = 0; i < state.turns; ++i) {
@@ -34,6 +34,7 @@ function scenario(statement) {
         Atomics.add(state, "rounds", 1);`;
     globalThis.start = isTooEarly => {
         if (real && isTooEarly !== true && !other) {
+            const retries = reoptimizationRetryCount(hot);
             other = new Thread(() => {
                 real.isStarted = true;
                 try {
@@ -43,6 +44,7 @@ function scenario(statement) {
                 }
             });
             while (!Atomics.load(real, "isStarted")) { }
+            newRetries = reoptimizationRetryCount(hot) - retries;
         }
         return 0;
     };
@@ -76,21 +78,25 @@ function scenario(statement) {
     shouldReachTier(statement, rehearse);
 
     // Others are being compiled.
-    const busy = Array.from({ length: 20 }, (_, i) => new Function("list", `for (let i = 0; i < 200; ++i) list[i & 1] += ${i}; return currentTier();`));
-    busy.forEach(func => (noInline(func), func([0, 0]), func([0, 0])));
+    const busy = Array.from({ length: 20 }, (_, i) => new Function("x", `${`x = x * 3 + ${i} & 255; `.repeat(30)} return currentTier() + (x >> 8);`));
+    busy.forEach(func => noInline(func));
+    for (let i = 0; i < 2000; ++i)
+        busy[i % busy.length](1);
 
     shouldReachTier(statement, rehearse);
-    const retries = [hot, ...busy].map(func => reoptimizationRetryCount(func)).join();
     real = makeState(20000);
     hot(real, 0);
     other.join();
     shouldBe(real.list.length, real.rounds * real.turns);
     assert(real.tierBefore >= requiredTier, "it was not compiled");
     assert(real.tierBehind < 2, "the frame went on");
-    shouldBe([hot, ...busy].map(func => reoptimizationRetryCount(func)).join(), retries);
+    assert(!newRetries, "the jettison has counted");
 
     shouldReachTier(`${statement}, again`, rehearse);
-    busy.forEach(func => shouldReachTier("a function whose plan was cancelled", () => func([0, 0])));
+    for (const func of busy) {
+        shouldReachTier("a function whose plan was cancelled", () => func(1));
+        assert(!reoptimizationRetryCount(func), "the plan has counted");
+    }
 }
 
 const failures = [];
