@@ -157,7 +157,10 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         ${["reverse()", "splice(0, 1).length", "unshift(10)", "sort()", "copyWithin(0, 1)", "fill(10)"].map(call => `elements integer withRoom([C, B, A]) | loop: a0[0]; loop: a0[1]; loop: a0[2]; loop: a0.length | a.${call} | a0:0,1`).join("\n")}
         named integer new Point(A, B); named integer new Point(A, B) | delete a0.X; b0.X; delete a0.X; b0.X | b.X = 10; Atomics.exchange(a, "X", 11)
         named integer new Point(A, B); scope integer makeScope(A) | b0.write(10); delete a0.Z | a.Z = 11; b.read()
-        global integer { } | H = 10 | void Object.defineProperty(globalThis, "H", { value: 11, writable: false })`.trim().split(/\n */);
+        global integer { } | H = 10 | void Object.defineProperty(globalThis, "H", { value: 11, writable: false })
+        elements thing withRoom([A, B, C]); named integer new Point(A, B) | a0[0]; b0.X; a0[0] | a[0] = thing2; b.X = 10
+        named double new Point(A, B); named integer new Point(A, B) | loop: b0.X; loop: Math.sin(a0.X) | a.X = 10.5; b.X = 11
+        named integer new Point(Int32Array.of(A), B); named integer new Point(A, B) | loop: b0.X; loop: a0.X[0] | a.X = Int32Array.of(10); b.X = 11`.trim().split(/\n */);
     const pinnedFirstFires = `
         constant named integer { X: A, Y: B } | a1.X; a0.X | Object.assign(a, { added: 0, X: 10, m: 0, n: 0, p: 0, q: 0 })
         named integer new Point(A, B) | Object.getPrototypeOf(opaque(base)); a0.Z | base.__proto__ = otherBase

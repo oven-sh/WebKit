@@ -766,6 +766,7 @@ public:
     bool isTerminating() const { return m_isTerminating.load(); }
     void setRefusesThreads(bool value) { m_refusesThreads.store(value); }
     void terminateThreads();
+    void terminateThreadsForGood();
     // It has a Thread, so the termination cannot have ended.
     void includeInTermination(ThreadCarrier&);
     // False if no thread is left.

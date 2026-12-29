@@ -182,8 +182,6 @@ public:
     JSObject* prototypeForConstruction(VM&, JSGlobalObject*);
 
     bool canUseAllocationProfiles();
-    // With threads, for a built-in that only fails that test because its prototype property is configurable. Otherwise null.
-    Structure* tryGetAllocationStructureOfBuiltin(VM&, unsigned inlineCapacity);
 
     enum class PropertyStatus {
         Eager,

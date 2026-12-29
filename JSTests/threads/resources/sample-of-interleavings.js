@@ -16,7 +16,8 @@ function sampleInterleavings(part)
             continue;
         // The stride is a prime beyond the number of setups, so it gives another function and another setup each time.
         const count = /pinned(?! racing| first)|flag/.test(name) ? size : /unfired|racing|first/.test(name) ? 4 : 30;
-        const range = name === "pinned first fires" ? { first: 7, stride: 8 } : { count, stride: count === size ? 1 : 199 };
+        // Only the first pinned programs race here. Some later ones need reads to keep their order, which they do not on ARM64.
+        const range = name === "pinned first fires" ? { first: 7, stride: 8 } : { count, stride: count === size ? 1 : name === "pinned racing" ? 7 : 199 };
         try {
             // On a busy machine two free threads need not overlap.
             if (!searchInterleavings(name, range).right && !name.includes("racing") && (!name.includes("first") || $vm.meetBetweenInstructions))

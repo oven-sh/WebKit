@@ -27,6 +27,7 @@
 #include "JSModuleNamespaceObject.h"
 
 #include "AbstractModuleRecord.h"
+#include "CellWatch.h"
 #include "CodeCache.h"
 #include "CyclicModuleRecord.h"
 #include "ExceptionHelpers.h"
@@ -501,6 +502,7 @@ void JSModuleNamespaceObject::getOwnPropertyNames(JSObject* cell, JSGlobalObject
     if (JSObject* source = thisObject->liveExportsSource()) [[unlikely]] {
         if (!canForwardToLiveExportsSource(globalObject, scope)) [[unlikely]]
             return;
+        CellWatch::extend(thisObject, source);
         PropertyNameArrayBuilder names(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
         source->methodTable()->getOwnPropertyNames(source, globalObject, names, DontEnumPropertiesMode::Exclude);
         RETURN_IF_EXCEPTION(scope, void());

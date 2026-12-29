@@ -875,6 +875,7 @@ runtime/JSObjectPropertiesWithThreads.cpp @no-unify
 runtime/PropertyRun.cpp @no-unify
 runtime/TerminationDeadline.cpp
 runtime/TopExceptionScope.cpp
+runtime/CellWatch.cpp
 runtime/ClassInfo.cpp
 runtime/ClonedArguments.cpp
 runtime/CodeCache.cpp
