@@ -2645,6 +2645,31 @@ bool JSGlobalObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalO
             RELEASE_AND_RETURN(scope, defineOwnProperty(thisObject, globalObject, propertyName, descriptor, shouldThrow));
         }
 
+        if (threadsEnabled() && becomesReadOnly) [[unlikely]] {
+            // Others read the value and the attributes under the lock of the table, so both change under it.
+            EngineLocker watchpointsLocker { EngineLock::Watchpoints };
+            SymbolTable* symbolTable = thisObject->symbolTable();
+            auto find = [&](const ConcurrentJSLocker& locker) -> SymbolTableEntry& {
+                auto iter = symbolTable->find(locker, propertyName.uid());
+                RELEASE_ASSERT(iter != symbolTable->end(locker));
+                return iter->value;
+            };
+            if (descriptor.value()) {
+                InlineWatchpointSet* set = nullptr;
+                {
+                    ConcurrentJSLocker locker(symbolTable->m_lock);
+                    set = find(locker).watchpointSet();
+                }
+                if (set)
+                    set->invalidate(vm, VariableWriteFireDetail(thisObject, propertyName));
+            }
+            ConcurrentJSLocker locker(symbolTable->m_lock);
+            if (descriptor.value())
+                thisObject->variableAt(entry.scopeOffset()).set(vm, thisObject, descriptor.value());
+            find(locker).setReadOnly();
+            return true;
+        }
+
         if (descriptor.value()) {
             bool ignoreReadOnlyErrors = true;
             bool putResult = false;
