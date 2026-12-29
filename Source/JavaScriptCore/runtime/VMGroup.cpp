@@ -364,9 +364,9 @@ void VMGroup::willRun(VMGroupMember& member)
     member.m_threadState = nullptr;
     member.m_hasRunSinceLastCollection = true;
     member.m_vm.heap.setHasAccessInGroup(true);
-    {
+    if (MarkedSpace& space = member.m_vm.heap.objectSpace(); space.resumesWhenVMRuns()) {
         auto actAsVM = actAsStoppedVM(member.m_vm);
-        member.m_vm.heap.objectSpace().vmWillRun();
+        space.vmWillRun();
     }
 }
 
