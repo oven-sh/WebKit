@@ -272,6 +272,15 @@ Vector<VM*, 8> VMGroup::vms()
     return result;
 }
 
+void VMGroup::forEachVMWithOthersStopped(const ScopedLambda<void(VM&)>& function)
+{
+    RELEASE_ASSERT(!m_hasThreads || currentThreadHasStoppedOthers());
+    for (VMGroupMember* member : m_members) {
+        if (member->m_isConstructed.load())
+            function(member->m_vm);
+    }
+}
+
 size_t VMGroup::sumOverHeaps(size_t (*function)(JSC::Heap&))
 {
     Locker locker { m_lock };
@@ -944,7 +953,7 @@ void VMGroup::runWithOtherThreadsStopped(VM& vm, const ScopedLambda<void()>& fun
     function();
 }
 
-void VMGroup::actAsEachVM(const ScopedLambda<void(VM&)>& function)
+void VMGroup::actAsEachVM(const ScopedLambda<void(VM&)>& function, MayPatchCode mayPatchCode)
 {
     RELEASE_ASSERT(currentThreadHasStoppedOthers());
     VM* self = s_currentVM;
@@ -966,7 +975,8 @@ void VMGroup::actAsEachVM(const ScopedLambda<void(VM&)>& function)
         if (!hadAccess)
             vm.heap.setHasAccessInGroup(false);
         member->m_hasRunSinceLastCollection = true;
-        member->m_codeMayHaveBeenPatched = Options::useJIT(); // WebAssembly relies on it too.
+        if (mayPatchCode == MayPatchCode::Yes)
+            member->m_codeMayHaveBeenPatched = Options::useJIT(); // WebAssembly relies on it too.
     }
 }
 
