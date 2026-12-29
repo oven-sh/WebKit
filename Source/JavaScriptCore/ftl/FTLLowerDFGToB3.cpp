@@ -23194,20 +23194,17 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock continuation = m_out.newBlock();
 
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
-        patchpoint->appendSomeRegister(access.base);
+        patchpoint->append(access.base, ValueRep::reg(MegamorphicLoad::baseGPR));
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-        patchpoint->numGPScratchRegisters = 3;
-        patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister };
-        patchpoint->setGenerator([uid = access.identifier.uid()](CCallHelpers& jit, const StackmapGenerationParams& params) {
+        for (GPRReg gpr : MegamorphicLoad::scratchGPRs)
+            patchpoint->clobberLate(RegisterSet { gpr });
+#if CPU(ARM64)
+        patchpoint->clobberLate(RegisterSet { MacroAssembler::linkRegister });
+#endif
+        patchpoint->resultConstraints = { ValueRep::reg(MegamorphicLoad::resultGPR) };
+        patchpoint->setGenerator([uid = access.identifier.uid()](CCallHelpers& jit, const StackmapGenerationParams&) {
             AllowMacroScratchRegisterUsage allowScratch(jit);
-            GPRReg result = params[0].gpr();
-            jit.move(CCallHelpers::TrustedImmPtr(uid), params.gpScratch(0));
-            auto failed = loadMegamorphicPropertyWithThreads(jit, params[1].gpr(), params.gpScratch(0), result, params.gpScratch(1), params.gpScratch(2));
-            params.addLatePath([=, done = jit.label()](CCallHelpers& jit) {
-                failed.link(&jit);
-                jit.moveTrustedValue(JSValue(), result);
-                jit.jump().linkTo(done, &jit);
-            });
+            MegamorphicLoad::emitCall(jit, uid);
         });
         ValueFromBlock fastResult = m_out.anchor(patchpoint);
         m_out.branch(m_out.isZero64(patchpoint), rarely(slowPath), usually(continuation));
