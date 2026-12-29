@@ -260,3 +260,33 @@ atEachNode("the lastIndex of a restricted RegExp", {
     change(regExp) { Thread.restrict(regExp); regExp.lastIndex = 77; },
     check: result => result !== 77,
 });
+
+// x is some array or a Map without elements. The later test admits a Map with integers, which the older fact must not rule out.
+const seenMatches = new WeakSet, tagged = o => Object.assign(o, { tag: 1 });
+var storeQuarter;
+atEachNode("a store to what was either an array or a tested Map", {
+    prepare(place) {
+        let tagOf;
+        [tagOf, storeQuarter] = new Function(`const tagOf = o => o.tag; return [tagOf, (o, isWanted) => { if (isWanted && tagOf(o)) o[0] = 0.25; }]; // ${place}`)();
+        for (let i = 0; i < 300; ++i) {
+            tagOf(Object.assign(tagged(new Map), [1]));
+            storeQuarter(tagged([0.5]), true);
+        }
+    },
+    make: isForMeeting => [tagged(new Map), "", !!isForMeeting],
+    others: [() => [tagged(new Map), "ab", false]],
+    use(item, text, isWanted) {
+        let x, n;
+        if (text) {
+            x = text.match(/[a-z]/g);
+            n = seenMatches.has(x) ? 1 : 0;
+        } else {
+            x = item;
+            n = x.tag;
+        }
+        storeQuarter(x, isWanted);
+        return n;
+    },
+    change(item) { item[0] = 1; },
+    check: (_, item) => item[0] === 1 || item[0] === 0.25,
+});

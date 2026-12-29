@@ -224,10 +224,10 @@ inline JSString* JSFunction::originalName(JSGlobalObject* globalObject)
     // https://tc39.github.io/ecma262/#sec-exports-runtime-semantics-evaluation
     // When the ident is "*default*", we need to set "default" for the ecma name.
     // This "*default*" name is never shown to users.
-    if (ecmaName.isSymbol()) [[unlikely]]
-        name = withoutSymbol((ecmaName == Identifiers::starDefaultPrivateName() ? Identifiers::defaultAtom() : ecmaName).impl());
+    if (ecmaName == Identifiers::starDefaultPrivateName())
+        name = Identifiers::defaultAtom().string();
     else
-        name = ecmaName.string();
+        name = withoutSymbol(ecmaName.impl());
 
     if (jsExecutable()->isGetter()) {
         name = makeNameWithOutOfMemoryCheck(globalObject, scope, "Getter "_s, "get "_s, name);

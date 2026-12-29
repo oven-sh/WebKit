@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--usePlainStoresWithThreads=1")
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1")
 load("./resources/harness.js", "caller relative");
 
 // Who sees that an object is not extensible any more finds it frozen or sealed. Whatever has to stop the other threads comes before that.

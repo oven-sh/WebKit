@@ -56,11 +56,12 @@ Identifier Identifier::from(VM& vm, double value)
     return Identifier(vm.numericStrings.add(value));
 }
 
-NEVER_INLINE String withoutSymbol(String&& name)
+JSC_THREADS_CALL StringImpl* exchangeSymbolForCopy(StringImpl* name)
 {
-    if (!threadsEnabled() || name.isNull() || !name.impl()->isSymbol())
-        return WTF::move(name);
-    return StringImpl::createSubstringSharingImpl(*name.impl(), 0, name.length());
+    if (!name || !name->isSymbol())
+        return name;
+    Ref symbol = adoptRef(*name);
+    return &StringImpl::createSubstringSharingImpl(symbol, 0, symbol->length()).leakRef();
 }
 
 NEVER_INLINE JSValue jsStringOfPrivateName(VM& vm, const Identifier& name)

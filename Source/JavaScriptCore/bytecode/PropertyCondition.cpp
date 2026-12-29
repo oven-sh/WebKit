@@ -28,7 +28,6 @@
 
 #include "GetterSetter.h"
 #include "JSCInlines.h"
-#include "StableSlots.h"
 #include "TrackedReferences.h"
 
 namespace JSC {
@@ -425,8 +424,6 @@ bool PropertyCondition::isWatchableWhenValid(Structure* structure, WatchabilityE
         if (!set || !set->isStillValid())
             return false;
 
-        if (threadsUseJIT() && !PlainStores::tryRuleOut(structure->vm(), structure, uid(), offset)) [[unlikely]]
-            return false;
         
         break;
     }
