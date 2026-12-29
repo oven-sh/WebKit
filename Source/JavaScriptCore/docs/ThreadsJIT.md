@@ -318,8 +318,10 @@ A, under `EngineLock::Watchpoints` and the lock that guards the value:
 B, at an invalidation point: loads the flag, and leaves for the Baseline code if it is set. If B has seen the change, or anything that came after it, the flag's load comes later in the program. On x86-64 loads stay in order.
 On ARM64 they need not, and the fence on B's thread in step 3 makes up for it: a load that saw step 5 was made after that fence, and so are all loads behind it. If the system refuses that fence, the point has a load fence in front.
 
-- **The flag is data.** No thread writes code that another may be running, so nothing here depends on instruction caches or on who may write to the code's pages. A patched instruction would save a load and a branch. It would need a
-  fence on B's thread on x86-64 too, and an instruction of its own to replace, because B can be in the middle of what `replaceWithJump()` overwrites today. That comes later, if the flag shows up in a profile.
+- **The flag is data.** No thread writes code that another may be running, so nothing here depends on instruction caches or on who may write to the code's pages.
+- **With `--usePatchedInvalidationPoints` a point is one instruction that does nothing,** and A turns it into a jump in step 2 (`nopForJump()`). On ARM64 that is a `nop`, which the architecture lets A replace by a branch. On x86-64 it is a
+  `test eax, imm32` that has the displacement of the jump for its immediate, so A changes one byte. Intel documents no such change as safe without a stop, but other virtual machines rely on it. Step 3 then fences the instructions of all threads, on x86-64
+  too (`fenceInstructionsOfAllThreads()`). Where the system has no such call, or a point is inside of a write, the code tests the flag.
 - **Points.** Besides those of today, which are behind each call and whatever else can fire a watchpoint, there is one at each entry of the function, since B's callers go on calling it until B has unlinked them, and one behind each poll.
 - **The rest is left to B.** A only sets the flag and posts the `CodeBlock` to B's VM. B does what `jettison()` does beyond that: it unlinks calls, installs the Baseline code and counts the reoptimization. It does so at its next poll, and before
   it compiles, links or enters optimized code. Until then each entry of the old code exits at once. B may be parked or in a long call, so the list may wait for long. The collector drops what dies in it.

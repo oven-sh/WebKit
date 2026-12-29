@@ -38,6 +38,9 @@ public:
         , m_destination(destination)
     {
     }
+
+    // The source is a nopForJump(), and the code is not in use yet.
+    void prepareForThreads();
     
     void fire();
     void installVMTrapBreakpoint();
