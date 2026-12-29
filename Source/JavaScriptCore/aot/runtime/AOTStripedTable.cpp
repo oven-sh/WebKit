@@ -579,6 +579,7 @@ ALWAYS_INLINE JSValue StripedTable::add(VM& vm, const Key& key, const Matches& m
             StripedTableInternal::prefetchForWriting(&body.stamp(slot));
             if (!body.tryLock(place.version)) [[unlikely]]
                 continue;
+            changeSize(1);
             body.fill(slot, key.tag, JSValue::encode(key.value), key.text, JSValue::encode(value), StripedTableInternal::takeStamp());
             body.unlock();
             vm.writeBarrier(place.segment, key.value);
@@ -601,6 +602,7 @@ ALWAYS_INLINE std::optional<bool> StripedTable::remove(const Key& key, const Mat
         if (body.tryLock(place.version)) [[likely]] {
             body.pair(place.slot).takeKey();
             body.empty(place.slot);
+            changeSize(-1);
             body.unlock();
             return true;
         }
@@ -619,6 +621,10 @@ public:
         , m_memory(vm.heap)
     {
     }
+
+    // The upper half says for how many more changes the lower half is kept equal to the size.
+    static constexpr int64_t oneChange = 1ll << 32;
+    std::atomic<int64_t>& keptSize() { return m_lineOfKeptSize[m_lineOfKeptSize.size() / 2]; }
 
     uint32_t numberOfSegments() const { return m_numberOfSegments.load(); }
     void didNotAddSegment() { --m_numberOfSegments; }
@@ -691,7 +697,15 @@ private:
     Lock m_lock;
     bool m_isUsed { false };
     LargeCellReserve m_memory;
+    std::array<std::atomic<int64_t>, 16> m_lineOfKeptSize { };
 };
+
+// Under the lock of a segment, while the slot is empty: only a lookup that misses waits for that lock.
+ALWAYS_INLINE void StripedTable::changeSize(int32_t change)
+{
+    if (m_reserve->keptSize().load(std::memory_order_relaxed) >= Reserve::oneChange) [[unlikely]]
+        m_reserve->keptSize() += change - Reserve::oneChange;
+}
 
 // False if there is no memory, or the keys do not spread.
 NEVER_INLINE bool StripedTable::trySplit(VM& vm, Segment* segment, uint32_t version)
@@ -1416,20 +1430,29 @@ void StripedTable::settle(JSCell* owner)
 
 std::optional<uint32_t> StripedTable::trySize(JSCell* owner)
 {
-    // To count takes every lock. A program that keeps asking is better off without stripes.
     StripedTable* table = of(owner);
-    if (!table || table->m_timesCounted.fetch_add(1) >= 64)
-        return std::nullopt;
-    return table->tryCount();
+    return table ? table->tryCount() : std::nullopt;
 }
 
+// To count takes every lock. So writers keep the result up to date, until that has cost them about as much and nobody has asked.
 std::optional<uint32_t> StripedTable::tryCount()
 {
+    auto& keptSize = m_reserve->keptSize();
+    auto changesToKeepIt = [&] { return (64 + 2 * static_cast<int64_t>(m_reserve->numberOfSegments())) * Reserve::oneChange; };
+    if (int64_t kept = keptSize.load(); kept >= Reserve::oneChange) {
+        const uint32_t size = static_cast<uint32_t>(kept);
+        if (kept < changesToKeepIt() / 2)
+            keptSize.compare_exchange_strong(kept, changesToKeepIt() + size);
+        return size;
+    }
+
     uint32_t count = 0;
     Segment* const first = directory()[0].load();
     Segment* end = first;
     for (; end && end->body().lockUnlessRetired(); end = end->next.load())
         count += std::popcount(end->body().takenSlots());
+    if (!end)
+        keptSize.store(changesToKeepIt() + count);
     for (Segment* segment = first; segment != end;)
         std::exchange(segment, segment->next.load())->body().unlock();
     return end ? std::nullopt : std::optional { count };
