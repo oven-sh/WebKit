@@ -141,33 +141,36 @@ public:
     }
 
 private:
-    NEVER_INLINE void beginNodeWithThreads(unsigned indexInBlock, Node* node)
+    // The abstract interpreter concludes nothing from what another thread can change. A fold can, for the nodes that it emits.
+    NEVER_INLINE bool foldNodeWithThreads(BasicBlock* block, unsigned indexInBlock)
     {
-        m_graph.m_sharedHeap.mayConclude = true;
-        if (!node->origin.exitOK || !node->hasResult() || node->hasConstant())
-            return;
-        m_graph.m_sharedHeap.tryAddInvalidationPoint = [=, this, hasPoint = false]() mutable {
-            if (!std::exchange(hasPoint, true))
-                m_insertionSet.insertNode(indexInBlock, SpecNone, InvalidationPoint, node->origin);
-            return true;
-        };
-    }
+        Node* node = block->at(indexInBlock);
+        NodeType originalOp = node->op();
+        Vector<Node*, 2> retests;
+        m_graph.doToChildren(node, [&](Edge edge) {
+            if (edge->isTuple())
+                return;
+            AbstractValue& value = m_state.forNode(edge);
+            if (!(value.m_type & SpecObject) || !value.m_structure.isFinite() || value.m_structure.isClear() || !SharedHeap::needsRetest(m_graph, node, edge))
+                return;
+            SpeculatedType type = value.m_type & typeFilterFor(edge.useKind());
+            if (node->op() == CheckStructure)
+                type &= ~SpecEmpty;
+            if (node->origin.exitOK && !(type & ~(SpecCell | SpecOther)))
+                retests.append(m_insertionSet.insert(indexInBlock, SharedHeap::createRetest(m_graph, node->origin, edge.node(), value.m_structure.set(), type & SpecOther ? CellOrOtherUse : CellUse)));
+            else
+                value.m_structure.makeTop();
+        });
 
-    NEVER_INLINE void finishNodeWithThreads(unsigned indexInBlock, Node* node, NodeType originalOp)
-    {
-        m_graph.m_sharedHeap.mayConclude = false;
-        m_graph.m_sharedHeap.tryAddInvalidationPoint = nullptr;
-        if (std::exchange(m_graph.m_sharedHeap.didConclude, false) && node->op() == originalOp && m_state.isValid()) {
-            // The first execution has filtered the operands, so the second would take each of their checks for proved.
-            Vector<ProofStatus, 4> proofs;
-            m_graph.doToChildren(node, [&](Edge edge) { proofs.append(edge.proofStatus()); });
-            m_interpreter.execute(indexInBlock);
-            unsigned index = 0;
-            m_graph.doToChildren(node, [&](Edge& edge) { edge.setProofStatus(proofs[index++]); });
+        bool changed = SharedHeap::tryFoldLoad(m_graph, m_state, m_insertionSet, indexInBlock, node);
+        changed |= foldNodes(block, indexInBlock, indexInBlock + 1);
+
+        for (Node* retest : retests) {
+            bool isOwnRead = node->op() == GetByOffset && node->child2().node() == retest->child1().node();
+            if ((SharedHeap::ownReadsKeepProofs && isOwnRead) || (node->op() == originalOp && SharedHeap::needsRetest(m_graph, node, retest->child1())))
+                retest->removeWithoutChecks();
         }
-        // The site is left with the structures that it has been folded for.
-        if (node->op() == FilterGetByStatus || node->op() == FilterInByStatus || node->op() == FilterPutByStatus)
-            m_interpreter.filterICStatus(node);
+        return changed;
     }
 
     bool foldConstants(BasicBlock* block)
@@ -178,7 +181,22 @@ private:
 
         bool changed = false;
         m_state.beginBasicBlock(block);
-        for (unsigned indexInBlock = 0; indexInBlock < block->size(); ++indexInBlock) {
+        if (m_graph.usesThreads()) [[unlikely]] {
+            for (unsigned indexInBlock = 0; indexInBlock < block->size() && m_state.isValid(); ++indexInBlock)
+                changed |= foldNodeWithThreads(block, indexInBlock);
+        } else
+            changed = foldNodes(block, 0, block->size());
+        if (m_graph.m_form == SSA || m_graph.m_form == ThreadedCPS)
+            m_state.endBasicBlock();
+        m_state.reset();
+        m_insertionSet.execute(block);
+        return changed;
+    }
+
+    bool foldNodes(BasicBlock* block, unsigned begin, unsigned end)
+    {
+        bool changed = false;
+        for (unsigned indexInBlock = begin; indexInBlock < end; ++indexInBlock) {
             if (!m_state.isValid())
                 break;
             
@@ -187,13 +205,6 @@ private:
             bool alreadyHandled = false;
             bool eliminated = false;
 
-            if (m_graph.usesThreads()) [[unlikely]]
-                beginNodeWithThreads(indexInBlock, node);
-            auto takeConclusionBack = makeScopeExit([&, op = node->op()] {
-                if (m_graph.usesThreads()) [[unlikely]]
-                    finishNodeWithThreads(indexInBlock, node, op);
-            });
-                    
             switch (node->op()) {
             case BooleanToNumber: {
                 if (node->child1().useKind() == UntypedUse
@@ -2443,10 +2454,6 @@ private:
             
             changed = true;
         }
-        if (m_graph.m_form == SSA || m_graph.m_form == ThreadedCPS)
-            m_state.endBasicBlock();
-        m_state.reset();
-        m_insertionSet.execute(block);
         
         return changed;
     }

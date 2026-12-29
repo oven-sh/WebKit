@@ -71,6 +71,7 @@ enum LocationKind {
     TypeOfIsObjectLoc,
     TypeOfIsFunctionLoc,
     NamedPropertyLoc,
+    NamedAccessorLoc,
     NamedPropertyDoubleLoc,
     RegExpObjectLastIndexLoc,
     SetterLoc,

@@ -102,8 +102,8 @@ function testNames(place, key, isCrowded) {
     }
 
     // Some of these need new storage.
-    for (const fillers of isCrowded ? [] : [5, 6, 10, 14, 22])
-        check(`(${place} = 5, ${place} + o.filler${fillers - 1})`, { base: () => fill({ }, fillers), key, before: 4 + fillers, change: Object.preventExtensions, after: NaN });
+    for (const fillers of [5, 6, 10, 14, 22, 38])
+        check(`(${place} = 5, ${place} + o.filler${fillers - 1})`, { base: () => fill({ }, fillers), key, crowd, before: 4 + fillers, change: Object.preventExtensions, after: NaN, isCached: !crowd || tier < 3 });
 }
 
 function testOthers() {
@@ -138,11 +138,20 @@ function testOthers() {
     const PolyProto = makePolyProto();
     check("o.x", { base: () => new PolyProto, before: 1, change: o => Object.setPrototypeOf(o, { x: 2 }), after: 2 });
     check("(o.y = 5, o.y)", { base: () => new PolyProto, before: 5, change: () => define(PolyProto.prototype, "y", { value: 2 }), after: 2 });
+    const regExp = /a/;
+    Object.setPrototypeOf(PolyProto.prototype, regExp);
+    check("(o.lastIndex = 5, o.lastIndex)", { base: () => new PolyProto, before: 5, change: () => Object.defineProperty(regExp, "lastIndex", { writable: false }), after: 0, isCached: false });
 
     const withoutElements = { }, added = "added" + ++serial;
     check("o[3] + ' ' + (3 in o)", { base: () => inherit(withoutElements), before: "undefined false", change: () => withoutElements[3] = 1, after: "1 true" });
     check(`o.${added}`, { base: () => "text", before: undefined, change: () => String.prototype[added] = 1, after: 1 });
     check(`o.${added} + o.length + o[1]`, { base: () => "text", before: "5e", change: () => delete String.prototype[added], after: "NaNe" });
+    for (const place of [`o.${added}`, "o[k]"]) {
+        const inCrowd = { base: () => "text", key: added, crowd: crowdOf(object => object) };
+        check(place, { ...inCrowd, before: undefined, change: () => String.prototype[added] = 1, after: 1 });
+        check(place, { ...inCrowd, before: 1, change: () => delete String.prototype[added], after: undefined });
+    }
+    check("o[k]", { base: () => "text", key: "length", crowd: [...crowdOf(object => object), () => String.prototype], before: 4, isCached: false });
     globalThis[added] = 1;
     check(`o.${added}`, { base: () => globalThis, before: 1, change: o => o[added] = 2, after: 2 });
     check("o.description", { base: () => Symbol.iterator, before: "Symbol.iterator" });
@@ -158,16 +167,39 @@ function testElements(value) {
         array.pop();
         return array;
     };
-    for (const [expression, before] of [["o[1]", value], ["o.length", 2], ["1 in o", true], ["o[1] = 2", 2]])
+    for (const [expression, before] of [["o[1]", value], ["o.length", 2], ["1 in o", true], ["o[1] = 2", 2], ["o.length = 1", 1], ["[].push.call(o, 2)", 3]])
         check(expression, { base, before, change: o => Thread.restrict(o), after: "ConcurrentAccessError" });
     check("o[k]", { base, key: "length", before: 2, change: o => o.pop(), after: 1 });
     check("o[1]", { base, before: value, change: o => o[1] = symbol, after: symbol });
     check("o[1] + ' ' + (1 in o)", { base, before: value + " true", change: o => delete o[1], after: "undefined false" });
     check("(o[1] = 2, o[1])", { base, before: 2, change: Object.freeze, after: value });
     check("(o[2] = k, o.length + o[2])", { base, key: value, before: 3 + value, change: Object.preventExtensions, after: NaN });
+    for (const change of [Object.preventExtensions, Object.freeze, o => Object.defineProperty(o, "length", { writable: false })]) {
+        check("o.push(k)", { base, key: value, before: 3, change, after: "TypeError" });
+        check("(o.length = 1, o.length)", { base, before: 1, change, after: change === Object.preventExtensions ? 1 : 2 });
+    }
+    check("(o.length = 0, o[2] = k, o.join())", { base, key: value, before: ",," + value, isCached: false });
+    for (const [length, after] of [[-1, "RangeError"], [0.5, "RangeError"], ["0", 0], [2, 2], [1000, 1000]]) {
+        const key = { length: 1 };
+        check("(o.length = k.length, o.length)", { base, key, before: 1, change: () => key.length = length, after });
+    }
+    for (const letMove of [ensureArrayStorage, array => array.push(array.shift())]) {
+        const moving = () => {
+            const array = Array.from({ length: 300 }, () => value);
+            letMove(array);
+            return () => array;
+        };
+        check("o.length", { base: moving(), before: 300, change: o => o.length = 2 ** 31, after: 2 ** 31 });
+        for (const [expression, before, after] of [["o[299]", value, undefined], ["o.length", 300, 299], ["299 in o", true, false]]) {
+            check(expression, { base: moving(), before, change: o => o.shift(), after });
+            check(expression, { base: moving(), before, change: o => Thread.restrict(o), after: "ConcurrentAccessError" });
+        }
+    }
     for (const misfit of [NaN, 0.5, null, symbol]) {
         const key = { value };
         check("(o[1] = k.value, o[1])", { base, key, before: value, change: () => key.value = misfit, after: misfit });
+        key.value = value;
+        check("o[o.push(k.value) - 1]", { base, key, before: value, change: () => key.value = misfit, after: misfit });
     }
     for (const index of [-1, 2, 1000]) {
         const key = { index: 1 };

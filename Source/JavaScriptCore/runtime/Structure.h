@@ -1142,6 +1142,8 @@ private:
     template<ShouldPin, typename Func>
     PropertyOffset attributeChange(VM&, PropertyName, unsigned attributes, NOESCAPE const Func&);
     PropertyOffset attributeChange(VM&, PropertyName, unsigned attributes);
+    // Returns the new maxOffset().
+    JS_EXPORT_PRIVATE PropertyOffset willChangeAttributesWithThreads(VM&, PropertyTable&, PropertyName, unsigned attributes);
 
 #if ASSERT_ENABLED
     JS_EXPORT_PRIVATE void checkConsistency();

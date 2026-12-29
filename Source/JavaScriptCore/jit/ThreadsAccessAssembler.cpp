@@ -106,6 +106,8 @@ public:
 
     WriteThunkAssembler()
     {
+        if constexpr (isARM64())
+            emitFunctionPrologue();
         m_bytesSaved = ScratchRegisterAllocator::preserveRegistersToStackForCall(*this, m_own, 0);
         loadCurrentVM(vmGPR);
     }
@@ -113,14 +115,17 @@ public:
     void leave()
     {
         ScratchRegisterAllocator::restoreRegistersFromStackForCall(*this, m_own, { }, m_bytesSaved, 0);
+        if constexpr (isARM64())
+            emitFunctionEpilogue();
         ret();
     }
 
     MacroAssemblerCodeRef<JITThunkPtrTag> finishWithCall(decltype(operationBeginWrite) operation, bool argument, ASCIILiteral name)
     {
-        emitFunctionPrologue();
-        if constexpr (isX86())
+        if constexpr (isX86()) {
+            emitFunctionPrologue();
             andPtr(TrustedImm32(-static_cast<int32_t>(stackAlignmentBytes())), stackPointerRegister);
+        }
         RegisterSet others = RegisterSet::registersToSaveForCCall(RegisterSet::allScalarRegisters());
         others.exclude(m_own);
         others.exclude(RegisterSet::macroClobberedGPRs());
@@ -129,7 +134,8 @@ public:
         move(TrustedImmPtr(tagCFunction<OperationPtrTag>(operation)), headerGPR);
         call(headerGPR, OperationPtrTag);
         ScratchRegisterAllocator::restoreRegistersFromStackForCall(*this, others, { }, bytesSaved, 0);
-        emitFunctionEpilogue();
+        if constexpr (isX86())
+            emitFunctionEpilogue();
         leave();
 
         LinkBuffer buffer(*this, GLOBAL_THUNK_ID, LinkBuffer::Profile::ExtraCTIThunk);

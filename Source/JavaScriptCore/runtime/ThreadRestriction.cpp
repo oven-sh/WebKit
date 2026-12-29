@@ -228,6 +228,24 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
     TypeInfo typeInfo(type() == ArrayType && !vm.hasCompiledCode() ? DerivedArrayType : type(), oldStructure->typeInfo().flags() | ThreadRestriction::structureFlags);
     DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
     setStructure(vm, Structure::restrictToThreadTransition(vm, oldStructure, subclass, typeInfo, &deferred));
+    // Optimized code that has tested the old structure must not find what the owner stores from now on.
+    if (threadsUseJIT() && vm.group()->hasThreads()) {
+        Vector<std::tuple<RefPtr<UniquedStringImpl>, PropertyOffset, unsigned>, 8> properties;
+        structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
+            if (entry.key() != PropertyName(ThreadRestriction::ownerName()).uid())
+                properties.append({ entry.key(), entry.offset(), entry.attributes() });
+            return true;
+        });
+        for (auto& [name, offset, attributes] : properties) {
+            JSValue value = getDirect(offset);
+            structure()->removePropertyWithoutTransition(vm, name.get(), [](const GCSafeConcurrentJSLocker&, PropertyOffset, PropertyOffset) { });
+            if (structure()->retires(offset))
+                RetiredSlots::add(vm, this, offset);
+            else
+                locationForOffset(offset)->clear();
+            putDirectOffset(vm, prepareToPutDirectWithoutTransition(vm, name.get(), attributes, structureID(), structure()), value);
+        }
+    }
     if (mayBePrototype())
         vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Prototype, this);
 
