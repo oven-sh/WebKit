@@ -38,3 +38,17 @@ const isStriped = table => $vm.isUsedWithoutLock(table) === "striped";
         copyOfMap.set(i, copyOfSet.add(i).size);
     shouldBe([copyOfSet.has("b"), copyOfSet.has(3n), copyOfMap.get("a"), copyOfMap.get(99), set.size].join(), "true,true,1,101,3");
 }
+
+// A table that is only read from now on is settled.
+if (canStripe) {
+    const map = striped(new Map([[1, 2]]));
+    for (const writes of [true, false]) {
+        for (let round = 0; round < 50; ++round) {
+            for (let i = 0; i < 10000; ++i)
+                shouldBe(map.get(i), i === 1 ? 2 : undefined);
+            if (writes)
+                map.delete(0);
+        }
+        shouldBe(isStriped(map), writes);
+    }
+}

@@ -626,6 +626,16 @@ public:
     static constexpr int64_t oneChange = 1ll << 32;
     std::atomic<int64_t>& keptSize() { return m_lineOfKeptSize[m_lineOfKeptSize.size() / 2]; }
 
+    void willWrite()
+    {
+        if (m_reviewsSinceWrite.load(std::memory_order_relaxed)) [[unlikely]]
+            m_reviewsSinceWrite.store(0, std::memory_order_relaxed);
+    }
+
+    // Whether the lookups since the last write have cost more than it would to settle the table and stripe it again.
+    static constexpr unsigned lookupsPerReview = 16381;
+    bool reviewLookups() { return ++m_reviewsSinceWrite > 16 + numberOfSegments() / 8; }
+
     uint32_t numberOfSegments() const { return m_numberOfSegments.load(); }
     void didNotAddSegment() { --m_numberOfSegments; }
 
@@ -698,6 +708,7 @@ private:
     bool m_isUsed { false };
     LargeCellReserve m_memory;
     std::array<std::atomic<int64_t>, 16> m_lineOfKeptSize { };
+    std::atomic<uint32_t> m_reviewsSinceWrite { 0 };
 };
 
 // Under the lock of a segment, while the slot is empty: only a lookup that misses waits for that lock.
@@ -1501,6 +1512,13 @@ std::optional<JSValue> StripedTable::tryFind(JSGlobalObject* globalObject, JSVal
 
 std::optional<JSValue> StripedTable::tryFindNormalized(JSValue key)
 {
+    // The JITs search an ordinary table in line.
+    static constinit thread_local unsigned lookupsUntilReview;
+    if (!lookupsUntilReview--) [[unlikely]] {
+        lookupsUntilReview = Reserve::lookupsPerReview - 1;
+        if (m_reserve->reviewLookups())
+            return std::nullopt;
+    }
     auto seek = [&](const Key& hashed, const auto& matches) ALWAYS_INLINE_LAMBDA {
         Place place = find(hashed, matches);
         return place.segment ? std::optional { JSValue::decode(place.value) } : std::nullopt;
@@ -1514,6 +1532,7 @@ std::optional<JSValue> StripedTable::tryAdd(JSGlobalObject* globalObject, JSValu
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+    m_reserve->willWrite();
     for (;;) {
         bool isRope = key.isString() && asString(key)->isRope();
         JSValue result = StripedTableInternal::withAnyKey<JSValue>(globalObject, *this, key, [&](const Key& hashed, const auto& matches) {
@@ -1531,6 +1550,7 @@ std::optional<JSValue> StripedTable::tryAdd(JSGlobalObject* globalObject, JSValu
 
 std::optional<bool> StripedTable::tryRemove(JSGlobalObject* globalObject, JSValue key)
 {
+    m_reserve->willWrite();
     return StripedTableInternal::withAnyKey<std::optional<bool>>(globalObject, *this, key, [&](const Key& hashed, const auto& matches) {
         return remove(hashed, matches);
     });
