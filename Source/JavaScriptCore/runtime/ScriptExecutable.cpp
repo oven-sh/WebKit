@@ -619,6 +619,12 @@ void ScriptExecutable::visitCodeBlockEdge(Visitor& visitor, CodeBlock* codeBlock
 {
     ASSERT(codeBlock);
 
+    // The verifier goes by what the collector has decided.
+    if constexpr (std::is_same_v<Visitor, SlotVisitor>) {
+        if (threadsEnabled()) [[unlikely]]
+            codeBlock->noteWhetherAllCopiesAreOld(visitor);
+    }
+
     ConcurrentJSLocker locker(codeBlock->m_lock);
 
     if (codeBlock->shouldVisitStrongly(locker, visitor))

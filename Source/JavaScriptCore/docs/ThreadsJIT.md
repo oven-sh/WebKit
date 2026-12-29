@@ -87,7 +87,7 @@ A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSet()`
 
 ## Tiers and calls
 
-- **An executable keeps its first `CodeBlock` and the entry points of the interpreter.** Those find the current VM's copy and jump to its machine code, if it has any (`emitJumpToCodeOfThread()`).
+- **An executable keeps its first `CodeBlock` and the entry points of the interpreter,** until [that ages out](#the-collector). Those find the current VM's copy and jump to its machine code, if it has any (`emitJumpToCodeOfThread()`).
   Virtual and bound calls and calls from C++ go that way. A call that is linked goes straight to the version of its own VM, so a list of incoming calls has one writer.
   Each VM keeps what it has looked up in a table of 32 KB (`RecentVersions`), which the thunk of virtual calls reads itself. Installing code removes its entry, and a collection all of them.
 - `CodeBlock::versionFor()` is what a VM runs, in any tier. `installCode()` ends in `installForThread()`, which changes only that VM's copy. The interpreter counts in the copy too.
@@ -124,11 +124,14 @@ Any other function, and code at the top level, gets code for its own VM, with co
   The compiler emits the address of a model, which the assembler turns into a load from the `JITData`.
 - **The original has the watchpoints and the weak references,** and the instances keep it alive. A change of a fact posts each instance to its VM.
 - **An instance that exits too much leaves alone.** None of the function's code is offered any more, but the VMs that it suits keep it, unless a frame of the one that has left goes on long enough for the FTL. A VM that has had to leave three times compiles that function for itself.
+  Exit sites are shared, so only the VM that compiled the code records those of checks for functions, structures and keys. Otherwise a closure of each Thread would keep all from inlining it. Over the budget, any VM records them.
 - **A VM that has made the same classes again compiles for itself.** It finds that out before it takes the code, from the structures in its inline caches (`isForOtherClassesThan()`).
   That misses classes with private fields and objects from `Object.create()`, which exit first. Over the budget, the VM takes the code all the same.
 - **One VM compiles, from its own profiles.** The first to get to the threshold claims the function and tier, and the others stay in the tier below until they can take the code. A claim runs out,
   because only its own thread can finalize the plan, and that may be waiting.
 - **An exit goes on in the copies of the VM that takes it.** So a VM that takes code makes a copy of each inlined function. It may have no closure of that, so its variables are resolved as those of the first copy are.
+- **Predictions are shared, and caches are not.** So the FTL exits at a call that only other VMs have made, and one that makes it often compiles again. Not over the budget.
+  A property access, a tail call or a call whose result is ignored gets an inline cache instead, for good.
 - **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest.
 - **A node that needs something of one VM calls `SharedCodeScope::keepToOneVM()`.** Then each VM compiles that function for itself. Direct `eval` is one.
 
@@ -385,7 +388,9 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 - **Optimized code ages** by the rules for one thread (`shouldJettisonDueToOldAge()`), each instance by its own counter and its own VM's heap. A carrier that has run a Thread since the last collection counts as active, even if it has not allocated.
   An instance that ages out invalidates nothing. The original stays as long as any instance does. The offers of a function age together, since a new VM gets to the FTL's through the DFG's.
 - Each VM has profiles and inline caches for all that it has run. With over 2,000 copies in all, the markers reconcile them a heap at a time, because longer pauses also make eden larger.
-- Other dead code is unlinked by its own thread. `forceCodeBlockLiveness` stays until a VM can let go of its copy, which other threads' copies do not need.
+- **The copies of a function age together,** in a full collection, once what each VM runs of it is old. They keep each other alive, so a frame, a Baseline plan or an inlined call on any VM keeps them all. Other plans are cancelled.
+  The last pause unlinks their calls and clears the executable (`jettisonAllCopiesAtGCEnd()`), and destroys them, at about 1 µs each. So a `CodeBlock` that is on no stack needs a root across any wait. Code at the top level stays, and without the JIT all code does.
+- Other dead code is unlinked by its own thread.
 - The exits, calls and caches of a posted `CodeBlock` stay valid until B has dealt with it.
 
 ## Allocation

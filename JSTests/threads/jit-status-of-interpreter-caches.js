@@ -1,5 +1,5 @@
 //@ skip unless $jitTests
-//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--useBaselineJIT=0")
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--useBaselineJIT=0", "--forceCodeBlockLiveness=1")
 load("./resources/harness.js", "caller relative");
 
 function statusOf(func, opcode) {

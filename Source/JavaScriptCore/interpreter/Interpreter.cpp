@@ -2197,7 +2197,7 @@ CodeBlock* Interpreter::prepareForCachedCall(CachedCall& cachedCall, JSFunction*
     if (threadsUseJIT()) [[unlikely]]
         newCodeBlock = newCodeBlock->ensureVersionFor(vm, function->scope());
 
-    cachedCall.m_addressForCall = newCodeBlock->jitCode()->addressForCall();
+    cachedCall.m_addressForCall = newCodeBlock->borrowJITCode()->addressForCall();
     newCodeBlock->linkIncomingCall(nullptr, &cachedCall);
     return newCodeBlock;
 }
@@ -2216,7 +2216,7 @@ CodeBlock* Interpreter::prepareForMicrotaskCall(MicrotaskCall& microtaskCall, JS
     if (threadsUseJIT()) [[unlikely]]
         newCodeBlock = newCodeBlock->ensureVersionFor(vm, function->scope());
 
-    microtaskCall.m_addressForCall = newCodeBlock->jitCode()->addressForCall();
+    microtaskCall.m_addressForCall = newCodeBlock->borrowJITCode()->addressForCall();
     newCodeBlock->linkIncomingCall(nullptr, &microtaskCall);
     return newCodeBlock;
 }
@@ -2392,7 +2392,7 @@ NEVER_INLINE JSValue Interpreter::executeEval(EvalExecutable* eval, JSValue this
             if (threadsUseJIT()) [[unlikely]]
                 tempCodeBlock = tempCodeBlock->ensureVersionFor(vm, scope);
             codeBlock = uncheckedDowncast<EvalCodeBlock>(tempCodeBlock);
-            entry = codeBlock->jitCode()->addressForCall();
+            entry = codeBlock->borrowJITCode()->addressForCall();
             ASSERT(codeBlock && codeBlock->numParameters() == 1); // 1 parameter for 'this'.
         }
     }
