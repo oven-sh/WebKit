@@ -10803,6 +10803,16 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 m_setLocalQueue.append(delayed);
             }
 
+            // A throw is no edge, so this may be the next turn of a loop that has lost its poll.
+            if (m_graph.usesThreads()) [[unlikely]] {
+                SetForScope nextIndex(m_currentIndex, nextOpcodeIndex());
+                m_exitOK = true;
+                processSetLocalQueue();
+                handleCheckTraps();
+                emitExitOK();
+                addToGraph(InvalidationPoint);
+            }
+
             NEXT_OPCODE(op_catch);
         }
 
