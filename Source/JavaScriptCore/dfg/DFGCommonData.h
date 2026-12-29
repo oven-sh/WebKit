@@ -103,8 +103,8 @@ public:
     bool isUnlinked() const { return m_isUnlinked; }
     bool isStillValid() const { return m_isStillValid; }
 
-    // For threads. Each invalidation point either tests this flag or is patched along with it. False if it was set already.
-    bool tryRequestExit();
+    // For threads, where no thread writes into code that another may run. Each invalidation point tests this.
+    bool tryRequestExit() { return !m_shouldExit.exchange(true, std::memory_order_release); }
     bool shouldExit() const { return m_shouldExit.load(std::memory_order_relaxed); }
     const void* addressOfShouldExit() const LIFETIME_BOUND { return &m_shouldExit; }
 
@@ -146,8 +146,6 @@ public:
     std::unique_ptr<PCToCodeOriginMap> m_pcToCodeOriginMap;
     std::unique_ptr<RecordedStatuses> recordedStatuses;
     FixedVector<JumpReplacement> m_jumpReplacements;
-    // In their place in code that other threads may be running. These get no breakpoints.
-    FixedVector<JumpReplacement> m_nopsForJumps;
     FixedVector<std::unique_ptr<BoyerMooreHorspoolTable<uint8_t>>> m_stringSearchTable8;
     FixedVector<std::unique_ptr<ConcatKeyAtomStringCache>> m_concatKeyAtomStringCaches;
     // FIXME: These seem like they should be FixedVectors.
