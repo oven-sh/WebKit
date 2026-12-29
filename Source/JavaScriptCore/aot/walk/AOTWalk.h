@@ -2543,6 +2543,7 @@ public:
     bool walksCopyOverBoxedList() const { return !!m_listAskedForStorageOfNumbersInVain; }
     bool walksOtherKindOf(BlockID inputHead) const { return m_walksCopyForAnotherKindOfStorage && m_loopOfOtherKind == std::pair { static_cast<uint32_t>(m_frames.size()), inputHead }; }
     bool walksLoopOverBoxedNumbers(BlockID inputHead) const { return m_walksLoopOverBoxedNumbers && walksOtherKindOf(inputHead); }
+    bool walksLoopOverDoublesOfMixedLists(BlockID inputHead) const { return m_walksLoopOverDoublesOfMixedLists && walksOtherKindOf(inputHead); }
     ArrayStorage requestedLiteralStorage() const { return m_requestedLiteralStorage; }
     ArrayStorage& requestedLiteralStorage() { return m_requestedLiteralStorage; }
     bool iterationsPreservePrototypeChains() const;
@@ -3998,6 +3999,7 @@ private:
     bool m_ignoredNameGuessesInVain { false };
     bool m_walksCopyForAnotherKindOfStorage { false };
     bool m_walksLoopOverBoxedNumbers { false };
+    bool m_walksLoopOverDoublesOfMixedLists { false };
     bool runTrialVisits(BlockID inputHead, std::span<const Reference> entering);
     LoopPreview makePreviewFromSummary(BlockID inputHead, std::span<const TypeID> entryTypes, const EqualityLoopTest*);
     TypeID climbLadderOfLoop(LoopSummary&, size_t parameter, TypeID assumed, TypeID found, bool isFirstInTry);

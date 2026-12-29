@@ -1476,6 +1476,8 @@ bool WideLoopFinder::classifyNumber(ValueID value)
     if (operation.opcode == Opcode::Negate)
         return operation.form() == OperatorForm::Numbers && isData(operation.valueOperand());
     if (operation.opcode == Opcode::CallInline) {
+        if (operation.inlineBuiltin() == InlineBuiltin::MathFround)
+            return operation.operands().size() == 2 && isNumberOperand(operation.operand(1));
         bool hasInstruction = operation.inlineBuiltin() == InlineBuiltin::MathAbs || operation.inlineBuiltin() == InlineBuiltin::MathSqrt;
         return hasInstruction && operation.operands().size() == 2 && isData(operation.operand(1)) && representationOf(operation.operand(1)) == Representation::Double;
     }
@@ -1729,6 +1731,25 @@ std::optional<double> CodeGenerator::exactReciprocalOf(ValueID divisor) const
     return 1 / number;
 }
 
+static bool isExactSingle(double number)
+{
+    return std::abs(number) <= std::numeric_limits<float>::max() && static_cast<float>(number) == number;
+}
+
+static bool isCallOfFround(const Operation& operation)
+{
+    return operation.opcode == Opcode::CallInline && operation.inlineBuiltin() == InlineBuiltin::MathFround;
+}
+
+static bool isKnownExactSingle(const Operation& operation)
+{
+    if (operation.opcode == Opcode::Integer)
+        return isExactSingle(static_cast<double>(operation.integer()));
+    if (operation.opcode == Opcode::Double)
+        return isExactSingle(operation.number());
+    return isCallOfFround(operation);
+}
+
 std::optional<int64_t> CodeGenerator::maskOfRemainder(const Operation& operation) const
 {
     if (operation.opcode != Opcode::Mod || operation.form() != OperatorForm::Integers)
@@ -1854,6 +1875,22 @@ void CodeGenerator::emitWideOperation(WideLoop& wide, size_t place, unsigned gro
     VectorOutput vectors(m_out);
     LValue& result = wide.vectors[place];
     bool areNumbers = wide.lanes == WideLanes::Numbers;
+    auto roundToSingles = [&](LValue numbers) {
+        if (LValue singles = wide.exactSingles.get(numbers))
+            return singles;
+        if (LValue singles = wide.roundedSingles.get(numbers))
+            return singles;
+        return vectors.numbersToSingles(numbers);
+    };
+    // One operation on singles rounds to the same single in either precision. Both forms are built, and the back end drops the one that nothing reads.
+    auto computeNumbers = [&](VectorOutput::Arithmetic arithmetic, LValue left, LValue right) {
+        LValue numbers = vectors.compute(arithmetic, left, right);
+        LValue leftSingles = wide.exactSingles.get(left);
+        LValue rightSingles = wide.exactSingles.get(right);
+        if (leftSingles && rightSingles)
+            wide.roundedSingles.add(numbers, vectors.computeSingles(arithmetic, leftSingles, rightSingles));
+        return numbers;
+    };
     switch (operation.opcode) {
     case Opcode::GetArrayElement:
     case Opcode::PutDoubleIndex:
@@ -1881,12 +1918,13 @@ void CodeGenerator::emitWideOperation(WideLoop& wide, size_t place, unsigned gro
             return;
         }
         if (operation.opcode == Opcode::GetTypedArrayElement) {
+            // Elements stay out of exactSingles, as in scalar code: arithmetic on subnormal singles is 40 times slower on Intel processors.
             result = isSingle ? vectors.singlesToNumbers(m_out.loadDouble(element)) : m_out.load(element, Machine::Vector128);
             return;
         }
         LValue stored = areNumbers ? wideNumber(wide, operation.valueOperand(), group) : wideInteger(wide, operation.valueOperand(), group);
         if (isSingle)
-            m_out.storeDouble(vectors.numbersToSingles(stored), element);
+            m_out.storeDouble(roundToSingles(stored), element);
         else
             m_out.store(stored, element);
         return;
@@ -1902,7 +1940,16 @@ void CodeGenerator::emitWideOperation(WideLoop& wide, size_t place, unsigned gro
         return;
     case Opcode::CallInline: {
         LValue numbers = wideNumber(wide, operation.operand(1), group);
-        result = operation.inlineBuiltin() == InlineBuiltin::MathSqrt ? vectors.squareRoots(numbers) : vectors.computeIntegers(Opcode::BitAnd, lanesOfVector(wide.lanes), numbers, wide.magnitudes);
+        if (operation.inlineBuiltin() == InlineBuiltin::MathFround) {
+            LValue singles = roundToSingles(numbers);
+            result = vectors.singlesToNumbers(singles);
+            wide.exactSingles.add(result, singles);
+        } else if (operation.inlineBuiltin() == InlineBuiltin::MathSqrt) {
+            result = vectors.squareRoots(numbers);
+            if (LValue singles = wide.exactSingles.get(numbers))
+                wide.roundedSingles.add(result, vectors.squareRootsOfSingles(singles));
+        } else
+            result = vectors.computeIntegers(Opcode::BitAnd, lanesOfVector(wide.lanes), numbers, wide.magnitudes);
         return;
     }
     case Opcode::Mod: {
@@ -1923,13 +1970,13 @@ void CodeGenerator::emitWideOperation(WideLoop& wide, size_t place, unsigned gro
     if (areNumbers && operation.opcode == Opcode::Div) {
         auto reciprocal = std::ranges::find(wide.reciprocals, operation.rightOperand(), &std::pair<ValueID, LValue>::first);
         if (reciprocal != wide.reciprocals.end()) {
-            result = vectors.compute(VectorOutput::Arithmetic::Mul, left, reciprocal->second);
+            result = computeNumbers(VectorOutput::Arithmetic::Mul, left, reciprocal->second);
             return;
         }
     }
     LValue right = areNumbers ? wideNumber(wide, operation.rightOperand(), group) : wideInteger(wide, operation.rightOperand(), group);
     if (areNumbers) {
-        result = vectors.compute(operation.opcode == Opcode::Add ? VectorOutput::Arithmetic::Add : operation.opcode == Opcode::Sub ? VectorOutput::Arithmetic::Sub : operation.opcode == Opcode::Mul ? VectorOutput::Arithmetic::Mul : VectorOutput::Arithmetic::Div, left, right);
+        result = computeNumbers(operation.opcode == Opcode::Add ? VectorOutput::Arithmetic::Add : operation.opcode == Opcode::Sub ? VectorOutput::Arithmetic::Sub : operation.opcode == Opcode::Mul ? VectorOutput::Arithmetic::Mul : VectorOutput::Arithmetic::Div, left, right);
         return;
     }
     result = vectors.computeIntegers(operation.opcode, lanesOfVector(wide.lanes), left, right);
@@ -2077,6 +2124,7 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
             require(m_out.lessThan(m_out.add(position, distance), wideValue(get(operation.rightOperand()).value)));
         }
         unsigned iterationsInOrder = storesAtEnd ? static_cast<unsigned>(iterations) : lanes;
+        bool callsFround = wide.computed.containsIf([&](ValueID value) { return isCallOfFround(code().at(value)); });
         for (size_t later = 0; later < accesses.size(); ++later) {
             for (size_t earlier = 0; earlier < later; ++earlier) {
                 const Operation& first = code().at(accesses[earlier].value);
@@ -2086,6 +2134,13 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
                 if (accessSameElement(first, second) && (!storesAtEnd || !storesElement(first) || storesElement(second)))
                     continue;
                 LValue distance = m_out.sub(accesses[later].address, accesses[earlier].address);
+                if (callsFround && storesElement(first) != storesElement(second) && accesses[earlier].size == accesses[later].size) {
+                    // A pair that is loaded 1, 3, ... 15 elements behind the store spans two recent stores. Waiting for both is slower than scalar code.
+                    LValue behindStore = storesElement(second) ? distance : m_out.neg(distance);
+                    int64_t size = accesses[later].size;
+                    LValue withoutEvenSteps = m_out.bitAnd(behindStore, m_out.constInt64(~(14 * size)));
+                    require(m_out.notEqual(withoutEvenSteps, m_out.constInt64(size)));
+                }
                 if (storesAtEnd && storesElement(first) && !storesElement(second) && accesses[earlier].size == accesses[later].size) {
                     int64_t reach = iterations * accesses[later].size;
                     require(m_out.aboveOrEqual(m_out.add(distance, m_out.constInt64(reach - 1)), m_out.constInt64(reach + accesses[later].size - 1)));
@@ -2121,16 +2176,22 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
         SetForScope<const OperationContext*> whileBeginning(m_operation, &context);
         for (const WideSum& sum : wide.sums)
             requireWholeNumber(phisOfStretch[sum.indexOfParameter], parameters[sum.indexOfParameter], stretchIsWritten);
+        auto splatNumber = [&](LValue number, bool isSingle) {
+            LValue numbers = vectors.splat(number);
+            if (isSingle)
+                wide.exactSingles.add(numbers, vectors.numbersToSingles(numbers));
+            return numbers;
+        };
         wide.splats.shrink(0);
         for (ValueID invariant : wide.invariants)
-            wide.splats.append(wide.lanes == WideLanes::Numbers ? vectors.splat(invariantNumber(invariant)) : vectors.splatInteger(m_out.castToInt32(get(invariant).value), lanes));
+            wide.splats.append(wide.lanes == WideLanes::Numbers ? splatNumber(invariantNumber(invariant), isKnownExactSingle(code().at(withoutNarrowing(invariant)))) : vectors.splatInteger(m_out.castToInt32(get(invariant).value), lanes));
         wide.reciprocals.shrink(0);
         for (ValueID value : wide.computed) {
             const Operation& division = code().at(value);
             if (wide.lanes != WideLanes::Numbers || division.opcode != Opcode::Div)
                 continue;
             if (std::optional<double> reciprocal = exactReciprocalOf(division.rightOperand()))
-                wide.reciprocals.append({ division.rightOperand(), vectors.splat(m_out.constDouble(*reciprocal)) });
+                wide.reciprocals.append({ division.rightOperand(), splatNumber(m_out.constDouble(*reciprocal), isExactSingle(*reciprocal)) });
         }
         auto splatBits = [&](uint64_t bits) {
             LValue half = m_out.constInt64(static_cast<int64_t>(bits));

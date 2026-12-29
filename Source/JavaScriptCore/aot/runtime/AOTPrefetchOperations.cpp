@@ -80,16 +80,69 @@ static ALWAYS_INLINE void prefetchFields(const JSCell* cell, std::span<const Pre
     }
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPrefetchElements, uint64_t, (JSCell* array, uint64_t position, uint32_t request, void* pointer))
+static constexpr uint8_t lapsOfPrefetchTrial = 8;
+static constexpr uint16_t turnsPerLapOfPrefetchTrial = 16;
+static constexpr uint16_t mostTurnsBetweenPrefetchTrials = 16384;
+// The two ways are timed on different elements, so a smaller difference says little.
+static constexpr double slowdownThatPausesPrefetching = 1.5;
+
+// Prefetching is a large loss unless the loop does open the parts and they are neither cached nor in the order of memory. Only a clock can tell.
+static NEVER_INLINE void advancePrefetchTrial(State::PrefetchTrial& trial, PrefetchWords::Pause& pause, const JSCell* array)
 {
+    using Phase = State::PrefetchTrial::Phase;
+    MonotonicTime now = MonotonicTime::now();
+    Seconds lap = now - std::exchange(trial.startOfLap, now);
+    trial.callsLeft = turnsPerLapOfPrefetchTrial;
+    if (trial.phase == Phase::Paused || trial.phase == Phase::Prefetching) {
+        bool isAnotherArray = std::exchange(pause.turnsLeft, 0);
+        if (isAnotherArray)
+            trial.turnsOfNextPause = State::PrefetchTrial::turnsOfShortestPause;
+        trial.phase = Phase::TimingWithout;
+        return;
+    }
+    trial.allLaps += lap;
+    trial.slowestLap = std::max(trial.slowestLap, lap);
+    if (++trial.numberOfLaps < lapsOfPrefetchTrial)
+        return;
+    trial.numberOfLaps = 0;
+    // The slowest lap may take in whatever the program does between two runs of the loop.
+    Seconds time = std::exchange(trial.allLaps, 0_s) - std::exchange(trial.slowestLap, 0_s);
+    if (trial.phase == Phase::TimingWithout) {
+        trial.timeWithout = time;
+        trial.phase = Phase::TimingWith;
+    } else if (time <= trial.timeWithout * slowdownThatPausesPrefetching) {
+        trial.phase = Phase::Prefetching;
+        trial.callsLeft = mostTurnsBetweenPrefetchTrials;
+        trial.turnsOfNextPause = State::PrefetchTrial::turnsOfShortestPause;
+    } else {
+        trial.phase = Phase::Paused;
+        pause = { trial.turnsOfNextPause, static_cast<uint32_t>(std::bit_cast<uintptr_t>(array)) };
+        // Slowly, so that a pause that turns out wrong costs about what the pauses before it saved.
+        trial.turnsOfNextPause = std::min<uint16_t>(trial.turnsOfNextPause + trial.turnsOfNextPause / 2, mostTurnsBetweenPrefetchTrials);
+    }
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPrefetchElements, uint64_t, (JSCell* array, uint64_t position, uint32_t request, uint32_t placeOfTrial, void* pointer))
+{
+    using Phase = State::PrefetchTrial::Phase;
     using Rows = State::PrefetchedRows;
     Instance* instance = static_cast<Instance*>(pointer);
     State& state = *instance->state;
+    if (!state.prefetchedRows) [[unlikely]] {
+        state.prefetchedRows = makeUniqueWithoutFastMallocCheck<std::array<Rows, State::maxPrefetchingLoops>>();
+        state.prefetchTrials = makeUniqueWithoutFastMallocCheck<std::array<State::PrefetchTrial, PrefetchWords::numberOfTrials>>();
+    }
+    RELEASE_ASSERT(placeOfTrial < PrefetchWords::numberOfTrials);
+    State::PrefetchTrial& trial = (*state.prefetchTrials)[placeOfTrial];
+    if (!trial.callsLeft || trial.phase == Phase::Paused) [[unlikely]]
+        advancePrefetchTrial(trial, instance->prefetch.pauses[placeOfTrial], array);
+    --trial.callsLeft;
+    if (trial.phase == Phase::Paused || trial.phase == Phase::TimingWithout)
+        return 0;
+
     const auto& requested = requestAt<PrefetchRequest>(instance, request);
     unsigned loop = request / sizeof(uint32_t) % State::maxPrefetchingLoops;
     State::PrefetchingLoop& tag = state.prefetchingLoops[loop];
-    if (!state.prefetchedRows) [[unlikely]]
-        state.prefetchedRows = makeUniqueWithoutFastMallocCheck<std::array<Rows, State::maxPrefetchingLoops>>();
     Rows& rows = (*state.prefetchedRows)[loop];
     if (tag.array != array || tag.request != request || tag.nextPosition != position) [[unlikely]] {
         tag.array = array;

@@ -553,6 +553,7 @@ Instance* Instance::create(JSGlobalObject* realm)
 
     State::create(*instance);
     instance->state->caches->addClearedEachCollection("loops that prefetch"_s, asMutableByteSpan(instance->state->prefetchingLoops));
+    instance->state->caches->addClearedEachCollection("pauses in prefetching"_s, asMutableByteSpan(instance->prefetch));
     instance->state->caches->addClearedEachCollection("growing flat text"_s, asMutableByteSpan(instance->state->growingFlatText));
     instance->state->caches->addClearedEachCollection("wide character strings"_s, asMutableByteSpan(instance->state->wideCharacterStrings));
     instance->state->caches->addClearedEachCollection("texts of few strings"_s, asMutableByteSpan(instance->state->textsOfFewStrings));

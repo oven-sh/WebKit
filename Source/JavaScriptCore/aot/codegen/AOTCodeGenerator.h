@@ -1147,6 +1147,8 @@ private:
         Vector<WideSum, 2> sums;
         ArrayStorage storageOfLists { ArrayStorage::Double };
         Vector<LValue, 16> vectors;
+        HashMap<LValue, LValue> exactSingles;
+        HashMap<LValue, LValue> roundedSingles;
     };
     friend class WideLoopFinder;
     static unsigned lanesOfVector(WideLanes);

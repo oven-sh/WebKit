@@ -13,6 +13,7 @@
 namespace JSC { namespace AOT { namespace Typed {
 
 static constexpr SIMDInfo numberLanes { SIMDLane::f64x2, SIMDSignMode::None };
+static constexpr SIMDInfo singleLanes { SIMDLane::f32x4, SIMDSignMode::None };
 
 #if CPU(X86_64)
 static constexpr uint8_t lastByteOfCVTPS2PD = 0x5a;
@@ -97,12 +98,22 @@ LValue VectorOutput::lane(LValue numbers, unsigned index)
 
 LValue VectorOutput::compute(Arithmetic operation, LValue left, LValue right)
 {
-    Machine::PatchOperation* result = m_out.patchpoint(Machine::Vector128);
+    return arithmetic(Machine::Vector128, numberLanes, operation, left, right);
+}
+
+LValue VectorOutput::computeSingles(Arithmetic operation, LValue left, LValue right)
+{
+    return arithmetic(Machine::Double, singleLanes, operation, left, right);
+}
+
+LValue VectorOutput::arithmetic(LType type, SIMDInfo lanes, Arithmetic operation, LValue left, LValue right)
+{
+    Machine::PatchOperation* result = m_out.patchpoint(type);
     result->appendSomeRegister(left);
     result->appendSomeRegister(right);
     result->effects = Machine::Effects::none();
     result->setRunsWithoutFrame(true);
-    result->setGenerator([operation](CCallHelpers& jit, const Machine::PatchParameters& params) {
+    result->setGenerator([lanes, operation](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         FPRReg destination = params[0].fpr();
         FPRReg left = params[1].fpr();
@@ -112,16 +123,16 @@ LValue VectorOutput::compute(Arithmetic operation, LValue left, LValue right)
             std::swap(left, right);
         switch (operation) {
         case Arithmetic::Add:
-            jit.vectorAdd(numberLanes, left, right, destination);
+            jit.vectorAdd(lanes, left, right, destination);
             return;
         case Arithmetic::Sub:
-            jit.vectorSub(numberLanes, left, right, destination);
+            jit.vectorSub(lanes, left, right, destination);
             return;
         case Arithmetic::Mul:
-            jit.vectorMul(numberLanes, left, right, destination);
+            jit.vectorMul(lanes, left, right, destination);
             return;
         case Arithmetic::Div:
-            jit.vectorDiv(numberLanes, left, right, destination);
+            jit.vectorDiv(lanes, left, right, destination);
             return;
         }
         RELEASE_ASSERT_NOT_REACHED();
@@ -137,6 +148,13 @@ LValue VectorOutput::squareRoots(LValue numbers)
 #else
         jit.vectorSqrt(numberLanes, params[1].fpr(), params[0].fpr());
 #endif
+    });
+}
+
+LValue VectorOutput::squareRootsOfSingles(LValue singles)
+{
+    return unary(Machine::Double, singles, [](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        jit.vectorSqrt(singleLanes, params[1].fpr(), params[0].fpr());
     });
 }
 

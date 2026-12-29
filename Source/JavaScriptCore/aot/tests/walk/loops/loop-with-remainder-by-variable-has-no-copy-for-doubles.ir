@@ -1,0 +1,167 @@
+# A copy for doubles would take the remainder of two Int32s with a 64-bit division. A loop over a mixed list gets none unless the divisor is a literal.
+# -- source: main.ts
+# declare function register(...loops: ((list: any, divisor: any) => number)[]): void;
+# type Mixed = (number | string)[];
+# const remainder = (v: number, divisor: number) => v % divisor;
+# const isMultiple = (v: number, divisor: number) => remainder(v, divisor) === 0;
+# register(
+#   function byVariable(list: Mixed, divisor: number) { let sum = 0; for (const v of list) if (typeof v === "number") sum += v % divisor; return sum; },
+#   function inCallee(list: Mixed, divisor: number) { let count = 0; for (const v of list) if (typeof v === "number" && isMultiple(v, divisor)) count++; return count; },
+#   function byLiteral(list: Mixed) { let sum = 0; for (const v of list) if (typeof v === "number") sum += v % 7; return sum; },
+# );
+# -- end of source
+# RUN(VARIABLE): walk f3 mechanisms=all
+# VARIABLE: = HasArrayStorage {{*}} arrayStorage=Contiguous traits=
+# VARIABLE-NOT: arrayStorage=Double
+# RUN(CALLEE): walk f4 mechanisms=all
+# CALLEE: = HasArrayStorage {{*}} arrayStorage=Contiguous traits=
+# CALLEE-NOT: arrayStorage=Double
+# RUN(LITERAL): walk f5 mechanisms=all
+# LITERAL: = GetArrayElement {{*}} arrayStorage=Double level=Proven
+
+module m0 path="main.ts" displayPath="main.ts" body=f0 namespaceLayout=L(m0)
+entry module=m0
+variable g0 name="remainder" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=3
+variable g1 name="isMultiple" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=4
+function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1 @136
+    PutModuleVariable v0 variable=g0 @124
+    v2 = NewClosure function=f2 @200
+    PutModuleVariable v2 variable=g1 @187
+    v4 = Builtin builtin=GlobalThis @261
+    v5 = PropGet v4 key="register" [isFreeName] @261
+    v6 = NewClosure function=f3 @273
+    v7 = NewClosure function=f4 @424
+    v8 = NewClosure function=f5 @592
+    v9 = Call v5, -, v6, v7, v8 calleeName="register" @261
+    v10 = Undefined @261
+    Return v10 @261
+}
+function f1 name="remainder" module=m0 position=136 kind=Arrow flags=[IsChecked] length=2 thisType={type=anything} parameters=[{type=number}, {type=number}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: number, v1: number):
+    v2 = Mod v0, v1 @168
+    Return v2 @168
+}
+function f2 name="isMultiple" module=m0 position=200 kind=Arrow flags=[IsChecked] length=2 thisType={type=anything} parameters=[{type=number}, {type=number}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: number, v1: number):
+    v2 = GetModuleVariable variable=g0 @232
+    v3 = CheckInitialized v2 name="remainder" @232
+    v4 = Call v3, -, v0, v1 calleeName="remainder" @232
+    v5 = Integer @258
+    v6 = StrictEq v4, v5 @232
+    Return v6 @232
+}
+function f3 name="byVariable" module=m0 position=273 flags=[IsChecked, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}, {type=number}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|number|string>, v1: number):
+    v2 = Integer @335
+    v3 = Convert v2 declared={type=number} @335
+    v4 = IteratorOpen v0 @349
+    Jump -> next b1(v3) @349
+  b1(v5: number):
+    LoopHint @349
+    v7 = IteratorResume v4 @349
+    v8 = ResultAt v7 @349
+    v9 = ResultAt v7 index=1 @349
+    Branch v8 -> taken b2(), notTaken b3() @349
+  b2():
+    Return v5 @414
+  b3():
+    Jump -> next b4() @349
+  b4() handler=b8():
+    v10 = Convert v9 declared={type=undefined|null|number|string flags=[IsExpected]} @349
+    v11 = TypeTest v10 testedType=number @364
+    Branch v11 -> taken b5(| 0), notTaken b6(| 0) @364
+  b5(v12) handler=b8():
+    v13 = NarrowByTest v10, v12 @364
+    v14 = Mod v13, v1 @394
+    v15 = Add v5, v14 @394
+    v16 = Convert v15 declared={type=number} @387
+    Jump -> next b7(v16) @387
+  b6(v17) handler=b8():
+    Jump -> next b7(v5) @364
+  b7(v18: number) handler=b8():
+    Jump -> next b1(v18) @387
+  b8() role=IterationCleanup subject=v4:
+    v19 = CatchException @349
+    IteratorClose v4 completion=Throw @349
+    Rethrow v19 @349
+}
+function f4 name="inCallee" module=m0 position=424 flags=[IsChecked, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}, {type=number}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|number|string>, v1: number):
+    v2 = Integer @486
+    v3 = Convert v2 declared={type=number} @486
+    v4 = IteratorOpen v0 @500
+    Jump -> next b1(v3) @500
+  b1(v5: number):
+    LoopHint @500
+    v7 = IteratorResume v4 @500
+    v8 = ResultAt v7 @500
+    v9 = ResultAt v7 index=1 @500
+    Branch v8 -> taken b2(), notTaken b3() @500
+  b2():
+    Return v5 @580
+  b3():
+    Jump -> next b4() @500
+  b4() handler=b10():
+    v10 = Convert v9 declared={type=undefined|null|number|string flags=[IsExpected]} @500
+    v11 = TypeTest v10 testedType=number @515
+    Branch v11 -> taken b5(| 0), notTaken b8(| 0) @515
+  b5(v12) handler=b10():
+    v13 = NarrowByTest v10, v12 @515
+    v14 = GetModuleVariable variable=g1 @540
+    v15 = CheckInitialized v14 name="isMultiple" @540
+    v16 = Call v15, -, v13, v1 calleeName="isMultiple" @540
+    v17 = ToBoolean v16 @540
+    Branch v17 -> taken b6(| 0), notTaken b7(| 0) @540
+  b6(v18) handler=b10():
+    v19 = Increment v5 @564
+    v20 = Convert v19 declared={type=number} @564
+    Jump -> next b9(v20) @564
+  b7(v21) handler=b10():
+    Jump -> next b9(v5) @540
+  b8(v22) handler=b10():
+    Jump -> next b9(v5) @515
+  b9(v23: number) handler=b10():
+    Jump -> next b1(v23) @564
+  b10() role=IterationCleanup subject=v4:
+    v24 = CatchException @500
+    IteratorClose v4 completion=Throw @500
+    Rethrow v24 @500
+}
+function f5 name="byLiteral" module=m0 position=592 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|number|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|number|string>):
+    v1 = Integer @636
+    v2 = Convert v1 declared={type=number} @636
+    v3 = IteratorOpen v0 @650
+    Jump -> next b1(v2) @650
+  b1(v4: number):
+    LoopHint @650
+    v6 = IteratorResume v3 @650
+    v7 = ResultAt v6 @650
+    v8 = ResultAt v6 index=1 @650
+    Branch v7 -> taken b2(), notTaken b3() @650
+  b2():
+    Return v4 @709
+  b3():
+    Jump -> next b4() @650
+  b4() handler=b8():
+    v9 = Convert v8 declared={type=undefined|null|number|string flags=[IsExpected]} @650
+    v10 = TypeTest v9 testedType=number @665
+    Branch v10 -> taken b5(| 0), notTaken b6(| 0) @665
+  b5(v11) handler=b8():
+    v12 = NarrowByTest v9, v11 @665
+    v13 = Integer integer=7 @699
+    v14 = Mod v12, v13 @695
+    v15 = Add v4, v14 @695
+    v16 = Convert v15 declared={type=number} @688
+    Jump -> next b7(v16) @688
+  b6(v17) handler=b8():
+    Jump -> next b7(v4) @665
+  b7(v18: number) handler=b8():
+    Jump -> next b1(v18) @688
+  b8() role=IterationCleanup subject=v3:
+    v19 = CatchException @650
+    IteratorClose v3 completion=Throw @650
+    Rethrow v19 @650
+}

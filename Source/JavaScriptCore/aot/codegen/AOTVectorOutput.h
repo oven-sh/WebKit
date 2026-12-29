@@ -9,6 +9,7 @@
 
 #include "AOTOpcode.h"
 #include "AOTOutput.h"
+#include "SIMDInfo.h"
 #include "TypedArrayType.h"
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -33,6 +34,8 @@ public:
     LValue widenToWords(LValue integers, TypedArrayType);
     LValue singlesToNumbers(LValue singles);
     LValue numbersToSingles(LValue numbers);
+    LValue computeSingles(Arithmetic, LValue left, LValue right);
+    LValue squareRootsOfSingles(LValue singles);
 
     LValue splatInteger(LValue word, unsigned lanes);
     LValue joinWords(LValue firstPair, LValue secondPair);
@@ -44,6 +47,7 @@ public:
 
 private:
     template<typename Functor> LValue unary(LType, LValue operand, const Functor&);
+    LValue arithmetic(LType, SIMDInfo, Arithmetic, LValue left, LValue right);
 
     Output& m_out;
 };

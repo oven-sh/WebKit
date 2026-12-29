@@ -113,8 +113,7 @@ static ALWAYS_INLINE EncodedJSValue constructSetImpl(JSGlobalObject* globalObjec
             return throwVMTypeError(globalObject, scope, "'add' property of a Set should be callable."_s);
     }
 
-    scope.release();
-    forEachInIterable(globalObject, iterable, [&](VM&, JSGlobalObject* globalObject, JSValue nextValue) {
+    auto addValue = [&](VM&, JSGlobalObject* globalObject, JSValue nextValue) {
         if (canPerformFastAdd) {
             set->add(setStructure->realm(), nextValue);
             return;
@@ -124,8 +123,20 @@ static ALWAYS_INLINE EncodedJSValue constructSetImpl(JSGlobalObject* globalObjec
             JSValue::encode(nextValue),
         });
         call(globalObject, adderFunction, adderFunctionCallData, set, ArgList { arguments.data(), arguments.size() });
-    });
+    };
 
+    if (canPerformFastAdd && getIterationMode(iterable) == IterationMode::FastArray) {
+        auto* array = uncheckedDowncast<JSArray>(iterable);
+        unsigned nextIndex = array->length() ? set->addLeadingElements(setStructure->realm(), array) : 0;
+        // No iterator to close: a FastArray's has no "return", and no JavaScript has run since the check.
+        RETURN_IF_EXCEPTION(scope, { });
+        scope.release();
+        forEachInFastArray(globalObject, iterable, array, addValue, nextIndex);
+        return JSValue::encode(set);
+    }
+
+    scope.release();
+    forEachInIterable(globalObject, iterable, addValue);
     return JSValue::encode(set);
 }
 

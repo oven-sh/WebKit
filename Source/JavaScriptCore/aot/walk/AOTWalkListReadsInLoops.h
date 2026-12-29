@@ -36,6 +36,7 @@ struct HoistedArrayGuard {
     bool isStepped { false };
     ArrayStorage expectedStorage { ArrayStorage::Other };
     bool isNextWalkedForBoxedNumbers { false };
+    bool isNextWalkedForDoubles { false };
     bool holdsIntegersByLink { false };
     bool isComparedByCallee { false };
 };

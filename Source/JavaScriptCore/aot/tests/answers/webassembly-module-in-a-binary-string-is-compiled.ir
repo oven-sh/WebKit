@@ -1,0 +1,20 @@
+# a string with one character for each byte of a module, as Emscripten's SINGLE_FILE writes it, is compiled into the image
+# (module (func (export "f") (result i32) (i32.const 3211136)))
+# The second string is the header alone and the third is cut short: neither has code, and neither is reported.
+# RUN: run-in-shell --useBBQJIT=0 --useOMGJIT=0 --crashIfInterpreterIsUsed=1 const decode = text => { const bytes = new Uint8Array(text.length); for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i); return bytes; }; globalThis.sink = (whole, header, cut) => print(new WebAssembly.Instance(new WebAssembly.Module(decode(whole))).exports.f(), WebAssembly.validate(decode(header)), WebAssembly.validate(decode(cut)));
+# CHECK: 3211136 true false
+# CHECK-NEXT: exited with 0
+# STATISTIC: WasmFunctionsCompiled = 1
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 name="main" kind=Module results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+    v2 = String string="\u{0}asm\u{1}\u{0}\u{0}\u{0}\u{1}\u{5}\u{1}`\u{0}\u{1}\u{7f}\u{3}\u{2}\u{1}\u{0}\u{7}\u{5}\u{1}\u{1}f\u{0}\u{0}\u{a}\u{9}\u{1}\u{7}\u{0}A\u{80}\u{ff}\u{c3}\u{1}\u{b}"
+    v3 = String string="\u{0}asm\u{1}\u{0}\u{0}\u{0}"
+    v4 = String string="\u{0}asm\u{1}\u{0}\u{0}\u{0}\u{1}\u{5}\u{1}`"
+    v5 = Call v1, -, v2, v3, v4
+    Return
+}

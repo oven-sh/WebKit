@@ -1209,8 +1209,21 @@ static bool isHexOfEmbeddedModule(std::span<const uint8_t> text)
     return !(text.size() % 2) && (spanHasPrefix(text, "0061736d01000000"_span) || spanHasPrefix(text, "0061736D01000000"_span));
 }
 
+static constexpr std::array<uint8_t, 8> headerOfWasmModule { 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 };
+
+// One character for each byte, as Emscripten's SINGLE_FILE writes a module.
+static bool isBinaryStringOfEmbeddedModule(std::span<const uint8_t> text)
+{
+    return spanHasPrefix(text, std::span<const uint8_t>(headerOfWasmModule));
+}
+
 static std::optional<Vector<uint8_t>> decodeEmbeddedModule(std::span<const uint8_t> text)
 {
+    if (isBinaryStringOfEmbeddedModule(text)) {
+        return WTF::map(Typed::decodeProgramString(text), [](char16_t unit) {
+            return static_cast<uint8_t>(unit);
+        });
+    }
     if (std::span<const uint8_t> base64 = base64OfEmbeddedModule(text); !base64.empty()) {
         std::optional<Vector<uint8_t>> bytes = base64Decode(base64, { Base64DecodeOption::IgnoreWhitespace });
         return bytes ? bytes : base64Decode(base64, { Base64DecodeOption::URL, Base64DecodeOption::IgnoreWhitespace });
@@ -1225,8 +1238,6 @@ static std::optional<Vector<uint8_t>> decodeEmbeddedModule(std::span<const uint8
     }
     return bytes;
 }
-
-static constexpr std::array<uint8_t, 8> headerOfWasmModule { 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 };
 
 static std::optional<uint8_t> byteInData(const Typed::DataNode& node)
 {
@@ -1267,7 +1278,7 @@ struct WasmModuleSet final : EarlyWasmModules {
     struct Mention {
         size_t module;
         SourceLocation location;
-        bool isBase64;
+        bool isEmbeddedInSource;
     };
 
     ~WasmModuleSet() final
@@ -1277,7 +1288,7 @@ struct WasmModuleSet final : EarlyWasmModules {
         vm = nullptr;
     }
 
-    void add(std::span<const uint8_t> bytes, SourceLocation location, bool isBase64)
+    void add(std::span<const uint8_t> bytes, SourceLocation location, bool isEmbeddedInSource)
     {
         auto digest = Wasm::CodeInImage::digestOf(bytes);
         size_t index = modules.findIf([&](auto& known) {
@@ -1290,7 +1301,7 @@ struct WasmModuleSet final : EarlyWasmModules {
             pendingModules.append(module ? WTF::move(*module) : nullptr);
             finishedModules.append(std::nullopt);
         }
-        mentions.append(Mention { index, location, isBase64 });
+        mentions.append(Mention { index, location, isEmbeddedInSource });
     }
 
     void compileAddedModules(const CodeTemplates& templates, BuildContext& context)
@@ -1382,7 +1393,7 @@ WebAssemblyImageInputs compileWebAssemblyModules(const Typed::Program& program, 
         Wasm::ImageDeclineReason reason = set->modules[mention.module].declineReason;
         if (reason == Wasm::ImageDeclineReason::None || reason == Wasm::ImageDeclineReason::FunctionNotCompiled)
             continue;
-        if (!mention.isBase64 || reason != Wasm::ImageDeclineReason::InvalidModule)
+        if (!mention.isEmbeddedInSource || reason != Wasm::ImageDeclineReason::InvalidModule)
             reportDecline(context, mention.location, diagnosticKindOf(reason), limitOf(reason), 1);
     }
     return builder.finish(context);
@@ -1393,7 +1404,8 @@ bool mayHaveWebAssemblyModules(const Typed::Program& program)
     if (!program.webAssemblyModules.isEmpty())
         return true;
     for (size_t index = 0; index < program.strings.size(); ++index) {
-        if (!base64OfEmbeddedModule(program.strings[Typed::StringID(index)]).empty() || isHexOfEmbeddedModule(program.strings[Typed::StringID(index)]))
+        std::span<const uint8_t> text = program.strings[Typed::StringID(index)];
+        if (!base64OfEmbeddedModule(text).empty() || isHexOfEmbeddedModule(text) || isBinaryStringOfEmbeddedModule(text))
             return true;
     }
     return std::ranges::any_of(program.data, [](const auto& data) {

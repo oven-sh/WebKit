@@ -311,6 +311,16 @@ struct DefaultCollatorWords {
     const uint8_t* knownLevel1Weights;
 };
 
+struct PrefetchWords {
+    static constexpr unsigned numberOfTrials = 64;
+    // The loop counts these turns down instead of calling operationAOTPrefetchElements. With any other array it calls, which ends the pause.
+    struct Pause {
+        uint32_t turnsLeft;
+        uint32_t lowHalfOfArray;
+    };
+    Pause pauses[numberOfTrials];
+};
+
 struct NumberWords {
     const double* powersOfTen;
     uint64_t hashSecrets[2];
@@ -346,7 +356,8 @@ struct NumberWords {
     writtenOnce(emptyTable, EmptyTableWords) \
     writtenOnce(collation, CollationWords) \
     v(defaultCollator, DefaultCollatorWords) \
-    v(effectsNet, EffectsNetWords)
+    v(effectsNet, EffectsNetWords) \
+    v(prefetch, PrefetchWords)
 #define FOR_EACH_AOT_INSTANCE_PART(v) FOR_EACH_AOT_INSTANCE_PART_BY_KIND(v, v)
 
 struct Instance : InstanceHeader {
