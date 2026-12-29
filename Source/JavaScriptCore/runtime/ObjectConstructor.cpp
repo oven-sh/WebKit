@@ -1721,7 +1721,9 @@ static JSArray* getPropertyKeys(JSGlobalObject* globalObject, JSObject* object, 
 #endif
 
     // We attempt to look up own property keys cache in Object.keys / Object.getOwnPropertyNames cases.
-    if (!globalObject->isHavingABadTime()) [[likely]] {
+    // While another thread changes the attributes of a property, the object is locked and may have the new value already.
+    const bool isLocked = threadsEnabled() && ThreadLocks::wordOf(object).load(std::memory_order_acquire) & ThreadLocks::heldBit;
+    if (!globalObject->isHavingABadTime() && !isLocked) [[likely]] {
         if (auto* immutableButterfly = object->structure()->cachedPropertyNames(kind)) {
             Structure* arrayStructure = globalObject->originalArrayStructureForIndexingType(immutableButterfly->indexingMode());
             return JSArray::createWithButterfly(vm, nullptr, arrayStructure, immutableButterfly->toButterfly());

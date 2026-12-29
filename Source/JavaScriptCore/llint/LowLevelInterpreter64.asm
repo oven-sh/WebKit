@@ -3975,11 +3975,14 @@ llintOpWithReturn(op_get_property_enumerator, OpGetPropertyEnumerator, macro (si
     get(m_base, t1)
     loadConstantOrVariableCell(size, t1, t0, .slowPath)
 
-    loadb JSCell::m_indexingTypeAndMisc[t0], t1
-    andi IndexingTypeMask, t1
-    bia t1, ArrayWithUndecided, .slowPath
+    # Both at one moment: while another thread changes a property's attributes, the old structure is there and the object is locked.
+    loadq JSCell::m_structureID[t0], t1
+    urshiftq 32, t1, t2
+    andi IndexingTypeMask | CellIsLocked, t2
+    bia t2, ArrayWithUndecided, .slowPath
 
-    loadStructureWithScratch(t0, t1, t2)
+    zxi2q t1, t1
+    structureIDToStructureWithScratch(t1, t2)
     loadp Structure::m_previousOrRareData[t1], t1
     btpz t1, .slowPath
     bbeq JSCell::m_type[t1], StructureType, .slowPath
