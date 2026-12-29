@@ -306,37 +306,37 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(StripGoesOn, HasForm)
 
     // Inline caches
-    ENTRY(GetById, Refused)
-    ENTRY(GetByIdFlush, Refused)
-    ENTRY(GetByIdWithThis, Refused)
-    ENTRY(GetByIdDirect, Refused)
-    ENTRY(GetByIdDirectFlush, Refused)
-    ENTRY(GetByValWithThis, Refused)
-    ENTRY(PutById, Refused)
-    ENTRY(PutByIdFlush, Refused)
-    ENTRY(PutByIdDirect, Refused)
-    ENTRY(DeleteById, Refused)
-    ENTRY(DeleteByVal, Refused)
-    ENTRY(InById, Refused)
-    ENTRY(InByVal, Refused)
-    ENTRY(InstanceOf, Refused)
-    ENTRY(GetPrivateName, Refused)
-    ENTRY(GetPrivateNameById, Refused)
-    ENTRY(PutPrivateName, Refused)
-    ENTRY(PutPrivateNameById, Refused)
-    ENTRY(CheckPrivateBrand, Refused)
-    ENTRY(SetPrivateBrand, Refused)
-    ENTRY(HasPrivateName, Refused)
-    ENTRY(HasPrivateBrand, Refused)
-    ENTRY(GetByIdMegamorphic, Refused)
-    ENTRY(GetByIdWithThisMegamorphic, Refused)
-    ENTRY(GetByValMegamorphic, Refused)
-    ENTRY(GetByValWithThisMegamorphic, Refused)
-    ENTRY(PutByIdMegamorphic, Refused)
-    ENTRY(PutByValMegamorphic, Refused)
-    ENTRY(InByIdMegamorphic, Refused)
-    ENTRY(InByValMegamorphic, Refused)
-    ENTRY(InstanceOfMegamorphic, Refused)
+    ENTRY(GetById, HasForm)
+    ENTRY(GetByIdFlush, HasForm)
+    ENTRY(GetByIdWithThis, HasForm)
+    ENTRY(GetByIdDirect, HasForm)
+    ENTRY(GetByIdDirectFlush, HasForm)
+    ENTRY(GetByValWithThis, HasForm)
+    ENTRY(PutById, HasForm)
+    ENTRY(PutByIdFlush, HasForm)
+    ENTRY(PutByIdDirect, HasForm)
+    ENTRY(DeleteById, HasForm)
+    ENTRY(DeleteByVal, HasForm)
+    ENTRY(InById, HasForm)
+    ENTRY(InByVal, HasForm)
+    ENTRY(InstanceOf, HasForm)
+    ENTRY(GetPrivateName, HasForm)
+    ENTRY(GetPrivateNameById, HasForm)
+    ENTRY(PutPrivateName, HasForm)
+    ENTRY(PutPrivateNameById, HasForm)
+    ENTRY(CheckPrivateBrand, HasForm)
+    ENTRY(SetPrivateBrand, HasForm)
+    ENTRY(HasPrivateName, HasForm)
+    ENTRY(HasPrivateBrand, HasForm)
+    ENTRY(GetByIdMegamorphic, Refused) // Not made.
+    ENTRY(GetByIdWithThisMegamorphic, Refused) // Not made.
+    ENTRY(GetByValMegamorphic, Refused) // Not made.
+    ENTRY(GetByValWithThisMegamorphic, Refused) // Not made.
+    ENTRY(PutByIdMegamorphic, Refused) // Not made.
+    ENTRY(PutByValMegamorphic, Refused) // Not made.
+    ENTRY(InByIdMegamorphic, Refused) // Not made.
+    ENTRY(InByValMegamorphic, Refused) // Not made.
+    ENTRY(InstanceOfMegamorphic, Refused) // Not made.
 
     // Arrays
     ENTRY(AccessSharedElements, HasForm)
