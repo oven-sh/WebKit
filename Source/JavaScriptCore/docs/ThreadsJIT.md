@@ -381,7 +381,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 - Each heap keeps its own `CodeBlock`s and stub routines, and finds them on its own stacks, since no other thread runs them. **Parked frames are scanned only once.** So what they run is recorded with the fiber, and counts as executing in each collection
   until the fiber has run again. Otherwise old code would be thrown away under it.
 - **Optimized code is held weakly** by the Baseline code of its VM. If something that it refers to dies, it is jettisoned in the last pause (`jettisonUnproven()`), while its thread is stopped outside of it.
-  An offer of shared code is weak too: it keeps the code only while all that the code refers to lives. So is a finished plan that its thread has not installed yet, which can be for long if that sleeps. A thread that resumes after a collection fences its instructions, since the collector may have patched a call of its code.
+  An offer of shared code is weak too: it keeps the code only while all that the code refers to lives. A thread that resumes after a collection fences its instructions, since the collector may have patched a call of its code.
 - Other dead code is unlinked by its own thread. `forceCodeBlockLiveness` stays until a VM can let go of its copy, which other threads' copies do not need.
 - The exits, calls and caches of a posted `CodeBlock` stay valid until B has dealt with it.
 
