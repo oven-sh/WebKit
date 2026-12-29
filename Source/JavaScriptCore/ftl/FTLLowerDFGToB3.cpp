@@ -27676,7 +27676,11 @@ IGNORE_CLANG_WARNINGS_END
                 rarely(slowPath), usually(continuation));
 
             LBasicBlock lastNext = m_out.appendTo(slowPath, continuation);
-            ValueFromBlock slowResult = m_out.anchor(m_out.castToInt32(m_out.callWithoutSideEffects(Int64, operationToInt32SensibleSlow, doubleValue)));
+            LValue slowCall = m_out.callWithoutSideEffects(Int64, operationToInt32SensibleSlow, doubleValue);
+            // Not to be hoisted out of a loop: the operation is only for what the conversion above has failed for.
+            if (m_graph.usesThreads())
+                slowCall->as<B3::CCallValue>()->effects.controlDependent = true;
+            ValueFromBlock slowResult = m_out.anchor(m_out.castToInt32(slowCall));
             m_out.jump(continuation);
 
             m_out.appendTo(continuation, lastNext);
