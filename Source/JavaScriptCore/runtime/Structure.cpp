@@ -626,7 +626,7 @@ PropertyTable* Structure::materializePropertyTable(VM& vm, bool setPropertyTable
         }
         case TransitionKind::PropertyAttributeChange: {
             if (threadsEnabled()) [[unlikely]]
-                table->moveIfKindChanges(vm, transition.propertyName, transition.attributes, m_inlineCapacity);
+                table->moveIfMeaningChanges(vm, transition.propertyName, transition.attributes, m_inlineCapacity);
             PropertyOffset offset = table->updateAttributeIfExists(transition.propertyName, transition.attributes);
             ASSERT_UNUSED(offset, offset == transition.offset);
             break;
@@ -1946,7 +1946,7 @@ PropertyOffset Structure::willChangeAttributesWithThreads(VM& vm, PropertyTable&
 {
     if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue)
         setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == Identifiers::underscoreProtoAtom());
-    if (!table.moveIfKindChanges(vm, propertyName.uid(), attributes, m_inlineCapacity))
+    if (!table.moveIfMeaningChanges(vm, propertyName.uid(), attributes, m_inlineCapacity))
         return maxOffset();
     setIsQuickPropertyAccessAllowedForEnumeration(false);
     return std::max(maxOffset(), std::get<0>(table.get(propertyName.uid())));
@@ -2158,6 +2158,16 @@ void Structure::startWatchingPropertyForReplacements(VM& vm, PropertyName proper
     ASSERT(!isUncacheableDictionary());
     
     startWatchingPropertyForReplacements(vm, get(vm, propertyName));
+}
+
+bool Structure::isWatchingReplacement(PropertyOffset offset)
+{
+    if (!isWatchingReplacement()) [[likely]]
+        return false;
+    SharedStateReadLocker threadLocker { m_lock.forThreads() };
+    StructureRareData* rareData = tryRareData();
+    WatchpointSet* set = rareData ? rareData->m_replacementWatchpointSets.get(offset) : nullptr;
+    return set && isWatchedOrBeingFired(set->state());
 }
 
 void Structure::didReplacePropertySlow(PropertyOffset offset)
