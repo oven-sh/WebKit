@@ -51,6 +51,56 @@ static bool readsHeader(Graph& graph, Node* node)
     return result;
 }
 
+static bool mayConcludeFromHeader(Graph& graph, Node* node)
+{
+    switch (node->op()) {
+    // These are common.
+    case MovHint:
+    case SetLocal:
+    case PutStack:
+    case Upsilon:
+    case Check:
+    case GetByOffset:
+    case PutByOffset:
+    case PutStructure:
+    case Call:
+    case DirectCall:
+    case Construct:
+    case DirectConstruct:
+    case TailCallInlinedCaller:
+    case DirectTailCallInlinedCaller:
+        return false;
+    default:
+        return readsHeader(graph, node);
+    }
+}
+
+bool needsRetest(Graph& graph, Node* node, Edge edge)
+{
+    switch (node->op()) {
+    // An access to elements looks at the object itself.
+    case CheckArray:
+    case CheckArrayOrEmpty:
+    case Arrayify:
+    case ArrayifyToStructure:
+    case GetValidatedButterfly:
+        return false;
+    case PutById:
+    case PutByIdFlush:
+    case PutByIdDirect:
+    case PutByIdMegamorphic:
+    case MultiPutByOffset:
+        return edge.node() == node->child1().node();
+    default:
+        return !(node->flags() & NodeNeedsNoRetest) && mayConcludeFromHeader(graph, node);
+    }
+}
+
+Node* createRetest(Graph& graph, NodeOrigin origin, Node* object, const RegisteredStructureSet& structures, UseKind useKind)
+{
+    return graph.addNode(RetestStructure, origin, OpInfo(graph.addStructureSet(structures)), OpInfo(static_cast<uint32_t>(useKind)), Edge(object));
+}
+
 void forgetStructureIfReadAgain(Graph& graph, Node* node, Edge edge, AbstractValue& value)
 {
     if (value.m_structure.isTop() && (value.m_arrayModes & ALL_ARRAY_ARRAY_MODES) == ALL_ARRAY_ARRAY_MODES)
@@ -69,23 +119,6 @@ void forgetStructureIfReadAgain(Graph& graph, Node* node, Edge edge, AbstractVal
             return;
         break;
 
-    // These are common, and conclude nothing.
-    case MovHint:
-    case SetLocal:
-    case PutStack:
-    case Upsilon:
-    case Check:
-    case GetByOffset:
-    case PutByOffset:
-    case PutStructure:
-    case Call:
-    case DirectCall:
-    case Construct:
-    case DirectConstruct:
-    case TailCallInlinedCaller:
-    case DirectTailCallInlinedCaller:
-        return;
-
     // Constant folding drops the cases that the proof rules out.
     case MultiGetByOffset:
     case MultiPutByOffset:
@@ -95,7 +128,7 @@ void forgetStructureIfReadAgain(Graph& graph, Node* node, Edge edge, AbstractVal
         break;
 
     default:
-        if (!readsHeader(graph, node))
+        if (!mayConcludeFromHeader(graph, node))
             return;
         if (graph.m_sharedHeap.tryConclude())
             return;
@@ -110,7 +143,7 @@ void forgetStructureIfReadAgain(Graph& graph, Node* node, Edge edge, AbstractVal
 
 void forgetValueIfLoaded(Graph& graph, Node* node, AbstractValue& value)
 {
-    if (node->hasConstant() || (heapsObservedBy(graph, node).isEmpty() && !reads(graph, node, NamedProperties)))
+    if (node->hasConstant() || heapsObservedBy(graph, node).isEmpty())
         return;
     if (graph.m_sharedHeap.tryConclude())
         return;
@@ -180,10 +213,7 @@ static bool isShared(AbstractHeapKind kind)
 Heaps heapsObservedBy(Graph& graph, Node* node)
 {
     Heaps heaps;
-    // These tell the program what a structure says.
-    if (node->op() == MatchStructure || node->op() == GetPrototypeOf || node->op() == FilterInByStatus)
-        heaps.append(NamedProperties);
-    else if (!node->hasResult() && !node->isTuple())
+    if (!node->hasResult() && !node->isTuple() && node->op() != CheckStructure && node->op() != CheckStructureOrEmpty)
         return heaps;
     bool readsElements = false;
     forEachRead(graph, node, [&](AbstractHeap heap) {
@@ -191,6 +221,8 @@ Heaps heapsObservedBy(Graph& graph, Node* node)
             readsElements = true;
         else if (isShared(heap.kind()))
             heaps.append(heap);
+        else if (heap.overlaps(JSCell_structureID))
+            heaps.append(NamedProperties);
     });
     if (readsElements) {
         if (node->op() == GetByVal && node->arrayMode().isInBounds())
@@ -205,7 +237,7 @@ Heaps heapsObservedBy(Graph& graph, Node* node)
 #undef APPEND
     }
     if (!heaps.isEmpty())
-        heaps.append(Watchpoint_fire);
+        heaps.appendList({ AbstractHeap(Watchpoint_fire), AbstractHeap(JSCell_structureID) });
     return heaps;
 }
 
@@ -299,6 +331,7 @@ static bool isBrief(Graph& graph, Node* node)
     case ValueToInt32:
     case BooleanToNumber:
     case CheckStructure:
+    case RetestStructure:
     case CheckStructureOrEmpty:
     case CheckArray:
     case CheckInBounds:
@@ -554,6 +587,7 @@ private:
         case CheckNotEmpty:
         case AssertNotEmpty:
         case CheckStructure:
+        case RetestStructure:
         case CheckStructureOrEmpty:
         case CheckPrivateBrand:
         case MatchStructure:
@@ -595,14 +629,15 @@ public:
     {
         if (m_graph.m_form == SSA)
             findNewObjects();
-        findStructuresOfSites();
 
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             m_block = block;
             m_newObjects = m_newObjectsAtHead[block->index()].value_or(NewObjects());
             m_indexBehindLastWrite = 0;
+            forgetTests();
             for (m_index = 0; m_index < block->size(); ++m_index) {
                 m_node = block->at(m_index);
+                handleTests();
                 handleNode();
                 m_newObjects.execute(m_graph, m_node);
             }
@@ -633,88 +668,49 @@ private:
         }
     }
 
-    // The name is null if the objects have the property themselves.
-    static void forEachCaseOfSite(Node* node, const ScopedLambda<void(Structure*, UniquedStringImpl* absentName)>& function)
+    void forgetTests()
     {
-        auto visit = [&](const StructureSet& structures, const ObjectPropertyConditionSet& conditions, PropertyOffset offset, CacheableIdentifier identifier) {
-            UniquedStringImpl* absentName = !conditions.isEmpty() ? conditions.begin()->uid() : !isValidOffset(offset) && identifier ? identifier.uid() : nullptr;
-            for (Structure* structure : structures)
-                function(structure, absentName);
-        };
-        if (node->op() == FilterGetByStatus && !node->getByStatus()->viaGlobalProxy()) {
-            for (auto& variant : node->getByStatus()->variants())
-                visit(variant.structureSet(), variant.conditionSet(), variant.offset(), variant.identifier());
-        } else if (node->op() == FilterInByStatus) {
-            for (auto& variant : node->inByStatus()->variants())
-                visit(variant.structureSet(), variant.conditionSet(), variant.offset(), variant.identifier());
-        } else if (node->op() == FilterPutByStatus && !node->putByStatus()->viaGlobalProxy()) {
-            for (auto& variant : node->putByStatus()->variants())
-                visit(variant.oldStructure(), { }, 0, { });
-        }
+        m_tests.shrink(0);
+        m_hasInvalidationPoint = false;
     }
 
-    void findStructuresOfSites()
+    void handleTests()
     {
-        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
-            for (Node* node : *block) {
-                forEachCaseOfSite(node, [&](Structure* structure, UniquedStringImpl*) { m_structuresOfSites.add(structure); });
-                if (node->op() == PutStructure)
-                    m_structuresOfSites.add(node->transition()->next.get());
-            }
-        }
+        if (m_node->op() == RetestStructure)
+            lowerRetest();
+        else if (!heapsObservedBy(m_graph, m_node).isEmpty() || writesOverlap(m_graph, m_node, Watchpoint_fire) || writesOverlap(m_graph, m_node, JSCell_structureID))
+            forgetTests();
+
+        if (m_node->op() == CheckStructure)
+            m_tests.append({ m_node->child1().node(), m_node->structureSet() });
+        else if (m_node->op() == InvalidationPoint && std::exchange(m_hasInvalidationPoint, true))
+            m_node->removeWithoutChecks();
     }
 
-    static bool mayBeLaterAndDisagree(Structure* earlier, Structure* later, UniquedStringImpl* absentName)
+    void lowerRetest()
     {
-        if (later->classInfoForCells() != earlier->classInfoForCells() || later->inlineCapacity() != earlier->inlineCapacity() || later->maxOffset() < earlier->maxOffset())
-            return false;
-        if (earlier->seenProperties().bits() & ~later->seenProperties().bits())
-            return false;
-        if (!absentName)
-            return !later->isQuickPropertyAccessAllowedForEnumeration();
-        if (later->hasMonoProto() && earlier->hasMonoProto() && later->storedPrototype() != earlier->storedPrototype()) {
-            Structure* first = later;
-            while (Structure* previous = first->previousID())
-                first = previous;
-            return first->didTransition();
-        }
-        return isValidOffset(later->getConcurrently(absentName));
-    }
-
-    // By an alias, the code may have seen the object with a later structure than the one that it has kept.
-    void testAgainIfAliasMayDisagree()
-    {
-        Node* base = m_node->child1().node();
-        if (m_newObjects.contains(base) || !m_node->origin.exitOK)
+        Node* object = m_node->child1().node();
+        const RegisteredStructureSet& structures = m_node->structureSet();
+        if (m_newObjects.contains(object)
+            || (object == m_objectOfWrite && m_structuresInWrite && m_structuresInWrite->isSubsetOf(structures))
+            || m_tests.containsIf([&](auto& test) { return test.first == object && test.second.isSubsetOf(structures); })) {
+            m_node->removeWithoutChecks();
+            // The write has to reach this far.
+            if (object == m_objectOfWrite)
+                m_indexBehindLastWrite = m_index + 1;
             return;
-        for (unsigned index = m_index + 1; index < m_block->size() && m_block->at(index)->origin.semantic == m_node->origin.semantic; ++index) {
-            Node* node = m_block->at(index);
-            if (!(node->flags() & NodeHasVarArgs) && node->child1().node() == base && (node->op() == PutStructure || readsHeader(m_graph, node)))
-                return;
         }
-        StructureSet structures;
-        forEachCaseOfSite(m_node, [&](Structure* structure, UniquedStringImpl*) { structures.add(structure); });
-        // A property that is missing may be what another thread was about to add.
-        auto misses = [](auto& variant) { return !isValidOffset(variant.offset()); };
-        bool mayDisagree = !structures.isEmpty() && (m_node->op() == FilterInByStatus || (m_node->op() == FilterGetByStatus && m_node->getByStatus()->isSimple() && std::ranges::any_of(m_node->getByStatus()->variants(), misses)));
-        forEachCaseOfSite(m_node, [&](Structure* earlier, UniquedStringImpl* absentName) {
-            if (earlier->transitionWatchpointSetIsStillValid() || !earlier->isObject())
-                return;
-            for (Structure* later : m_structuresOfSites)
-                mayDisagree = mayDisagree || (!structures.contains(later) && mayBeLaterAndDisagree(earlier, later, absentName));
-        });
-        if (mayDisagree)
-            m_insertionSet.insertNode(m_index, SpecNone, CheckStructure, m_node->origin, OpInfo(m_graph.addStructureSet(structures)), Edge(base, CellUse));
+        for (RegisteredStructure structure : structures) {
+            if (!m_graph.tryWatch(structure.get()))
+                return m_node->convertRetestToCheckStructure();
+        }
+        m_node->removeWithoutChecks();
+        m_node->setOpAndDefaultFlags(InvalidationPoint);
     }
 
     void handleNode()
     {
         switch (m_node->op()) {
-        case FilterGetByStatus:
-        case FilterInByStatus:
-        case FilterPutByStatus:
-            return testAgainIfAliasMayDisagree();
-
         case GetByOffset:
         case GetGetterSetterByOffset:
             if (!isInlineOffset(m_node->storageAccessData().offset))
@@ -854,7 +850,9 @@ private:
     InsertionSet m_insertionSet;
     Vector<std::optional<NewObjects>> m_newObjectsAtHead;
     NewObjects m_newObjects;
-    HashSet<Structure*> m_structuresOfSites;
+    // What has been looked at since the last load.
+    Vector<std::pair<Node*, RegisteredStructureSet>, 4> m_tests;
+    bool m_hasInvalidationPoint { false };
     BasicBlock* m_block { nullptr };
     unsigned m_index { 0 };
     Node* m_node { nullptr };

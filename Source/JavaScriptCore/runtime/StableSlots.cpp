@@ -29,7 +29,8 @@ static WriteBarrierBase<Unknown>& retiredSlotOf(JSObject* object, PropertyOffset
 void RetiredSlots::add(VM& vm, JSObject* object, PropertyOffset offset)
 {
     auto& slot = retiredSlotOf(object, offset);
-    if (!slot.get().isCell())
+    // A late store can still put a cell into the object itself.
+    if (!slot.get().isCell() && !isInlineOffset(offset))
         return;
     if (!vm.group()->hasThreads())
         return slot.setUndefined();

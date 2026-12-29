@@ -75,6 +75,8 @@ namespace JSC::DFG {
 #define NodeMiscFlag1                   0x200000
 #define NodeMiscFlag2                   0x400000
 
+#define NodeNeedsNoRetest               0x800000 // With threads, a CheckStructure that an earlier one can stand for.
+
 typedef uint32_t NodeFlags;
 
 static inline bool bytecodeUsesAsNumber(NodeFlags flags)

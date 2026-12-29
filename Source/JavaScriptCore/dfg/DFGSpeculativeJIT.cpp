@@ -10986,7 +10986,7 @@ void SpeculativeJIT::compileAllocatePropertyStorage(Node* node)
 
     Allocator allocator = vm().auxiliarySpace().allocatorFor(size, AllocatorForMode::AllocatorIfExists);
 
-    if (!allocator || node->transition()->previous->couldHaveIndexingHeader()) {
+    if ((!allocator && !m_graph.usesThreads()) || node->transition()->previous->couldHaveIndexingHeader()) {
         SpeculateCellOperand base(this, node->child1());
         
         GPRReg baseGPR = base.gpr();
@@ -11034,7 +11034,7 @@ void SpeculativeJIT::compileReallocatePropertyStorage(Node* node)
 
     Allocator allocator = vm().auxiliarySpace().allocatorFor(newSize, AllocatorForMode::AllocatorIfExists);
 
-    if (!allocator || node->transition()->previous->couldHaveIndexingHeader()) {
+    if ((!allocator && !m_graph.usesThreads()) || node->transition()->previous->couldHaveIndexingHeader()) {
         SpeculateCellOperand base(this, node->child1());
         
         GPRReg baseGPR = base.gpr();

@@ -296,7 +296,7 @@ private:
         for (auto* loop = innermostLoop; loop; loop = m_graph.m_ssaNaturalLoops->innerMostOuterLoop(*loop)) {
             LoopData& data = m_data[loop->index()];
             for (AbstractHeap heap : heaps) {
-                if (data.observed.overlaps(heap))
+                if (heap != JSCell_structureID && data.observed.overlaps(heap))
                     data.writes.add(heap);
             }
             for (AbstractHeap heap : heaps)
@@ -486,6 +486,11 @@ private:
             return tryHoistChecks();
         }
         
+        if (m_graph.usesThreads() && node->op() != CheckStructure && SharedHeap::needsRetest(m_graph, node, m_graph.numChildren(node) ? m_graph.child(node, 0) : Edge())) [[unlikely]] {
+            dataLogLnIf(verbose, "    Not hoisting ", node, " because another thread can change the header that it reads.");
+            return tryHoistChecks();
+        }
+
         if (addsBlindSpeculation && !canSpeculateBlindly) {
             dataLogLnIf(verbose,
                 "    Not hoisting ", node, " because it may exit and the pre-header (",
@@ -520,7 +525,9 @@ private:
         insertHoistedNode(node);
         updateAbstractState();
 
-        if (node->flags() & NodeHasVarArgs)
+        if (m_graph.usesThreads() && node->op() == CheckStructure && SharedHeap::needsRetest(m_graph, node, node->child1())) [[unlikely]]
+            nodeRef = SharedHeap::createRetest(m_graph, originalOrigin, node->child1().node(), node->structureSet(), node->child1().useKind());
+        else if (node->flags() & NodeHasVarArgs)
             nodeRef = m_graph.addNode(CheckVarargs, originalOrigin, m_graph.copyVarargChildren(node));
         else
             nodeRef = m_graph.addNode(Check, originalOrigin, node->children);

@@ -1916,6 +1916,7 @@ private:
         case FilterPutByStatus:
         case FilterInByStatus:
         case FilterDeleteByStatus:
+        case RetestStructure:
         case FilterCheckPrivateBrandStatus:
         case FilterSetPrivateBrandStatus:
         case ClearCatchLocals:

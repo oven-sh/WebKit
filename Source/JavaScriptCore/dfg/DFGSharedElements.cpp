@@ -14,6 +14,7 @@
 #include "DFGGraph.h"
 #include "DFGInsertionSet.h"
 #include "DFGPhase.h"
+#include "DFGSharedHeap.h"
 #include "DFGSlowPathGenerator.h"
 #include "DFGSpeculativeJIT.h"
 #include "ElementAssembler.h"
@@ -438,9 +439,12 @@ private:
 
         for (unsigned index = 0; index < block->size(); ++index) {
             Node* node = block->at(index);
-            if (Node* butterfly = butterflyReadBy(node))
+            // Any load may be of a flag that announces new elements, except from the butterfly that lacks them.
+            if (Node* butterfly = butterflyReadBy(node)) {
                 refresh(index, node->origin, m_graph.child(node, 0).node(), butterfly);
-            else if (node->op() == GetValidatedButterfly || findsOwnButterfly(node))
+                stale = m_all;
+                stale.clear(m_numbers.get(butterfly));
+            } else if (node->op() == GetValidatedButterfly || findsOwnButterfly(node) || !SharedHeap::heapsObservedBy(m_graph, node).isEmpty())
                 stale = m_all;
             else if (doesGC(m_graph, node))
                 stale.merge(m_givesCells);

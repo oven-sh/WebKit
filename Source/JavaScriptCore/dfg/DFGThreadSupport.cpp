@@ -290,6 +290,7 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(PutSetterByVal, Generic)
 
     // Only with threads
+    ENTRY(RetestStructure, HasForm)
     ENTRY(BeginWrite, HasForm)
     ENTRY(EndWrite, HasForm)
     ENTRY(PublicationFence, HasForm)

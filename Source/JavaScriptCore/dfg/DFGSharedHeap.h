@@ -29,6 +29,7 @@ struct StorageAccessData;
 namespace SharedHeap {
 
 constexpr int32_t turnsOfStrip = 1024;
+constexpr bool ownReadsKeepProofs = true;
 
 struct State {
     // A node that is executed finds the heap as it is, and not as the abstract interpreter knows it. So that concludes from what
@@ -47,6 +48,10 @@ struct State {
 
 void forgetStructureIfReadAgain(Graph&, Node*, Edge, AbstractValue&);
 void forgetValueIfLoaded(Graph&, Node*, AbstractValue&);
+
+// Whoever lets a proof stand for a node's look at an operand's header puts a RetestStructure in its place.
+bool needsRetest(Graph&, Node*, Edge);
+Node* createRetest(Graph&, NodeOrigin, Node* object, const RegisteredStructureSet&, UseKind);
 
 // If the node stays in the code, no older value of these may be used behind it.
 using Heaps = Vector<AbstractHeap, 24>;

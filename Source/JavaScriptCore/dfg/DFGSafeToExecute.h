@@ -421,6 +421,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case FilterPutByStatus:
     case FilterInByStatus:
     case FilterDeleteByStatus:
+    case RetestStructure:
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
     case EnumeratorPutByVal:

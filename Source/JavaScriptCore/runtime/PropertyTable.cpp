@@ -70,8 +70,6 @@ PropertyTable::PropertyTable(VM& vm, unsigned initialCapacity)
     bool isCompact = tableCapacity() < UINT8_MAX;
     m_indexVector = allocateZeroedIndexVector(isCompact, m_indexSize);
     ASSERT(isCompact == this->isCompact());
-    if (threadsUseJIT()) [[unlikely]]
-        stopReusingOffsets();
 }
 
 PropertyTable::PropertyTable(VM& vm, const PropertyTable& other)
@@ -81,8 +79,6 @@ PropertyTable::PropertyTable(VM& vm, const PropertyTable& other)
     , m_indexVector(allocateIndexVector(other.isCompact(), other.m_indexSize))
     , m_keyCount(other.m_keyCount)
     , m_deletedCount(other.m_deletedCount)
-    , m_firstReusableOffset(other.m_firstReusableOffset)
-    , m_numberOfRetiredOffsets(other.m_numberOfRetiredOffsets)
 {
     ASSERT(isPowerOfTwo(m_indexSize));
     ASSERT(isCompact() == other.isCompact());
@@ -94,9 +90,9 @@ PropertyTable::PropertyTable(VM& vm, const PropertyTable& other)
     });
 
     // Copy the m_deletedOffsets vector.
-    Vector<PropertyOffset>* otherDeletedOffsets = other.m_deletedOffsets.get();
+    DeletedOffsets* otherDeletedOffsets = other.m_deletedOffsets.get();
     if (otherDeletedOffsets)
-        m_deletedOffsets = makeUnique<Vector<PropertyOffset>>(*otherDeletedOffsets);
+        m_deletedOffsets = makeUnique<DeletedOffsets>(*otherDeletedOffsets);
 }
 
 PropertyTable::PropertyTable(VM& vm, unsigned initialCapacity, const PropertyTable& other)
@@ -106,8 +102,6 @@ PropertyTable::PropertyTable(VM& vm, unsigned initialCapacity, const PropertyTab
     , m_indexVector()
     , m_keyCount(0)
     , m_deletedCount(0)
-    , m_firstReusableOffset(other.m_firstReusableOffset)
-    , m_numberOfRetiredOffsets(other.m_numberOfRetiredOffsets)
 {
     ASSERT(isPowerOfTwo(m_indexSize));
     ASSERT(initialCapacity >= other.m_keyCount);
@@ -126,16 +120,51 @@ PropertyTable::PropertyTable(VM& vm, unsigned initialCapacity, const PropertyTab
     });
 
     // Copy the m_deletedOffsets vector.
-    Vector<PropertyOffset>* otherDeletedOffsets = other.m_deletedOffsets.get();
+    DeletedOffsets* otherDeletedOffsets = other.m_deletedOffsets.get();
     if (otherDeletedOffsets)
-        m_deletedOffsets = makeUnique<Vector<PropertyOffset>>(*otherDeletedOffsets);
+        m_deletedOffsets = makeUnique<DeletedOffsets>(*otherDeletedOffsets);
+}
+
+auto PropertyTable::ensureDeletedOffsets() -> DeletedOffsets&
+{
+    if (!m_deletedOffsets)
+        m_deletedOffsets = makeUnique<DeletedOffsets>();
+    return *m_deletedOffsets;
+}
+
+bool PropertyTable::retires(PropertyOffset offset) const
+{
+    return threadsUseJIT() && (!m_deletedOffsets || offset < m_deletedOffsets->firstReusable);
+}
+
+void PropertyTable::addDeletedOffsetSlow(PropertyOffset offset)
+{
+    DeletedOffsets& offsets = ensureDeletedOffsets();
+    if (retires(offset))
+        ++offsets.numberOfRetired;
+    else
+        (threadsUseJIT() ? offsets.reusable : offsets).append(offset);
+}
+
+PropertyOffset PropertyTable::nextOffsetWithThreads(PropertyOffset inlineCapacity)
+{
+    if (!m_deletedOffsets->reusable.isEmpty())
+        return m_deletedOffsets->reusable.takeLast();
+    return offsetForPropertyNumber(size() + m_deletedOffsets->numberOfRetired, inlineCapacity);
+}
+
+void PropertyTable::reuseOffsetsAfter(PropertyOffset offset)
+{
+    if (retires(offset + 1))
+        ensureDeletedOffsets().firstReusable = offset + 1;
 }
 
 void PropertyTable::stopReusingOffsets()
 {
-    m_firstReusableOffset = std::numeric_limits<PropertyOffset>::max();
-    m_numberOfRetiredOffsets = propertyStorageSize() - size();
+    unsigned numberOfRetired = propertyStorageSize() - size();
     clearDeletedOffsets();
+    if (numberOfRetired)
+        ensureDeletedOffsets().numberOfRetired = numberOfRetired;
 }
 
 bool PropertyTable::moveIfKindChanges(VM& vm, const KeyType& key, unsigned attributes, PropertyOffset inlineCapacity)
@@ -144,7 +173,7 @@ bool PropertyTable::moveIfKindChanges(VM& vm, const KeyType& key, unsigned attri
     if (found.offset == invalidOffset || !retires(found.offset) || !((found.attributes ^ attributes) & PropertyAttribute::AccessorOrCustomAccessorOrValue))
         return false;
     PropertyOffset offset = nextOffset(inlineCapacity);
-    ++m_numberOfRetiredOffsets;
+    addDeletedOffsetSlow(found.offset);
     if (isCompact() && !canFitInCompact({ key, offset, attributes })) {
         rehash(vm, m_keyCount, false);
         found = find(key);

@@ -613,6 +613,7 @@ namespace JSC::DFG {
     macro(FencedStoreBarrier, NodeMustGenerate) \
     \
     /* With threads. See "The heap" in docs/ThreadsJIT.md. */\
+    macro(RetestStructure, NodeMustGenerate) \
     macro(BeginWrite, NodeMustGenerate) \
     macro(EndWrite, NodeMustGenerate) \
     macro(PublicationFence, NodeMustGenerate) \

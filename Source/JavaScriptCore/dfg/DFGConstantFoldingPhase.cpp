@@ -144,6 +144,20 @@ private:
     NEVER_INLINE void beginNodeWithThreads(unsigned indexInBlock, Node* node)
     {
         m_graph.m_sharedHeap.mayConclude = true;
+        m_graph.doToChildren(node, [&](Edge edge) {
+            if (edge->isTuple())
+                return;
+            AbstractValue& value = m_state.forNode(edge);
+            if (!(value.m_type & SpecObject) || !value.m_structure.isFinite() || value.m_structure.isClear() || !SharedHeap::needsRetest(m_graph, node, edge))
+                return;
+            SpeculatedType type = value.m_type & typeFilterFor(edge.useKind());
+            if (node->op() == CheckStructure)
+                type &= ~SpecEmpty;
+            if (node->origin.exitOK && !(type & ~(SpecCell | SpecOther)))
+                m_retests.append(m_insertionSet.insert(indexInBlock, SharedHeap::createRetest(m_graph, node->origin, edge.node(), value.m_structure.set(), type & SpecOther ? CellOrOtherUse : CellUse)));
+            else
+                value.m_structure.makeTop();
+        });
         if (!node->origin.exitOK || !node->hasResult() || node->hasConstant())
             return;
         m_graph.m_sharedHeap.tryAddInvalidationPoint = [=, this, hasPoint = false]() mutable {
@@ -159,9 +173,12 @@ private:
         m_graph.m_sharedHeap.tryAddInvalidationPoint = nullptr;
         if (std::exchange(m_graph.m_sharedHeap.didConclude, false) && node->op() == originalOp && m_state.isValid())
             m_interpreter.execute(indexInBlock);
-        // The site is left with the structures that it has been folded for.
-        if (node->op() == FilterGetByStatus || node->op() == FilterInByStatus || node->op() == FilterPutByStatus)
-            m_interpreter.filterICStatus(node);
+        while (!m_retests.isEmpty()) {
+            Node* retest = m_retests.takeLast();
+            bool isOwnRead = node->op() == GetByOffset && node->child2().node() == retest->child1().node();
+            if ((SharedHeap::ownReadsKeepProofs && isOwnRead) || (node->op() == originalOp && SharedHeap::needsRetest(m_graph, node, retest->child1())))
+                retest->removeWithoutChecks();
+        }
     }
 
     bool foldConstants(BasicBlock* block)
@@ -2973,6 +2990,7 @@ private:
     InPlaceAbstractState m_state;
     AbstractInterpreter<InPlaceAbstractState> m_interpreter;
     InsertionSet m_insertionSet;
+    Vector<Node*> m_retests;
 };
 
 bool performConstantFolding(Graph& graph)
