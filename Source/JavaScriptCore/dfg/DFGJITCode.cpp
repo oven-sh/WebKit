@@ -115,19 +115,43 @@ std::unique_ptr<JITData> JITData::createWithThreads(CodeBlock& codeBlock)
     return data;
 }
 
-void JITData::addExitStubOfSharedCode(VM& vm, unsigned exitIndex, MacroAssemblerCodeRef<OSRExitPtrTag> code)
+bool tryKeepExitStubWithThreads(VM& vm, OSRExitStubs& stubs, unsigned exitIndex, ExitKind kind, MacroAssemblerCodeRef<OSRExitPtrTag> code)
 {
-    auto stub = std::ranges::find(m_exitStubs, exitIndex, &OSRExitStub::exitIndex);
-    bool isRepeated = stub != m_exitStubs.end();
-    // An exit cannot fail, and hundreds of VMs could fill the pool with theirs. No JavaScript runs before this one is over.
-    double pressure = ExecutableAllocator::memoryPressureMultiplier(0); // That is 1 again when nothing is left.
-    bool hasAnEighthLeft = pressure > 1 && pressure <= 8;
-    if (ExecutableAllocator::underMemoryPressure() && !(isRepeated && hasAnEighthLeft))
-        vm.groupMember()->rampOfLastExit = std::exchange(code, { }).executableMemory();
+    auto stub = std::ranges::find(stubs, exitIndex, &OSRExitStub::exitIndex);
+    bool isRepeated = stub != stubs.end();
+    ASSERT(!isRepeated || !stub->code);
+
+    auto& ramps = vm.groupMember()->rampsOverBudget;
+    ramps.removeAllMatching([](auto& ramp) { return ramp->hasOneRef(); });
+
+    // An exit cannot fail, and hundreds of VMs could fill the pool with theirs.
+    bool isKept = [&] {
+        if (!vm.isThreadVM() || !ExecutableAllocator::underMemoryPressure())
+            return true;
+        // Only under this ramp can JavaScript run, from a debugger.
+        if (kind == WillThrowOutOfMemoryError)
+            return true;
+        double pressure = ExecutableAllocator::memoryPressureMultiplier(0); // That is 1 again when nothing is left.
+        if (bool hasAnEighthLeft = pressure > 1 && pressure <= 8; isRepeated && hasAnEighthLeft)
+            return true;
+
+        ramps.append(code.executableMemory());
+        // Other exits soon get the code thrown away, but a catch may be hot for ever.
+        if (!isRepeated || exitKindMayJettison(kind))
+            return false;
+        size_t bytes = 0;
+        for (auto& ramp : ramps)
+            bytes += ramp->sizeInBytes();
+        return bytes <= (endOfFixedExecutableMemoryPool<uintptr_t>() - startOfFixedExecutableMemoryPool<uintptr_t>()) / 8192;
+    }();
+
+    if (!isKept)
+        code = { };
     if (isRepeated)
         stub->code = WTF::move(code);
     else
-        appendExitStub(exitIndex, WTF::move(code));
+        stubs.append({ exitIndex, WTF::move(code) });
+    return isKept;
 }
 
 void* JITData::findExitStub(unsigned exitIndex) const
