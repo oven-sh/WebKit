@@ -109,6 +109,13 @@ private:
         case ToPropertyKeyOrNumber:
         case ToString:
         case UnwrapGlobalProxy:
+        case ValueBitAnd:
+        case ValueBitLShift:
+        case ValueBitNot:
+        case ValueBitOr:
+        case ValueBitRShift:
+        case ValueBitURShift:
+        case ValueBitXor:
         // These read the copy that a Spread has made.
         case LoadVarargsWithSpread:
         case NewArrayWithSpread:
