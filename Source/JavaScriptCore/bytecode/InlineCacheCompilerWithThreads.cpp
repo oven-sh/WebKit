@@ -14,8 +14,10 @@
 #include "ElementAssembler.h"
 #include "InlineCacheHandler.h"
 #include "InstanceOfAccessCase.h"
+#include "JITThunks.h"
 #include "JSCInlines.h"
 #include "JSGlobalProxy.h"
+#include "LinkBuffer.h"
 #include "MegamorphicCacheWithThreads.h"
 #include "PropertyInlineCache.h"
 #include "ThreadsAccessAssembler.h"
@@ -243,8 +245,7 @@ CacheType InlineCacheCompiler::cacheTypeWithThreads(const AccessCase& accessCase
     }
 }
 
-// The table is in a register or at an address. The object and the entry can be in one register.
-[[nodiscard]] static CCallHelpers::JumpList emitFindEntry(CCallHelpers& jit, auto table, GPRReg object, GPRReg uid, GPRReg structureID, GPRReg entry, bool passesStore = false)
+static void emitFindPlaces(CCallHelpers& jit, auto table, GPRReg object, GPRReg uid, GPRReg structureID, GPRReg entry, bool passesStore = false)
 {
     using Cache = MegamorphicCacheWithThreads;
     using TrustedImm32 = CCallHelpers::TrustedImm32;
@@ -257,6 +258,14 @@ CacheType InlineCacheCompiler::cacheTypeWithThreads(const AccessCase& accessCase
     static_assert(std::has_single_bit(sizeof(Cache::Places)));
     jit.lshift32(TrustedImm32(std::countr_zero(sizeof(Cache::Places))), entry);
     jit.addPtr(table, entry);
+}
+
+// The table is in a register or at an address. The object and the entry can be in one register.
+[[nodiscard]] static CCallHelpers::JumpList emitFindEntry(CCallHelpers& jit, auto table, GPRReg object, GPRReg uid, GPRReg structureID, GPRReg entry, bool passesStore = false)
+{
+    using Cache = MegamorphicCacheWithThreads;
+    using TrustedImm32 = CCallHelpers::TrustedImm32;
+    emitFindPlaces(jit, table, object, uid, structureID, entry, passesStore);
 
     CCallHelpers::Address structureIDOfEntry(entry, OBJECT_OFFSETOF(Cache::Entry, structureID));
     CCallHelpers::Address uidOfEntry(entry, OBJECT_OFFSETOF(Cache::Entry, uid));
@@ -286,30 +295,69 @@ CacheType InlineCacheCompiler::cacheTypeWithThreads(const AccessCase& accessCase
     return hasChanged;
 }
 
-CCallHelpers::JumpList loadMegamorphicPropertyWithThreads(CCallHelpers& jit, GPRReg base, GPRReg uid, GPRReg result, GPRReg holder, GPRReg structureID)
+// An own property in the first place takes no branch.
+MacroAssemblerCodeRef<JITThunkPtrTag> loadMegamorphicPropertyWithThreadsThunk()
 {
     using Cache = MegamorphicCacheWithThreads;
     using Address = CCallHelpers::Address;
-    ASSERT(noOverlap(base, uid, result, holder, structureID));
+    using namespace MegamorphicLoad;
+    auto [uid, holder, structureID] = scratchGPRs;
     GPRReg table = holder;
-    GPRReg entry = result;
+    GPRReg entry = resultGPR;
     GPRReg offset = uid;
+    Address structureIDOfEntry(entry, OBJECT_OFFSETOF(Cache::Entry, structureID));
+    Address uidOfEntry(entry, OBJECT_OFFSETOF(Cache::Entry, uid));
+    Address offsetOfEntry(entry, OBJECT_OFFSETOF(Cache::Entry, encodedOffset));
+    CCallHelpers jit;
+
     jit.loadCurrentVM(table);
     jit.loadPtr(Address(table, VM::offsetOfGroupMember()), table);
     jit.loadPtr(Address(table, OBJECT_OFFSETOF(VMGroupMember, megamorphicCache)), table);
     static_assert(!Cache::offsetOfLoads());
     CCallHelpers::JumpList failed = jit.branchTestPtr(CCallHelpers::Zero, table);
-    failed.append(emitFindEntry(jit, table, base, uid, structureID, entry));
-    failed.append(jit.branchTest8(CCallHelpers::NonZero, Address(entry, OBJECT_OFFSETOF(Cache::Entry, kind))));
-    jit.move(base, holder);
-    failed.append(emitCheckPrototypesOfEntry(jit, entry, holder, structureID, offset));
+    emitFindPlaces(jit, table, baseGPR, uid, structureID, entry);
+    CCallHelpers::JumpList isNotFirst = jit.branch32(CCallHelpers::NotEqual, structureID, structureIDOfEntry);
+    isNotFirst.append(jit.branchPtr(CCallHelpers::NotEqual, uid, uidOfEntry));
 
-    jit.load32SignedExtendTo64(Address(entry, OBJECT_OFFSETOF(Cache::Entry, encodedOffset)), offset);
-    jit.moveTrustedValue(jsUndefined(), result);
+    auto found = jit.label();
+    jit.move(baseGPR, holder);
+    auto hasPrototypes = jit.branchTestPtr(CCallHelpers::NonZero, Address(entry, OBJECT_OFFSETOF(Cache::Entry, prototypes)));
+
+    auto hasHolder = jit.label();
+    failed.append(jit.branchTest8(CCallHelpers::NonZero, Address(entry, OBJECT_OFFSETOF(Cache::Entry, kind))));
+    jit.load32SignedExtendTo64(offsetOfEntry, offset);
     auto isAbsent = jit.branchTest32(CCallHelpers::Zero, offset);
-    failed.append(ThreadsAccess::loadPropertyWithEncodedOffset(jit, holder, structureID, offset, result));
+    Ordering::makeDependent32(jit, holder, structureID);
+    // Each cell has this word.
+    jit.loadPtr(Address(holder, JSObject::butterflyOffset()), resultGPR);
+    jit.moveConditionally32(CCallHelpers::GreaterThan, offset, CCallHelpers::TrustedImm32(0), holder, resultGPR, resultGPR);
+    jit.loadValue(CCallHelpers::BaseIndex(resultGPR, offset, CCallHelpers::TimesEight), resultGPR);
+    failed.append(CellLockAssembler::branchIfLockedOrStructureChanged(jit, holder, structureID, resultGPR));
+    jit.ret();
+
+    hasPrototypes.link(&jit);
+    failed.append(emitCheckPrototypesOfEntry(jit, entry, holder, structureID, offset));
+    jit.branchTest32(CCallHelpers::NonZero, offsetOfEntry).linkTo(hasHolder, &jit);
     isAbsent.link(&jit);
-    return failed;
+    jit.moveTrustedValue(jsUndefined(), resultGPR);
+    jit.ret();
+
+    isNotFirst.link(&jit);
+    jit.addPtr(CCallHelpers::TrustedImm32(sizeof(Cache::Entry)), entry);
+    failed.append(jit.branch32(CCallHelpers::NotEqual, structureID, structureIDOfEntry));
+    jit.branchPtr(CCallHelpers::Equal, uid, uidOfEntry).linkTo(found, &jit);
+    failed.link(&jit);
+    jit.moveTrustedValue(JSValue(), resultGPR);
+    jit.ret();
+
+    LinkBuffer buffer(jit, GLOBAL_THUNK_ID, LinkBuffer::Profile::ExtraCTIThunk);
+    return FINALIZE_THUNK(buffer, JITThunkPtrTag, "loadMegamorphicProperty"_s, "loadMegamorphicProperty");
+}
+
+void MegamorphicLoad::emitCall(CCallHelpers& jit, UniquedStringImpl* uid)
+{
+    jit.move(CCallHelpers::TrustedImmPtr(uid), scratchGPRs[0]);
+    jit.nearCallThunk(CodeLocationLabel { JITThunks::sharedLazyCommonThunk(CommonJITThunkID::LoadMegamorphicPropertyWithThreads).retaggedCode<NoPtrTag>() });
 }
 
 // The code of one case. If the case has a shapeOfHandlerWithThreads(), that is all that the code may depend on, and it gets

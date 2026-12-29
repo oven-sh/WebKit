@@ -615,6 +615,7 @@ namespace JSC::DFG {
     /* With threads. See "The heap" in docs/ThreadsJIT.md. */\
     macro(RetestStructure, NodeMustGenerate) \
     macro(ExpectAccess, NodeMustGenerate) \
+    macro(CheckReload, NodeMustGenerate | NodeIsExitOfThreads) \
     macro(BeginWrite, NodeMustGenerate) \
     macro(EndWrite, NodeMustGenerate) \
     macro(PublicationFence, NodeMustGenerate) \

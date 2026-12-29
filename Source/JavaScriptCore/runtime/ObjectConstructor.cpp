@@ -303,11 +303,17 @@ static JSObject* tryDescribeProperties(JSGlobalObject* globalObject, JSObject* o
 
 JSValue objectConstructorGetOwnPropertyDescriptors(JSGlobalObject* globalObject, JSObject* object)
 {
-    SharedCellLocker threadLocker { targetToLock(object) };
+    AllPropertiesLocker threadLocker { targetToLock(object) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 #if ENABLE(AOT)
     if (vm.hasCompiledCode()) {
+        // Creating the prototype lets go of the lock.
+        if (JSObject* target = targetToLock(object); threadsEnabled() && isSlimClosureType(target->type())) [[unlikely]] {
+            PropertyDescriptor unused;
+            target->getOwnPropertyDescriptor(globalObject, Identifiers::prototypeAtom(), unused);
+            RETURN_IF_EXCEPTION(scope, { });
+        }
         JSObject* descriptors = tryDescribeProperties(globalObject, object);
         RETURN_IF_EXCEPTION(scope, { });
         if (descriptors)
@@ -416,7 +422,7 @@ static void objectAssignGeneric(JSGlobalObject* globalObject, VM& vm, JSObject* 
 #endif
 
     CellLocker targetLocker { targetToLock(target) };
-    SharedCellLocker sourceLocker { targetToLock(source) };
+    AllPropertiesLocker sourceLocker { targetToLock(source) };
 
     // [[GetOwnPropertyNames]], [[Get]] etc. could modify target object and invalidate this assumption.
     // For example, [[Get]] of source object could configure setter to target object. So disable the fast path.
@@ -761,7 +767,7 @@ JSValue objectEntries(VM& vm, JSGlobalObject* globalObject, JSValue targetValue)
         }
     }
 
-    SharedCellLocker threadLocker { targetToLock(target) };
+    AllPropertiesLocker threadLocker { targetToLock(target) };
     JSArray* entries = constructEmptyArray(globalObject, nullptr);
     RETURN_IF_EXCEPTION(scope, { });
 
@@ -908,7 +914,7 @@ JSValue objectValues(VM& vm, JSGlobalObject* globalObject, JSValue targetValue)
         }
     }
 
-    SharedCellLocker threadLocker { targetToLock(target) };
+    AllPropertiesLocker threadLocker { targetToLock(target) };
     JSArray* values = constructEmptyArray(globalObject, nullptr);
     RETURN_IF_EXCEPTION(scope, { });
 

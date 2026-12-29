@@ -80,6 +80,7 @@ namespace JSC::DFG {
 #define NodeIsPlaceOfPoint             0x2000000 // With threads, the ExitOK at the start of a bytecode, where it gets an InvalidationPoint if it has a fold.
 #define NodeIsTestOfCondition          0x4000000 // For validation: this CheckStructure stands for a condition that is not watched.
 #define NodeEndsOneOfFewTurns          0x8000000 // An ExitOK in front of the back edge of a loop that is too short to need a poll.
+#define NodeIsReload                  0x10000000 // With threads, a load for a CheckReload.
 
 typedef uint32_t NodeFlags;
 

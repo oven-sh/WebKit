@@ -177,7 +177,7 @@ With `threadsUseJIT()`, **a slot has one name and one kind for as long as its ob
 - A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties but the private ones, and stops the other threads for the `lastIndex` of a RegExp.
 - **A retired slot keeps its value** until every other thread has polled. So code that has missed the change goes on as if that had not happened yet. The first collection after that lets go of the value.
 - An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary. Once it has been flattened, a change of attributes does that only with 1024. With so many it is not flattened again.
-- The header of an array with named properties does not move, so its `shift()` moves the elements.
+- The header of an array with named properties does not move, so its `shift()` moves the elements, and draining it takes quadratic time. The slots would move with the header, in an `ArrayStorage` too.
 - The butterfly and the value are stored before the structure, as today.
 
 So a `GetByOffset` is safe behind a test of any age. The butterfly is loaded anew for each named access. Inline caches keep their second look at the header.
@@ -208,6 +208,7 @@ So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsK
   and a test exits itself. A store has one in its write. A few common bytecodes have no place (`hasPlaceOfPoint()`), and a fold in one of them fails the compilation.
   `DesiredWatchpoints::addLazily()` notes the bytecode. The last phase leaves out a point with no shared access in front of it, or with no effect before the next.
   If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late for a point, so it is told that the watchpoint has fired unless the bytecode has one.
+- In the FTL a load of a cell that would have been merged is made again and compared with the older value (`CheckReload`). So what depends only on that value is merged. Typed arrays, and doubles in a loop with a function of `Math`, are hoisted in that way too.
 - There are two exceptions, which are off and only for testing: `keepProofsOfOwnReadsWithThreads` (a deleted property can be read behind a store to its successor) and `keepProofsOfElementsWithThreads`.
 
 `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
@@ -255,8 +256,8 @@ a loop whose only shared access is one load sees a write as late as a [burst](Th
 The estimates below were too low. They had overwrites in the cell as plain stores, loads out of order, and the ordinary inline caches and runtime. As built, with flags at the invalidation points and before B3 had its fences,
 one Thread took 1.82 times the ordinary JIT's time on 19 programs of JetStream 2. Leaving out one cost after another gave 1.70 (a `nop` for each flag), 1.65 (plain stores), 1.35 (no order), 1.26 (no writes) and 1.19 (no polls or points).
 
-The last column is the worst whole program. A single loop can lose far more, because whatever depends on a field stays in it: `out[i] = i * Math.cos(o.angle)` takes about 20 times as long,
-and `o.a[i] += o.b[i] * 2` on `Float64Array`s about 6 times. Reading the field into a variable in front of the loop avoids that.
+The last column is the worst of those programs. A numeric loop can lose far more, because each field and element on the way to a value is loaded for each use: `o.a[i] += o.b[i] * 2` on `Float64Array`s takes about 4 times as long,
+and the decompositions of ml-matrix, whose `get()` is `this.data[i][j]`, about 7 times. Reading the arrays into variables in front of the loop avoids most of that.
 
 The ordinary FTL was made to pay each cost, on Linux x86-64. The times are after warming up. The first two columns are good to about 2%, and the mean of 18 programs of JetStream 2 to 1%.
 
@@ -366,7 +367,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
   It drops the cases of changed prototypes when it adds one.
 - A case also has the usual `ObjectPropertyConditionSet`. That is for the `*Status` classes, and nothing has watched it.
 - `MegamorphicCacheWithThreads` has the structures of the prototypes in its entries, in place of an epoch. There is no `MegamorphicCache`, so a megamorphic site tells the DFG that it takes the slow path, and gets a cache there too. `instanceof` needs neither.
-  A megamorphic `GetById` looks at the table in line, and its cache fills it.
+  A megamorphic `GetById` looks at the table through one thunk, and its cache fills it. In the FTL so does each other one that stays generic and has called no getter.
   No two prototypes have one structure, so each copy of a poly proto class needs a case of its own. In the table, the entry of such an object leads on to that of its prototype.
   A site becomes megamorphic whatever its other cases are. What no entry can stand for gets a case behind the megamorphic handler.
   A key never takes an atom of the other width for its own, so it makes its site megamorphic, and has entries under its own characters.
@@ -391,7 +392,8 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
   An instance that ages out invalidates nothing. The original stays as long as any instance does. The offers of a function age together, since a new VM gets to the FTL's through the DFG's.
 - Each VM has profiles and inline caches for all that it has run. With over 2,000 copies in all, the markers reconcile them a heap at a time, because longer pauses also make eden larger.
 - **The copies of a function age together,** in a full collection, once what each VM runs of it is old. They keep each other alive, so a frame, a Baseline plan or an inlined call on any VM keeps them all. Other plans are cancelled.
-  The last pause unlinks their calls and clears the executable (`jettisonAllCopiesAtGCEnd()`), and destroys them, at about 1 µs each. So a `CodeBlock` that is on no stack needs a root across any wait. Code at the top level stays, and without the JIT all code does.
+  The last pause unlinks their calls and clears the executable (`jettisonAllCopiesAtGCEnd()`), and destroys them, at about 1 µs each. Unless all threads are idle, it drops at most `maxCodeBlocksToAgeOutWithThreads` more than the last collection found old and had to keep.
+  A `CodeBlock` that is on no stack needs a root across any wait. Code at the top level stays, and without the JIT all code does.
 - Other dead code is unlinked by its own thread.
 - The exits, calls and caches of a posted `CodeBlock` stay valid until B has dealt with it.
 
@@ -523,7 +525,6 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 Known bugs, to be fixed before step 5. In each, optimized code sees a part of what should be one step:
 
 - When `splice()` shrinks the storage of an array with a hole while `Array.prototype` has an element, it can see a moved element and then the old length.
-- When `unshift()` or `splice()` adds several values to an array that ends in a hole while a prototype has an element, it can see a length in between.
 
 ## Testing
 

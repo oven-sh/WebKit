@@ -35,10 +35,10 @@ static constexpr Seconds timeUntilCarrierIsUnused = 50_ms;
 static constexpr Seconds timeBetweenLooksAtLongRun = 100_ms;
 static constexpr unsigned slicesUntilOverdue = 5;
 static constexpr unsigned slicesUntilOverdueIfThreadsEnd = 50;
+static constexpr unsigned slicesUntilOverdueIfLeftBehind = 500;
 static constexpr unsigned mostSlicesOfCredit = 150;
 static constexpr unsigned mostSlicesOfWarmUp = 500;
 static constexpr unsigned fewestCopiesForBacklog = 50;
-static constexpr unsigned mostRunningStrangers = 2;
 
 ThreadCarrierPool::ThreadCarrierPool(VMGroup& group, ThreadScheduler& scheduler)
     : m_group(group)
@@ -90,7 +90,7 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
         }
         unsigned fibers = carrier.m_numberOfFibers;
         ++result.numberOfOpen;
-        result.numberOfRunning += !isIdle && !(m_hasBacklog && carrier.m_runsStranger);
+        result.numberOfRunning += !isIdle;
         result.numberOfEmpty += !fibers;
         result.numberOfCrowded += m_movesThreads && !m_hasSeveralRealms && !isIdle && carrier.numberOfFibers() > 1;
         if (!fibers || (isIdle && !isWanted))
@@ -954,7 +954,8 @@ COLD bool ThreadCarrierPool::updateBacklog(MonotonicTime now)
     }
     if (!m_hasBacklog)
         m_startOfBacklog = now;
-    if (bool hasBacklog = unstarted > width() && mostCopies >= fewestCopiesForBacklog && now >= m_earliestBacklog; hasBacklog != m_hasBacklog)
+    bool hasBacklog = unstarted > width() && mostCopies >= fewestCopiesForBacklog && now >= m_earliestBacklog && !m_scheduler.client().mayAnswerRequests();
+    if (hasBacklog != m_hasBacklog)
         m_hasBacklog = hasBacklog;
 
     unsigned working = 0;
@@ -971,60 +972,17 @@ COLD bool ThreadCarrierPool::updateBacklog(MonotonicTime now)
 
         bool isWaiting = (carrier->m_inbox.load() & (ThreadCarrier::isIdleBit | ThreadCarrier::isInEventLoopBit)) || (carrier->m_isStuck && carrier->isInBlockingCall());
         // The starter takes its newest Thread, and may never get to the oldest.
-        bool works = m_hasBacklog && now < end && !isWaiting && !carrier->m_runsStranger && !carrier->isRoot() && carrier->m_index != m_indexOfLastStarter;
+        bool works = m_hasBacklog && now < end && !isWaiting && !carrier->isRoot() && carrier->m_index != m_indexOfLastStarter;
         if (works != carrier->m_worksOffBacklog)
             carrier->m_worksOffBacklog = works;
         working += works;
         if (isLeftBehind(*carrier) && carrier->m_unstarted.size())
-            isAnyOverdue |= carrier->m_sightingOfOldest.age(carrier->m_unstarted.positionOfOldest(), now) >= patience;
+            isAnyOverdue |= carrier->m_sightingOfOldest.age(carrier->m_unstarted.positionOfOldest(), now) >= slicesUntilOverdueIfLeftBehind * slice;
     }
+    // Each further VM slows down the others, until they lose their credit and leave more behind.
+    if (working >= width())
+        m_numberOfOverdueStarts = 1;
     return working >= width() && !isAnyOverdue;
-}
-
-// A Thread whose function no carrier is running may have nothing to do with the backlog.
-COLD JSThread* ThreadCarrierPool::findStranger(ThreadCarrier* taker)
-{
-    Vector<const void*, 16> functions;
-    for (ThreadCarrier* carrier : carriers().subspan(1)) {
-        bool runs = !(carrier->m_inbox.load() & (ThreadCarrier::isIdleBit | ThreadCarrier::isInEventLoopBit));
-        // The next would probably queue on that Lock too.
-        if (carrier != taker && (runs || (carrier->m_isPrivate && carrier->m_lastWaitWasForLock)))
-            functions.appendIfNotContains(carrier->m_function.get());
-    }
-    for (ThreadCarrier* carrier : carriers()) {
-        if (JSThread* thread = carrier->m_unstarted.size() ? carrier->m_unstarted.findStranger(functions.span(), taker) : nullptr)
-            return thread;
-    }
-    return nullptr;
-}
-
-// False if there is one, and no carrier for it.
-COLD bool ThreadCarrierPool::tryStartStranger(const Survey& survey, MonotonicTime now)
-{
-    assertIsHeld(m_lock);
-    unsigned running = 0;
-    for (ThreadCarrier* carrier : carriers()) {
-        if (carrier->m_requests.load() & ThreadCarrier::StartStranger) {
-            if (now < m_timeToAskForStrangerAgain)
-                return true;
-            // It had taken another Thread by then.
-            carrier->m_requests.fetch_and(~static_cast<uint32_t>(ThreadCarrier::StartStranger));
-        }
-        running += carrier->m_runsStranger && !carrier->m_isStuck && !(carrier->m_inbox.load() & ThreadCarrier::isInEventLoopBit);
-    }
-    if (running >= mostRunningStrangers || survey.numberOfRunning < width() || m_numberOfStartingCarriers || isTerminating() || !findStranger(nullptr))
-        return true;
-    m_timeToAskForStrangerAgain = now + slicesUntilOverdueIfThreadsEnd * Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
-    if (survey.taker && !survey.taker->m_numberOfFibers) {
-        survey.taker->request(ThreadCarrier::StartStranger);
-        return true;
-    }
-    if (m_cannotGrow || survey.numberOfOpen >= mostOpenCarriers() || now < m_timeToGrowForStranger)
-        return false;
-    if (tryAddCarrier(ThreadCarrier::StartStranger))
-        return true;
-    m_timeToGrowForStranger = now + 100_ms;
-    return false;
 }
 
 // Those that are running may be spinning until one of the others has run.
@@ -1256,10 +1214,9 @@ void ThreadCarrierPool::runMonitor()
                 found.stranded->m_sightingOfOldest.forget();
             }
         }
-        if (m_hasBacklog && tryStartStranger(found, now) && isBacklogWorkedOff && !found.numberOfOffers) {
-            m_numberOfOverdueStarts = 1;
+        if (isBacklogWorkedOff && !found.numberOfOffers)
             m_timeOfLastOverdueStart = now;
-        } else
+        else
             startOverdueThreads(found, now);
         deactivateIfNoThreadIsLeft();
         if (!isBusy && !isAnyStuckOutsideLoop)

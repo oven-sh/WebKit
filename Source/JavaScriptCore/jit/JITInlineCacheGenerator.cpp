@@ -170,9 +170,10 @@ static void generateGetByIdInlineAccessWithThreads(CCallHelpers& jit, GPRReg pro
     GPRReg valueGPR = resultGPR == baseGPR ? takeRegister() : resultGPR;
 
     if (cacheType == CacheType::MegamorphicWithThreads) {
-        jit.move(CCallHelpers::TrustedImmPtr(uid), scratchGPR);
-        outSlowCases.append(loadMegamorphicPropertyWithThreads(jit, baseGPR, scratchGPR, valueGPR, takeRegister(), structureIDGPR));
-        jit.move(valueGPR, resultGPR);
+        RELEASE_ASSERT(baseGPR == MegamorphicLoad::baseGPR && propertyCacheGPR == GPRInfo::argumentGPR1);
+        MegamorphicLoad::emitCall(jit, uid);
+        outSlowCases.append(jit.branchIfEmpty(MegamorphicLoad::resultGPR));
+        jit.move(MegamorphicLoad::resultGPR, resultGPR);
         return;
     }
     if (cacheType == CacheType::ArrayLength) {
