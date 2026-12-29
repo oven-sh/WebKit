@@ -2281,6 +2281,12 @@ std::tuple<unsigned, InlineAttribute> ByteCodeParser::inliningCost(CallVariant c
     if (!m_graph.m_plan.isFTL())
         targetCodeBlock = codeBlock;
 
+    // With threads, a caller keeps the bytecode that it had before there was a debugger.
+    if (m_graph.usesThreads() && codeBlock->wasCompiledWithDebuggingOpcodes()) {
+        VERBOSE_LOG("    Failing because the debugger is in use.\n");
+        return { UINT_MAX, InlineAttribute::None };
+    }
+
     if (codeBlock->couldBeTainted() != m_codeBlock->couldBeTainted()) {
         VERBOSE_LOG("    Failing because taintedness of callee does not match the caller");
         return { UINT_MAX, InlineAttribute::None };
