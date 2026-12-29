@@ -2716,6 +2716,15 @@ void JSGlobalObject::endStoresToVariablesWithoutLock()
     m_varReadOnlyWatchpointSet->fireAll(vm, "A variable is about to become read-only");
 }
 
+void JSGlobalObject::prepareToOverrideExports()
+{
+    if (!threadsUseJIT() || m_constantExportsWatchpointSet.hasBeenInvalidated())
+        return;
+    VM& vm = this->vm();
+    StopOtherThreadsScope stopOtherThreads { vm };
+    m_constantExportsWatchpointSet.fireAll(vm, "An export may be replaced");
+}
+
 // https://tc39.es/ecma262/#sec-candeclareglobalfunction
 bool JSGlobalObject::canDeclareGlobalFunction(const Identifier& ident)
 {
