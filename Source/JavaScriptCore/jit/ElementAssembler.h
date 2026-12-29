@@ -9,6 +9,7 @@
 
 #include "IndexingType.h"
 #include "MacroAssembler.h"
+#include "StructureID.h"
 #include <wtf/ScopedLambda.h>
 
 // Accesses to the elements of an object that other threads may be changing ("Elements" in docs/ThreadsJIT.md). Each stands alone:
@@ -40,6 +41,21 @@ enum class Bound : bool { Length, Vector };
 [[nodiscard]] JumpList push(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID bits, RegisterID result, RegisterID scratch);
 
 [[nodiscard]] JumpList pop(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID result, RegisterID scratch1, RegisterID scratch2);
+
+// Falls through if the array has one of the structures, which are of that shape, and no such element.
+[[nodiscard]] JumpList testForAbsence(MacroAssembler&, IndexingType shape, StructureID, StructureID ifCopyOnWrite, RegisterID array, RegisterID index, RegisterID scratch1, RegisterID scratch2);
+
+// In a write, for an object that has had the shape.
+[[nodiscard]] int32_t bitsAgainstOverwriting(IndexingType shape);
+
+// See "Holds" in docs/ThreadsJIT.md. If holdVector() fails, it leaves the slot to LoopHolds::tryHoldVector() or releaseVectors().
+[[nodiscard]] MacroAssembler::Jump branchIfOtherVectorIsHeld(MacroAssembler&, unsigned slot, RegisterID vm, RegisterID butterfly);
+[[nodiscard]] MacroAssembler::Jump branchIfIndexIsNotHeld(MacroAssembler&, unsigned slot, RegisterID vm, RegisterID index);
+[[nodiscard]] JumpList holdVector(MacroAssembler&, unsigned slot, IndexingType shape, RegisterID vm, RegisterID array, RegisterID butterfly, RegisterID scratch);
+void releaseVectors(MacroAssembler&, unsigned numberOfSlots, RegisterID vm, RegisterID scratch);
+
+// JSArrayIterator::tryAdvance(), but for the end. The new index is a JSValue.
+[[nodiscard]] JumpList advanceIterator(MacroAssembler&, RegisterID iterator, RegisterID index, RegisterID newIndex, RegisterID scratch1, RegisterID scratch2);
 
 } // namespace JSC::ElementAssembler
 

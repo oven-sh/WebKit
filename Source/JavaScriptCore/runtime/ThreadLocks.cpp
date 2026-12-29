@@ -1247,6 +1247,38 @@ bool LoopHolds::tryHold(JSCell* cell, unsigned index, OptionSet<Request> request
     return false;
 }
 
+bool LoopHolds::tryHoldVector(VM& vm, JSCell* array, unsigned slot)
+{
+    using namespace ThreadLocksInternal;
+    LoopHolds& holds = *vm.ownership().loopHolds;
+    Word& word = ThreadLocks::wordOf(array);
+    if (word.load(std::memory_order_relaxed) & sharedBit)
+        --holds.m_fencesLeft;
+    else if (holds.m_refusals) {
+        --holds.m_refusals;
+        return false;
+    } else {
+        Ownership::adoptForLoop(vm, array);
+        holds.m_slots[slot].store(array, std::memory_order_release);
+        WTF::compilerFence();
+        uint32_t header = Ownership::headerOf(word).load();
+        if ((header & (Ownership::tagMask | lockBits)) == WTF::atomicLoad<MemoryOrder::Relaxed>(&vm.ownership().owned))
+            return true;
+    }
+    return holds.tryHold(array, slot, Request::Row);
+}
+
+void LoopHolds::releaseVectors(VM& vm)
+{
+    static_assert(HeldVector::count <= numberOfSlots);
+    LoopHolds& holds = *vm.ownership().loopHolds;
+    for (unsigned slot = 0; slot < HeldVector::count; ++slot) {
+        if (holds.m_slots[slot].load(std::memory_order_relaxed))
+            holds.m_slots[slot].store(nullptr, std::memory_order_release);
+        vm.heldVectors()[slot].length = 0;
+    }
+}
+
 void LoopHolds::releaseAll()
 {
     for (Slot& slot : m_slots)
@@ -1316,7 +1348,7 @@ void LoopHolds::tellHoldersThatListMayHaveGrown(JSCell* cell)
 
 void LoopHolds::keepHoldWithoutTag(JSCell* cell)
 {
-    if (cell->type() == ArrayType && std::ranges::any_of(m_slots, [&](JSCell* held) { return revocableHoldOf(held) == revocableHoldOf(cell); }))
+    if (cell->indexingType() & IsArray && std::ranges::any_of(m_slots, [&](JSCell* held) { return revocableHoldOf(held) == revocableHoldOf(cell); }))
         ThreadLocks::wordOf(cell).fetch_or(ThreadLocks::sharedBit);
 }
 

@@ -48,3 +48,9 @@ race(rounds / 10, makeObjects, array => {
         array[0][0] = age;
     }
 }, array => assert(readAroundAllocations(array)[0]));
+
+// The test for a hole stays when nothing uses the element.
+const hasAfterRead = optimized("a, i", "const unused = a[i]; return i in a;", func => func(filled(3, "x"), 1));
+const withHole = filled(3, "x");
+delete withHole[1];
+shouldBe(hasAfterRead(withHole, 1), false);

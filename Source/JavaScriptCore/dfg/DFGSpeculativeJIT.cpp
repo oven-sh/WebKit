@@ -2425,6 +2425,8 @@ void SpeculativeJIT::compileContiguousPutByVal(Node* node)
 
     StorageOperand storage(this, m_graph.varArgChild(node, 3));
     GPRReg storageReg = storage.gpr();
+    if (m_isInWrite) [[unlikely]]
+        speculateElementsAreWritable(node, baseReg, storageReg);
 
     ArrayMode arrayMode = node->arrayMode();
     if (node->op() == PutByValDirectResolved) {
@@ -2502,6 +2504,8 @@ void SpeculativeJIT::compileDoublePutByVal(Node* node)
 
     StorageOperand storage(this, m_graph.varArgChild(node, 3));
     GPRReg storageReg = storage.gpr();
+    if (m_isInWrite) [[unlikely]]
+        speculateElementsAreWritable(node, baseReg, storageReg);
 
     if (node->op() == PutByValDirectResolved) {
         ASSERT(arrayMode.isInBounds());

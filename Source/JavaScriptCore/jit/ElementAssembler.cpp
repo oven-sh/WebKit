@@ -8,9 +8,12 @@
 
 #if ENABLE(JIT)
 
+#include "AOTOwnership.h"
 #include "Butterfly.h"
 #include "CellLockAssembler.h"
+#include "JSArrayIterator.h"
 #include "JSObject.h"
+#include "LoopHolds.h"
 #include "ThreadsAccessAssembler.h"
 #include "VM.h"
 
@@ -76,26 +79,35 @@ static Jump branchIfNotWritable(MacroAssembler& jit, IndexingType shape, Registe
     return jit.branch32(MacroAssembler::NotEqual, indexingByte, TrustedImm32(shape));
 }
 
-// Does not go on behind its code. Readers do not see a section, so the change keeps its stores in order.
-static void changeInWrite(MacroAssembler& jit, ThreadsAccess::WriteMode mode, IndexingType shape, RegisterID object, RegisterID butterfly, RegisterID scratch, JumpList& done, JumpList& failed, const ScopedLambda<void(JumpList&)>& change)
+// Does not go on behind its code.
+static void emitWrite(MacroAssembler& jit, ThreadsAccess::WriteMode mode, RegisterID object, RegisterID vm, RegisterID scratch, JumpList& done, JumpList& failed, const ScopedLambda<void(JumpList&)>& body)
 {
-    jit.loadCurrentVM(butterfly);
-    auto begin = ThreadsAccess::beginWrite(jit, butterfly, object, scratch, mode);
-    jit.load8(headerOf(object), scratch);
-    JumpList givesUp = branchIfNotWritable(jit, shape, scratch);
-    jit.loadPtr(butterflyOf(object), butterfly);
-    change(givesUp);
-    jit.loadCurrentVM(butterfly);
-    auto end = ThreadsAccess::endWrite(jit, butterfly, ThreadsAccess::RunsBarrier::No);
+    jit.loadCurrentVM(vm);
+    auto begin = ThreadsAccess::beginWrite(jit, vm, object, scratch, mode);
+    JumpList givesUp;
+    body(givesUp);
+    jit.loadCurrentVM(vm);
+    auto end = ThreadsAccess::endWrite(jit, vm, ThreadsAccess::RunsBarrier::No);
     done.append(jit.jump());
 
     givesUp.link(&jit);
-    jit.loadCurrentVM(butterfly);
-    auto endWithoutChange = ThreadsAccess::endWrite(jit, butterfly, ThreadsAccess::RunsBarrier::No);
+    jit.loadCurrentVM(vm);
+    auto endWithoutChange = ThreadsAccess::endWrite(jit, vm, ThreadsAccess::RunsBarrier::No);
     failed.append(jit.jump());
 
     for (auto& slowPath : { begin, end, endWithoutChange })
         slowPath.generate(jit);
+}
+
+// Readers do not see a section, so the change keeps its stores in order.
+static void changeInWrite(MacroAssembler& jit, ThreadsAccess::WriteMode mode, IndexingType shape, RegisterID object, RegisterID butterfly, RegisterID scratch, JumpList& done, JumpList& failed, const ScopedLambda<void(JumpList&)>& change)
+{
+    emitWrite(jit, mode, object, butterfly, scratch, done, failed, [&](JumpList& givesUp) {
+        jit.load8(headerOf(object), scratch);
+        givesUp.append(branchIfNotWritable(jit, shape, scratch));
+        jit.loadPtr(butterflyOf(object), butterfly);
+        change(givesUp);
+    });
 }
 
 JumpList loadLength(MacroAssembler& jit, RegisterID object, RegisterID result, RegisterID header)
@@ -191,6 +203,90 @@ JumpList pop(MacroAssembler& jit, IndexingType shape, RegisterID array, Register
         jit.store32(length, lengthOf(butterfly));
         Ordering::fenceStores(jit);
         jit.store64(TrustedImm64(shape == DoubleShape ? PNaNAsBits : JSValue::encode(JSValue())), slotOf(butterfly, length));
+    });
+    done.link(&jit);
+    return failed;
+}
+
+JumpList testForAbsence(MacroAssembler& jit, IndexingType shape, StructureID structure, StructureID ifCopyOnWrite, RegisterID array, RegisterID index, RegisterID butterfly, RegisterID scratch)
+{
+    JumpList done;
+    JumpList failed = jit.branchTest32(MacroAssembler::Signed, index);
+    emitWrite(jit, ThreadsAccess::WriteMode::Shared, array, butterfly, scratch, done, failed, [&](JumpList& givesUp) {
+        jit.load32(Address(array, JSCell::structureIDOffset()), scratch);
+        Jump hasStructure = jit.branch32(MacroAssembler::Equal, scratch, TrustedImm32(ifCopyOnWrite.bits()));
+        givesUp.append(jit.branch32(MacroAssembler::NotEqual, scratch, TrustedImm32(structure.bits())));
+        hasStructure.link(&jit);
+        jit.loadPtr(butterflyOf(array), butterfly);
+        JumpList isAbsent = jit.branch32(MacroAssembler::AboveOrEqual, index, lengthOf(butterfly));
+        jit.load64(slotOf(butterfly, index), scratch);
+        isAbsent.append(boxUnlessHole(jit, shape, scratch));
+        givesUp.append(jit.jump());
+        isAbsent.link(&jit);
+    });
+    done.link(&jit);
+    return failed;
+}
+
+int32_t bitsAgainstOverwriting(IndexingType shape)
+{
+    return (IndexingShapeMask & ~shape) | CopyOnWrite | elementsMayMoveBit;
+}
+
+static Address loopHoldsOf(RegisterID vm) { return Address(vm, VM::offsetOfOwnership() + OBJECT_OFFSETOF(AOT::OwnershipWords, loopHolds)); }
+static Address heldButterflyOf(RegisterID vm, unsigned slot) { return Address(vm, VM::offsetOfHeldVector(slot) + OBJECT_OFFSETOF(HeldVector, butterfly)); }
+static Address heldLengthOf(RegisterID vm, unsigned slot) { return Address(vm, VM::offsetOfHeldVector(slot) + OBJECT_OFFSETOF(HeldVector, length)); }
+
+Jump branchIfOtherVectorIsHeld(MacroAssembler& jit, unsigned slot, RegisterID vm, RegisterID butterfly)
+{
+    return jit.branchPtr(MacroAssembler::NotEqual, butterfly, heldButterflyOf(vm, slot));
+}
+
+Jump branchIfIndexIsNotHeld(MacroAssembler& jit, unsigned slot, RegisterID vm, RegisterID index)
+{
+    return jit.branch32(MacroAssembler::AboveOrEqual, index, heldLengthOf(vm, slot));
+}
+
+JumpList holdVector(MacroAssembler& jit, unsigned slot, IndexingType shape, RegisterID vm, RegisterID array, RegisterID butterfly, RegisterID scratch)
+{
+    jit.loadPtr(loopHoldsOf(vm), scratch);
+    Ordering::storeRelease64(jit, array, Address(scratch, LoopHolds::offsetOfSlot(slot)));
+    jit.load32(headerOf(array), scratch);
+    jit.and32(TrustedImm32(AOT::Ownership::tagMask | AOT::Ownership::lockBits | bitsAgainstOverwriting(shape)), scratch);
+    Jump isOwner = jit.branch32(MacroAssembler::Equal, scratch, Address(vm, VM::offsetOfOwnership() + OBJECT_OFFSETOF(AOT::OwnershipWords, owned)));
+    jit.and32(TrustedImm32(~AOT::Ownership::tagMask), scratch);
+    JumpList failed = jit.branch32(MacroAssembler::NotEqual, scratch, TrustedImm32(ThreadLocks::sharedBit));
+    Ordering::fenceLoads(jit);
+    jit.loadPtr(loopHoldsOf(vm), scratch);
+    failed.append(jit.branch32(MacroAssembler::NotEqual, Address(scratch, LoopHolds::offsetOfLimitWithoutFence()), TrustedImm32(LoopHolds::limitOfSharedWords)));
+    isOwner.link(&jit);
+
+    failed.append(jit.branchPtr(MacroAssembler::NotEqual, butterfly, butterflyOf(array)));
+    jit.storePtr(butterfly, heldButterflyOf(vm, slot));
+    jit.load32(lengthOf(butterfly), scratch);
+    jit.store32(scratch, heldLengthOf(vm, slot));
+    return failed;
+}
+
+void releaseVectors(MacroAssembler& jit, unsigned numberOfSlots, RegisterID vm, RegisterID scratch)
+{
+    jit.loadPtr(loopHoldsOf(vm), scratch);
+    Ordering::fenceStores(jit);
+    for (unsigned slot = 0; slot < numberOfSlots; ++slot) {
+        jit.store64(TrustedImm32(0), Address(scratch, LoopHolds::offsetOfSlot(slot)));
+        jit.store32(TrustedImm32(0), heldLengthOf(vm, slot));
+    }
+}
+
+JumpList advanceIterator(MacroAssembler& jit, RegisterID iterator, RegisterID index, RegisterID newIndex, RegisterID scratch1, RegisterID scratch2)
+{
+    Address field(iterator, JSArrayIterator::offsetOfInternalField(static_cast<unsigned>(JSArrayIterator::Field::Index)));
+    JumpList done;
+    JumpList failed = jit.branchTest32(MacroAssembler::Signed, newIndex);
+    emitWrite(jit, ThreadsAccess::WriteMode::Exclusive, iterator, scratch1, scratch2, done, failed, [&](JumpList& givesUp) {
+        jit.or64(TrustedImm64(JSValue::NumberTag), index, scratch1);
+        givesUp.append(jit.branch64(MacroAssembler::NotEqual, scratch1, field));
+        jit.store64(newIndex, field);
     });
     done.link(&jit);
     return failed;

@@ -39,6 +39,7 @@
 #include "DFGPhase.h"
 #include "DFGPromotedHeapLocation.h"
 #include "DFGSSACalculator.h"
+#include "DFGSharedElements.h"
 #include "DFGValidate.h"
 #include "JSArrayIterator.h"
 #include "JSAsyncFromSyncIterator.h"
@@ -1535,6 +1536,14 @@ private:
                 m_heap.escape(node->child1().node());
             break;
         }
+
+        case AccessSharedElements:
+            // Only another thread can make this fail.
+            target = m_heap.onlyLocalAllocation(node->child1().node());
+            if (SharedElementAccess::of(node).kind != SharedElementAccess::Kind::Advance || !target || !target->isInternalFieldObjectAllocation() || m_heap.follow(node->child2().node()) || m_heap.follow(node->child3().node()))
+                goto escapeChildren;
+            writes.add(PromotedLocationDescriptor(InternalFieldObjectPLoc, static_cast<unsigned>(JSArrayIterator::Field::Index)), LazyNode(node->child3().node()));
+            break;
 
         case PutInternalField: {
             target = m_heap.onlyLocalAllocation(node->child1().node());

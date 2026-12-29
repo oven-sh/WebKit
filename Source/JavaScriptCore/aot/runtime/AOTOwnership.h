@@ -75,6 +75,8 @@ void useWordsOf(VM&);
 
 // For a sample of the locks that the JIT's code takes, before it takes one.
 void reviewWrite(VM&, JSCell*, bool isShared);
+// Gives an array the thread's tag if it can. Otherwise the loop is going to set the shared bit.
+void adoptForLoop(VM&, JSCell*);
 
 constexpr bool mayHaveOwner(JSType type)
 {
@@ -176,6 +178,7 @@ inline void willDestroyVM(VM&) { }
 inline void didChangeBarrier(VM&) { }
 inline void useWordsOf(VM&) { }
 inline void reviewWrite(VM&, JSCell*, bool) { }
+inline void adoptForLoop(VM&, JSCell*) { }
 inline uint32_t takeFromOtherOwner(JSCell* cell) { return headerOf(ThreadLocks::wordOf(cell)).load(); }
 inline void close(JSCell*) { }
 inline void tryCloseForLoop(JSCell*) { }

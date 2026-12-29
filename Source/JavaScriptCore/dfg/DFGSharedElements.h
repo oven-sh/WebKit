@@ -14,6 +14,10 @@
 #include "MacroAssembler.h"
 #include "SpeculatedType.h"
 
+namespace JSC {
+class AssemblyHelpers;
+}
+
 namespace JSC::DFG {
 
 class Graph;
@@ -28,6 +32,8 @@ struct SharedElementAccess {
         Has,
         Put,
         PutDirect,
+        // JSArrayIterator::tryAdvance(), from the index to the value.
+        Advance,
         Push,
         Pop,
         // The object is an array iterator. Gives its next value, or VM::fastArraySentinel() if it has ended.
@@ -45,7 +51,7 @@ struct SharedElementAccess {
     static SharedElementAccess of(Node*);
     uint32_t asWord() const { return std::bit_cast<uint32_t>(*this); }
 
-    bool hasIndex() const { return kind >= Kind::Get && kind <= Kind::PutDirect; }
+    bool hasIndex() const { return kind >= Kind::Get && kind <= Kind::Advance; }
     bool hasValue() const { return kind >= Kind::Put && kind <= Kind::Push; }
     bool doesAnything() const { return miss == Miss::DoesAnything; }
     SpeculatedType resultType() const;
@@ -53,7 +59,7 @@ struct SharedElementAccess {
     void dump(PrintStream&) const;
 
     // Gives a JSValue, or jumps to where operationAccessSharedElements() is called. See ElementAssembler.h for the registers.
-    [[nodiscard]] MacroAssembler::JumpList emit(MacroAssembler&, VM&, GPRReg object, GPRReg index, GPRReg bits, GPRReg result, GPRReg scratch1, GPRReg scratch2) const;
+    [[nodiscard]] MacroAssembler::JumpList emit(AssemblyHelpers&, JSGlobalObject*, GPRReg object, GPRReg index, GPRReg bits, GPRReg result, GPRReg scratch1, GPRReg scratch2) const;
 
     Kind kind;
     Miss miss;
@@ -70,6 +76,15 @@ JSC_DECLARE_JIT_OPERATION(operationAccessSharedElements, EncodedJSValue, (JSGlob
 
 // Null if the object no longer has the shape, or its elements may move.
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationGetValidatedButterfly, Butterfly*, (JSObject*, uint32_t shape));
+
+// For a store that has found no hold. Gives ExitKindUnset if it has stored, and otherwise OutOfBounds or UnstableButterfly.
+JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationHoldAndOverwriteElement, size_t, (VM*, JSObject*, Butterfly*, uint32_t index, int64_t bits, uint32_t slotAndShape));
+
+// Whether the node is a store of the program into a butterfly that was kept. It tests the current length itself.
+bool overwritesElement(Graph&, Node*);
+
+// Whether the node is one of the stores that follow the allocation of an array, before anything else has seen that.
+bool initializesNewArray(Node*);
 
 // Whether a read has to test for an int32, since another thread converts that shape in place.
 bool mayFindConvertedElement(Graph&, Node*);

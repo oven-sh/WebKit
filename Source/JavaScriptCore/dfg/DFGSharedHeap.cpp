@@ -12,13 +12,16 @@
 #include "DFGBlockInsertionSet.h"
 #include "DFGClobberize.h"
 #include "DFGDoesGC.h"
+#include "DFGDominators.h"
 #include "DFGGraph.h"
 #include "DFGInsertionSet.h"
 #include "DFGNaturalLoops.h"
 #include "DFGPhase.h"
+#include "DFGSharedElements.h"
 #include "GetByStatus.h"
 #include "InByStatus.h"
 #include "JSCInlines.h"
+#include "LoopHolds.h"
 #include "ProbeContext.h"
 #include "PutByStatus.h"
 #include "StableSlots.h"
@@ -213,8 +216,18 @@ static bool isShared(AbstractHeapKind kind)
 Heaps heapsObservedBy(Graph& graph, Node* node)
 {
     Heaps heaps;
-    if (!node->hasResult() && !node->isTuple() && node->op() != CheckStructure && node->op() != CheckStructureOrEmpty)
+    if (!node->hasResult() && !node->isTuple() && node->op() != CheckStructure && node->op() != CheckStructureOrEmpty) {
+        // That the store was in bounds tells of the current length.
+        if (overwritesElement(graph, node) || node->op() == AccessSharedElements)
+            heaps.append(Butterfly_publicLength);
+        // The array may have been read with an earlier shape.
+        if (overwritesElement(graph, node) && node->arrayMode().type() != Array::Int32) {
+            heaps.append(IndexedInt32Properties);
+            if (node->arrayMode().type() != Array::Double)
+                heaps.append(IndexedDoubleProperties);
+        }
         return heaps;
+    }
     bool readsElements = false;
     forEachRead(graph, node, [&](AbstractHeap heap) {
         if (heap.kind() >= IndexedInt32Properties && heap.kind() <= IndexedArrayStorageProperties)
@@ -273,8 +286,9 @@ static void SYSV_ABI meet(Probe::Context&)
     if (!words || words[0] <= 0 || --words[0])
         return;
     words[1] = 1;
+    LoopHolds& holds = *VMGroup::currentVM()->ownership().loopHolds;
     // The other thread may have to stop this one.
-    for (MonotonicTime deadline = MonotonicTime::now() + 20_ms; words[1] == 1 && MonotonicTime::now() < deadline;)
+    for (MonotonicTime deadline = MonotonicTime::now() + 20_ms; words[1] == 1 && !holds.isAnyWanted() && MonotonicTime::now() < deadline;)
         Thread::yield();
 }
 
@@ -350,7 +364,11 @@ static bool isBrief(Graph& graph, Node* node)
     case GetClosureVar:
     case GetGlobalVar:
     case GetGlobalLexicalVariable:
+    case GetArrayLength:
+    case CheckButterfly:
         return true;
+    case GetByVal:
+        return node->arrayMode().usesButterfly();
     case ArithAdd:
     case ArithSub:
     case ArithMul:
@@ -546,6 +564,10 @@ public:
         case MaterializeNewObject:
         case CreateThis:
         case ObjectCreate:
+        case NewArray:
+        case NewArrayWithSize:
+        case NewArrayWithButterfly:
+        case MaterializeNewArrayWithButterfly:
             m_entries.append({ node, false });
             break;
         default:
@@ -603,7 +625,20 @@ private:
         case ReallocatePropertyStorage:
         case NukeStructureAndSetButterfly:
         case PutStructure:
+        case CheckArray:
+        case Arrayify:
+        case ArrayifyToStructure:
+        case GetValidatedButterfly:
+        case CheckButterfly:
+        case GetArrayLength:
             return false;
+        case GetByVal:
+        case PutByVal:
+        case PutByValDirect:
+        case PutByValDirectResolved:
+            return indexOfChild || !node->arrayMode().usesButterfly();
+        case AccessSharedElements:
+            return indexOfChild || SharedElementAccess::of(node).doesAnything();
         case PutByOffset:
             return indexOfChild == 2;
         case MultiPutByOffset:
@@ -616,12 +651,168 @@ private:
     Vector<Entry> m_entries;
 };
 
+// See "Holds" in docs/ThreadsJIT.md.
+class HoldsOfStrips {
+public:
+    HoldsOfStrips(Graph& graph)
+        : m_graph(graph)
+    {
+        if (graph.m_form != SSA)
+            return;
+        graph.initializeNodeOwners();
+        for (BasicBlock* block : graph.blocksInNaturalOrder()) {
+            Node* terminal = block->terminal();
+            if (terminal->op() != Branch || terminal->child1()->op() != StripGoesOn)
+                continue;
+            if (auto* loop = graph.ensureSSANaturalLoops().innerMostLoopOf(block); loop && loop->isInnerMostLoop())
+                m_strips.append({ loop, block, { }, { } });
+        }
+        for (Strip& strip : m_strips) {
+            for (unsigned index = strip.loop->size(); index--;) {
+                BasicBlock* block = strip.loop->at(index);
+                if (std::any_of(block->begin(), block->end(), [&](Node* node) { return needsRelease(node); }))
+                    strip.blocksThatRelease.append(block);
+            }
+        }
+    }
+
+    bool tryHoldFor(Node* store)
+    {
+        auto strip = std::ranges::find_if(m_strips, [&](const Strip& strip) { return contains(strip, store->owner); });
+        if (strip == m_strips.end() || !store->arrayMode().isJSArray() || !isLikelyInvariant(*strip, m_graph.child(store, 0).node()))
+            return false;
+        auto& dominators = m_graph.ensureSSADominators();
+        for (BasicBlock* block : strip->blocksThatRelease) {
+            if (dominators.dominates(block, strip->latch) || dominators.dominates(block, store->owner))
+                return false;
+        }
+
+        auto butterflyOf = [&](Node* node) { return m_graph.child(node, 3).node(); };
+        auto butterflyMayVary = [&](Node* node) { return contains(*strip, butterflyOf(node)->owner); };
+        size_t slot = strip->firstStores.findIf([&](Node* other) {
+            bool areUnrolledCopies = other->origin.semantic == store->origin.semantic && butterflyMayVary(other) && butterflyMayVary(store);
+            return other->arrayMode().type() == store->arrayMode().type() && (butterflyOf(other) == butterflyOf(store) || areUnrolledCopies);
+        });
+        if (slot == notFound) {
+            slot = strip->firstStores.size();
+            if (slot == HeldVector::count)
+                return false;
+            strip->firstStores.append(store);
+        }
+        m_graph.m_sharedHeap.holdsOfStores.add(store, Hold { static_cast<unsigned>(slot), butterflyMayVary(store) });
+        return true;
+    }
+
+    void insertReleases(InsertionSet& insertionSet)
+    {
+        for (const Strip& strip : m_strips) {
+            if (strip.firstStores.isEmpty())
+                continue;
+            auto releaseAtHead = [&](BasicBlock* block) {
+                insertionSet.insertNode(0, SpecNone, ReleaseHolds, block->at(0)->origin, OpInfo(static_cast<unsigned>(strip.firstStores.size())));
+                insertionSet.execute(block);
+            };
+            // These have no store with a hold.
+            for (BasicBlock* block : strip.blocksThatRelease)
+                releaseAtHead(block);
+            for (unsigned index = strip.loop->size(); index--;) {
+                for (BasicBlock* successor : strip.loop->at(index)->successors()) {
+                    if (!contains(strip, successor))
+                        releaseAtHead(successor);
+                }
+            }
+        }
+    }
+
+private:
+    struct Strip {
+        const SSANaturalLoop* loop;
+        BasicBlock* latch;
+        Vector<BasicBlock*> blocksThatRelease;
+        // By slot.
+        Vector<Node*> firstStores;
+    };
+
+    bool contains(const Strip& strip, BasicBlock* block) { return m_graph.m_ssaNaturalLoops->innerMostLoopOf(block) == strip.loop; }
+
+    // Loads stay in their loop for the sake of their order.
+    bool isLikelyInvariant(const Strip& strip, Node* node, unsigned depth = 0)
+    {
+        if (node->hasConstant() || !contains(strip, node->owner))
+            return true;
+        auto childIs = [&](unsigned index) { return depth < 4 && isLikelyInvariant(strip, m_graph.child(node, index).node(), depth + 1); };
+        switch (node->op()) {
+        case GetStack:
+        case GetGlobalVar:
+        case GetGlobalLexicalVariable:
+        case GetClosureVar:
+            return true;
+        case MultiGetByOffset:
+            return childIs(0);
+        case GetByOffset:
+            return childIs(1);
+        case GetByVal:
+            return childIs(0) && childIs(1);
+        default:
+            return false;
+        }
+    }
+
+    // It may wait for another thread, take long, or change the shape, the butterfly or the length of an array.
+    bool needsRelease(Node* node)
+    {
+        switch (node->op()) {
+        // Their operations release the holds.
+        case GetValidatedButterfly:
+        case AccessSharedElements:
+        case PutByOffset:
+        case PutStructure:
+
+        case StripGoesOn:
+        case InvalidationPoint:
+        case GetButterfly:
+        case GetIndexedPropertyStorage:
+        case GetUndetachedTypeArrayLength:
+        case GetInternalField:
+        case DataViewGetInt:
+        case DataViewGetFloat:
+        case DataViewSet:
+        case StringCharCodeAt:
+        case ArithUnary:
+        case ArithPow:
+        case ArithRound:
+        case ArithCeil:
+        case ArithTrunc:
+        case ArithFRound:
+        case ArithClz32:
+        case ToBoolean:
+            return doesGC(m_graph, node);
+        case LoopHint:
+            return Options::returnEarlyFromInfiniteLoopsForFuzzing();
+        case PutClosureVar:
+        case PutGlobalVariable:
+            return doesGC(m_graph, node) || writesOverlap(m_graph, node, Watchpoint_fire);
+        case GetByVal:
+        case PutByVal:
+        case PutByValDirect:
+        case PutByValDirectResolved:
+            return !node->arrayMode().isInBounds() || doesGC(m_graph, node) || clobbersHeap(m_graph, node);
+        default:
+            return !isBrief(m_graph, node) && !node->isPhantomAllocation();
+        }
+    }
+
+    Graph& m_graph;
+    Vector<Strip> m_strips;
+};
+
 class LoweringPhase : public Phase {
 public:
     LoweringPhase(Graph& graph)
         : Phase(graph, "shared access lowering"_s)
         , m_insertionSet(graph)
         , m_newObjectsAtHead(graph.numBlocks())
+        , m_holds(graph)
     {
     }
 
@@ -644,6 +835,7 @@ public:
             endWrite();
             m_insertionSet.execute(block);
         }
+        m_holds.insertReleases(m_insertionSet);
         return !m_hasFailed;
     }
 
@@ -710,6 +902,11 @@ private:
 
     void handleNode()
     {
+        if (overwritesElement(m_graph, m_node))
+            return handleStoreOfElement();
+        if (m_writeIsShared && !isBrief(m_graph, m_node))
+            endWrite();
+
         switch (m_node->op()) {
         case GetByOffset:
         case GetGetterSetterByOffset:
@@ -786,6 +983,21 @@ private:
         }
     }
 
+    // In a write, the store tests the shape and the butterfly again.
+    void handleStoreOfElement()
+    {
+        Node* base = m_graph.child(m_node, 0).node();
+        if (base != m_objectOfWrite || !m_writeIsShared) {
+            endWrite();
+            if (m_newObjects.contains(base) || m_holds.tryHoldFor(m_node))
+                return;
+            m_insertionSet.insertNode(m_index, SpecNone, BeginWrite, m_node->origin, OpInfo(true), Edge(base, KnownCellUse));
+            m_objectOfWrite = base;
+            m_writeIsShared = true;
+        }
+        m_indexBehindLastWrite = m_index + 1;
+    }
+
     void fail()
     {
         dataLogLnIf(Options::logDFGRefusalsForThreads(), "Refused for threads: ", Graph::opName(m_node->op()), " to an object that may be shared, in ", m_graph.m_codeBlock->inferredNameWithHash(), " at ", m_node->origin.semantic);
@@ -843,12 +1055,14 @@ private:
 
     void endWrite()
     {
+        m_writeIsShared = false;
         if (std::exchange(m_objectOfWrite, nullptr))
             m_insertionSet.insertNode(m_indexBehindLastWrite, SpecNone, EndWrite, m_block->at(m_indexBehindLastWrite - 1)->origin.withInvalidExit());
     }
 
     InsertionSet m_insertionSet;
     Vector<std::optional<NewObjects>> m_newObjectsAtHead;
+    HoldsOfStrips m_holds;
     NewObjects m_newObjects;
     // What has been looked at since the last load.
     Vector<std::pair<Node*, RegisteredStructureSet>, 4> m_tests;
@@ -860,6 +1074,7 @@ private:
     const RegisteredStructureSet* m_structuresInWrite { nullptr };
     unsigned m_indexBehindLastWrite { 0 };
     Node* m_unpublishedStorage { nullptr };
+    bool m_writeIsShared { false };
     bool m_hasFailed { false };
 };
 

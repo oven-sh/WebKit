@@ -1277,7 +1277,7 @@ private:
                 constexpr unsigned maxNewArraySizeToSplitForSinking = 8;
                 if (!m_graph.m_plan.isFTL() || m_graph.m_form != SSA)
                     break;
-                if (!Options::useObjectAllocationSinking() || !Options::useArrayAllocationSinking() || m_graph.usesThreads())
+                if (!Options::useObjectAllocationSinking() || !Options::useArrayAllocationSinking())
                     break;
                 unsigned length = node->numChildren();
                 if (!length || length > maxNewArraySizeToSplitForSinking || node->indexingType() != ArrayWithContiguous)

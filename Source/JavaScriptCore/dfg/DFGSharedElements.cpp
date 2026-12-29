@@ -22,6 +22,7 @@
 #include "JSArrayIterator.h"
 #include "JSCInlines.h"
 #include "JSSentinel.h"
+#include "LoopHolds.h"
 #include "ThreadRestriction.h"
 #include <wtf/IndexMap.h>
 
@@ -40,6 +41,7 @@ SpeculatedType SharedElementAccess::resultType() const
     case Kind::Length:
         return SpecInt32Only;
     case Kind::Has:
+    case Kind::Advance:
         return SpecBoolean;
     case Kind::Put:
     case Kind::PutDirect:
@@ -62,7 +64,7 @@ SpeculatedType SharedElementAccess::resultType() const
 // Whatever went wrong, these make the next compilation choose a more general form.
 ExitKind SharedElementAccess::exitKind() const
 {
-    if (!hasIndex())
+    if (!hasIndex() || kind == Kind::Advance)
         return ExoticObjectMode;
     return miss == Miss::GivesUndefined ? NegativeIndex : LoadFromHole;
 }
@@ -72,9 +74,9 @@ void SharedElementAccess::dump(PrintStream& out) const
     out.print(kind, "+"_s, IndexingTypeDump(shape), "+"_s, miss);
 }
 
-MacroAssembler::JumpList SharedElementAccess::emit(MacroAssembler& jit, VM&, GPRReg object, GPRReg index, GPRReg bits, GPRReg result, GPRReg scratch1, GPRReg scratch2) const
+MacroAssembler::JumpList SharedElementAccess::emit(AssemblyHelpers& jit, JSGlobalObject* globalObject, GPRReg object, GPRReg index, GPRReg bits, GPRReg result, GPRReg scratch1, GPRReg scratch2) const
 {
-    if (shape == NoIndexingShape && kind != Kind::Length)
+    if (shape == NoIndexingShape && kind != Kind::Length && kind != Kind::Advance)
         return jit.jump();
 
     MacroAssembler::JumpList failed;
@@ -85,7 +87,19 @@ MacroAssembler::JumpList SharedElementAccess::emit(MacroAssembler& jit, VM&, GPR
         jit.or64(MacroAssembler::TrustedImm64(JSValue::NumberTag), result);
         return failed;
     case Kind::Get:
-        return ElementAssembler::loadElement(jit, shape, object, index, result, scratch1, scratch2);
+        failed = ElementAssembler::loadElement(jit, shape, object, index, result, scratch1, scratch2);
+        if (miss == Miss::GivesUndefined) {
+            MacroAssembler::JumpList done = jit.jump();
+            failed.link(&jit);
+            auto originalStructure = [&](IndexingType mode) { return globalObject->originalArrayStructureForIndexingType(IsArray | mode)->id(); };
+            failed = ElementAssembler::testForAbsence(jit, shape, originalStructure(shape), originalStructure(shape | CopyOnWrite), object, index, scratch1, scratch2);
+            jit.move(MacroAssembler::TrustedImm64(JSValue::encode(givesDouble ? jsNaN() : jsUndefined())), result);
+            // The miss is newer than the last invalidation point.
+            done.append(jit.branchIfInlineWatchpointSetIsStillValid(globalObject->arrayPrototypeChainIsSaneWatchpointSet(), scratch1));
+            failed.append(jit.jump());
+            done.link(&jit);
+        }
+        return failed;
     case Kind::Pop:
         return ElementAssembler::pop(jit, shape, object, result, scratch1, scratch2);
     case Kind::Has:
@@ -94,6 +108,9 @@ MacroAssembler::JumpList SharedElementAccess::emit(MacroAssembler& jit, VM&, GPR
     case Kind::Put:
     case Kind::PutDirect:
         failed = ElementAssembler::storeElement(jit, shape, doesAnything() ? ElementAssembler::Bound::Vector : ElementAssembler::Bound::Length, object, index, bits, scratch1, scratch2);
+        break;
+    case Kind::Advance:
+        failed = ElementAssembler::advanceIterator(jit, object, index, bits, scratch1, scratch2);
         break;
     case Kind::Next:
         RELEASE_ASSERT_NOT_REACHED();
@@ -161,6 +178,8 @@ static JSValue accessSharedElements(JSGlobalObject* globalObject, VM& vm, JSObje
         array->pushInline(globalObject, value());
         return jsNumber(array->length());
     }
+    case Advance:
+        return uncheckedDowncast<JSArrayIterator>(object)->tryAdvance(index, value().asInt32()) ? jsBoolean(true) : JSValue();
     case Next: {
         JSValue next;
         return uncheckedDowncast<JSArrayIterator>(object)->nextOfArrayLike(globalObject, next) ? next : vm.fastArraySentinel();
@@ -169,7 +188,7 @@ static JSValue accessSharedElements(JSGlobalObject* globalObject, VM& vm, JSObje
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-JSC_DEFINE_JIT_OPERATION(operationAccessSharedElements, EncodedJSValue, (JSGlobalObject* globalObject, JSObject* object, int32_t index, int64_t bits, uint32_t access))
+JSC_DEFINE_JIT_OPERATION(operationAccessSharedElements, EncodedJSValue, (JSGlobalObject* globalObject, JSObject* object, int32_t index, int64_t bits, uint32_t accessAsWord))
 {
     assumeThreadsEnabledIs<true>();
     VM& vm = globalObject->vm();
@@ -177,14 +196,50 @@ JSC_DEFINE_JIT_OPERATION(operationAccessSharedElements, EncodedJSValue, (JSGloba
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    OPERATION_RETURN(scope, JSValue::encode(accessSharedElements(globalObject, vm, object, index, bits, std::bit_cast<SharedElementAccess>(access))));
+    auto access = std::bit_cast<SharedElementAccess>(accessAsWord);
+    if (!access.doesAnything())
+        LoopHolds::releaseVectors(vm);
+    OPERATION_RETURN(scope, JSValue::encode(accessSharedElements(globalObject, vm, object, index, bits, access)));
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationGetValidatedButterfly, Butterfly*, (JSObject* object, uint32_t shape))
 {
     assumeThreadsEnabledIs<true>();
+    LoopHolds::releaseVectors(object->vm());
     SharedCellLocker locker { object };
     return (object->indexingType() & IndexingShapeMask) == shape && !object->elementsMayMove() ? object->butterfly() : nullptr;
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationHoldAndOverwriteElement, size_t, (VM* vm, JSObject* array, Butterfly* butterfly, uint32_t index, int64_t bits, uint32_t slotAndShape))
+{
+    assumeThreadsEnabledIs<true>();
+    unsigned slot = slotAndShape >> 8;
+    auto tryStore = [&] {
+        if ((array->indexingMode() & (IndexingShapeMask | CopyOnWrite)) != static_cast<IndexingType>(slotAndShape) || array->butterflyWithoutLock() != butterfly)
+            return UnstableButterfly;
+        if (index >= butterfly->publicLength())
+            return OutOfBounds;
+        WTF::atomicStore<MemoryOrder::Release>(&unsafeMakeSpan(butterfly->indexingPayload<int64_t>(), butterfly->publicLength())[index], bits);
+        return ExitKindUnset;
+    };
+    if (LoopHolds::tryHoldVector(*vm, array, slot) && tryStore() == ExitKindUnset) {
+        vm->heldVectors()[slot] = { butterfly, butterfly->publicLength() };
+        return ExitKindUnset;
+    }
+    LoopHolds::releaseVectors(*vm);
+    SharedCellLocker locker { array };
+    return tryStore();
+}
+
+bool overwritesElement(Graph& graph, Node* node)
+{
+    return graph.usesThreads() && (node->op() == PutByVal || node->op() == PutByValDirect) && node->arrayMode().usesButterfly();
+}
+
+bool initializesNewArray(Node* node)
+{
+    // CSE turns no store of the program into this node.
+    return node->op() == PutByValDirectResolved && node->arrayMode().usesButterfly();
 }
 
 bool mayFindConvertedElement(Graph& graph, Node* node)
@@ -204,6 +259,13 @@ void SpeculativeJIT::compileGetValidatedButterfly(Node* node)
     addSlowPathGenerator(slowPathCall(slowCases, this, operationGetValidatedButterfly, NeedToSpill, ExceptionCheckRequirement::CheckNotNeeded, resultGPR, objectGPR, TrustedImm32(shape)));
     speculationCheck(UnstableButterfly, JSValueSource(), nullptr, branchTestPtr(Zero, resultGPR));
     storageResult(resultGPR, node);
+}
+
+void SpeculativeJIT::speculateElementsAreWritable(Node* node, GPRReg object, GPRReg butterfly)
+{
+    JumpList failed = branchTest32(NonZero, Address(object, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(ElementAssembler::bitsAgainstOverwriting(toIndexingShape(node->arrayMode().type()))));
+    failed.append(branchPtr(NotEqual, Address(object, JSObject::butterflyOffset()), butterfly));
+    speculationCheck(UnstableButterfly, JSValueSource(), nullptr, failed);
 }
 
 void SpeculativeJIT::compileCheckButterfly(Node* node)
@@ -242,7 +304,7 @@ void SpeculativeJIT::compileAccessSharedElements(Node* node)
     GPRTemporary scratch2(this);
     GPRReg resultGPR = result.gpr();
 
-    JumpList slowCases = access.emit(*this, vm(), objectGPR, indexGPR, bitsGPR, resultGPR, scratch1.gpr(), scratch2.gpr());
+    JumpList slowCases = access.emit(*this, m_graph.globalObjectFor(node->origin.semantic), objectGPR, indexGPR, bitsGPR, resultGPR, scratch1.gpr(), scratch2.gpr());
     addSlowPathGenerator(slowPathCall(slowCases, this, operationAccessSharedElements, resultGPR, LinkableConstant::globalObject(*this, node), objectGPR, indexGPR, bitsGPR, TrustedImm32(access.asWord())));
     speculationCheck(access.exitKind(), JSValueSource(), nullptr, branchIfEmpty(resultGPR));
 
@@ -277,7 +339,7 @@ public:
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             for (unsigned index = 0; index < block->size(); ++index) {
                 Node* node = block->at(index);
-                if (node->hasArrayMode() && node->arrayMode().usesButterfly() && !tryKeepRead(index, node))
+                if (node->hasArrayMode() && node->arrayMode().usesButterfly() && !tryKeep(index, node))
                     lower(node);
             }
             m_insertionSet.execute(block);
@@ -286,16 +348,23 @@ public:
     }
 
 private:
-    bool tryKeepRead(unsigned index, Node* node)
+    unsigned numberOfUnstableSitesAround(Node* node)
+    {
+        UnlinkedCodeBlock* function = m_graph.baselineCodeBlockFor(node->origin.semantic)->unlinkedCodeBlock();
+        ConcurrentJSLocker locker(function->m_lock);
+        return function->exitProfile().numberOfExitSites(locker, UnstableButterfly);
+    }
+
+    bool tryKeep(unsigned index, Node* node)
     {
         ArrayMode mode = node->arrayMode();
         bool readsElement = node->op() == GetByVal || node->op() == HasIndexedProperty;
-        if (readsElement ? !mode.isInBounds() || mode.type() == Array::Undecided : node->op() != GetArrayLength)
+        if (readsElement || overwritesElement(m_graph, node) ? !mode.isInBounds() || mode.type() == Array::Undecided : node->op() != GetArrayLength)
             return false;
         if (hasAnyArrayStorage(toIndexingShape(mode.type())) || m_graph.hasExitSite(node, UnstableButterfly))
             return false;
         // An array whose elements move would fail its sites one compilation at a time. It seldom has an original structure.
-        if (!mode.isJSArrayWithOriginalStructure() && m_graph.hasGlobalExitSite(node->origin.semantic, UnstableButterfly))
+        if (numberOfUnstableSitesAround(node) >= (mode.isJSArrayWithOriginalStructure() ? 3 : 1))
             return false;
 
         Edge storage = storageOf(m_graph, node);
@@ -307,6 +376,7 @@ private:
 
         // A hole may be from the middle of another thread's operation, or beyond a length that has become shorter.
         node->setArrayMode(mode.withSpeculation(Array::InBounds));
+        node->mergeFlags(NodeMustGenerate);
         if (node->op() == HasIndexedProperty) {
             m_insertionSet.insertCheck(m_graph, index, node);
             Node* read = m_insertionSet.insertNode(index, SpecHeapTop, GetByVal, node->origin, m_graph.copyVarargChildren(node));
@@ -439,12 +509,17 @@ private:
 
         for (unsigned index = 0; index < block->size(); ++index) {
             Node* node = block->at(index);
-            // Any load may be of a flag that announces new elements, except from the butterfly that lacks them.
             if (Node* butterfly = butterflyReadBy(node)) {
                 refresh(index, node->origin, m_graph.child(node, 0).node(), butterfly);
-                stale = m_all;
-                stale.clear(m_numbers.get(butterfly));
-            } else if (node->op() == GetValidatedButterfly || findsOwnButterfly(node) || !SharedHeap::heapsObservedBy(m_graph, node).isEmpty())
+                if (mayShowLaterState(node)) {
+                    stale = m_all;
+                    stale.clear(m_numbers.get(butterfly));
+                }
+            } else if (overwritesElement(m_graph, node)) {
+                // The store compares its butterfly itself.
+                if (auto number = m_numbers.getOptional(storageOf(m_graph, node).node()))
+                    stale.clear(*number);
+            } else if (node->op() == GetValidatedButterfly || findsOwnButterfly(node) || mayShowLaterState(node))
                 stale = m_all;
             else if (doesGC(m_graph, node))
                 stale.merge(m_givesCells);
@@ -464,6 +539,11 @@ private:
             }
         }
         return stale;
+    }
+
+    bool mayShowLaterState(Node* node)
+    {
+        return SharedHeap::heapsObservedBy(m_graph, node).contains(AbstractHeap(Butterfly_publicLength));
     }
 
     // A node that uses elements without being given their butterfly finds the current one.

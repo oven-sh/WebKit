@@ -6052,6 +6052,7 @@ void SpeculativeJIT::compile(Node* node)
         noResult(node);
         break;
 
+    case ReleaseHolds:
     case BeginStrip:
     case RetestStructure:
     case StripGoesOn:

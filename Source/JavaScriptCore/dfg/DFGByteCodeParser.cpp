@@ -30,6 +30,7 @@
 
 #include "ArithProfile.h"
 #include "ArrayConstructor.h"
+#include "ArrayIteratorPrototype.h"
 #include "ArrayPrototype.h"
 #include "BooleanConstructor.h"
 #include "BuiltinNames.h"
@@ -459,6 +460,12 @@ private:
         m_numTmps = newNumTmps;
         for (size_t i = 0; i < m_graph.numBlocks(); ++i)
             m_graph.block(i)->ensureTmps(newNumTmps);
+    }
+
+    void advanceSharedArrayIterator(Node* iterator, Node* index, Node* newIndex)
+    {
+        SharedElementAccess access { SharedElementAccess::Kind::Advance, SharedElementAccess::Miss::Exits };
+        addToGraph(AccessSharedElements, OpInfo(access.asWord()), OpInfo(SpecBoolean), Edge(iterator, CellUse), Edge(index, Int32Use), Edge(newIndex, Int32Use));
     }
 
     struct PrivateTmpRange {
@@ -1717,6 +1724,7 @@ private:
         Node* m_redundantPoll { nullptr };
 
         unsigned m_numPrivateTmps { 0 };
+        Operand m_indexOfSharedIterator;
 
         Operand m_returnValue;
         
@@ -6457,7 +6465,10 @@ bool ByteCodeParser::handleThreadFunction(Operand result, JSFunction* function, 
     };
 
     Node* node = nullptr;
-    if (begin(generatorPrivateFuncClaim, 2))
+    if (!m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, ExoticObjectMode) && begin(arrayIteratorPrivateFuncTryAdvance, 3)) {
+        advanceSharedArrayIterator(argument(1), argument(2), argument(3));
+        node = jsConstant(jsBoolean(true));
+    } else if (begin(generatorPrivateFuncClaim, 2))
         node = addToGraph(ClaimGenerator, Edge(argument(1), CellUse), Edge(argument(2)));
     else if (begin(generatorPrivateFuncRelease, 2))
         node = addToGraph(ReleaseGenerator, Edge(argument(1), CellUse), Edge(argument(2)));
@@ -13318,12 +13329,25 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
                 return addToGraph(GetInternalField, OpInfo(static_cast<uint32_t>(JSArrayIterator::Field::IteratedObject)), OpInfo(SpecObject), get(bytecode.m_iterator));
             return speculatedGet(bytecode.m_iterable, SpecArray, ArrayUse);
         };
+        // Another thread can step the same iterator. So its index is read once, and compared when it is replaced.
+        bool mayShareIterator = hasIterator && m_graph.usesThreads();
+        Operand indexThatWasRead;
         auto getIndex = [&] {
+            if (indexThatWasRead.isValid())
+                return get(indexThatWasRead);
             if (hasIterator)
                 return addToGraph(GetInternalField, OpInfo(static_cast<uint32_t>(JSArrayIterator::Field::Index)), OpInfo(SpecInt32Only), get(bytecode.m_iterator));
             return speculatedGet(bytecode.m_next, SpecInt32Only, Int32Use);
         };
+        auto claimIndex = [&](Node* newIndex) {
+            if (!mayShareIterator) [[likely]]
+                return;
+            emitExitOK();
+            advanceSharedArrayIterator(get(bytecode.m_iterator), getIndex(), newIndex);
+        };
         auto setIndex = [&](Node* index) {
+            if (mayShareIterator) [[unlikely]]
+                return;
             if (hasIterator)
                 addToGraph(PutInternalField, OpInfo(static_cast<uint32_t>(JSArrayIterator::Field::Index)), get(bytecode.m_iterator), index);
             else
@@ -13355,8 +13379,19 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             keepUsesOfCurrentInstructionAlive(currentInstruction, m_currentIndex.checkpoint());
         }
 
-        // Threads that share an iterator get each index once, so the whole step is one operation.
-        if (hasIterator && m_graph.usesThreads()) [[unlikely]] {
+        ArrayMode arrayMode = getArrayMode(metadata.m_iterableProfile, Array::Read);
+
+        // The claim exits behind the read of the element, which is then made again. So that must have no effect.
+        auto canClaimIndex = [&] {
+            for (BytecodeIndex index : { m_currentIndex, m_currentIndex.withCheckpoint(OpIteratorNext::getValue) }) {
+                for (ExitKind exit : { ExoticObjectMode, LoadFromHole, OutOfBounds, SparseIndex }) {
+                    if (m_inlineStackTop->m_exitProfile.hasExitSite(index, exit))
+                        return false;
+                }
+            }
+            return arrayMode.usesButterfly() && (kind == IterationKind::Keys || (arrayMode.isInBounds() && arrayMode.type() != Array::Undecided));
+        };
+        if (mayShareIterator && !canClaimIndex()) [[unlikely]] {
             SharedElementAccess access { SharedElementAccess::Kind::Next, SharedElementAccess::Miss::DoesAnything };
             Node* valueOrSentinel = addToGraph(AccessSharedElements, OpInfo(access.asWord()), OpInfo(SpecHeapTop), Edge(get(bytecode.m_iterator), CellUse));
             set(bytecode.m_value, valueOrSentinel);
@@ -13374,13 +13409,19 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
         BasicBlock* isDoneBlock = allocateUntargetableBlock();
         BasicBlock* doLoadBlock = allocateUntargetableBlock();
 
-        ArrayMode arrayMode = getArrayMode(metadata.m_iterableProfile, Array::Read);
         auto prediction = getPredictionWithoutOSRExit(BytecodeIndex(m_currentIndex.offset(), OpIteratorNext::getValue));
 
         {
             // FIXME: doneIndex is -1 so it seems like we should be able to do CompareBelow(index, length). See: https://bugs.webkit.org/show_bug.cgi?id=210927
             Node* doneIndex = jsConstant(jsNumber(JSArrayIterator::doneIndex));
             Node* index = getIndex();
+            if (mayShareIterator) [[unlikely]] {
+                if (!m_inlineStackTop->m_indexOfSharedIterator.isValid())
+                    m_inlineStackTop->m_indexOfSharedIterator = allocatePrivateTmps(1).operandAt(0);
+                indexThatWasRead = m_inlineStackTop->m_indexOfSharedIterator;
+                set(indexThatWasRead, index, ImmediateNakedSet);
+                emitExitOK();
+            }
             Node* isDone = addToGraph(CompareStrictEq, index, doneIndex);
 
             Node* iteratedObject = getIteratedObject();
@@ -13428,6 +13469,8 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
                 Node* element = kind == IterationKind::Values
                     ? addIteratedValue(Node::VarArg, GetByVal, OpInfo(arrayMode.asWord()), OpInfo(prediction))
                     : addToGraph(Node::VarArg, GetByVal, OpInfo(arrayMode.asWord()), OpInfo(prediction));
+                if (mayShareIterator) [[unlikely]]
+                    m_graph.m_sharedHeap.readsThatMayBeRepeated.add(element);
                 if (kind == IterationKind::Entries) {
                     emitExitOK();
                     addVarArgChild(index);
@@ -13438,6 +13481,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
                     value = element;
             }
 
+            claimIndex(newIndex);
             set(bytecode.m_value, value);
             set(bytecode.m_done, falseNode);
             setIndex(newIndex);
@@ -13461,6 +13505,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             Node* doneIndex = jsConstant(jsNumber(-1));
             Node* bottomNode = jsConstant(m_graph.bottomValueMatchingSpeculation(prediction));
 
+            claimIndex(doneIndex);
             set(bytecode.m_value, bottomNode);
             set(bytecode.m_done, trueNode);
             setIndex(doneIndex);
