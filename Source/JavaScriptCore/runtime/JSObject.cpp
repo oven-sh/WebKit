@@ -653,6 +653,7 @@ bool setterThatIgnoresPrototypeProperties(JSGlobalObject* globalObject, JSValue 
     if (thisObject == homeObject)
         return throwTypeError(globalObject, scope, "SetterThatIgnoresPrototypeProperties was called on a home object."_s);
 
+    CellLocker threadLocker { targetToLock(thisObject) };
     bool hasProperty = thisObject->hasOwnProperty(globalObject, propertyName);
     RETURN_IF_EXCEPTION(scope, { });
     scope.release();
