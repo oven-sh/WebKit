@@ -747,6 +747,12 @@ static StoreToLockedProto classifyStoreToLockedProto(VM& vm, JSObject* object, P
     }
 }
 
+// A native setter may define the property on its receiver. That is one step with the lookup, also through a proxy without a trap for it.
+static NEVER_INLINE bool isUnlockedTargetOfReceiver(JSObject* object, const PutPropertySlot& slot)
+{
+    return isThisValueAltered(slot, object) && slot.thisValue().isObject() && targetToLock(asObject(slot.thisValue())) == object && !ThreadLocks::holdsExclusively(ThreadLocks::wordOf(object));
+}
+
 ALWAYS_INLINE bool JSObject::putInlineSlowImpl(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
     CellLocker threadLocker { receiverToLock(slot, this) };
@@ -833,6 +839,12 @@ ALWAYS_INLINE bool JSObject::putInlineSlowImpl(JSGlobalObject* globalObject, Pro
                 if (!customSetter)
                     return false;
                 ASSERT(customSetter);
+                if (threadsEnabled() && isUnlockedTargetOfReceiver(this, slot)) [[unlikely]] {
+                    // The target before the proxy, as Object.assign() locks them.
+                    SuspendLocksScope suspendLocks;
+                    CellLocker targetLocker { this };
+                    RELEASE_AND_RETURN(scope, putInlineSlow(globalObject, propertyName, value, slot));
+                }
                 // FIXME: We should only be caching these if we're not an uncacheable dictionary:
                 // https://bugs.webkit.org/show_bug.cgi?id=215347
                 slot.setCustomAccessor(obj, customSetter, offset);

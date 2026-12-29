@@ -234,7 +234,7 @@ that holds the lock of a cell X this means:
    watchpoint could. That happens only if no thread of the cycle can read or back off from cells alone. An `EngineLock` whose holder
    waits to change a cell is lent first, then a `SharedStateLock`, then the earlier of two `EngineLock`s. A reader of a cell goes
    before a reader of the engine's state. So the tables stay as they are while their holder only reads cells, which a walk in front of `ChainDependents::add()` rests on.
-5. A call to JavaScript, a `BlockingScope` and stopping the other threads let go of everything. So what may stop them, as the first
+5. A call to JavaScript, a native setter reached through a proxy, a `BlockingScope` and stopping the other threads let go of everything. So what may stop them, as the first
    indexed accessor of a prototype does, comes before X is read or is followed by the same checks again. `WhileBlocked::Collect` keeps
    the locks, and a synchronous collection under one is only requested.
 6. The waiters do not see a plain `WTF::Lock`. Under one, take none of these locks and allocate no cell.
@@ -323,11 +323,14 @@ That look cannot tell whose append has raised the length, so none takes back wha
 ## Listing and copying properties
 
 `Object.keys()`, `values()`, `entries()`, `assign()`, `getOwnPropertyDescriptors()` and spread hold the lock of what they read, so they
-see the keys of one moment unless they run a getter or a trap. `for`-`in` lists the object's own keys that way, and then each prototype's. The
+see the keys of one moment unless they run a getter, a setter or a trap. `for`-`in` lists the object's own keys that way, and then each prototype's. The
 list is cached only if the prototypes have the same structures before and after, and no poly proto one has changed meanwhile. Compiled code finds the cached keys of a compiled object without the lock,
 and uses them only if the object is then unlocked, has no other owner that can be in a section (`quietOwners`), and still has that structure and order word. A step of `for`-`in` only has to notice
 deletions, which set the held bit, so it does not test the owner. An order word can change and change back, so a list with a compiled prototype in it is
 cached only after each object has been listed again under its own lock.
+
+A store to a data property through a `Proxy` can tear another thread's `Object.assign()` to that proxy. The store locks the proxy and then its target,
+and `assign()` the other way round, so it may back off halfway (rule 2 of "Locks").
 
 Other holders of the shared lock can add integer keys, by filling holes, and so can JIT code if the object is `SharedRead`. So a reader that has passed a hole counts the elements again (`recountElementsWithThreads()`),
 and starts over if there are more. `assign()` cannot take back its stores, so it looks for such holes first, and collects the elements or lists the keys if there are any.
