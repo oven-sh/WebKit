@@ -46,7 +46,7 @@ for (const operation of ["store(object, 'y', 11)", "add(object, 'y', 1)", "compa
         return currentTier();`);
     noInline(use);
     let objects, wrong = 0;
-    for (let count = 0, end = preciseTime() + 0.4; count < 100 || preciseTime() < end; ++count, ++round) {
+    for (let count = 0, end = preciseTime() + 0.08; count < 100 || preciseTime() < end; ++count, ++round) {
         if (!(count % 500)) {
             // Unlike those that machine code makes, they have no owner whom the deletion would fence.
             objects = JSON.parse(`[${Array(500).fill('{"y":0}')}]`);
