@@ -31,6 +31,7 @@
 #include "CodeOrigin.h"
 #include "DFGBasicBlockInlines.h"
 #include "DFGBlockInsertionSet.h"
+#include "DFGBlockWorklist.h"
 #include "DFGCFAPhase.h"
 #include "DFGCloneHelper.h"
 #include "DFGGraph.h"
@@ -38,6 +39,7 @@
 #include "DFGNodeOrigin.h"
 #include "DFGNodeType.h"
 #include "DFGPhase.h"
+#include "DFGSharedHeap.h"
 #include "FunctionAllowlist.h"
 
 namespace JSC::DFG {
@@ -553,6 +555,21 @@ public:
         return nullptr;
     }
 
+    // Another back edge passes for the pre-header if an entry also leads to it.
+    bool isReenteredWithoutPoll(LoopData& data)
+    {
+        BitVector polls = blocksWithPoll(m_graph);
+        BlockWorklist worklist;
+        worklist.push(data.preHeader);
+        while (BasicBlock* block = worklist.pop()) {
+            if (block == data.header())
+                return true;
+            if (!polls.get(block->index()))
+                worklist.pushAll(block->predecessors);
+        }
+        return false;
+    }
+
     void unrollLoop(LoopData& data)
     {
         dataLogLnIf(Options::verboseLoopUnrolling(), data.shouldFullyUnroll() ?  "Fully" : "Partially", " unrolling...");
@@ -600,6 +617,7 @@ public:
 
 
         Node* poll = pollOf(data);
+        bool keepsPoll = poll && (!data.shouldFullyUnroll() || isReenteredWithoutPoll(data));
         if (poll)
             poll->removeWithoutChecks();
 
@@ -628,7 +646,7 @@ public:
         }
         updateTailBranch(tail, taken);
 
-        if (poll && !data.shouldFullyUnroll())
+        if (keepsPoll)
             poll->setOpAndDefaultFlags(CheckTraps);
 
         m_cloneHelper.finalize();

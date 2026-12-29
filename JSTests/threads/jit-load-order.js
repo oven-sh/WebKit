@@ -238,3 +238,81 @@ for (const names of [["a"], ["a", "b"]]) {
         check: (_, o) => !Object.hasOwn(o, "x"),
     });
 }
+
+atEachNode("a method of an object whose structure is watched, behind a flag", {
+    prepare(place) { inherited = Object.assign(Object.create({ }), { ["unique" + place]: 0, method: () => "old" }); },
+    make: () => [Object.assign(Object.create(inherited), { own: 1 }), { isUp: false }],
+    use(o, flag) { return [o.own, flag.isUp, o.method()]; },
+    change(o, flag) { o.method = () => "new"; flag.isUp = true; },
+    check: isNot("1,true,old"),
+});
+
+// The store has met too many structures for the parser, so constant folding makes it.
+var storeX;
+const withX = () => Object.assign(Object.create(inherited), { a: 1, x: 1 });
+atEachNode("a store to an object whose prototype gets a setter before it loses the property", {
+    prepare(place) {
+        inherited = { ["setter" + place]: 1 };
+        storeX = new Function("o", "value", `o.x = value; // ${place}`);
+        const caller = new Function("o", `storeX(o, 1); // ${place}`);
+        noInline(caller);
+        for (let i = 0; i < 3000; ++i)
+            caller({ ["name" + (i < 1500 ? 0 : i & 31)]: 1 });
+    },
+    make: () => [withX()],
+    others: [() => { const o = withX(); delete o.x; return [o]; }],
+    use(o) { storeX(o, o.a); },
+    change(o) { Object.defineProperty(inherited, "x", { set(_) { } }); delete o.x; },
+    check: (_, o) => !Object.hasOwn(o, "x"),
+});
+
+// A tail call that has become a jump enters a closure that has just been made, while the code takes its function or its scope for the only one.
+// For the scope, the point behind the poll of the next turn would do as well.
+var makeSteps, steps, strangers;
+for (const closuresInScope of [1, 2]) {
+    atEachNode(`a recursive tail call with ${closuresInScope} closures in a scope`, {
+        prepare(place) {
+            makeSteps = new Function("name", `"use strict"; // ${place}
+                let calls = 0;
+                const all = [];
+                for (var i = 0; i < ${closuresInScope}; ++i)
+                    all.push((link, isLast) => { if (isLast) return ++calls && name; const next = link.called = link.next; return next(link, true); });
+                return all;`);
+            steps = makeSteps("first");
+            noInline(steps[0]);
+            strangers = closuresInScope === 1 ? [0, 1].map(i => () => i) : steps;
+            for (let i = 0; i < 4000; ++i)
+                steps[0]({ next: i & 2 ? steps[0] : strangers[i & 1], called: null }, false);
+        },
+        make: () => [{ next: steps[0], called: null }],
+        use(link) { return [steps[0](link, false), link.called]; },
+        change(link) { link.next = makeSteps("second")[0]; },
+        check: ([name, called]) => name === (called === steps[0] ? "first" : "second"),
+    });
+}
+
+atEachNode("the first object of a realm that masquerades as undefined", {
+    prepare() {
+        realm = createGlobalObject();
+        readInRealm = new realm.Function("holder", "const value = holder.seen = holder.value; return !value;");
+    },
+    make: () => [{ value: Map, seen: null }],
+    use(holder) { return readInRealm(holder); },
+    change(holder) { holder.value = realm.makeMasquerader(); },
+    check: (isFalsy, holder) => isFalsy === (holder.seen !== Map),
+});
+
+var constants, nameOfConstant;
+import("./resources/constants.mjs").then(namespace => { constants = namespace; });
+drainMicrotasks();
+atEachNode("an exported constant that is replaced, behind a flag", {
+    prepare(place) {
+        nameOfConstant = "c" + place;
+        shouldBe(constants[nameOfConstant], "old");
+        readInRealm = new Function("flag", "namespace", `return [flag.isUp, namespace.${nameOfConstant}];`);
+    },
+    make: () => [{ isUp: false }, constants],
+    use(flag, namespace) { return readInRealm(flag, namespace); },
+    change(flag) { $vm.overrideExportValue(constants, nameOfConstant, "new"); flag.isUp = true; },
+    check: isNot("true,old"),
+});

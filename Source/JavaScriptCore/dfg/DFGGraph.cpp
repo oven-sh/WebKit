@@ -1392,9 +1392,6 @@ JSValue Graph::tryGetConstantProperty(
     if (!allAreWatchable && structureSet.size() != 1)
         return JSValue();
 
-    if (usesThreads() && !SharedHeap::tryFoldProperty(*this, objectStructure, offset))
-        return JSValue();
-
     // Checked again on the main thread when the plan is finalized.
     freeze(object);
     watchpoints().addLoadedProperty(object, objectStructure, offset, result);
