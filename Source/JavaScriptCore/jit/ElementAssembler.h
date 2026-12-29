@@ -46,10 +46,14 @@ using RegisterID = MacroAssembler::RegisterID;
 // These three are shared writes, for elementsMayMove() and for ArrayStorageShape, which stands for SlowPutArrayStorageShape too. The length is an int32.
 [[nodiscard]] JumpList loadMovingLength(MacroAssembler&, RegisterID object, RegisterID result, RegisterID scratch);
 [[nodiscard]] JumpList loadMovingElement(MacroAssembler&, IndexingType shape, RegisterID object, RegisterID index, RegisterID result, RegisterID scratch);
+// If it jumps for a hole, scratch2 is zero.
 [[nodiscard]] JumpList overwriteInArrayStorage(MacroAssembler&, RegisterID object, RegisterID index, RegisterID bits, RegisterID scratch1, RegisterID scratch2);
 
 // An object that has not escaped needs no write.
 enum class IsPrivate : bool { No, Yes };
+
+// Fills a hole of the vector, or pushes if there is no index. Gives the index behind the new element.
+[[nodiscard]] JumpList addToArrayStorage(AssemblyHelpers&, JSGlobalObject*, RegisterID object, std::optional<RegisterID> index, RegisterID bits, RegisterID result, RegisterID scratch, IsPrivate);
 
 // The object has been seen to have the shape.
 enum class Bound : bool { Length, Vector };
