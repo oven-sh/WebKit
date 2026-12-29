@@ -158,8 +158,9 @@ void CodeToJettison::jettisonUnproven(Heap& heap)
     }
     for (CodeBlock* baseline : unproven) {
         if (CodeBlock* optimized = baseline->replacement(); !heap.isMarked(optimized)) {
-            bool counts = baseline->reoptimizationRetryCounter() < Options::weakReferenceJettisonReoptimizationLimit();
-            optimized->jettison(Profiler::JettisonDueToWeakReference, counts ? CountReoptimization : DontCountReoptimization);
+            bool agedOut = optimized->agedOut();
+            bool counts = !agedOut && baseline->reoptimizationRetryCounter() < Options::weakReferenceJettisonReoptimizationLimit();
+            optimized->jettison(agedOut ? Profiler::JettisonDueToOldAge : Profiler::JettisonDueToWeakReference, counts ? CountReoptimization : DontCountReoptimization);
             RELEASE_ASSERT(baseline->replacement() == baseline);
         }
         baseline->withdrawDeadOffersAtGCEnd(heap);
