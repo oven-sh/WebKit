@@ -390,7 +390,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. An entry stays where it was found, also in a storage that becomes obsolete, so its address can be kept. Its value is compared with the deleted mark.
   A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
 - **Weak tables** are searched as in C++, with a look at the version for each bucket.
-- **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, and no match is folded.
+- **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, unless a sticky `test()` goes on in it, and no match is folded.
   `lastIndex` is read and stored among the recent `OwnLastIndices`, without the lock, so that of a `/g` or `/y` RegExp is made read-only with the other threads stopped.
   Another thread can store an object there at any time. So each node whose operation reads it counts as running JavaScript.
   A literal that is only the argument of `replace()` or `match()` has an ordinary `lastIndex`.
@@ -401,6 +401,8 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`Atomics` on a property** look up the structure and the name in `AtomicSlots`, a table of the VM that each collection drops. A slot in the cell is read with no lock. It is changed by a compare-and-swap alone
   while its key is [*plain*](#overwriting-in-the-cell), which the entry has claimed and each use tests. A change under the lock ends with a fence.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
+- **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
+- **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
 - **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call always goes through its native function.
 
 ## Order
@@ -412,9 +414,6 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 3. Invalidation across threads, and the optimizations that rest on it and on ownership.
 4. No node that real programs use is refused. Warm-up and memory: optimized code is shared too.
 5. On by default with threads.
-   With it, `InspectorDebuggerAgent::didCreateNativeExecutable()` has to return unless `mayCompileJavaScript()`. Where thunks are not shared, a symbolic
-   breakpoint on a native function installs one that looks for exceptions in the first VM, so other threads run past what the function throws.
-   The test, in Bun: after `Debugger.addSymbolicBreakpoint` for `parse`, a Thread catches what `JSON.parse("{")` throws, with and without the JIT.
 
 ## Testing
 

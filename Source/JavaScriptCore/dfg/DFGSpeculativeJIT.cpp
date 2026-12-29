@@ -17313,7 +17313,7 @@ void SpeculativeJIT::compileWeakSetAdd(Node* node)
         speculateObject(node->child2(), keyGPR);
 
     flushRegisters();
-    callOperation(operationWeakSetAdd, LinkableConstant::globalObject(*this, node), setGPR, keyGPR, hashGPR);
+    callOperation(OR_WITH_THREADS(operationWeakSetAdd), LinkableConstant::globalObject(*this, node), setGPR, keyGPR, hashGPR);
     noResult(node);
 }
 
@@ -17334,7 +17334,7 @@ void SpeculativeJIT::compileWeakMapSet(Node* node)
         speculateObject(m_graph.varArgChild(node, 1), keyGPR);
 
     flushRegisters();
-    callOperation(operationWeakMapSet, LinkableConstant::globalObject(*this, node), mapGPR, keyGPR, valueGPR, hashGPR);
+    callOperation(OR_WITH_THREADS(operationWeakMapSet), LinkableConstant::globalObject(*this, node), mapGPR, keyGPR, valueGPR, hashGPR);
     noResult(node);
 }
 

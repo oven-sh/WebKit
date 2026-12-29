@@ -915,7 +915,7 @@ since the last collection, so no other thread may store a cell there, except in 
 allocated in the heap of another thread, not even there: an allocation can run finalizers. So no view of an `Instance` is
 created there either: for a stopped `VM` that has none, `aotInstance()` is the home instance.
 
-The debugger and the sampling profiler see one thread. An attached debugger is not told of a script that another thread loads. Heap snapshots and the control flow profiler see all. There is no type profiler.
+The debugger and the sampling profiler see one thread. An attached debugger is not told of a script that another thread loads, or of a native function that another is the first to use. Without the JIT it does not pause in native functions. Heap snapshots and the control flow profiler see all. There is no type profiler.
 
 ## Small heaps
 
