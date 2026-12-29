@@ -278,6 +278,9 @@ private:
     {
         if (node->flags() & NodeIsPlaceOfPoint || node->op() == LoopHint || node->op() == StripGoesOn)
             m_state.loadsBehindPoint = { };
+        // As behind the hint for the callee of a polymorphic call.
+        if (node->op() == ExitOK && !m_state.withEffect.contains(node->origin.semantic) && !m_state.begun.containsIf([&](auto& origin) { return origin.inlineDepth() > node->origin.semantic.inlineDepth(); }))
+            m_state.begun.removeAll(node->origin.semantic);
         if (changesSomething(node) || node->op() == LoopHint || node->op() == StripGoesOn) {
             m_state.begun = node->origin.semantic.inlineStack();
             for (const CodeOrigin& origin : node->origin.semantic.inlineStack()) {
@@ -289,7 +292,7 @@ private:
                 m_state.withEffect = m_state.begun;
         }
         if (Access access(m_graph, node); access.isShared && (access.isGeneric() || !isAllocation(access.object))) {
-            bool isPlainLoad = !access.header && (!node->hasArrayMode() || node->op() == GetArrayLength) && !clobbersExitState(m_graph, node);
+            bool isPlainLoad = !access.header && (!node->hasArrayMode() || node->op() == GetArrayLength || writesOverlap(m_graph, node, MiscFields)) && !hasVisibleEffect(node);
             m_state.loadsBehindPoint = isPlainLoad && hasPointFor(node) ? node->origin.semantic : CodeOrigin();
             m_state.lastAccess = node;
             m_state.hasPoint = false;
@@ -332,8 +335,7 @@ private:
             if (!entry || entry->isReadOnly())
                 return true;
         }
-        SpeculatedType type = mark->child1()->hasConstant() ? speculationFromValue(mark->child1()->asJSValue()) : mark->child1()->prediction();
-        if (!!header && type && !(type & SpecObject))
+        if (!!header && mark->child1()->hasConstant() && !mark->child1()->asJSValue().isObject())
             return true;
         return hasPointFor(mark) && header != JSCell_structureID && (mark->child1()->hasConstant() || m_graph.watchpoints().hasFoldAt(mark->origin.semantic));
     }

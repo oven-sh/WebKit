@@ -149,6 +149,10 @@ private:
         auto originOfFold = [node] { return node->origin.semantic; };
         DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
 
+        // Only an object's header can change.
+        if (ASSERT_ENABLED && node->op() == ExpectAccess && !!std::bit_cast<AbstractHeap>(node->expectedHeaps().first) && !(m_state.forNode(node->child1()).m_type & SpecObject))
+            node->removeWithoutChecks();
+
         // What cannot be a cell has no structure to leave a retest for.
         if (node->op() == CheckStructure && m_state.forNode(node->child1()).m_structure.isClear()) {
             m_interpreter.execute(indexInBlock);

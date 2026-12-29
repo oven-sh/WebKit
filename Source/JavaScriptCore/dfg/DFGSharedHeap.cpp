@@ -977,6 +977,7 @@ public:
             m_newObjects = m_newObjectsAtHead[block->index()].value_or(NewObjects());
             m_indexBehindLastWrite = 0;
             m_lastTest = nullptr;
+            m_hasPoint = false;
             for (m_index = 0; m_index < block->size(); ++m_index) {
                 m_node = block->at(m_index);
                 handleTests();
@@ -1085,8 +1086,11 @@ private:
             m_node->mergeFlags(NodeIsExitOfThreads);
         if (m_node->op() == RetestStructure)
             lowerRetest();
-        if (isSharedAccess(m_node))
+        if (isSharedAccess(m_node)) {
             m_lastTest = m_node->op() == CheckStructure ? m_node : nullptr;
+            m_hasPoint = false;
+        } else if (m_node->op() == InvalidationPoint && std::exchange(m_hasPoint, true) && m_node->flags() & NodeIsExitOfThreads)
+            m_node->removeWithoutChecks(); // Its retest has been dropped.
     }
 
     void lowerRetest()
@@ -1327,6 +1331,7 @@ private:
     NewObjects m_newObjects;
     // Null if it is not the last shared access.
     Node* m_lastTest { nullptr };
+    bool m_hasPoint { false };
     BasicBlock* m_block { nullptr };
     unsigned m_index { 0 };
     Node* m_node { nullptr };
