@@ -217,10 +217,10 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(CallDirectEval, Safe)
 
     // Watchpoints and barriers
-    ENTRY(InvalidationPoint, Refused)
-    ENTRY(NotifyWrite, Refused)
-    ENTRY(StoreBarrier, Refused)
-    ENTRY(FencedStoreBarrier, Refused)
+    ENTRY(InvalidationPoint, HasForm)
+    ENTRY(NotifyWrite, HasForm)
+    ENTRY(StoreBarrier, Safe)
+    ENTRY(FencedStoreBarrier, Safe)
 
     // Objects, functions and scopes
     ENTRY(ToThis, Safe)
