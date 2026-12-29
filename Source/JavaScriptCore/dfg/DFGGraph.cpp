@@ -2347,7 +2347,8 @@ const BoyerMooreHorspoolTable<uint8_t>* Graph::tryAddStringSearchTable8(const St
 
 const ConcatKeyAtomStringCache* Graph::tryAddConcatKeyAtomStringCache(const String& s0, const String& s1, ConcatKeyAtomStringCache::Mode mode)
 {
-    if ((s0.length() + s1.length()) > ConcatKeyAtomStringCache::maxStringLengthForCache)
+    // Threads would share it with the code.
+    if (threadsEnabled() || (s0.length() + s1.length()) > ConcatKeyAtomStringCache::maxStringLengthForCache)
         return nullptr;
     m_concatKeyAtomStringCaches.append(makeUnique<ConcatKeyAtomStringCache>(m_codeBlock, mode));
     return m_concatKeyAtomStringCaches.last().get();

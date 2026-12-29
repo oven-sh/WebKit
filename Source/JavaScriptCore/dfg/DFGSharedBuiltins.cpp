@@ -26,6 +26,7 @@
 #include "JSSetIterator.h"
 #include "JSWeakMap.h"
 #include "JSWeakSet.h"
+#include "KeyAtomStringCacheInlines.h"
 #include "ObjectPrototype.h"
 #include "OwnLastIndices.h"
 #include "RegExpObject.h"
@@ -1362,6 +1363,70 @@ JSC_DEFINE_JIT_OPERATION(operationArrayPushMultipleSlowWithThreads, EncodedJSVal
         OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     }
     OPERATION_RETURN(scope, JSValue::encode(jsNumber(array->length())));
+}
+
+static JSString* tryMakeShortKey(VM& vm, std::initializer_list<JSString*> parts)
+{
+    std::array<Latin1Character, KeyAtomStringCache::maxStringLengthForCache> characters;
+    size_t length = 0;
+    for (JSString* part : parts) {
+        const StringImpl* text = part->tryGetValueImpl();
+        if (!text || !text->is8Bit() || text->length() > characters.size() - length)
+            return nullptr;
+        for (Latin1Character character : text->span8())
+            characters[length++] = character;
+    }
+    WTF::HashTranslatorCharBuffer<Latin1Character> buffer { std::span { characters }.first(length) };
+    return vm.keyAtomStringCache.make(vm, buffer, [](VM& vm, auto& buffer) {
+        return jsString(vm, AtomStringImpl::add(buffer));
+    });
+}
+
+static ALWAYS_INLINE auto& placeOfRecentKey(VM& vm, JSString* a, JSString* b, JSString* c)
+{
+    auto& recent = vm.groupMember()->recentKeys;
+    if (!recent) [[unlikely]]
+        recent = makeUnique<VMGroupMember::RecentKeys>();
+    auto& keys = recent->keys;
+    return keys[WTF::intHash(static_cast<uint64_t>(std::bit_cast<uintptr_t>(a) + std::bit_cast<uintptr_t>(b) * 3 + std::bit_cast<uintptr_t>(c) * 5)) % keys.size()];
+}
+
+static NEVER_INLINE JSString* makeKeySlow(VM& vm, JSGlobalObject* globalObject, JSString* a, JSString* b, JSString* c)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSString* whole = tryMakeShortKey(vm, { a, b, c });
+    if (!whole) {
+        whole = jsString(globalObject, a, b, c);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        whole = whole->toStringThatHoldsAtom(globalObject);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+    }
+    placeOfRecentKey(vm, a, b, c) = { { a, b, c }, whole };
+    return whole;
+}
+
+static ALWAYS_INLINE JSString* makeKey(VM& vm, JSGlobalObject* globalObject, JSString* a, JSString* b, JSString* c)
+{
+    auto& [parts, whole] = placeOfRecentKey(vm, a, b, c);
+    return parts[0] == a && parts[1] == b && parts[2] == c ? whole : makeKeySlow(vm, globalObject, a, b, c);
+}
+
+JSC_DEFINE_JIT_OPERATION(operationMakeAtomString1WithThreads, JSString*, (JSGlobalObject* globalObject, JSString* a))
+{
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, makeKey(vm, globalObject, a, jsEmptyString(vm), jsEmptyString(vm)));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationMakeAtomString2WithThreads, JSString*, (JSGlobalObject* globalObject, JSString* a, JSString* b))
+{
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, makeKey(vm, globalObject, a, b, jsEmptyString(vm)));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationMakeAtomString3WithThreads, JSString*, (JSGlobalObject* globalObject, JSString* a, JSString* b, JSString* c))
+{
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, makeKey(vm, globalObject, a, b, c));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationGetByValObjectStringWithThreads, EncodedJSValue, (JSGlobalObject* globalObject, JSCell* base, JSCell* key))

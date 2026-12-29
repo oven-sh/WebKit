@@ -1767,7 +1767,7 @@ private:
             Edge& baseEdge = m_graph.child(m_node, 0);
             Edge& keyEdge = m_graph.child(m_node, 1);
             if ((baseEdge.useKind() == ObjectUse || (m_node->op() == GetByValMegamorphic && baseEdge.useKind() == CellUse)) && m_node->arrayMode().type() == Array::Generic) {
-                if (keyEdge->op() == MakeRope && !threadsEnabled()) {
+                if (keyEdge->op() == MakeRope && (!threadsEnabled() || isShortlyBeforeInBlock(keyEdge.node()))) {
                     keyEdge->setOp(MakeAtomString);
                     m_changed = true;
                 }
@@ -1784,7 +1784,7 @@ private:
             switch (m_node->arrayMode().modeForPut().type()) {
             case Array::Generic: {
                 if (baseEdge.useKind() == CellUse || baseEdge.useKind() == KnownCellUse) {
-                    if (keyEdge->op() == MakeRope && !threadsEnabled()) {
+                    if (keyEdge->op() == MakeRope && (!threadsEnabled() || isShortlyBeforeInBlock(keyEdge.node()))) {
                         keyEdge->setOp(MakeAtomString);
                         m_changed = true;
                     }
@@ -1865,7 +1865,7 @@ private:
             Edge& baseEdge = m_graph.child(m_node, 0);
             Edge& keyEdge = m_graph.child(m_node, 1);
             if (baseEdge.useKind() == CellUse) {
-                if (keyEdge->op() == MakeRope && !threadsEnabled()) {
+                if (keyEdge->op() == MakeRope && (!threadsEnabled() || isShortlyBeforeInBlock(keyEdge.node()))) {
                     keyEdge->setOp(MakeAtomString);
                     m_changed = true;
                 }
@@ -1875,7 +1875,7 @@ private:
 
         case HasOwnProperty: {
             Edge& keyEdge = m_graph.child(m_node, 1);
-            if (keyEdge->op() == MakeRope && !threadsEnabled()) {
+            if (keyEdge->op() == MakeRope && (!threadsEnabled() || isShortlyBeforeInBlock(keyEdge.node()))) {
                 keyEdge->setOp(MakeAtomString);
                 m_changed = true;
             }
@@ -2282,6 +2282,17 @@ private:
         return m_insertionSet.insertNode(
             m_nodeIndex, value.speculatedType(), LazyJSConstant, origin,
             OpInfo(m_graph.m_lazyJSValues.add(value)));
+    }
+
+    // Then the current node runs whenever that one does.
+    bool isShortlyBeforeInBlock(Node* node)
+    {
+        constexpr unsigned maxDistance = 100;
+        for (unsigned distance = 1; distance <= std::min(m_nodeIndex, maxDistance); ++distance) {
+            if (m_block->at(m_nodeIndex - distance) == node)
+                return true;
+        }
+        return false;
     }
 
     void convertToLazyJSValue(Node* node, LazyJSValue value)
