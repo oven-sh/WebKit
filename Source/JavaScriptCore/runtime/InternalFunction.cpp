@@ -27,6 +27,7 @@
 #include "JSBoundFunction.h"
 #include "JSCInlines.h"
 #include "ProxyObject.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 
 #include "AOTCompiledCallee.h"
@@ -299,7 +300,12 @@ Structure* InternalFunction::createSubclassStructure(JSGlobalObject* globalObjec
 InternalFunction* InternalFunction::createFunctionThatMasqueradesAsUndefined(VM& vm, JSGlobalObject* globalObject, unsigned length, const String& name, NativeFunction nativeFunction)
 {
     Structure* structure = Structure::create(vm, globalObject, globalObject->objectPrototype(), TypeInfo(InternalFunctionType, InternalFunction::StructureFlags | MasqueradesAsUndefined), InternalFunction::info());
-    globalObject->masqueradesAsUndefinedWatchpointSet().fireAll(globalObject->vm(), "Allocated masquerading object");
+    auto& set = globalObject->masqueradesAsUndefinedWatchpointSet();
+    auto fire = [&] { set.fireAll(vm, "Allocated masquerading object"); };
+    if (threadsUseJIT() && set.isStillValid()) [[unlikely]]
+        vm.group()->runWithOtherThreadsStopped(vm, fire);
+    else
+        fire();
     InternalFunction* function = new (NotNull, allocateCell<InternalFunction>(vm)) InternalFunction(vm, structure, nativeFunction);
     function->finishCreation(vm, length, name, PropertyAdditionMode::WithoutStructureTransition);
     return function;

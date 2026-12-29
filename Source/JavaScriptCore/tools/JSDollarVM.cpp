@@ -2317,6 +2317,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionSetGlobalConstRedeclarationShouldNotThr
 static JSC_DECLARE_HOST_FUNCTION(functionFindTypeForExpression);
 static JSC_DECLARE_HOST_FUNCTION(functionReturnTypeFor);
 static JSC_DECLARE_HOST_FUNCTION(functionFlattenDictionaryObject);
+static JSC_DECLARE_HOST_FUNCTION(functionMakeStructureUnwatchable);
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenNodes);
 static JSC_DECLARE_HOST_FUNCTION(functionOwnsNewObjects);
 #if OS(LINUX) && CPU(X86_64)
@@ -2392,6 +2393,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionReturnAddressOfCallerIsSigned);
 static JSC_DECLARE_HOST_FUNCTION(functionCorruptSignatureOfReturnAddressOfCaller);
 static JSC_DECLARE_HOST_FUNCTION(functionIsGigacageEnabled);
 static JSC_DECLARE_HOST_FUNCTION(functionToCacheableDictionary);
+static JSC_DECLARE_HOST_FUNCTION(functionOverrideExportValue);
 static JSC_DECLARE_HOST_FUNCTION(functionToUncacheableDictionary);
 static JSC_DECLARE_HOST_FUNCTION(functionMakeGetterSetterSummaryBitStale);
 static JSC_DECLARE_HOST_FUNCTION(functionIsPrivateSymbol);
@@ -4545,6 +4547,16 @@ JSC_DEFINE_HOST_FUNCTION(functionReturnTypeFor, (JSGlobalObject* globalObject, C
     return JSValue::encode(JSONParse(globalObject, jsonString));
 }
 
+// As if another object had left the structure of this one.
+// Usage: $vm.makeStructureUnwatchable(object)
+JSC_DEFINE_HOST_FUNCTION(functionMakeStructureUnwatchable, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    if (JSObject* object = callFrame->argument(0).getObject())
+        object->structure()->transitionWatchpointSet().fireAll(globalObject->vm(), "$vm.makeStructureUnwatchable()");
+    return encodedJSUndefined();
+}
+
 JSC_DEFINE_HOST_FUNCTION(functionFlattenDictionaryObject, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
@@ -5790,6 +5802,19 @@ JSC_DEFINE_HOST_FUNCTION(functionToCacheableDictionary, (JSGlobalObject* globalO
             objectWithButterfly->convertToDictionary(vm);
     }
     return JSValue::encode(object);
+}
+
+// Usage: $vm.overrideExportValue(namespace, name, value)
+JSC_DEFINE_HOST_FUNCTION(functionOverrideExportValue, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    auto* object = dynamicDowncast<JSModuleNamespaceObject>(callFrame->argument(0));
+    if (!object)
+        return throwVMTypeError(globalObject, scope, "Expected a module namespace"_s);
+    Identifier name = callFrame->argument(1).toPropertyKey(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    RELEASE_AND_RETURN(scope, JSValue::encode(jsBoolean(object->overrideExportValue(globalObject, name, callFrame->argument(2)))));
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionToUncacheableDictionary, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -7044,6 +7069,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "returnTypeFor"_s, functionReturnTypeFor, 1);
 
     addFunction(vm, allowIfNotFuzz, "flattenDictionaryObject"_s, functionFlattenDictionaryObject, 1);
+    addFunction(vm, allowIfNotFuzz, "makeStructureUnwatchable"_s, functionMakeStructureUnwatchable, 1);
     addFunction(vm, allowIfNotFuzz, "meetBetweenNodes"_s, functionMeetBetweenNodes, 1);
     addFunction(vm, allowIfNotFuzz, "ownsNewObjects"_s, functionOwnsNewObjects, 0);
 #if OS(LINUX) && CPU(X86_64)
@@ -7134,6 +7160,7 @@ void JSDollarVM::finishCreation(VM& vm)
 
     addFunction(vm, allowIfNotFuzz, "toCacheableDictionary"_s, functionToCacheableDictionary, 1);
     addFunction(vm, allowIfNotFuzz, "toUncacheableDictionary"_s, functionToUncacheableDictionary, 1);
+    addFunction(vm, allowIfNotFuzz, "overrideExportValue"_s, functionOverrideExportValue, 3);
     addFunction(vm, allowIfNotFuzz, "makeGetterSetterSummaryBitStale"_s, functionMakeGetterSetterSummaryBitStale, 1);
 
     addFunction(vm, allowIfNotFuzz, "isPrivateSymbol"_s, functionIsPrivateSymbol, 1);

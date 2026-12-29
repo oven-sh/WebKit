@@ -1231,9 +1231,6 @@ private:
         case GetValidatedButterfly:
             compileGetValidatedButterfly();
             break;
-        case CheckReload:
-            speculate(BadConstantValue, noValue(), nullptr, m_out.notEqual(lowJSValue(m_node->child1()), lowJSValue(m_node->child2())));
-            break;
         case CheckButterfly:
             compileCheckButterfly();
             break;
@@ -5918,7 +5915,7 @@ private:
 
         LBasicBlock lastNext = m_out.appendTo(slowPath, continuation);
 
-        ValueFromBlock slowResult = m_out.anchor(vmCall(pointerType(), operationResolveRopeString, weakPointer(globalObject), string));
+        ValueFromBlock slowResult = m_out.anchor(resolveRope(globalObject, string));
 
         m_out.jump(continuation);
 
@@ -13488,6 +13485,17 @@ IGNORE_CLANG_WARNINGS_END
         if (!m_turnsLeftInStrip)
             m_turnsLeftInStrip = m_proc.addVariable(Int32);
         m_out.m_block->appendNew<VariableValue>(m_proc, B3::Set, m_out.origin(), m_turnsLeftInStrip, turns);
+    }
+
+    // This can take long, and a strip does not poll. So it is the last turn if a trap is waiting.
+    LValue resolveRope(JSGlobalObject* globalObject, LValue string)
+    {
+        LValue result = vmCall(pointerType(), operationResolveRopeString, weakPointer(globalObject), string);
+        if (m_turnsLeftInStrip) {
+            LValue turns = m_out.m_block->appendNew<VariableValue>(m_proc, B3::Get, m_out.origin(), m_turnsLeftInStrip);
+            setTurnsLeftInStrip(m_out.select(m_out.testIsZero32(loadTrapBits(), m_out.constInt32(VMTraps::AsyncEvents)), turns, m_out.int32One));
+        }
+        return result;
     }
 
     void compileStripGoesOn()
@@ -21340,7 +21348,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.jump(continuation);
 
         m_out.appendTo(resolveCase, continuation);
-        LValue resolvedString = vmCall(pointerType(), operationResolveRopeString, weakPointer(globalObject), string);
+        LValue resolvedString = resolveRope(globalObject, string);
         LValue impl = m_out.loadPtr(resolvedString, m_heaps.JSString_value);
         ValueFromBlock slowImpl = m_out.anchor(impl);
         ValueFromBlock slowOffset = m_out.anchor(m_out.int32Zero);
@@ -27689,7 +27697,7 @@ IGNORE_CLANG_WARNINGS_END
             LBasicBlock lastNext = m_out.appendTo(slowPath, continuation);
             LValue slowCall = m_out.callWithoutSideEffects(Int64, operationToInt32SensibleSlow, doubleValue);
             // Not to be hoisted out of a loop: the operation is only for what the conversion above has failed for.
-            if (m_graph.usesThreads())
+            if (threadsEnabled())
                 slowCall->as<B3::CCallValue>()->effects.controlDependent = true;
             ValueFromBlock slowResult = m_out.anchor(m_out.castToInt32(slowCall));
             m_out.jump(continuation);

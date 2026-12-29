@@ -3197,6 +3197,7 @@ static NEVER_INLINE void getOwnPropertyNamesOfLazyObjectWithThreads(JSObject* ob
     auto scope = DECLARE_THROW_SCOPE(vm);
     SharedCellLocker locker { object };
     Structure* structure = object->structure();
+    bool mayChangeInPlace = structure->isDictionary();
     PropertyNameArrayBuilder specialNames(vm, propertyNames.propertyNameMode(), propertyNames.privateSymbolMode());
     object->methodTable()->getOwnSpecialPropertyNames(object, globalObject, specialNames, mode);
     RETURN_IF_EXCEPTION(scope, void());
@@ -3208,7 +3209,7 @@ static NEVER_INLINE void getOwnPropertyNamesOfLazyObjectWithThreads(JSObject* ob
 
     scope.release();
     object->getOwnIndexedPropertyNames(globalObject, propertyNames, mode);
-    if (object->structure() != structure || structure->isDictionary())
+    if (mayChangeInPlace || object->structure() != structure)
         return object->getOwnNonIndexPropertyNames(globalObject, propertyNames, mode);
     for (auto& name : specialNames)
         propertyNames.add(name);
@@ -3379,7 +3380,6 @@ void JSObject::seal(VM& vm)
 void JSObject::freeze(VM& vm)
 {
     CellLocker threadLocker { this };
-    PlainStores::ruleOut(vm, this);
     // The attributes do not change. Object.freeze() does not come here for such an object: it takes the generic path, which reports the refusal.
     if (structure()->hasImmutableProperties()) [[unlikely]]
         return;
@@ -3631,7 +3631,6 @@ bool JSObject::makePropertiesImmutable(VM& vm)
     if (type() == RegExpObjectType && uncheckedDowncast<RegExpObject>(this)->mustStopOthersToFixLastIndex(vm))
         stopOtherThreads.emplace(vm);
     CellLocker threadLocker { this };
-    PlainStores::ruleOut(vm, this);
     if (structure()->hasImmutableProperties())
         return true;
     // `globalThis` may be the proxy in front of the global object: act on the object behind it.
@@ -3708,7 +3707,6 @@ bool JSObject::makePropertiesImmutable(VM& vm)
 bool JSObject::makePropertiesImmutable(VM& vm, ImmutablePropertyNames& requestedNames)
 {
     CellLocker threadLocker { this };
-    PlainStores::ruleOut(vm, this);
     Structure* oldStructure = structure();
     if (oldStructure->hasImmutableProperties())
         return true;
@@ -5318,9 +5316,6 @@ bool JSObject::defineOwnNonIndexProperty(JSGlobalObject* globalObject, PropertyN
     CellLocker threadLocker { this };
     VM& vm  = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
-
-    if (threadsEnabled() && !descriptor.isAccessorDescriptor() && (!descriptor.value() || (descriptor.writablePresent() && !descriptor.writable()))) [[unlikely]]
-        PlainStores::ruleOut(vm, this, propertyName.uid());
 
     PropertyDescriptor current;
     bool isCurrentDefined = getOwnPropertyDescriptor(globalObject, propertyName, current);

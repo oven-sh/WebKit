@@ -537,7 +537,6 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case FilterDeleteByStatus:
     case RetestStructure:
     case ExpectAccess:
-    case CheckReload:
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
     case CreateThis:

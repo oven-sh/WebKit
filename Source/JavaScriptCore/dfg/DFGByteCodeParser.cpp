@@ -1672,6 +1672,14 @@ private:
     // True if it's OK to OSR exit right now.
     bool m_exitOK { false };
     const bool m_marksBytecodes { m_graph.compilation() || m_graph.usesThreads() };
+    // Another thread can change a prototype and then make it the receiver's. So a test of one only counts behind that of the receiver.
+    bool m_hasTestedReceiver { false };
+    bool mayTestPrototype() const { return m_hasTestedReceiver || !m_graph.usesThreads(); }
+    bool checkBehindReceiver(const ObjectPropertyConditionSet& conditionSet)
+    {
+        SetForScope receiverScope(m_hasTestedReceiver, true);
+        return check(conditionSet);
+    }
 
     FrozenValue* const m_constantUndefined;
     FrozenValue* const m_constantNull;
@@ -2198,6 +2206,10 @@ bool ByteCodeParser::handleRecursiveTailCall(Node* callTargetNode, CallVariant c
             if (static_cast<unsigned>(argumentCountIncludingThis) > m_codeBlock->numParameters())
                 return false;
         }
+
+        // The jump passes by the invalidation point at the entry, and the target may be a second closure that another thread has just made.
+        if (m_graph.usesThreads() && !stackEntry->m_inlineCallFrame)
+            m_graph.watchpoints().didFold();
 
         // We must add some check that the profiling information was correct and the target of this call is what we thought.
         emitFunctionCheckIfNeeded();
@@ -7471,7 +7483,7 @@ bool ByteCodeParser::check(const ObjectPropertyCondition& condition)
     if (m_graph.watchCondition(condition))
         return true;
 
-    if (condition.kind() == PropertyCondition::Equivalence)
+    if (condition.kind() == PropertyCondition::Equivalence || !mayTestPrototype())
         return false;
     
     Structure* structure = condition.object()->structure();
@@ -7481,7 +7493,7 @@ bool ByteCodeParser::check(const ObjectPropertyCondition& condition)
     addToGraph(
         CheckStructure,
         OpInfo(m_graph.addStructureSet(structure)),
-        weakJSConstant(condition.object()));
+        weakJSConstant(condition.object()))->mergeFlags(NodeIsTestOfCondition);
     return true;
 }
 
@@ -7608,12 +7620,15 @@ GetByOffsetMethod ByteCodeParser::planLoad(const ObjectPropertyCondition& condit
     if (m_graph.watchCondition(condition))
         return m_graph.promoteToConstant(GetByOffsetMethod::loadFromPrototype(base, condition.offset()));
     
+    if (!mayTestPrototype())
+        return GetByOffsetMethod();
+
     // We can't watch anything but we know that the current structure satisfies the condition. So,
     // check for that structure and then emit the load.
     addToGraph(
         CheckStructure, 
         OpInfo(m_graph.addStructureSet(structure)),
-        addToGraph(JSConstant, OpInfo(base)));
+        addToGraph(JSConstant, OpInfo(base)))->mergeFlags(NodeIsTestOfCondition);
     return m_graph.promoteToConstant(GetByOffsetMethod::loadFromPrototype(base, condition.offset()));
 }
 
@@ -7738,6 +7753,9 @@ Node* ByteCodeParser::load(
     // Make sure backwards propagation knows that we've used base.
     addToGraph(Phantom, base);
     
+    // The first condition or test below is that of the receiver.
+    SetForScope receiverScope(m_hasTestedReceiver, true);
+
     bool needStructureCheck = true;
     
     UniquedStringImpl* uid = m_graph.identifiers()[identifierNumber];
@@ -8450,7 +8468,7 @@ void ByteCodeParser::handlePutById(
         addToGraph(FilterPutByStatus, OpInfo(m_graph.m_plan.recordedStatuses().addPutByStatus(currentCodeOrigin(), putByStatus)), base);
 
         addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(variant.oldStructure())), unwrapped);
-        if (!check(variant.conditionSet())) {
+        if (!checkBehindReceiver(variant.conditionSet())) {
             emitPutById(base, identifier, value, putByStatus, isDirect, ecmaMode);
             return;
         }
@@ -8628,7 +8646,7 @@ void ByteCodeParser::handlePutPrivateNameById(
         addToGraph(FilterPutByStatus, OpInfo(m_graph.m_plan.recordedStatuses().addPutByStatus(currentCodeOrigin(), putByStatus)), base);
     
         addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(variant.oldStructure())), base);
-        if (!check(variant.conditionSet())) {
+        if (!checkBehindReceiver(variant.conditionSet())) {
             addToGraph(PutPrivateNameById, OpInfo(identifier), OpInfo(privateFieldPutKind), base, value);
             return;
         }
@@ -10787,6 +10805,16 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 m_setLocalQueue.append(delayed);
             }
 
+            // A throw is no edge, so this may be the next turn of a loop that has lost its poll.
+            if (m_graph.usesThreads()) [[unlikely]] {
+                SetForScope nextIndex(m_currentIndex, nextOpcodeIndex());
+                m_exitOK = true;
+                processSetLocalQueue();
+                handleCheckTraps();
+                emitExitOK();
+                addToGraph(InvalidationPoint);
+            }
+
             NEXT_OPCODE(op_catch);
         }
 
@@ -11412,7 +11440,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     addToGraph(CheckNotEmpty, value);
                 }
                 if (resolveType == GlobalVar || resolveType == GlobalVarWithVarInjectionChecks)
-                    m_graph.watchpoints().addLazily(globalObject->varReadOnlyWatchpointSet());
+                    m_graph.watchpoints().addLazily(globalObject->varReadOnlyWatchpointSet(), NeedsPoint::No); // It fires in a stop.
 
                 JSSegmentedVariableObject* scopeObject = uncheckedDowncast<JSSegmentedVariableObject>(JSScope::constantScopeForCodeBlock(resolveType, m_inlineStackTop->m_codeBlock));
                 Node* scopeNode = weakJSConstant(scopeObject);
@@ -14964,6 +14992,7 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         m_currentBlock = innerShift;
         clearCaches();
         emitExitOK();
+        m_currentBlock->last()->mergeFlags(NodeEndsOneOfFewTurns);
         keepUsesOfCurrentInstructionAlive(m_currentInstruction, m_currentIndex.checkpoint());
         Node* j = get(tmpJ);
         Node* current = addToGraph(GetCellButterflySlot, OpInfo(arrayMode.asWord()), get(tmpScratch), j);
@@ -14981,6 +15010,7 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         m_currentBlock = innerExit;
         clearCaches();
         emitExitOK();
+        m_currentBlock->last()->mergeFlags(NodeEndsOneOfFewTurns);
         keepUsesOfCurrentInstructionAlive(m_currentInstruction, m_currentIndex.checkpoint());
         Node* j = get(tmpJ);
         Node* insertionPoint = addToGraph(ArithAdd, OpInfo(Arith::Unchecked), OpInfo(SpecInt32Only), Edge(j, Int32Use), Edge(jsConstant(jsNumber(1)), Int32Use));
