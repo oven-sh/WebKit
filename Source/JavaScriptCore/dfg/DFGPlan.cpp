@@ -429,6 +429,10 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         if (usesThreads()) {
             SetForScope fixAvailabilityScope(dfg.m_shouldFixAvailability, true);
             RUN_PHASE(performStripMining);
+            if (!pollsOnEveryPath(dfg)) {
+                m_finalizer = makeUnique<FailedFinalizer>(*this);
+                return FailPath;
+            }
             RUN_PHASE(performCriticalEdgeBreaking);
         }
         RUN_PHASE(performSSAConversion);
