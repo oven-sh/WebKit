@@ -58,7 +58,7 @@ public:
         ASSERT(m_graph.m_fixpointState == BeforeFixpoint);
         ASSERT(m_graph.m_form == ThreadedCPS);
         
-        auto originOfFold = [this] { return SharedHeap::markFold(m_insertionSet, m_block, m_indexInBlock); };
+        auto originOfFold = [this] { return m_currentNode->origin.semantic; };
         DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
 
         m_profitabilityChanged = false;

@@ -185,3 +185,42 @@ atEachNode("a Float16 in a loop", {
     change() { halves[0] = 1; words[0] = 1; },
     check: ahead => !ahead,
 });
+
+// Each watchpoint fires once in a realm.
+var realm, readInRealm;
+for (const [source, change] of [
+    ["const isUp = flag.isUp; return [isUp, number.toString];", () => { realm.Number.prototype.toString = "new"; }],
+    ["const list = arguments, isUp = flag.isUp; return [isUp, list[number]];", () => { realm.Object.prototype[5] = "new"; }],
+]) {
+    atEachNode(source, {
+        prepare() {
+            realm = createGlobalObject();
+            readInRealm = new realm.Function("flag", "number", source);
+        },
+        make: () => [{ isUp: false }, 5],
+        use(flag, number) { return readInRealm(flag, number); },
+        change(flag) { change(); flag.isUp = true; },
+        check: ([isUp, value]) => !isUp || value === "new",
+    });
+}
+
+atEachNode("a fold behind a join at which an object is materialized", {
+    prepare() { inherited = Object.assign(Object.create({ }), { a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, v: "old" }); },
+    make: () => [1, { on: false, kept: null }, Object.create(inherited)],
+    others: [0, 2].map(path => () => [path, { on: false, kept: null }, Object.create(inherited)]),
+    use(path, box, p) {
+        const o = { a: 1 };
+        if (path > 1)
+            return null;
+        let on;
+        if (path) {
+            box.kept = o;
+            on = box.on;
+        } else
+            on = false;
+        const v = p.v;
+        return { on, v, o };
+    },
+    change(_, box) { inherited.v = "new"; box.on = true; },
+    check: ({ on, v }) => !on || v === "new",
+});

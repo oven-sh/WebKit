@@ -217,6 +217,7 @@ static void fenceBehindSections(DataWatchpoint& watchpoint, std::span<Carrier> c
     MonotonicTime start = MonotonicTime::now();
     fenceThreadsOf(carriers);
     watchpoint.charge(start);
+    watchpoint.reviewsSinceTake = 0;
 }
 
 // The cell's tag has been changed, with a fence. A section waits for nothing, so this is in no cycle of waiters.

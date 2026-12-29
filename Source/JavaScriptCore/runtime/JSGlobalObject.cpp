@@ -2623,10 +2623,10 @@ bool JSGlobalObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyNam
 
 bool JSGlobalObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
-    CellLocker threadLocker { object };
     VM& vm = globalObject->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm);
     JSGlobalObject* thisObject = uncheckedDowncast<JSGlobalObject>(object);
+    CellLocker threadLocker { object };
+    auto scope = DECLARE_THROW_SCOPE(vm);
 
     SymbolTableEntry::Fast entry;
     PropertyDescriptor currentDescriptor;
@@ -2638,6 +2638,13 @@ bool JSGlobalObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalO
         if (!isCompatibleDescriptor)
             return false;
 
+        const bool becomesReadOnly = descriptor.writablePresent() && !descriptor.writable() && !entry.isReadOnly();
+        if (becomesReadOnly && thisObject->storesToVariablesWithoutLock()) [[unlikely]] {
+            // This lets go of the lock.
+            thisObject->endStoresToVariablesWithoutLock();
+            RELEASE_AND_RETURN(scope, defineOwnProperty(thisObject, globalObject, propertyName, descriptor, shouldThrow));
+        }
+
         if (descriptor.value()) {
             bool ignoreReadOnlyErrors = true;
             bool putResult = false;
@@ -2645,7 +2652,7 @@ bool JSGlobalObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalO
                 ASSERT(putResult);
             RETURN_IF_EXCEPTION(scope, false);
         }
-        if (descriptor.writablePresent() && !descriptor.writable() && !entry.isReadOnly()) {
+        if (becomesReadOnly) {
             {
                 SymbolTable* symbolTable = thisObject->symbolTable();
                 ConcurrentJSLocker locker(symbolTable->m_lock);
@@ -2659,6 +2666,21 @@ bool JSGlobalObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalO
     }
 
     RELEASE_AND_RETURN(scope, Base::defineOwnProperty(thisObject, globalObject, propertyName, descriptor, shouldThrow));
+}
+
+bool JSGlobalObject::storesToVariablesWithoutLock() const
+{
+    return threadsEnabled() && !m_varReadOnlyWatchpointSet->hasBeenInvalidated();
+}
+
+void JSGlobalObject::endStoresToVariablesWithoutLock()
+{
+    if (!storesToVariablesWithoutLock())
+        return;
+    VM& vm = this->vm();
+    // No thread stops between its test of the set and its store.
+    StopOtherThreadsScope stopOtherThreads { vm };
+    m_varReadOnlyWatchpointSet->fireAll(vm, "A variable is about to become read-only");
 }
 
 // https://tc39.es/ecma262/#sec-candeclareglobalfunction

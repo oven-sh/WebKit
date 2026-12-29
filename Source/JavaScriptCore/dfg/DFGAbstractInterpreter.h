@@ -168,7 +168,7 @@ public:
     // Abstractly execute the edges of the given node. This runs filterEdgeByUse()
     // on all edges of the node. You can skip this step, if you have already used
     // filterEdgeByUse() (or some equivalent) on each edge.
-    void executeEdges(Node*);
+    void executeEdges(Node* node) { m_executeEdges(*this, node); }
 
     void executeKnownEdgeTypes(Node*);
     
@@ -233,6 +233,8 @@ public:
     void clobberWorld();
     void didFoldClobberWorld();
 private:
+    static void filterEdges(AbstractInterpreter&, Node*);
+    static void filterEdgesWithThreads(AbstractInterpreter&, Node*);
     
     bool handleConstantBinaryBitwiseOp(Node*);
 
@@ -284,6 +286,8 @@ private:
     VM& m_vm;
     AbstractStateType& m_state;
     std::unique_ptr<PhiChildren> m_phiChildren;
+    // Chosen once, so that executeEdges() tests nothing. executeKnownEdgeTypes() runs only once for a node, and keeps its test.
+    void (*const m_executeEdges)(AbstractInterpreter&, Node*);
 };
 
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_TEMPLATE_IMPL(template<typename AbstractStateType>, AbstractInterpreter<AbstractStateType>);

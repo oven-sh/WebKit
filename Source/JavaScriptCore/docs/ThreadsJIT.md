@@ -82,7 +82,7 @@ A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSet()`
 - **The heap is left as threads expect it.** Conversions, deletions, promises, weak tables and the cursor of `forEach()` use what they use with threads. New cells get their tags and marks, and a generator is claimed, by a plain store.
   No `OwnLastIndices` has an entry yet, so `lastIndex` is the word in the object.
 - **Operations and inline caches are those for threads,** since the first Thread can start inside one. The table of nodes is asked once, and `isSafeBeforeFirstThread()` lists what it then admits as well.
-- `--fireNoThreadsWatchpointAtStart=1` gives a test or a benchmark the forms for threads while it warms up on the main thread. So do `validateCellLocks` and `forceSharedOptimizedCode`.
+- **It is off for now,** and takes `--fireNoThreadsWatchpointAtStart=0`. With `validateCellLocks` or `forceSharedOptimizedCode` it is always fired at the start.
 
 ## Tiers and calls
 
@@ -91,7 +91,10 @@ A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSet()`
 - `CodeBlock::versionFor()` is what a VM runs, in any tier. `installCode()` ends in `installForThread()`, which changes only that VM's copy. The interpreter counts in the copy too.
 - **The poll at the entry of optimized code is its stack check,** made against the limit that a trap raises. Behind the trap it goes on, or the call begins again if the VM runs other code by then.
   So the compiler sees no poll there, unless a tail call has made a loop of the function.
-- **The budget.** The VMs of Threads make no more code for themselves alone while over half of the pool is in use. They ask again later.
+- **The budget.** The VMs of Threads make no more code for themselves alone while over half of the pool is in use, or over an eighth of a region's jump islands. They ask again later.
+  What is compiled at its first use cannot fail. So over the budget the ramp of an exit is kept only from its second use, and with two thirds of the pool in use not at all: the second use gets the code thrown away instead.
+  Each VM then has one more ramp, that of its last exit. This goes for all code and for the root, except on a VM with a debugger. Room cannot be reserved up front, because the ramps of a function can be hundreds of times its size.
+  The VMs of Threads compile the FTL's lazy slow paths with the rest, which makes code that allocates much about 30% larger.
 - **The compilers.** The limit of each tier grows by one for each further carrier that is busy, up to the slots that the worklist has.
 - **A switch of Threads** sets the side state of checkpoints and the active scratch buffers aside with the fiber. Frames come back to the same address, and a fiber with a `CachedCall` is pinned.
 
@@ -124,7 +127,7 @@ Any other function, and code at the top level, gets code for its own VM, with co
 - **One VM compiles, from its own profiles.** The first to get to the threshold claims the function and tier, and the others stay in the tier below until they can take the code. A claim runs out,
   because only its own thread can finalize the plan, and that may be waiting.
 - **An exit goes on in the copies of the VM that takes it.** So a VM that takes code makes a copy of each inlined function. It may have no closure of that, so its variables are resolved as those of the first copy are.
-- **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest. Over the budget a ramp is kept only from its second use, and in a pool that is nearly full not at all.
+- **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest.
 - **A node that needs something of one VM calls `SharedCodeScope::keepToOneVM()`.** Then each VM compiles that function for itself. Direct `eval` is one.
 
 `--useSharedOptimizedCode=0` turns it off. `--forceSharedOptimizedCode=1` makes this kind of code with one VM too, so that any test covers it.
@@ -138,7 +141,7 @@ So readers need no owner, no right and no watchpoint, and do not write to the ob
 | Access | Code, for any thread |
 | --- | --- |
 | Read a named property or a variable | As without threads |
-| Read an element or a length | As without threads, from a butterfly that was validated when it was loaded |
+| Read an element or a length | A look at the held bit and at the butterfly, and then as without threads |
 | Overwrite a variable | As without threads |
 | Any store to an object that has not escaped | As without threads |
 | Add or overwrite a property, store an element, `push()` | In a [write](#writes): no atomic operation for the owner, and the lock for others |
@@ -176,7 +179,7 @@ On ARM64 each read depends on a load of the structure, and each store that needs
 
 ### Overwriting in the cell
 
-Only `Atomics` do this outside of a write, and optimized code with `usePlainStoresWithThreads`, which is off: the processor can test the structure before an earlier store is visible,
+Only optimized code with `usePlainStoresWithThreads` does this outside of a write, and that is off: the processor can test the structure before an earlier store is visible,
 so `o.x = 10; o.y = 11` against `delete o.y; o.x = 1` could end with the first store and without the second.
 
 A late store is safe: it lands in the property's slot, or in a retired one, and then counts as made before the deletion. But it must not land in a property that has become read-only, whose value has been folded,
@@ -198,7 +201,9 @@ The like rule is that **a butterfly which has been read as one shape can be read
 - Behind the load of the butterfly, one look at the header shows the same shape, no held bit and no `elementsMayMove()`. The held bit is ordinary, so that case waits and does not exit.
 - Butterfly, length and elements are then kept as today. A length that is too long finds a hole. **A miss is not answered from what was kept:** a hole or an index beyond the length exits, or stands alone.
 - The collector does not visit a replaced butterfly, and an alias may have found the new one. So a late phase compares a kept butterfly with the object's before it is used again, if a node that can collect,
-  a write, the load of another butterfly or any shared load that is not from this one lies in between. That needs no fence, since it is a second load of one word.
+  a write, the load of another butterfly or any shared load but that of the read's own bound lies in between. That needs no fence, since it is a second load of one word.
+- **That test first waits while the held bit is set**, unless the object is new or is that of the current write. An earlier load may have shown a part of a `shift()` or a `reverse()`, which are [one step](Threads.md#array-built-ins).
+  On ARM64 two reads can still pass each other, and so show the state behind such a step and then the one in front.
 
 ### No older value after a newer one
 
@@ -206,8 +211,9 @@ A kept value is only wrong if the thread has seen something newer by another way
 Every heap is shared unless `isShared()` lists it. That goes for each node that touches one, or a structure, by `clobberize()`. In B3 each of those loads and stores has a fence that needs no instruction (`MemoryValue::fenceOfCompiler()`), so no phase drops, moves or repeats it.
 So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsKeepProgramOrder` a load would only count as a store to its own heap.
 
-- **A bytecode that rests on a watchpoint has an invalidation point** behind its loads and in front of its first effect, unless there has been no shared access since the last one. `DesiredWatchpoints::addLazily()` notes the bytecode, and the last phase
-  inserts the point. It trusts no `exitOK` behind an effect, and the compilation fails if there is none in front. If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late for a point, so it is told that the watchpoint has fired unless the bytecode has one.
+- **A bytecode that rests on a watchpoint has an invalidation point** at its start and behind each of its tests. No phase works out where an exit is legal: the parser leaves a place at the start of each bytecode and checkpoint (`NodeIsPlaceOfPoint`),
+  and a test exits itself. `DesiredWatchpoints::addLazily()` notes the bytecode. The last phase leaves out a point with no shared access in front of it, or with no effect before the next.
+  If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late for a point, so it is told that the watchpoint has fired unless the bytecode has one.
 - There are four exceptions, which are off and only for testing: `keepProofsOfOwnReadsWithThreads` (a deleted property can be read behind a store to its successor), `keepProofsOfElementsWithThreads`,
   `keepBoundsWithThreads` (an element can be read behind a shorter length) and `compareReloadsWithThreads`.
 
@@ -218,8 +224,8 @@ So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsK
 `--validateSharedAccesses=1`, in a build with assertions, checks the final graph by `clobberize()` alone. Behind fixup, each node that reads something mutable gets an `ExpectAccess` in front, which stays whatever becomes of the node. In the end:
 
 - Each is answered by an access to that heap of that object, in its own bytecode or as the last shared access. For a constant object an invalidation point will do, but not in place of a test.
-- The last shared access in front of a `GetByOffset` or `PutByOffset` is a test of its object, and in front of an element it is the load of the length. A butterfly has been loaded or compared since.
-- A bytecode that rests on a watchpoint has a point with no shared access between that and its first effect.
+- The last shared access in front of a `GetByOffset` or `PutByOffset` is a test of its object, and in front of an element it is the load of the length. A butterfly has been loaded or compared since. That test waits for the held bit, or else is in its object's write.
+- A bytecode that rests on a watchpoint has a point with no shared access between that and its first effect, other than its own plain loads.
 - No exit that only threads have (`NodeIsExitOfThreads`) is behind an effect of the bytecode that it exits to. `--takeEveryNthExitOfThreads=n` takes those exits, so any test covers them without a race.
 
 It takes `clobberize()` and the inside of a node on trust, tells no two indices apart, and takes any allocation for unescaped. Of the parser's folds it knows only those that were noted, and a few by their shape.
@@ -235,7 +241,7 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
 - Beginning cannot fail, changes no register and is no safepoint. A tagged cell needs no barrier, so the last test takes the place of the barrier's. No constant names the VM.
 - A write has no allocation or poll in it, and calls nothing that could lock. An OSR exit ends it first. Nothing is nuked. Readers do not see a section, so its stores keep their order.
 - A *shared* write shares the lock where it has to lock. That is for overwriting an element, and for reading what moves.
-- `ThreadsAccess` has this for the assembler. Any cell can get a tag, so `CellLockAssembler::tryLock()` is not for the JITs. In the DFG and the FTL a late phase puts `BeginWrite` and `EndWrite` around the usual nodes, with one pair for a run of stores to one object, and none if it has not escaped.
+- `ThreadsAccess` has this for the assembler. Any cell can get a tag, so `CellLockAssembler::tryLock()` is not for the JITs. In the DFG and the FTL a late phase puts `BeginWrite` and `EndWrite` around the usual nodes, with one pair for a run of stores to one object, and none if it has not escaped. A read from another shared array ends the run.
 - An array or plain object that JIT code makes is born with the tag. Any other cell gets it from its first write, also after a collection. A sample of the locks gives one to a cell of another heap, while the VM is within its budget.
   For a shared write that is `SharedRead`, which lets all threads make such writes in sections.
 - **Handing over** costs nothing if the consumer only reads. Otherwise it takes each object with a fence, until the producer's budget is spent. Then taking is free, and the producer's writes lock for some 60 ms. Nobody stops or waits for a poll.
@@ -245,7 +251,7 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
 
 **`CheckTraps` clobbers the world,** like a call. That covers a switch of Threads, a detached buffer and `while (!ctl.stop)`. An inlined function has none at its entry.
 
-In the FTL an innermost loop that calls nothing runs in *strips* of up to 1024 turns. The inner loop only counts, and the poll is in a loop around it. So whatever is hoisted is loaded and tested again for each strip, and
+In the FTL an innermost loop that calls nothing runs in *strips* of up to 1024 turns, or of one with `jsThreadsPreemptAtPolls`. The inner loop only counts, and the poll is in a loop around it. So whatever is hoisted is loaded and tested again for each strip, and
 a loop whose only shared access is one load sees a write as late as a [burst](Threads.md#bursts) does. A strip can [hold](#holds) the arrays that it overwrites, as a burst does (`LoopHolds`), by the thread's tag or by the shared bit, which outlasts a collection.
 
 ### Why this one
@@ -276,7 +282,7 @@ Whole designs, with polls and that `nop`, on the 18 programs. On Prettier and ts
 | The same with sections | +85% | +250% | |
 | Watchpoints for each structure, and a test of the owner at each store | +8% | +22% | Only until one object of the structure is shared, which for arrays is at once. Needs a lasting owner in each object |
 | Ownership that ends only at polls, tested with each structure | +13% | +29% | Even a reader has to take each object, and waits for an owner that is in native code |
-| This one, without strips, holds, runs of stores or the saved barrier | +14% | +52% | The same whoever made the objects |
+| This one, without strips, holds, runs of stores, the saved barrier or the look at the held bit for each read | +14% | +52% | The same whoever made the objects |
 | The same with flags, and no proven structures | +22% | +60% | |
 
 ## Invalidation
@@ -299,8 +305,8 @@ watchpoint is limited instead, so that this does no harm.
 - **Nothing is proven about a load that stays in the code.** It can return a newer value than the one that is watched, and whatever uses it would have left out its check. So the parser and `SharedHeap::tryFoldLoad()` fold, because they replace the load,
   and the abstract interpreter does not (`Graph::mayFoldLoads()`). It is the same for an object that a constructor makes: the code asks for the allocation profile again.
 - **What runs no JavaScript is never a fold,** if something would go wrong should it run some after all: an unobservable `toString()`, or a plain store to an object whose prototype has no setter.
-- **A store never rests on a fold alone.** B could store after the change has been seen. So a store to a variable that could become read-only, to a `lastIndex`, or of a new property tests again under the lock that
-  the change is made under, or by the structure that it compares there. The chain of prototypes is an exception, as it is in the interpreter: a store may follow one that the object has just lost. So is [overwriting in the cell](#overwriting-in-the-cell), which rests on a stop.
+- **A store never rests on a fold alone.** B could store after the change has been seen. So a store to a `lastIndex`, or of a new property, tests again under the lock that
+  the change is made under, or by the structure that it compares there. The chain of prototypes is an exception, as it is in the interpreter: a store may follow one that the object has just lost. So are [overwriting in the cell](#overwriting-in-the-cell) and a store to a variable that could become read-only, which rest on a stop.
 - **A new kind of fact is a *stop* if its change can be foreseen before any lock is taken.** "No other thread has written to an object of this structure" is one: the thread that is about to be the first stops
   the threads that depend on it, and then starts its operation over. It needs a limit, as `DataWatchpoint` has one: after a few such stops nothing more is compiled from that kind of fact.
 
@@ -331,6 +337,10 @@ Compiled code stores by itself only once the set is `IsInvalidated`, so `NotifyW
 
 **So does a transition.** Before a thread changes anything of an object that gets another structure, the watchpoints of the old structure have fired (`JSObject::willTransition()`). Adaptive ones go by the structure that the
 object is about to get (`Structure::ofObjectInTransition()`), and stay if their fact holds there. Whoever finds a transition that another thread has just made sees to the same, so nobody waits in the middle of a change.
+A value that is replaced in the same step, or by a batch, is told of first, for the structure that the object still has. If that can wait for the lock, the lock is kept until both sets have fired: the object is readable while its holder waits, and someone could begin to watch the value.
+
+**The first variable of a realm that becomes read-only stops the other threads.** A store that has tested `varReadOnlyWatchpointSet()` cannot be called back, but no thread stops between that test and the store.
+From then on every store to a variable of that realm is made under the lock of the global object, so there is no second stop (`endStoresToVariablesWithoutLock()`).
 
 ### Installing a plan
 
@@ -371,7 +381,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 - Each heap keeps its own `CodeBlock`s and stub routines, and finds them on its own stacks, since no other thread runs them. **Parked frames are scanned only once.** So what they run is recorded with the fiber, and counts as executing in each collection
   until the fiber has run again. Otherwise old code would be thrown away under it.
 - **Optimized code is held weakly** by the Baseline code of its VM. If something that it refers to dies, it is jettisoned in the last pause (`jettisonUnproven()`), while its thread is stopped outside of it.
-  An offer of shared code is weak too: it keeps the code only while all that the code refers to lives. A thread that resumes after a collection fences its instructions, since the collector may have patched a call of its code.
+  An offer of shared code is weak too: it keeps the code only while all that the code refers to lives. So is a finished plan that its thread has not installed yet, which can be for long if that sleeps. A thread that resumes after a collection fences its instructions, since the collector may have patched a call of its code.
 - Other dead code is unlinked by its own thread. `forceCodeBlockLiveness` stays until a VM can let go of its copy, which other threads' copies do not need.
 - The exits, calls and caches of a posted `CodeBlock` stay valid until B has dealt with it.
 
@@ -467,7 +477,9 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. An entry stays where it was found, also in a storage that becomes obsolete, so its address can be kept. Its value is compared with the deleted mark.
   A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
 - **Weak tables** are searched as in C++, with a look at the version for each bucket.
-- **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, and no match is folded.
+- **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, unless a sticky `test()` goes on in it, and no match is folded.
+  That exception keeps lexers fast, and is a limit: in the FTL, while a `/y` `test()` runs from a `lastIndex` above 0, its thread is a straggler ("Stopping threads" in `Threads.md`).
+  So nothing is collected until it ends, and threads that allocate are slowed down while the heap grows. In every tier the same holds after 32 searches in one 16 KB region of a subject.
   `lastIndex` is read and stored among the recent `OwnLastIndices`, without the lock, so that of a `/g` or `/y` RegExp is made read-only with the other threads stopped.
   Another thread can store an object there at any time. So each node whose operation reads it counts as running JavaScript.
   One that threads keep overwriting is striped as in a compiled program, and operations store to it.
@@ -476,11 +488,9 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **Generators.** With the DFG, `next()` is a function of `ThreadOperations.js`, so the body can be inlined. It takes the same claim as the native `return()` and `throw()`. `for await` awaits a promise (`AsyncIteratorNext`).
 - **`Lock.prototype.hold()`** is such a function too. It takes and releases the lock [as compiled code does](Threads.md#lock-in-compiled-code). Its `CompiledHold` comes from a list of the VM, and names the entry into the VM
   whose termination ends it. The nodes of a claim and of a hold clobber the world, so no access moves past them.
-- **`Atomics` on a property** look up the structure and the name in `AtomicSlots`, a table of the VM that each collection drops. A slot in the cell is read with no lock. It is changed by a compare-and-swap alone
-  while its key is [*plain*](#overwriting-in-the-cell), which the entry has claimed and each use tests. A change under the lock ends with a fence.
-  A late one lands in a retired slot and counts as made before the deletion. A freeze or a definition revokes the claim, a slot of the butterfly takes the lock, and so does everything without `threadsUseJIT()`.
+- **`Atomics` on a property** look up the structure and the name in `AtomicSlots`, a table of the VM that each collection drops. A slot in the cell is changed in a [write](#writes), by a compare-and-swap.
+  It is read with no lock, behind a fence that keeps the test of the structure from passing earlier stores. A slot of the butterfly takes the lock, and so does everything without `threadsUseJIT()`. A change under the lock ends with a fence.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
-- **A restricted object gets a new prototype with the other threads stopped.** So every tier can test for the restriction and then load the prototype, as `getPrototypeOf()` and `instanceof` do.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
 - **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call always goes through its native function.
@@ -516,7 +526,7 @@ as "stayed in the Baseline JIT". To run only the races, set a lower `requiredTie
 | `jit-properties.js`, `jit-assumptions.js`, `jit-elements.js`, `jit-library.js` | Compile a loop around one access, and have another thread change what it rests on. See `resources/hot-races.js` |
 | `jit-one-carrier.js` | The same, with the change made on the reader's VM |
 | `jit-between-instructions.js` | Makes the change behind each instruction of an access in turn, by single-stepping. `hotRaceOptions = { places: 500 }` does that for the other tables. Linux on x86-64 only |
-| `jit-interleavings.js` | A sample of `resources/interleavings.js`, which enumerates short functions, makes each change between each two nodes, and compares the outcome with every interleaving. `resources/random-interleavings.js` draws the objects, the warm-up and the changes at random |
+| `jit-interleavings.js` | A sample of `resources/interleavings.js`, which enumerates short functions, makes each change between each two nodes, and compares the outcome with every interleaving. `resources/random-interleavings.js` draws the objects, the warm-up and the changes at random. `resources/invalidations.js` invalidates the code of random statements between their nodes, and compares their effects |
 | `jit-memory-order.js` | Stop flags, older values, publication, `Lock` and `Atomics`, for each kind of place |
 | `jit-fuzz-races.js` | The race fuzzer with compiled operations |
 

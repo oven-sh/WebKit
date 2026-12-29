@@ -21,6 +21,7 @@
 #include "config.h"
 #include "ObjectConstructor.h"
 
+#include "AOTOwnership.h"
 #include "BuiltinNames.h"
 #include "ExceptionHelpers.h"
 #include "GetterSetter.h"
@@ -547,8 +548,11 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorAssign, (JSGlobalObject* globalObject,
 
 NEVER_INLINE unsigned recountElementsWithThreads(JSObject* object, unsigned count)
 {
+    // JIT code stores to a SharedRead cell whoever has the lock. No locked cell gets that tag, but a collection during a pass drops it.
+    bool isBehindPass = count != object->butterfly()->publicLength();
+    bool mayHaveSections = threadsUseJIT() && (isBehindPass || AOT::Ownership::tagOf(object) == AOT::Ownership::SharedRead);
     // Without that bit the caller is the only holder of the lock.
-    if (!(ThreadLocks::wordOf(object).load() & ThreadLocks::sharedBit))
+    if (!mayHaveSections && !(ThreadLocks::wordOf(object).load() & ThreadLocks::sharedBit))
         return count;
     WTF::loadLoadFence();
     IndexingType type = object->indexingType();
@@ -1473,6 +1477,10 @@ JSObject* objectConstructorFreeze(JSGlobalObject* globalObject, JSObject* object
 {
     if (threadsEnabled() && isFoundFrozen(globalObject->vm(), object)) [[unlikely]]
         return object;
+    if (threadsEnabled()) [[unlikely]] {
+        if (auto* global = dynamicDowncast<JSGlobalObject>(targetToLock(object)))
+            global->endStoresToVariablesWithoutLock();
+    }
     CellLocker threadLocker { targetToLock(object) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);

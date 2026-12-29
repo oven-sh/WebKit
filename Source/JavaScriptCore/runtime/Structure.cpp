@@ -2460,9 +2460,9 @@ void Structure::fireTransitionWatchpoints(VM& vm, JSObject* object, Structure* n
     m_transitionWatchpointSet.fireAll(vm, StructureFireDetail(this));
 }
 
-Structure* Structure::ofObjectInTransition(JSObject* object)
+Structure* Structure::ofObjectInTransitionWithThreads(JSCell* object)
 {
-    if (threadsEnabled() && object == s_objectInTransition) [[unlikely]]
+    if (object == s_objectInTransition) [[unlikely]]
         return s_nextStructure;
     return object->structure();
 }

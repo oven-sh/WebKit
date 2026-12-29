@@ -1342,6 +1342,10 @@ public:
     WatchpointSet& havingABadTimeWatchpointSet() LIFETIME_BOUND { return m_havingABadTimeWatchpointSet.get(); }
     WatchpointSet& varInjectionWatchpointSet() LIFETIME_BOUND { return m_varInjectionWatchpointSet.get(); }
     WatchpointSet& varReadOnlyWatchpointSet() LIFETIME_BOUND { return m_varReadOnlyWatchpointSet.get(); }
+    // With threads, every tier stores into the variables of scripts without a lock, until the first one becomes read-only.
+    bool storesToVariablesWithoutLock() const;
+    // Whoever holds a lock while it makes variables read-only calls this first: it stops the other threads, and so lets go of all locks.
+    JS_EXPORT_PRIVATE void endStoresToVariablesWithoutLock();
     WatchpointSet& regExpRecompiledWatchpointSet() LIFETIME_BOUND { return m_regExpRecompiledWatchpointSet.get(); }
     WatchpointSet& regExpLastIndexWritableWatchpointSet() LIFETIME_BOUND { return m_regExpLastIndexWritableWatchpointSet.get(); }
     WatchpointSet& arrayBufferDetachWatchpointSet() LIFETIME_BOUND { return m_arrayBufferDetachWatchpointSet.get(); }

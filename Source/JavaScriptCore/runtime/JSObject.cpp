@@ -2306,13 +2306,9 @@ static ALWAYS_INLINE void willBecomePrototypeOfLockedObject(VM& vm, JSValue prot
         asObject(prototype)->didBecomePrototype(vm);
 }
 
+// A thread that sees a chain which intercepts indexed accesses takes it that the objects below it have been converted.
 static bool mustStopOtherThreadsToSetPrototype(VM& vm, JSObject* object, JSValue prototype)
 {
-    // One of them may have found the object unrestricted, and be about to load its prototype. No poll lies between the two.
-    if (isRestrictedToThread(object) && vm.group()->hasThreads()) [[unlikely]]
-        return !vm.group()->currentThreadHasStoppedOthers();
-
-    // A thread that sees a chain which intercepts indexed accesses takes it that the objects below it have been converted.
     return object->mayBePrototype() && prototype.isObject() && asObject(prototype)->anyObjectInChainMayInterceptIndexedAccesses()
         && !object->needsSlowPutIndexing() && !vm.group()->currentThreadHasStoppedOthers();
 }
@@ -2458,7 +2454,7 @@ bool JSObject::setPrototypeWithCycleCheck(VM& vm, JSGlobalObject* globalObject, 
     }
 
     // Stopping them lets go of the locks, so the checks are made again.
-    if (threadsEnabled() && mustStopOtherThreadsToSetPrototype(vm, this, prototype)) [[unlikely]] {
+    if (chainsLocker && mustStopOtherThreadsToSetPrototype(vm, this, prototype)) [[unlikely]] {
         bool didSet = false;
         vm.group()->runWithOtherThreadsStopped(vm, [&] {
             didSet = setPrototypeWithCycleCheck(vm, globalObject, prototype, false);
@@ -3624,10 +3620,16 @@ bool JSObject::makePropertiesImmutable(VM& vm)
             ConcurrentJSLocker locker(symbolTable->m_lock);
             for (auto iter = symbolTable->begin(locker), end = symbolTable->end(locker); iter != end; ++iter) {
                 if (!iter->value.isReadOnly()) {
-                    iter->value.setReadOnly();
                     changed = true;
+                    if (global->storesToVariablesWithoutLock())
+                        break;
+                    iter->value.setReadOnly();
                 }
             }
+        }
+        if (changed && global->storesToVariablesWithoutLock()) [[unlikely]] {
+            global->endStoresToVariablesWithoutLock();
+            return makePropertiesImmutable(vm);
         }
         if (changed)
             global->varReadOnlyWatchpointSet().fireAll(vm, "The global object's properties were made immutable");
@@ -3705,10 +3707,16 @@ bool JSObject::makePropertiesImmutable(VM& vm, ImmutablePropertyNames& requested
             ConcurrentJSLocker locker(symbolTable->m_lock);
             for (auto iter = symbolTable->begin(locker), end = symbolTable->end(locker); iter != end; ++iter) {
                 if (!iter->value.isReadOnly() && names->contains(iter->key.get())) {
-                    iter->value.setReadOnly();
                     changed = true;
+                    if (global->storesToVariablesWithoutLock())
+                        break;
+                    iter->value.setReadOnly();
                 }
             }
+        }
+        if (changed && global->storesToVariablesWithoutLock()) [[unlikely]] {
+            global->endStoresToVariablesWithoutLock();
+            return makePropertiesImmutable(vm, requestedNames);
         }
         if (changed)
             global->varReadOnlyWatchpointSet().fireAll(vm, "Some of the global object's properties were made immutable");
@@ -3805,7 +3813,6 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
     }
 #endif
     Structure* structure = this->structure();
-    structure->didReplaceProperty(offset);
     DeferredStructureTransitionWatchpointFire deferred(vm, structure);
     PropertyOffset newOffset = offset;
     auto store = [&](PropertyOffset newMaxOffset) {
@@ -3814,6 +3821,7 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         putDirectOffset(vm, newOffset, value);
     };
     if (structure->isUncacheableDictionary()) {
+        structure->didReplaceProperty(offset);
         structure->attributeChangeWithoutTransition(vm, propertyName, attributes, [&](const GCSafeConcurrentJSLocker&, PropertyOffset offsetAfterwards, PropertyOffset newMaxOffset) {
             newOffset = offsetAfterwards;
             store(newMaxOffset);
@@ -3822,7 +3830,14 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         setStructure(vm, structure);
     } else {
         Structure* newStructure = Structure::attributeChangeTransition(vm, structure, propertyName, attributes, &deferred);
-        willTransition(vm, newStructure);
+        {
+            // While this waits for the lock, others may read the object and watch the value. Then nobody can before the store.
+            std::optional<EngineLocker> watchpointsLocker;
+            if (structure->isWatchingReplacement() || (!structure->haveTransitionWatchpointsFired() && !structure->transitionWatchpointSet().tryInvalidateWithoutLock()))
+                watchpointsLocker.emplace(EngineLock::Watchpoints);
+            structure->didReplaceProperty(offset);
+            willTransition(vm, newStructure);
+        }
         if (newStructure->maxOffset() != structure->maxOffset())
             newOffset = newStructure->maxOffset();
         store(newStructure->maxOffset());
@@ -5498,6 +5513,7 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
 #endif
     unsigned i = 0;
     Structure* structure = this->structure();
+    bool replacesAny = false;
     bool canBatch = !(structure->isCompiledStructure() || structure->isDictionary() || (structure->transitionCountEstimate() + size) > maxTransitionLength || !structure->canPerformFastPropertyEnumerationCommon());
 #if ENABLE(AOT)
     // Each store has to follow its own willPutToPrototypeWithThreads() at once.
@@ -5518,6 +5534,7 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
             offset = structure->get(vm, propertyName, currentAttributes);
             if (offset != invalidOffset) {
                 structure->didReplaceProperty(offset);
+                replacesAny = true;
                 return offset;
             }
 
@@ -5544,6 +5561,14 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
 
         Butterfly* newButterfly = this->butterfly();
         auto* oldStructure = this->structure();
+        if (threadsEnabled() && replacesAny && oldStructure->isWatchingReplacement()) [[unlikely]] {
+            // The values that optimized code has folded are those of the structure that the object still has.
+            EngineLocker watchpointsLocker { EngineLock::Watchpoints };
+            for (PropertyOffset offset : offsets) {
+                if (oldStructure->isValidOffset(offset))
+                    oldStructure->didReplaceProperty(offset);
+            }
+        }
         if (oldStructure->outOfLineCapacity() != structure->outOfLineCapacity()) {
             ASSERT(structure != oldStructure);
             newButterfly = allocateMoreOutOfLineStorage(vm, oldStructure->outOfLineCapacity(), structure->outOfLineCapacity());

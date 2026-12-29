@@ -92,6 +92,7 @@ JSC_DECLARE_JIT_OPERATION(operationAccessSharedElements, EncodedJSValue, (JSGlob
 
 // Null if the object no longer has the shape, or its elements may move.
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationGetValidatedButterfly, Butterfly*, (JSObject*, uint32_t shape));
+JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationWaitForChangeOfElements, void, (JSObject*));
 
 // For a store that has found no hold. Gives ExitKindUnset if it has stored, and otherwise OutOfBounds or UnstableButterfly.
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationHoldAndOverwriteElement, size_t, (VM*, JSObject*, Butterfly*, uint32_t index, int64_t bits, uint32_t slotAndShape));
@@ -120,8 +121,8 @@ bool mayFindConvertedElement(Graph&, Node*);
 // It runs right behind Fixup, so that no optimization has seen them.
 bool performSharedElementsLowering(Graph&);
 
-// Puts a CheckButterfly in front of a read from a butterfly that another thread may have replaced, where that could show: the thread may have
-// seen the new one, or a collection may have freed the cells of the old. No node may be moved or merged afterwards.
+// Puts a CheckButterfly in front of a read from a butterfly that another thread may be changing or may have replaced, where that could show: the thread
+// may have seen a part of the change or the new butterfly, or a collection may have freed the cells of the old. No node may be moved or merged afterwards.
 bool performButterflyCheckInsertion(Graph&);
 
 // Folds the length of each literal that is only read and overwritten. CSE cannot, since it knows a length by its butterfly.

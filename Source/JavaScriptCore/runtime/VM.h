@@ -1475,6 +1475,7 @@ public:
 
     NODELETE void addDebugger(Debugger&);
     NODELETE void removeDebugger(Debugger&);
+    bool hasDebuggers() const { return !m_debuggers.isEmpty(); }
     template<typename Func>
     void forEachDebugger(NOESCAPE const Func&);
 

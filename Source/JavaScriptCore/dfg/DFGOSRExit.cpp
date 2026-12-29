@@ -334,18 +334,18 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileOSRExit, void, (CallFrame* cal
                 exitIndex, exit.m_dfgNodeIndex, toUTF8CString(exit.m_codeOrigin),
                 toUTF8CString(exit.m_kind), toUTF8CString(*codeBlock),
                 toUTF8CString(ignoringContext<DumpContext>(operands)));
-        if (jitCode->common.shared) [[unlikely]]
-            codeBlock->dfgJITData()->addExitStubOfSharedCode(vm, exitIndex, exitCode);
-        else
-            codeBlock->dfgJITData()->appendExitStub(exitIndex, exitCode);
     }
+
+    vm.osrExitJumpDestination = exitCode.code().taggedPtr();
+    if (!vm.groupMember()) [[likely]]
+        codeBlock->dfgJITData()->appendExitStub(exitIndex, exitCode);
+    else if (!tryKeepExitStubWithThreads(vm, *codeBlock, codeBlock->dfgJITData()->exitStubs(), exitIndex, exitCode) || jitCode->common.shared)
+        return;
 
     if (jitCode->isUnlinked())
         codeBlock->dfgJITData()->setExitJumpTableEntry(exitIndex, exitCode.code());
-    else if (!jitCode->common.shared)
+    else
         MacroAssembler::replaceWithJump(jitCode->osrExitEntrance(exitIndex), CodeLocationLabel<OSRExitPtrTag>(exitCode.code()));
-
-    vm.osrExitJumpDestination = exitCode.code().taggedPtr();
 }
 
 IGNORE_WARNINGS_BEGIN("frame-address")

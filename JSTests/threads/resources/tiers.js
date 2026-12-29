@@ -14,7 +14,8 @@ function checkedTier(tier)
 
 // Calls func, which returns the tier that it ended in, until that is the required one. Returns the highest.
 var warmUp = (() => {
-    let secondsForCompiler = jscOptions().useConcurrentJIT ? 30 : 0;
+    // Also without compiler threads, a thread stays in the tier below while another compiles their shared code.
+    let secondsForCompiler = 30;
     return (func, calls = 20000) => {
         let highest = checkedTier(func());
         for (let i = 0; i < calls && highest < requiredTier; ++i)
