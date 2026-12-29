@@ -26,7 +26,6 @@ class Heap;
 class JSThread;
 class MarkedBlock;
 class OwnLastIndices;
-class PlainStores;
 class RetiredSlots;
 class WatchpointSet;
 struct AtomicSlots;
@@ -240,8 +239,6 @@ public:
     // On the root's thread, if it has not fired. No such code runs on behind the current call.
     void fireNoThreadsWatchpoint();
 
-    // Only with threadsUseJIT().
-    PlainStores& plainStores() const { return *m_plainStores; }
     bool tryPrepareForFirstThread();
     // A collection is due and there is no collector thread, and so no thread but the root's.
     void setRootMustConduct(bool value) { m_rootMustConduct.store(value, std::memory_order_relaxed); }
@@ -430,7 +427,6 @@ private:
     unsigned m_numberOfStopsOfAll WTF_GUARDED_BY_LOCK(m_lock) { 0 };
     Condition m_didAdmitMembers;
 
-    std::unique_ptr<PlainStores> m_plainStores;
     RefPtr<WatchpointSet> m_noThreadsWatchpointSet;
     std::atomic<bool> m_noThreadsWatchpointIsValid { false };
 

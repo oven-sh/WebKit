@@ -3350,7 +3350,6 @@ void JSObject::seal(VM& vm)
 void JSObject::freeze(VM& vm)
 {
     CellLocker threadLocker { this };
-    PlainStores::ruleOut(vm, this);
     // The attributes do not change. Object.freeze() does not come here for such an object: it takes the generic path, which reports the refusal.
     if (structure()->hasImmutableProperties()) [[unlikely]]
         return;
@@ -3602,7 +3601,6 @@ bool JSObject::makePropertiesImmutable(VM& vm)
     if (type() == RegExpObjectType && uncheckedDowncast<RegExpObject>(this)->mustStopOthersToFixLastIndex(vm))
         stopOtherThreads.emplace(vm);
     CellLocker threadLocker { this };
-    PlainStores::ruleOut(vm, this);
     if (structure()->hasImmutableProperties())
         return true;
     // `globalThis` may be the proxy in front of the global object: act on the object behind it.
@@ -3679,7 +3677,6 @@ bool JSObject::makePropertiesImmutable(VM& vm)
 bool JSObject::makePropertiesImmutable(VM& vm, ImmutablePropertyNames& requestedNames)
 {
     CellLocker threadLocker { this };
-    PlainStores::ruleOut(vm, this);
     Structure* oldStructure = structure();
     if (oldStructure->hasImmutableProperties())
         return true;
@@ -5258,9 +5255,6 @@ bool JSObject::defineOwnNonIndexProperty(JSGlobalObject* globalObject, PropertyN
     CellLocker threadLocker { this };
     VM& vm  = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
-
-    if (threadsEnabled() && !descriptor.isAccessorDescriptor() && (!descriptor.value() || (descriptor.writablePresent() && !descriptor.writable()))) [[unlikely]]
-        PlainStores::ruleOut(vm, this, propertyName.uid());
 
     PropertyDescriptor current;
     bool isCurrentDefined = getOwnPropertyDescriptor(globalObject, propertyName, current);

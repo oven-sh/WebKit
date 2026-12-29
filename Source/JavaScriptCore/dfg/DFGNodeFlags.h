@@ -75,10 +75,9 @@ namespace JSC::DFG {
 #define NodeMiscFlag1                   0x200000
 #define NodeMiscFlag2                   0x400000
 
-#define NodeNeedsNoRetest               0x800000 // With threads, a CheckStructure, or a length for a bounds check, that an earlier one can stand for.
-#define NodeIsReload                   0x1000000 // With threads, a load for a CheckReload.
-#define NodeIsExitOfThreads            0x2000000 // An exit that code without threads does not have.
-#define NodeIsPlaceOfPoint             0x4000000 // With threads, the ExitOK at the start of a bytecode, where it gets an InvalidationPoint if it has a fold.
+#define NodeNeedsNoRetest               0x800000 // With threads, a CheckStructure that an earlier one can stand for.
+#define NodeIsExitOfThreads            0x1000000 // An exit that code without threads does not have.
+#define NodeIsPlaceOfPoint             0x2000000 // With threads, the ExitOK at the start of a bytecode, where it gets an InvalidationPoint if it has a fold.
 
 typedef uint32_t NodeFlags;
 

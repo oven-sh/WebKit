@@ -102,7 +102,6 @@ struct StorageAccessData {
     unsigned identifierNumber;
     // For a store with threads, unless its object is new: the structures that it is right for.
     RegisteredStructureSet* structures { nullptr };
-    bool overwrites { false };
     // It closes a cycle of objects that have just been materialized.
     bool initializes { false };
 };

@@ -25,7 +25,6 @@
 #include "LoopHolds.h"
 #include "ProbeContext.h"
 #include "PutByStatus.h"
-#include "StableSlots.h"
 #include "VMGroup.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -309,60 +308,11 @@ Heaps heapsObservedBy(Graph& graph, Node* node)
     return heaps;
 }
 
-bool mayCompareWithOlderValue(Graph& graph, Node* node)
-{
-    if (node->flags() & NodeIsReload)
-        return false;
-    switch (node->op()) {
-    case GetArrayLength:
-        return node->flags() & NodeNeedsNoRetest;
-    case GetByVal:
-        if (node->arrayMode().type() != Array::Contiguous || !node->arrayMode().isInBounds())
-            return false;
-        [[fallthrough]];
-    case GetByOffset:
-    case GetClosureVar:
-    case GetGlobalVar:
-    case GetGlobalLexicalVariable:
-        return Options::compareReloadsWithThreads() && node->result() == NodeResultJS && node->prediction() & SpecCell && isCellOrOtherSpeculation(node->prediction() & ~SpecEmpty)
-            && node->origin.exitOK && !graph.hasExitSite(node, BadConstantValue);
-    default:
-        return false;
-    }
-}
-
-void insertReload(Graph& graph, InsertionSet& insertionSet, unsigned index, NodeOrigin origin, Node* load, Node* olderValue)
-{
-    if (load->op() == GetArrayLength)
-        return;
-    Node* reload = graph.cloneAndAdd(*load);
-    if (load->flags() & NodeHasVarArgs)
-        reload->children = graph.copyVarargChildren(load);
-    reload->origin = origin;
-    reload->mergeFlags(NodeIsReload);
-    insertionSet.insert(index, reload);
-    insertionSet.insertNode(index, SpecNone, CheckReload, origin, Edge(reload), Edge(olderValue));
-}
-
-bool tryFoldProperty(Graph& graph, Structure* structure, PropertyOffset offset)
-{
-    bool mayFold = !isInlineOffset(offset);
-    if (!mayFold) {
-        structure->forEachPropertyConcurrently([&](const PropertyTableEntry& entry) {
-            if (entry.offset() == offset)
-                mayFold = PlainStores::tryRuleOut(graph.m_vm, structure, entry.key(), offset);
-            return entry.offset() != offset;
-        });
-    }
-    return mayFold;
-}
-
 void describeStore(Graph& graph, StorageAccessData& data, const PutByVariant& variant)
 {
     if (!graph.usesThreads())
         return;
     data.structures = graph.addStructureSet(variant.oldStructure());
-    data.overwrites = variant.kind() == PutByVariant::Replace;
 }
 
 bool meetsBefore(Graph& graph, Node* node)
@@ -481,7 +431,6 @@ static bool isBrief(Graph& graph, Node* node)
     case CheckStructure:
     case RetestStructure:
     case ExpectAccess:
-    case CheckReload:
     case CheckStructureOrEmpty:
     case CheckArray:
     case CheckInBounds:
@@ -757,7 +706,6 @@ private:
         case CheckStructure:
         case RetestStructure:
         case ExpectAccess:
-        case CheckReload:
         case CheckStructureOrEmpty:
         case CheckPrivateBrand:
         case MatchStructure:
@@ -1171,8 +1119,6 @@ private:
                 return;
             if (!data.structures)
                 return fail();
-            if (!m_objectOfWrite && data.overwrites && tryAllowPlainStore(data.structures->toStructureSet(), data.identifierNumber, data.offset))
-                return;
             ensureWrite(base, data.structures);
             if (!isInlineOffset(data.offset) && m_node->child1().node() != m_unpublishedStorage)
                 loadButterflyAgain(m_node->child1(), m_node->child2());
@@ -1200,10 +1146,7 @@ private:
         case MultiPutByOffset: {
             MultiPutByOffsetData& data = m_node->multiPutByOffsetData();
             endWrite();
-            auto isPlain = [&](const PutByVariant& variant) {
-                return variant.kind() == PutByVariant::Replace && tryAllowPlainStore(variant.oldStructure(), data.identifierNumber, variant.offset());
-            };
-            if (m_newObjects.contains(m_node->child1().node()) || data.initializes || (!data.writesStructures() && std::ranges::all_of(data.variants, isPlain)))
+            if (m_newObjects.contains(m_node->child1().node()) || data.initializes)
                 return;
             if (std::ranges::any_of(data.variants, &PutByVariant::mayCopyElements))
                 return fail();
@@ -1252,19 +1195,6 @@ private:
     {
         dataLogLnIf(Options::logDFGRefusalsForThreads(), "Refused for threads: ", Graph::opName(m_node->op()), " to an object that may be shared, in ", m_graph.m_codeBlock->inferredNameWithHash(), " at ", m_node->origin.semantic);
         m_hasFailed = true;
-    }
-
-    bool tryAllowPlainStore(const StructureSet& structures, unsigned identifierNumber, PropertyOffset offset)
-    {
-        if (!Options::usePlainStoresWithThreads())
-            return false;
-        for (Structure* structure : structures) {
-            WatchpointSet* set = PlainStores::tryAllow(vm(), structure, m_graph.identifiers()[identifierNumber], offset);
-            if (!set)
-                return false;
-            m_graph.watchpoints().addLazily(*set, NeedsPoint::No);
-        }
-        return true;
     }
 
     // One from before the structure was tested may be too small, and the collector does not visit one that has been replaced.
