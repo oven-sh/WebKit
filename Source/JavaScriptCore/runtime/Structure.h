@@ -943,8 +943,8 @@ public:
         didReplacePropertySlow(offset);
     }
     void didCachePropertyReplacement(VM&, PropertyOffset);
-    // With threads: whether didReplaceProperty() has a set to fire.
-    bool isWatchingReplacement(PropertyOffset);
+    // With threads: whether didReplaceProperty() has a set to fire for one of these.
+    bool isWatchingAnyReplacement(std::span<const PropertyOffset>);
     
     inline void startWatchingInternalPropertiesIfNecessary(VM& vm); // Defined in StructureInlines.h
     

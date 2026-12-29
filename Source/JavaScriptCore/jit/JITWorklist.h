@@ -68,6 +68,8 @@ private:
     Safepoint* m_safepoint { nullptr };
     // A pool thread owns this slot until its WorkScope ends, which is after m_plan has been handed off.
     bool m_isInUse { false };
+    // By whoever has m_suspensionLock.
+    bool m_isSuspended { false };
 };
 
 class JITWorklist final : public HelperThreadClient {
@@ -84,6 +86,10 @@ public:
     size_t queueLength() const;
 
     void suspendAllThreads();
+    // While mutators still run: lets compilers come to their safepoints and stay there, for up to that time. If this returns true,
+    // suspendRemainingThreads() waits for those that have not come, and resumeAllThreads() ends it with or without that.
+    bool trySuspendThreadsWithin(Seconds);
+    void suspendRemainingThreads();
     void resumeAllThreads();
 
     void lockRightToRun(JITWorkerSlot& slot) WTF_ACQUIRES_LOCK(slot.m_rightToRun);
@@ -181,6 +187,11 @@ private:
     mutable Lock m_lock;
 
     Condition m_planCompiledOrCancelled;
+
+    // For trySuspendThreadsWithin().
+    std::atomic<bool> m_threadsStayAtSafepoints { false };
+    Condition m_threadCameToSafepoint;
+    Condition m_threadsMayLeaveSafepoints;
 };
 
 } // namespace JSC

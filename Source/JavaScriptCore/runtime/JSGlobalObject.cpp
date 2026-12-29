@@ -2693,11 +2693,6 @@ bool JSGlobalObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalO
     RELEASE_AND_RETURN(scope, Base::defineOwnProperty(thisObject, globalObject, propertyName, descriptor, shouldThrow));
 }
 
-bool JSGlobalObject::storesToVariablesWithoutLock() const
-{
-    return threadsEnabled() && !m_varReadOnlyWatchpointSet->hasBeenInvalidated();
-}
-
 bool JSGlobalObject::hasWritableVariable() const
 {
     SymbolTable* symbolTable = this->symbolTable();

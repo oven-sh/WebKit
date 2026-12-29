@@ -396,9 +396,9 @@ private:
                 hasPointInWrite = false;
                 break;
             case CheckButterfly:
-                if (node->waitsForChange())
+                if (node->ifHeld() == Node::IfHeld::Wait)
                     require(!isInWrite, node, "A write waits for another"_s);
-                else
+                else if (node->ifHeld() == Node::IfHeld::GoOn)
                     require(isAllocation(node->child1().node()) || (isInWrite && objectOfWrite == node->child1().node()), node, "A read does not wait for a change that is under way"_s);
                 break;
             case GetByOffset:

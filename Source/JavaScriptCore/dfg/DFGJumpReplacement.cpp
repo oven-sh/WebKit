@@ -41,6 +41,24 @@ void JumpReplacement::fire()
     MacroAssembler::replaceWithJump(m_source, m_destination);
 }
 
+void JumpReplacement::prepareForThreads()
+{
+#if CPU(X86_64) || CPU(ARM64)
+    MacroAssembler::AssemblerType_T::setDisplacementOfNopForJump(m_source.dataLocation(), m_destination.dataLocation());
+#else
+    UNREACHABLE_FOR_PLATFORM();
+#endif
+}
+
+void JumpReplacement::fireForThreads()
+{
+#if CPU(X86_64) || CPU(ARM64)
+    MacroAssembler::AssemblerType_T::turnNopIntoJump(m_source.dataLocation(), m_destination.dataLocation());
+#else
+    UNREACHABLE_FOR_PLATFORM();
+#endif
+}
+
 void JumpReplacement::installVMTrapBreakpoint()
 {
     dataLogLnIf(Options::dumpDisassembly(),

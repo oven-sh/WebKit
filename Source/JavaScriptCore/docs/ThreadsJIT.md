@@ -89,12 +89,13 @@ A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSet()`
 
 - **An executable keeps its first `CodeBlock` and the entry points of the interpreter.** Those find the current VM's copy and jump to its machine code, if it has any (`emitJumpToCodeOfThread()`).
   Virtual and bound calls and calls from C++ go that way. A call that is linked goes straight to the version of its own VM, so a list of incoming calls has one writer.
+  Each VM keeps what it has looked up in a table of 32 KB (`RecentVersions`), which the thunk of virtual calls reads itself. Installing code removes its entry, and a collection all of them.
 - `CodeBlock::versionFor()` is what a VM runs, in any tier. `installCode()` ends in `installForThread()`, which changes only that VM's copy. The interpreter counts in the copy too.
 - **The poll at the entry of optimized code is its stack check,** made against the limit that a trap raises. Behind the trap it goes on, or the call begins again if the VM runs other code by then.
   So the compiler sees no poll there, unless a tail call has made a loop of the function.
 - **The budget.** The VMs of Threads make no more code for themselves alone while over half of the pool is in use, or over an eighth of a region's jump islands. They ask again later.
   What is compiled at its first use cannot fail. So over the budget the ramp of an exit is kept only from its second use, and with two thirds of the pool in use not at all: the second use gets the code thrown away instead.
-  Each VM then has one more ramp, that of its last exit. This goes for all code and for the root, except on a VM with a debugger. Room cannot be reserved up front, because the ramps of a function can be hundreds of times its size.
+  Each VM then has one more ramp, that of its last exit, until it polls. This goes for all code and for the root. Room cannot be reserved up front, because the ramps of a function can be hundreds of times its size.
   The VMs of Threads compile the FTL's lazy slow paths with the rest, which makes code that allocates much about 30% larger.
 - **The compilers.** The limit of each tier grows by one for each further carrier that is busy, up to the slots that the worklist has.
 - **A switch of Threads** sets the side state of checkpoints and the active scratch buffers aside with the fiber. Frames come back to the same address, and a fiber with a `CachedCall` is pinned.
@@ -109,7 +110,7 @@ What is generated in a `SharedCodeScope` can run on any VM of the group. That is
   Nothing finds such a constant for you, except for an allocator (`emitLoadAllocator()`) or a part of the `VMGroupMember`. The reverse holds too: shared code cannot name a field of the root VM.
 - `loadCurrentVM()` reads a thread-local word (`CurrentVMSlot`): a variable of the initial-exec model with ELF, a key of pthreads on Darwin and Android, and one of the first 64 slots on Windows.
   A mark is read back through the thread register at the start. If that fails the JIT stays off, as it does with `useExceptionFuzz`.
-- **It is never patched.** An arithmetic operation gets its whole snippet at once, in Baseline code behind the usual fast path. An addition that has run without seeing a number gets only the call.
+- **No cache or call in it is patched.** An arithmetic operation gets its whole snippet at once, in Baseline code behind the usual fast path. An addition that has run without seeing a number gets only the call.
 - **The compiler thread publishes Baseline code,** because the thread that asked for it may be waiting by then. Other plans for the function take that code.
 - **A thread has an instruction barrier** between getting hold of shared code and running it (`willRunSharedCode()`). The thunks of executables are older than any Thread.
 - A host function has its intrinsic and its DOMJIT signature, but a thunk of its own only if that is in `intrinsicsWithThunkForThreads`.
@@ -128,7 +129,7 @@ Any other function, and code at the top level, gets code for its own VM, with co
 - **One VM compiles, from its own profiles.** The first to get to the threshold claims the function and tier, and the others stay in the tier below until they can take the code. A claim runs out,
   because only its own thread can finalize the plan, and that may be waiting.
 - **An exit goes on in the copies of the VM that takes it.** So a VM that takes code makes a copy of each inlined function. It may have no closure of that, so its variables are resolved as those of the first copy are.
-- **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest.
+- **Nothing patches it,** except for [patched invalidation points](#invalidation). An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest.
 - **A node that needs something of one VM calls `SharedCodeScope::keepToOneVM()`.** Then each VM compiles that function for itself. Direct `eval` is one.
 
 `--useSharedOptimizedCode=0` turns it off. `--forceSharedOptimizedCode=1` makes this kind of code with one VM too, so that any test covers it.
@@ -226,7 +227,7 @@ So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsK
 `--validateSharedAccesses=1`, in a build with assertions, checks the final graph by `clobberize()` alone. Behind fixup, each node that reads something mutable gets an `ExpectAccess` in front, which stays whatever becomes of the node. In the end:
 
 - Each is answered by an access to that heap of that object, in its own bytecode or as the last shared access. For a constant object an invalidation point will do, but not in place of a test.
-- The last shared access in front of a `GetByOffset` or `PutByOffset` is a test of its object, and in front of an element it is the load of the length. A butterfly has been loaded or compared since. That test waits for the held bit, or else is in its object's write.
+- The last shared access in front of a `GetByOffset` or `PutByOffset` is a test of its object, and in front of an element it is the load of the length. A butterfly has been loaded or compared since. That test looks at the held bit, or else is in its object's write.
 - A bytecode that rests on a watchpoint has a point with no shared access between that and its first effect, other than its own plain loads.
 - No exit that only threads have (`NodeIsExitOfThreads`) is behind an effect of the bytecode that it exits to. `--takeEveryNthExitOfThreads=n` takes those exits, so any test covers them without a race.
 
@@ -243,7 +244,7 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
 - Beginning cannot fail, changes no register and is no safepoint. A tagged cell needs no barrier, so the last test takes the place of the barrier's. No constant names the VM.
 - A write has no allocation or poll in it, and calls nothing that could lock. An OSR exit ends it first. Nothing is nuked. Readers do not see a section, so its stores keep their order.
 - A *shared* write shares the lock where it has to lock. That is for overwriting an element, and for reading what moves.
-- `ThreadsAccess` has this for the assembler. Any cell can get a tag, so `CellLockAssembler::tryLock()` is not for the JITs. In the DFG and the FTL a late phase puts `BeginWrite` and `EndWrite` around the usual nodes, with one pair for a run of stores to one object, and none if it has not escaped. A read from another shared array ends the run.
+- `ThreadsAccess` has this for the assembler. Any cell can get a tag, so `CellLockAssembler::tryLock()` is not for the JITs. In the DFG and the FTL a late phase puts `BeginWrite` and `EndWrite` around the usual nodes, with one pair for a run of stores to one object, and none if it has not escaped. A read from another array in such a run exits if that is held (`LockedElements`). After such exits, and in code for the entry of a loop, it ends the run and waits.
 - An array or plain object that JIT code makes is born with the tag. Any other cell gets it from its first write, also after a collection. A sample of the locks gives one to a cell of another heap, while the VM is within its budget.
   For a shared write that is `SharedRead`, which lets all threads make such writes in sections.
 - **Handing over** costs nothing if the consumer only reads. Otherwise it takes each object with a fence, until the producer's budget is spent. Then taking is free, and the producer's writes lock for some 60 ms. Nobody stops or waits for a poll.
@@ -326,8 +327,11 @@ A, under `EngineLock::Watchpoints` and the lock that guards the value:
 B, at an invalidation point: loads the flag, and leaves for the Baseline code if it is set. If B has seen the change, or anything that came after it, the flag's load comes later in the program. On x86-64 loads stay in order.
 On ARM64 they need not, and the fence on B's thread in step 3 makes up for it: a load that saw step 5 was made after that fence, and so are all loads behind it. If the system refuses that fence, the point has a load fence in front.
 
-- **The flag is data.** No thread writes code that another may be running, so nothing here depends on instruction caches or on who may write to the code's pages. A patched instruction would save a load and a branch. It would need a
-  fence on B's thread on x86-64 too, and an instruction of its own to replace, because B can be in the middle of what `replaceWithJump()` overwrites today. That comes later, if the flag shows up in a profile.
+- **The flag is data.** No thread writes code that another may be running, so nothing here depends on instruction caches or on who may write to the code's pages.
+- **With `--usePatchedInvalidationPoints` a point is one instruction that does nothing,** and A turns it into a jump in step 2 (`nopForJump()`). On ARM64 that is a `nop`, which the architecture lets A replace by a branch. On x86-64 it is a
+  `test eax, imm32` that has the displacement of the jump for its immediate, so A changes one byte. Intel documents no such change as safe without a stop, but other virtual machines rely on it. Step 3 then fences the instructions of all threads, on x86-64
+  too (`fenceInstructionsOfAllThreads()`). Linux, Android and FreeBSD have `membarrier()` with `SYNC_CORE` for that, and macOS on ARM64 interrupts each thread. On Windows, on macOS for x86-64 and where the call is refused, the code tests the flag. So does a point inside of a write, whose exit has to end that.
+  One patch reaches all VMs that share the code. An instance that leaves by itself, for its exits or its age, patches nothing.
 - **Points.** Besides those of today, which are behind each call and whatever else can fire a watchpoint, there is one at each entry of the function, since B's callers go on calling it until B has unlinked them, and one behind each poll.
 - **The rest is left to B.** A only sets the flag and posts the `CodeBlock` to B's VM. B does what `jettison()` does beyond that: it unlinks calls, installs the Baseline code and counts the reoptimization. It does so at its next poll, and before
   it compiles, links or enters optimized code. Until then each entry of the old code exits at once. B may be parked or in a long call, so the list may wait for long. The collector drops what dies in it.
@@ -379,12 +383,19 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 
 ## The collector
 
-- Compiler threads are suspended when all threads have stopped, as today. No thread stops while it holds or waits for a lock, so none of them waits for a thread that has stopped.
+- Compiler threads come to their safepoints before the threads are stopped, and stay there (`Collector::holdCompilerThreads()`), since one can take milliseconds to get to the next. The collector waits for that for up to 20 ms.
+  A thread that is slow to stop may be waiting for its code, so then it lets them go again. Those that are missing are suspended when all threads have stopped. No thread stops while it holds or waits for a lock, so none of them waits for a thread that has stopped.
 - **An eden collection skips the roots of a VM that has not run. One with a plan counts as having run.** A compiler thread picks up young cells of other threads, and may be the last to refer to them.
 - Each heap keeps its own `CodeBlock`s and stub routines, and finds them on its own stacks, since no other thread runs them. **Parked frames are scanned only once.** So what they run is recorded with the fiber, and counts as executing in each collection
   until the fiber has run again. Otherwise old code would be thrown away under it.
 - **Optimized code is held weakly** by the Baseline code of its VM. If something that it refers to dies, it is jettisoned in the last pause (`jettisonUnproven()`), while its thread is stopped outside of it.
   An offer of shared code is weak too: it keeps the code only while all that the code refers to lives. A thread that resumes after a collection fences its instructions, since the collector may have patched a call of its code.
+<<<<<<< Updated upstream
+- **Optimized code ages** by the rules for one thread (`shouldJettisonDueToOldAge()`), each instance by its own counter and its own VM's heap. A carrier that has run a Thread since the last collection counts as active, even if it has not allocated.
+  An instance that ages out invalidates nothing. The original stays as long as any instance does. The offers of a function age together, since a new VM gets to the FTL's through the DFG's.
+=======
+- Each VM has profiles and inline caches for all that it has run. With over 2,000 copies in all, the markers reconcile them a heap at a time, because longer pauses also make eden larger.
+>>>>>>> Stashed changes
 - Other dead code is unlinked by its own thread. `forceCodeBlockLiveness` stays until a VM can let go of its copy, which other threads' copies do not need.
 - The exits, calls and caches of a posted `CodeBlock` stay valid until B has dealt with it.
 
@@ -442,7 +453,7 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
   A late phase adds `CheckButterfly`. If these keep exiting, the site stands alone.
   A store tests the current length. Unless its array has not escaped, it is in a shared write or behind a [hold](#holds), and tests the shape and the butterfly there.
 - Any other becomes an `AccessSharedElements`, which stands alone. It takes from `CheckArray` and its like only that it has an object, or an array, which has had the shape.
-  A miss that gives `undefined` is confirmed in a shared write. A lock that is held, any other miss, an `ArrayStorage` and elements that may move go to an operation, which locks.
+  A miss that gives `undefined` is confirmed in a shared write. An `ArrayStorage` is read and overwritten in one too. A lock that is held, any other miss and elements that may move go to an operation, which locks.
   It needs no write if its array has not escaped. A store to a negative index exits, since a setter could publish the array.
 - Behind its load, a read compares the index with the length again, [as the interpreter does](Threads.md#elements).
 - On ARM64 a vector does not grow in place, since the load of an element can pass that of the length.
@@ -450,7 +461,8 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
 - `indexOf()` and `includes()` have their ordinary code in a shared write, if they search numbers, or for an object or a symbol. Otherwise an operation searches, with no lock if the array is an unchanged literal.
 - `slice()` in the FTL allocates by a validated length, and copies in a shared write if the structure, the butterfly and the length are still the same.
 - A `push()` of up to eight values or a `pop()` that is not inlined goes to a thunk, which makes a write. To grow or convert the array, that calls the host function.
-- The other functions of `Array.prototype` stay calls. Spread and `apply()` use the interpreter's C++.
+- A `sort()` of up to 16 elements is inlined as usual, but one operation takes its copy in a shared write and another puts that back under the lock. If the length or the structure has changed in between, it starts again.
+- `shift()` is an operation, and the other functions of `Array.prototype` stay calls. A short array is spread in a shared write. Otherwise spread and `apply()` use the interpreter's C++.
 - A step of an array iterator object replaces the index if that is still the one which it has read. To end the iterator it reads the length again, under the lock. Allocation sinking takes either for a plain store. If it keeps failing, the whole step is an operation.
   With the DFG, `next()` is a function of `ThreadOperations.js` that does the same. `for`-`of` over an array makes no such object.
 

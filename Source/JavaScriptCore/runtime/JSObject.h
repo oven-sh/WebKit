@@ -555,6 +555,8 @@ public:
     bool putOwnDataPropertyMayBeIndex(JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
 
     void putOwnDataPropertyBatching(VM&, UniquedStringImpl**, const EncodedJSValue*, unsigned size);
+    void putOwnDataPropertyBatchingWithThreads(VM&, UniquedStringImpl**, const EncodedJSValue*, unsigned size);
+    template<bool withThreads> void putOwnDataPropertyBatchingImpl(VM&, UniquedStringImpl**, const EncodedJSValue*, unsigned size);
 private:
     void validatePutOwnDataProperty(VM&, PropertyName, JSValue);
 public:

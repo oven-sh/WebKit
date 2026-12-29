@@ -242,6 +242,8 @@ public:
     void yieldInNativeCode();
     bool waitForEvents(intptr_t descriptor, Seconds timeout);
     bool hasOtherThreads() const { return numberOfFibers() > 1; }
+    uint32_t numberOfSwitches() const { return m_numberOfSwitches; }
+    bool isIdle() const { return m_inbox.load() & isIdleBit; }
     // As far as the state of the VM goes.
     bool mayBeInterruptedHere() const;
     // By Threads that are set aside. The heap has one count for all.
@@ -833,6 +835,7 @@ private:
     void wakeMonitor();
     void runMonitor();
     bool watch(ThreadCarrier&, MonotonicTime now, MonotonicTime& next);
+    bool tryTakeTurnToGrow(const Survey&, MonotonicTime);
     void startOverdueThreads(const Survey&, MonotonicTime);
     void terminate(ThreadCarrier&);
     void deactivateIfNoThreadIsLeft();
@@ -900,6 +903,7 @@ private:
     std::atomic<uint64_t> m_nextThreadID { 1 };
     std::atomic<unsigned> m_numberOfDedicatedCarriers { 0 };
     MonotonicTime m_timeOfLastOverdueStart;
+    MonotonicTime m_timeOfLastGrowthWhileBusy;
     MonotonicTime m_timeToTryGrowing;
     ThreadCarrier::Sighting m_sightingOfFinished;
     unsigned m_numberOfOverdueStarts { 1 };

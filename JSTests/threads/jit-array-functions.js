@@ -54,6 +54,51 @@ for (const name of ["indexOf", "includes"]) {
     }
 }
 
+// A list of words is searched by hash, whatever the form of the string.
+const words = ["", "a", "if", "in", "caf\xe9", "\u03c0\u03b9", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"];
+const compareWord = (func, turn) => {
+    const word = [...words, "it", "\u03c0\u03b1"][turn % 10];
+    for (const form of [`.${word}.`.slice(1, -1), `\u03c0${word}.`.slice(1, -1), [...word].join("")])
+        shouldBe(func(words, form), words.findIndex(other => other === word));
+};
+const findWord = optimized("a, v", "return a.indexOf(v);", compareWord);
+for (let turn = 0; turn < 10; ++turn)
+    compareWord(findWord, turn);
+
+for (const valueOf of [index => index, String]) {
+    const make = () => filled(2, valueOf(1)).fill(valueOf(2), 0, 1);
+
+    // An inlined sort() stores nothing beyond the length or as another shape. One that is a call overwrites what has changed meanwhile.
+    for (const [change, results] of [[a => a.unshift(...filled(20, 0)), [`${filled(20, 0)},1,2`, `1,2,${filled(18, 0)},2,1`]], [a => a.shift(), ["1", "2", "1,2"]], [a => a.push(4.5) && a.pop(), ["1,2"]], [a => Object.freeze(a)]]) {
+        atEachNode(`sort() with ${change}`, {
+            prepare() { },
+            make: () => [make(), { }],
+            use: unique("use(a) { a.sort((x, y) => x - y); return true; }"),
+            change: (a, seen) => (change(a), seen.elements = String(a)),
+            check: (result, a, seen) => results ? result === true && results.includes(String(a)) && !(a.length++ in a) : String(a) === seen.elements,
+        });
+    }
+}
+
+atEachNode("a sort() of one element", {
+    make: () => [filled(1, 1)],
+    use(a) { a.sort((x, y) => x - y); },
+    change: a => a[0] = 2,
+    check: (result, a) => a[0] === 2,
+});
+
+// An exit does not sort again, either behind the inlined code or behind the call for a longer array.
+for (const length of [2, 17]) {
+    const reverse = () => -1;
+    noDFG(reverse);
+    atEachNode(`a sort() of ${length} elements that is invalidated`, {
+        make: () => [filled(length, 1).fill(2, 0, 1), reverse],
+        use(a, reverse) { return a.sort(reverse) === a && folded; },
+        change() { },
+        check: (result, a) => typeof result === "string" && a.at(-1) === 2,
+    });
+}
+
 // A hole counts as undefined, and so does what another thread fills it with.
 const hasUndefined = optimized("a", "return a.includes(undefined);", func => func(filled(20, "x")));
 race(rounds, () => filled(2000, "x").fill(undefined, 3, 4), array => {

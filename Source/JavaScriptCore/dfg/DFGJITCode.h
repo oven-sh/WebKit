@@ -258,7 +258,7 @@ private:
     uint8_t m_neverExecutedEntry { 1 };
 };
 
-// The exit is recorded either way. Code that is not kept lives until the VM's next such exit, so nothing may be patched to go to it.
+// The exit is recorded either way. Code that is not kept lives until the VM's next poll or such exit, so nothing may be patched to go to it.
 bool tryKeepExitStubWithThreads(VM&, CodeBlock&, OSRExitStubs&, unsigned exitIndex, MacroAssemblerCodeRef<OSRExitPtrTag>);
 
 class JITCode final : public DirectJITCode {
