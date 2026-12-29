@@ -321,7 +321,7 @@ and uses them only if the object is then unlocked, has no other owner that can b
 deletions, which set the held bit, so it does not test the owner. An order word can change and change back, so a list with a compiled prototype in it is
 cached only after each object has been listed again under its own lock.
 
-Other holders of the shared lock can add integer keys, by filling holes. So a reader that has passed a hole counts the elements again (`recountElementsWithThreads()`),
+Other holders of the shared lock can add integer keys, by filling holes, and so can JIT code if the object is `SharedRead`. So a reader that has passed a hole counts the elements again (`recountElementsWithThreads()`),
 and starts over if there are more. `assign()` cannot take back its stores, so it looks for such holes first, and lists the keys if there are any.
 
 The stubs of compiled code that copy an object hold it likewise, or are in a section. A filled slot can be overwritten meanwhile, so they and the
