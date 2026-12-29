@@ -2261,6 +2261,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionDumpHeapSnapshot);
 static JSC_DECLARE_HOST_FUNCTION(functionIndexingMode);
 static JSC_DECLARE_HOST_FUNCTION(functionInlineCapacity);
 static JSC_DECLARE_HOST_FUNCTION(functionUnusedInlineStorageIsEmpty);
+static JSC_DECLARE_HOST_FUNCTION(functionImitateByHand);
 static JSC_DECLARE_HOST_FUNCTION(functionTryMarkPristine);
 static JSC_DECLARE_HOST_FUNCTION(functionIsPristine);
 static JSC_DECLARE_HOST_FUNCTION(functionHasPristineNames);
@@ -3818,6 +3819,47 @@ JSC_DEFINE_HOST_FUNCTION(functionMakePropertiesImmutable, (JSGlobalObject* globa
     if (!object->makePropertiesImmutable(vm))
         return throwVMTypeError(globalObject, scope, "makePropertiesImmutable: objects of this class do not support it"_s);
     return JSValue::encode(object);
+}
+
+// Takes one step towards making an object like a model. Only "replace" has regard for "Slots" in docs/ThreadsJIT.md.
+// Usage: $vm.imitateByHand("store" | "storeWithoutBarrier" | "clear" | "replace" | "transition" | "structure", object, model, name)
+JSC_DEFINE_HOST_FUNCTION(functionImitateByHand, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    String step = callFrame->argument(0).toWTFString(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    Identifier name = callFrame->argument(3).toPropertyKey(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    JSObject* object = callFrame->argument(1).getObject();
+    JSObject* model = callFrame->argument(2).getObject();
+    CellLocker threadLocker { object };
+    SharedCellLocker modelLocker { model };
+    unsigned attributes = 0;
+    PropertyOffset offset = model ? model->getDirectOffset(vm, name, attributes) : invalidOffset;
+    if (!object || !isValidOffset(offset))
+        return throwVMTypeError(globalObject, scope, "imitateByHand: expects an object, and a model that has the property"_s);
+
+    Structure* structure = object->structure();
+    bool hasSameStorage = structure->inlineCapacity() == model->structure()->inlineCapacity() && structure->outOfLineCapacity() == model->structure()->outOfLineCapacity();
+    bool hasRoom = isInlineOffset(offset) ? static_cast<unsigned>(offset) < structure->inlineCapacity() : Structure::outOfLineSize(offset) <= structure->outOfLineCapacity();
+    if (step == "store"_s && hasRoom)
+        object->putDirectOffset(vm, offset, model->getDirect(offset));
+    else if (step == "storeWithoutBarrier"_s && hasRoom) {
+        object->putDirectWithoutBarrier(offset, model->getDirect(offset));
+        vm.writeBarrier(object);
+    } else if (step == "clear"_s && hasRoom)
+        object->putDirectOffset(vm, offset, JSValue());
+    else if (step == "replace"_s && threadsEnabled() && object->getDirect(vm, name))
+        object->replaceValueAndAttributesAtomically(vm, name, object->getDirectOffset(vm, name), model->getDirect(offset), attributes);
+    else if (step == "transition"_s && object->getDirect(vm, name))
+        Structure::attributeChangeTransition(vm, structure, name, attributes);
+    else if (step == "structure"_s && hasSameStorage)
+        object->changeStructure(vm, model->structure());
+    else
+        return throwVMTypeError(globalObject, scope, "imitateByHand: the object cannot take that step"_s);
+    return JSValue::encode(jsUndefined());
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionTryMarkPristine, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -7179,6 +7221,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "ffiArenaDepth"_s, functionFFIArenaDepth, 0);
     addFunction(vm, allowIfNotFuzz, "ffiCompileCounts"_s, functionFFICompileCounts, 0);
 #endif
+    addFunction(vm, allowIfNotFuzz, "imitateByHand"_s, functionImitateByHand, 4);
 
     if (allowIfNotFuzz) {
         m_objectDoingSideEffectPutWithoutCorrectSlotStatusStructureID.set(vm, this, ObjectDoingSideEffectPutWithoutCorrectSlotStatus::createStructure(vm, globalObject, jsNull()));

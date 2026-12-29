@@ -3818,6 +3818,7 @@ bool JSObject::isExtensible(JSObject* obj, JSGlobalObject*)
 // Other threads may read the object whenever this one waits for a lock, so none is taken while the value does not match the attributes.
 void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName propertyName, PropertyOffset offset, JSValue value, unsigned attributes)
 {
+    ASSERT(threadsEnabled());
 #if ENABLE(AOT)
     if (isReadInPlaceByOtherThreads(vm, this)) [[unlikely]] {
         unsigned before = 0;
@@ -3833,6 +3834,7 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
 #endif
     Structure* structure = this->structure();
     DeferredStructureTransitionWatchpointFire deferred(vm, structure);
+    PropertyMoveScope moveScope(vm);
     PropertyOffset newOffset = offset;
     auto store = [&](PropertyOffset newMaxOffset) {
         if (unsigned capacity = Structure::outOfLineCapacity(newMaxOffset); capacity != structure->outOfLineCapacity())

@@ -742,6 +742,9 @@ public:
     PropertyOffset getConcurrently(UniquedStringImpl* uid, unsigned& attributes);
     
     Vector<PropertyTableEntry> getPropertiesConcurrently();
+#if ASSERT_ENABLED
+    std::optional<HashMap<UniquedStringImpl*, PropertyTableEntry>> tryGetPropertiesWithoutWaiting(); // Defined in StableSlots.cpp
+#endif
     
     void setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(bool is__proto__)
     {

@@ -7,8 +7,10 @@
 
 #include "PropertyOffset.h"
 #include "Watchpoint.h"
+#include <wtf/ForbidHeapAllocation.h>
 #include <wtf/HashMap.h>
 #include <wtf/Lock.h>
+#include <wtf/SetForScope.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/text/UniquedStringImpl.h>
 
@@ -32,6 +34,8 @@ public:
     void removeDeadObjects(VM&);
 
 private:
+    friend class PropertyMoveScope;
+
     struct Entry {
         JSObject* object;
         PropertyOffset offset;
@@ -41,6 +45,21 @@ private:
     static std::atomic<uint64_t> s_epoch;
     Vector<Entry> m_entries;
     uint64_t m_epochOfLastPoll { 0 };
+    bool m_isMovingProperty { false };
+};
+
+// A structure only gives a new offset to a property that changes its kind. Whoever has this scope grows the storage, stores the value there and retires the old slot.
+class PropertyMoveScope {
+    WTF_MAKE_NONCOPYABLE(PropertyMoveScope);
+    WTF_FORBID_HEAP_ALLOCATION;
+public:
+    explicit PropertyMoveScope(VM&);
+
+    static bool isActive(VM&);
+    static void releaseAssertIsActive(VM&);
+
+private:
+    std::optional<SetForScope<bool>> m_change;
 };
 
 // Which properties optimized code overwrites in the cell with no lock and no section.
