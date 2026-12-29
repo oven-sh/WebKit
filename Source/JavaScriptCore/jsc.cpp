@@ -4717,6 +4717,15 @@ void GlobalObject::reportUncaughtExceptionAtEventLoop(JSGlobalObject* globalObje
         jscExit(EXIT_EXCEPTION);
 }
 
+// Every collection scans the frames between here and the script, including the slots that they never write.
+// sanitizeStackForVM() only reaches as deep as an earlier call of it has been.
+SUPPRESS_ASAN static NEVER_INLINE void clearUnusedStack()
+{
+    std::array<uintptr_t, 1024> stack;
+    for (volatile uintptr_t& word : stack)
+        word = 0;
+}
+
 static void runWithOptions(GlobalObject* globalObject, CommandLine& options, bool& success)
 {
     Vector<Script>& scripts = options.m_scripts;
@@ -4793,7 +4802,9 @@ static void runWithOptions(GlobalObject* globalObject, CommandLine& options, boo
             vm.drainMicrotasks();
         } else {
             NakedPtr<Exception> evaluationException;
-            JSValue returnValue = evaluate(globalObject, jscSource(scriptBuffer, sourceOrigin , fileName), JSValue(), evaluationException);
+            SourceCode source = jscSource(scriptBuffer, sourceOrigin, fileName);
+            clearUnusedStack();
+            JSValue returnValue = evaluate(globalObject, source, JSValue(), evaluationException);
             scope.assertNoException();
             if (evaluationException)
                 returnValue = evaluationException->value();
