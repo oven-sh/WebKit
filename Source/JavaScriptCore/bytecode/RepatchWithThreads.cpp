@@ -11,11 +11,26 @@
 #include "CacheableIdentifierInlines.h"
 #include "CodeBlock.h"
 #include "CommonSlowPathsInlines.h"
+#include "CustomGetterSetter.h"
+#include "DirectArguments.h"
 #include "FrameTracers.h"
+#include "GetterSetter.h"
+#include "GetterSetterAccessCase.h"
+#include "InlineCacheCompiler.h"
+#include "InstanceOfAccessCase.h"
+#include "IntrinsicGetterAccessCase.h"
 #include "JITOperations.h"
 #include "JSCInlines.h"
+#include "JSGlobalProxy.h"
+#include "JSModuleNamespaceObject.h"
 #include "LLIntThreads.h"
+#include "MegamorphicCacheWithThreads.h"
+#include "ModuleNamespaceAccessCase.h"
 #include "PropertyNameInlines.h"
+#include "PrototypeChainSnapshot.h"
+#include "Repatch.h"
+#include "ScopedArguments.h"
+#include "VMEntryScopeInlines.h"
 
 IGNORE_WARNINGS_BEGIN("frame-address")
 
@@ -23,7 +38,8 @@ namespace JSC {
 
 namespace {
 
-// One miss of a cache.
+// One miss of a cache. Other threads can change any object between two steps, so a case is made from structures that the access
+// is known to have gone through, and not from the objects as they are afterwards. It then holds whenever its code finds those.
 class AccessWithThreads {
     WTF_FORBID_HEAP_ALLOCATION;
 public:
@@ -34,74 +50,435 @@ public:
         , m_cache(cache)
     {
         callFrame->setCallSiteIndex(cache.callSiteIndex);
-        cache.tookSlowPath = true;
+        ++vm.groupMember()->missesOfInlineCaches;
     }
 
-    JSValue get(JSValue base, JSValue receiver, PropertyName);
-    JSValue getOwn(JSValue base, PropertyName);
+    JSValue get(JSValue base, JSValue receiver, CacheableIdentifier);
+    JSValue getOwn(JSValue base, CacheableIdentifier);
     JSValue getByVal(JSValue base, JSValue receiver, JSValue key, ArrayProfile*);
-    bool has(JSValue base, PropertyName);
+    bool has(JSValue base, CacheableIdentifier);
     bool hasByVal(JSValue base, JSValue key, ArrayProfile*);
     bool hasPrivate(JSValue base, JSValue key);
-    void put(JSValue base, PropertyName, JSValue);
+    void put(JSValue base, CacheableIdentifier, JSValue);
     void putByVal(JSValue base, JSValue key, JSValue, ArrayProfile*);
-    bool remove(JSValue base, PropertyName);
+    bool remove(JSValue base, CacheableIdentifier);
     bool removeByVal(JSValue base, JSValue key);
     void accessBrand(JSValue base, JSValue brand);
     bool instanceOf(JSValue, JSValue prototype);
 
 private:
     using enum AccessType;
+    using Link = PrototypeChainSnapshot::Link;
+    using Links = std::span<const Link>;
+    using Entry = MegamorphicCacheWithThreads::Entry;
+
+    // The code of a case compares the chain. The conditions say the same to the DFG.
+    struct Prototypes {
+        ObjectPropertyConditionSet conditions;
+        RefPtr<PolyProtoAccessChain> chain;
+    };
 
     bool is(auto... types) const { return ((m_cache.accessType == types) || ...); }
     bool isStrict() const { return !is(PutByIdSloppy, PutByIdDirectSloppy, PutByValSloppy, PutByValDirectSloppy, DeleteByIdSloppy, DeleteByValSloppy); }
     bool isDirectPut() const { return is(PutByIdDirectStrict, PutByIdDirectSloppy, PutByValDirectStrict, PutByValDirectSloppy); }
+    bool isPrivatePut() const { return is(DefinePrivateNameById, DefinePrivateNameByVal, SetPrivateNameById, SetPrivateNameByVal); }
+    bool isQuery() const { return is(InById, InByVal, HasPrivateName, HasPrivateBrand); }
+    bool shouldUseTable(CacheableIdentifier name) const { return m_cache.tookSlowPath && !m_cache.throwsIfAbsent && (m_cache.identifier() || name.isSymbol()); }
     LLInt::PropertyCacheOfThread& table() { return LLInt::PropertyCacheOfThread::of(m_vm); }
 
     JSObject* operandOfIn(JSValue);
+    CacheableIdentifier nameOf(JSValue key);
+
+    bool shouldLearn(JSValue base, CacheableIdentifier);
+    bool shouldLearnElement(JSValue base, JSValue key, ArrayProfile*);
+    void cannotCache() { m_cache.tookSlowPath = true; }
+    void flattenOrGiveUp(JSCell* obstacle);
+    size_t cacheableDepth(const PrototypeChainSnapshot&, JSCell* holder);
+    std::optional<Prototypes> describe(Structure* base, Links prototypes, NOESCAPE const Invocable<ObjectPropertyCondition(JSObject*, Structure*)> auto&);
+    std::optional<Prototypes> describeLookup(Structure* base, Links prototypes, UniquedStringImpl*, JSObject* holder, const PropertySlot* customSlot = nullptr);
+    void addCase(RefPtr<AccessCase>&&, RefPtr<PolyProtoAccessChain>&& = nullptr);
+    void addEntry(bool isStore, Structure* base, Links prototypes, CacheableIdentifier, PropertyOffset, Entry&& = { });
+
+    bool lookUp(JSValue base, CacheableIdentifier, PropertySlot&, bool learns);
+    bool tryLearnSpecialProperty(JSCell*, CacheableIdentifier, const PropertySlot&);
+    void learnLookup(const PrototypeChainSnapshot&, JSCell* base, CacheableIdentifier, bool found, const PropertySlot&);
+    void learnOwnLookup(const PrototypeChainSnapshot&, CacheableIdentifier, bool found, PropertyOffset);
+    void learnAbsentElement(JSCell*, int32_t index);
+    void learnStore(const PrototypeChainSnapshot&, Structure* newStructure, CacheableIdentifier, const PutPropertySlot&);
+    void learnSetter(const PrototypeChainSnapshot&, CacheableIdentifier, JSObject* holder);
+    void learnInstanceOf(JSCell*, JSObject* prototype);
 
     VM& m_vm;
     JSGlobalObject* m_globalObject;
     CodeBlock* m_codeBlock;
     PropertyInlineCache& m_cache;
+    // undefined, null or a boolean, if the name stands for one.
+    JSValue m_primitiveKey;
 };
 
-JSValue AccessWithThreads::get(JSValue base, JSValue receiver, PropertyName name)
+// The caller keeps the key alive.
+ALWAYS_INLINE CacheableIdentifier AccessWithThreads::nameOf(JSValue key)
 {
-    if (!m_cache.throwsIfAbsent)
+    if (auto name = CacheableIdentifier::getCacheableIdentifier(key))
+        return key.isSymbol() || !parseIndex(*name.data) ? CacheableIdentifier::createFromCell(key.asCell()) : CacheableIdentifier();
+    if (key.isCell() || key.isNumber() || is(InByVal, DeleteByValStrict, DeleteByValSloppy))
+        return { };
+    m_primitiveKey = key;
+    return nonStringPrimitiveKeyForSubscript(key);
+}
+
+// A site never stops trying for good. Its cool-down makes that rare, and it is how the cases of changed prototypes get dropped.
+// Those of poly proto objects name no prototype, and stay until their structures die.
+ALWAYS_INLINE bool AccessWithThreads::shouldLearn(JSValue base, CacheableIdentifier name)
+{
+    // The code raises the countdown if it has found an entry that it cannot use.
+    if (m_cache.isMegamorphicWithThreads)
+        return !std::exchange(m_cache.countdown, 0) && base.isObject() && name && !m_primitiveKey && base.asCell()->structure()->hasMonoProto();
+    return m_cache.considerRepatchingCacheBy(m_vm, m_codeBlock, base.structureOrNull(), name);
+}
+
+ALWAYS_INLINE bool AccessWithThreads::shouldLearnElement(JSValue base, JSValue key, ArrayProfile* profile)
+{
+    if (!base.isCell() || !key.isInt32() || !shouldLearn(base, { }))
+        return false;
+    if (profile)
+        profile->computeUpdatedPrediction(m_codeBlock, base.asCell()->structure());
+    return true;
+}
+
+void AccessWithThreads::flattenOrGiveUp(JSCell* obstacle)
+{
+    // What a megamorphic site sees is likely to be used as a table.
+    if (!obstacle || (m_cache.isMegamorphicWithThreads && !obstacle->structure()->mayBePrototype()) || !tryFlattenForCaching(m_vm, obstacle))
+        cannotCache();
+}
+
+// notFound if there is nothing to learn this time.
+size_t AccessWithThreads::cacheableDepth(const PrototypeChainSnapshot& chain, JSCell* holder)
+{
+    size_t depth = chain.depthOf(holder);
+    if (depth == notFound) {
+        // Without an obstacle, the chain has changed or ends in a poly proto object.
+        if (chain.obstacle() || chain.isUnchanged(0, chain.links().size() - 1))
+            flattenOrGiveUp(chain.obstacle());
+        return notFound;
+    }
+    // The DFG cannot watch a dictionary.
+    return depth && chain.reachesObstacle(depth) && tryFlattenForCaching(m_vm, holder) ? notFound : depth;
+}
+
+static bool leadsThroughPolyProto(Structure* structure, std::span<const PrototypeChainSnapshot::Link> prototypes)
+{
+    return std::ranges::any_of(prototypes, [&](auto& link) {
+        return std::exchange(structure, link.structure)->hasPolyProto();
+    });
+}
+
+static Vector<PolyProtoAccessChain::Prototype, PrototypeChainSnapshot::maxDepth + 1> prototypesToCompare(std::span<const PrototypeChainSnapshot::Link> links)
+{
+    Vector<PolyProtoAccessChain::Prototype, PrototypeChainSnapshot::maxDepth + 1> prototypes;
+    for (auto& link : links)
+        prototypes.append({ link.object, link.structure->id() });
+    return prototypes;
+}
+
+auto AccessWithThreads::describe(Structure* base, Links prototypes, NOESCAPE const Invocable<ObjectPropertyCondition(JSObject*, Structure*)> auto& conditionFor) -> std::optional<Prototypes>
+{
+    if (prototypes.empty())
+        return Prototypes { };
+
+    bool usesPolyProto = leadsThroughPolyProto(base, prototypes);
+    Prototypes result { { }, PolyProtoAccessChain::createWithThreads(prototypesToCompare(prototypes).span(), usesPolyProto) };
+    if (usesPolyProto)
+        return result;
+
+    Vector<ObjectPropertyCondition, 8> conditions;
+    for (auto& link : prototypes) {
+        ObjectPropertyCondition condition = conditionFor(asObject(link.object), link.structure);
+        if (!condition || !condition.condition().isStillValidAssumingImpurePropertyWatchpoint(Concurrency::MainThread, link.structure, asObject(link.object))) {
+            cannotCache();
+            return std::nullopt;
+        }
+        conditions.append(condition);
+    }
+    result.conditions = ObjectPropertyConditionSet::create(WTF::move(conditions));
+    return result;
+}
+
+auto AccessWithThreads::describeLookup(Structure* base, Links prototypes, UniquedStringImpl* uid, JSObject* holder, const PropertySlot* customSlot) -> std::optional<Prototypes>
+{
+    return describe(base, prototypes, [&](JSObject* object, Structure* structure) -> ObjectPropertyCondition {
+        if (object != holder)
+            return ObjectPropertyCondition::absence(m_vm, m_codeBlock, object, uid, structure->storedPrototypeObject());
+        unsigned attributes;
+        PropertyOffset offset = structure->get(m_vm, uid, attributes);
+        if (!isValidOffset(offset))
+            return customSlot && structure->findPropertyHashEntry(uid) ? ObjectPropertyCondition::hasStaticProperty(m_vm, m_codeBlock, object, uid) : ObjectPropertyCondition();
+        if (!customSlot)
+            return ObjectPropertyCondition::presence(m_vm, m_codeBlock, object, uid, offset, attributes);
+        JSValue value = object->getDirect(m_vm, uid);
+        if (!value || !value.isCustomGetterSetter() || uncheckedDowncast<CustomGetterSetter>(value.asCell())->getter() != customSlot->customGetter())
+            return { };
+        return ObjectPropertyCondition::equivalence(m_vm, m_codeBlock, object, uid, value);
+    });
+}
+
+void AccessWithThreads::addCase(RefPtr<AccessCase>&& accessCase, RefPtr<PolyProtoAccessChain>&& chain)
+{
+    if (!accessCase || Options::forceICFailure())
+        return cannotCache();
+    accessCase->setPrototypeChainWithThreads(WTF::move(chain));
+
+    if (m_primitiveKey) {
+        switch (accessCase->type()) {
+#define CONVERT(what) \
+        case AccessCase::what: \
+            accessCase->convertToNonStringPrimitiveKeyAccessType(m_primitiveKey.isUndefined() ? AccessCase::IndexedUndefinedKey##what \
+                : m_primitiveKey.isNull() ? AccessCase::IndexedNullKey##what : m_primitiveKey.isTrue() ? AccessCase::IndexedTrueKey##what : AccessCase::IndexedFalseKey##what); \
+            break;
+        CONVERT(Load)
+        CONVERT(Miss)
+        CONVERT(Replace)
+        CONVERT(Transition)
+#undef CONVERT
+        default:
+            return cannotCache();
+        }
+    }
+
+    AccessGenerationResult result;
+    {
+        GCSafeConcurrentJSLocker locker(m_codeBlock->m_lock, m_vm);
+        result = m_cache.addAccessCase(locker, m_globalObject, m_codeBlock, ECMAMode::fromBool(isStrict()), m_cache.identifier(), WTF::move(accessCase));
+        if (!result.shouldResetStubAndFireWatchpoints())
+            return;
+    }
+    result.fireWatchpoints(m_vm);
+    GCSafeConcurrentJSLocker locker(m_codeBlock->m_lock, m_vm);
+    m_cache.reset(locker, m_codeBlock);
+}
+
+void AccessWithThreads::addEntry(bool isStore, Structure* base, Links prototypes, CacheableIdentifier name, PropertyOffset offset, Entry&& entry)
+{
+    if (leadsThroughPolyProto(base, prototypes))
+        return;
+    entry.uid = name.uid();
+    entry.structureID = base->id();
+    entry.encodedOffset = isValidOffset(offset) ? indexRelativeToBase(offset) : 0;
+    auto& cache = MegamorphicCacheWithThreads::of(m_vm);
+    cache.add(isStore ? cache.stores() : cache.loads(), WTF::move(entry), prototypesToCompare(prototypes).span());
+}
+
+bool AccessWithThreads::tryLearnSpecialProperty(JSCell* base, CacheableIdentifier name, const PropertySlot& slot)
+{
+    if (isQuery() || m_cache.isMegamorphicWithThreads || isRestrictedToThread(base))
+        return false;
+
+    if (auto* module = dynamicDowncast<JSModuleNamespaceObject>(base); module && !name.isSymbol() && slot.moduleNamespaceSlot()) {
+        addCase(ModuleNamespaceAccessCase::create(m_vm, m_codeBlock, name, module, slot.moduleNamespaceSlot()->environment, ScopeOffset(slot.moduleNamespaceSlot()->scopeOffset)));
+        return true;
+    }
+
+    if (name != Identifiers::lengthAtom())
+        return false;
+    AccessCase::AccessType type;
+    if (isJSArray(base))
+        type = AccessCase::ArrayLength;
+    else if (base->isString())
+        type = AccessCase::StringLength;
+    else if (base->type() == DirectArgumentsType && !uncheckedDowncast<DirectArguments>(base)->overrodeThings())
+        type = AccessCase::DirectArgumentsLength;
+    else if (base->type() == ScopedArgumentsType && !uncheckedDowncast<ScopedArguments>(base)->overrodeThings())
+        type = AccessCase::ScopedArgumentsLength;
+    else
+        return false;
+    addCase(AccessCase::create(m_vm, m_codeBlock, type, CacheableIdentifier::createFromImmortalIdentifier(name.uid())));
+    return true;
+}
+
+// These read nothing that changes while the thread runs.
+static bool isIntrinsicGetterSafeWithThreads(Intrinsic intrinsic)
+{
+    return intrinsic == TypedArrayLengthIntrinsic || intrinsic == TypedArrayByteLengthIntrinsic || intrinsic == TypedArrayByteOffsetIntrinsic
+        || intrinsic == DataViewByteLengthIntrinsic || intrinsic == SpeciesGetterIntrinsic;
+}
+
+void AccessWithThreads::learnLookup(const PrototypeChainSnapshot& chain, JSCell* base, CacheableIdentifier name, bool found, const PropertySlot& slot)
+{
+    if ((found && !slot.isCacheable()) || slot.isTaintedByOpaqueObject() || slot.watchpointSet())
+        return cannotCache();
+    JSObject* holder = found ? slot.slotBase() : nullptr;
+    size_t depth = cacheableDepth(chain, holder);
+    if (depth == notFound || !chain.isUnchanged(0, depth))
+        return;
+
+    Links links = chain.links().first(depth + 1);
+    // Functions of one structure can differ in what they have yet to reify.
+    if (!found && !canUseMegamorphicGetByIdExcludingIndex(name.uid()) && std::ranges::any_of(links, [](auto& link) { return link.structure->typeInfo().type() == JSFunctionType; }))
+        return cannotCache();
+
+    bool viaGlobalProxy = base->type() == GlobalProxyType;
+    Structure* structure = base->isObject() ? chain[0].structure : base->structure();
+    Links prototypes = links.subspan(base->isObject());
+    bool isCustom = found && slot.isCustom();
+    PropertyOffset offset = found && !isCustom ? slot.cachedOffset() : invalidOffset;
+    if (m_cache.isMegamorphicWithThreads) {
+        if (!isCustom && !viaGlobalProxy && canUseMegamorphicGetByIdExcludingIndex(name.uid()))
+            addEntry(false, structure, prototypes, name, offset, { .isAccessor = found && slot.isAccessor() });
+        return;
+    }
+    if (viaGlobalProxy && (depth || !found || isQuery()))
+        return cannotCache();
+    if (isCustom && (leadsThroughPolyProto(structure, prototypes) || (chain[depth].structure->isDictionary() && !isValidOffset(slot.cachedOffset()))))
+        return cannotCache();
+
+    // So that the DFG can take the value for a constant.
+    if (found && !isQuery() && isValidOffset(slot.cachedOffset()))
+        chain[depth].structure->startWatchingPropertyForReplacements(m_vm, slot.cachedOffset());
+
+    auto description = describeLookup(structure, prototypes, name.uid(), holder, isCustom && !isQuery() ? &slot : nullptr);
+    if (!description)
+        return;
+    auto& conditions = description->conditions;
+    addCase([&] -> RefPtr<AccessCase> {
+        if (isQuery())
+            return AccessCase::create(m_vm, m_codeBlock, found ? AccessCase::InHit : AccessCase::InMiss, name, found ? slot.cachedOffset() : invalidOffset, structure, conditions);
+        if (!found || slot.isValue())
+            return ProxyableAccessCase::create(m_vm, m_codeBlock, found ? AccessCase::Load : AccessCase::Miss, name, offset, structure, conditions, viaGlobalProxy, nullptr, nullptr);
+
+        if (!isCustom) {
+            auto* getter = dynamicDowncast<JSFunction>(slot.getterSetter()->getter());
+            if (getter && !viaGlobalProxy && isIntrinsicGetterSafeWithThreads(getter->intrinsic()) && InlineCacheCompiler::canEmitIntrinsicGetter(m_cache, getter, structure))
+                return IntrinsicGetterAccessCase::create(m_vm, m_codeBlock, name, offset, structure, conditions, getter, nullptr);
+            return GetterSetterAccessCase::create(m_vm, m_codeBlock, AccessCase::Getter, name, offset, structure, conditions, viaGlobalProxy, nullptr, nullptr, nullptr, std::nullopt, nullptr);
+        }
+
+        auto domAttribute = slot.domAttribute();
+        if (domAttribute) {
+            if (m_cache.thisValueIsInExtraGPR())
+                return nullptr;
+            // The embedder's snippets were written for one thread.
+            domAttribute->domJIT = nullptr;
+        }
+        auto type = slot.attributes() & PropertyAttribute::CustomAccessor ? AccessCase::CustomAccessorGetter : AccessCase::CustomValueGetter;
+        return GetterSetterAccessCase::create(m_vm, m_codeBlock, type, name, offset, structure, conditions, viaGlobalProxy, nullptr, slot.customGetter(), prototypes.empty() ? nullptr : holder, domAttribute, nullptr);
+    }(), WTF::move(description->chain));
+}
+
+ALWAYS_INLINE bool AccessWithThreads::lookUp(JSValue base, CacheableIdentifier name, PropertySlot& slot, bool learns)
+{
+    auto scope = DECLARE_THROW_SCOPE(m_vm);
+    JSCell* first = learns ? base.asCell() : nullptr;
+    if (first && !first->isObject())
+        first = first->structure()->prototypeForLookup(m_globalObject).asCell();
+    else if (first && first->type() == GlobalProxyType)
+        first = uncheckedDowncast<JSGlobalProxy>(first)->target();
+    PrototypeChainSnapshot chain(first);
+
+    VMEntryObserver entryObserver(m_vm);
+    bool found = base.getPropertySlot(m_globalObject, name, slot);
+    RETURN_IF_EXCEPTION(scope, false);
+    if (!learns || (found ? tryLearnSpecialProperty(base.asCell(), name, slot) : m_cache.throwsIfAbsent))
+        return found;
+    if (!entryObserver.didEnter())
+        learnLookup(chain, base.asCell(), name, found, slot);
+    else if (slot.isTaintedByOpaqueObject())
+        cannotCache();
+    return found;
+}
+
+JSValue AccessWithThreads::get(JSValue base, JSValue receiver, CacheableIdentifier name)
+{
+    bool learns = shouldLearn(base, name);
+    if (!learns && (shouldUseTable(name) || (name == Identifiers::lengthAtom() && isJSArray(base))))
         return table().get(m_globalObject, base, receiver, name);
 
     auto scope = DECLARE_THROW_SCOPE(m_vm);
     PropertySlot slot(receiver, PropertySlot::InternalMethodType::Get);
-    bool found = base.getPropertySlot(m_globalObject, name, slot);
+    bool found = lookUp(base, name, slot, learns);
     RETURN_IF_EXCEPTION(scope, { });
-    if (!found)
+    if (!found && m_cache.throwsIfAbsent) [[unlikely]]
         return throwException(m_globalObject, scope, createUndefinedVariableError(m_globalObject, Identifier::fromUid(m_vm, name.uid())));
-    RELEASE_AND_RETURN(scope, slot.getValue(m_globalObject, name));
+    RELEASE_AND_RETURN(scope, found ? slot.getValue(m_globalObject, name) : jsUndefined());
 }
 
-JSValue AccessWithThreads::getOwn(JSValue base, PropertyName name)
+void AccessWithThreads::learnOwnLookup(const PrototypeChainSnapshot& chain, CacheableIdentifier name, bool found, PropertyOffset offset)
+{
+    if (chain.links().empty() || (!found && chain.reachesObstacle(0)))
+        return flattenOrGiveUp(chain.obstacle());
+    if (!chain.isUnchanged(0, 0))
+        return;
+
+    Structure* structure = chain[0].structure;
+    if (m_cache.isMegamorphicWithThreads)
+        return addEntry(false, structure, { }, name, offset);
+    if (is(CheckPrivateBrand))
+        return addCase(AccessCase::createCheckPrivateBrand(m_vm, m_codeBlock, name, structure));
+    if (isQuery())
+        return addCase(AccessCase::create(m_vm, m_codeBlock, found ? AccessCase::InHit : AccessCase::InMiss, name, offset, structure));
+    if (found)
+        structure->startWatchingPropertyForReplacements(m_vm, offset);
+    addCase(ProxyableAccessCase::create(m_vm, m_codeBlock, found ? AccessCase::Load : AccessCase::Miss, name, offset, structure, { }, false, nullptr, nullptr));
+}
+
+JSValue AccessWithThreads::getOwn(JSValue base, CacheableIdentifier name)
 {
     auto scope = DECLARE_THROW_SCOPE(m_vm);
-    SharedCellLocker locker { objectToLock(base) };
+    bool learns = shouldLearn(base, name);
+    PrototypeChainSnapshot chain(learns && base.isObject() ? base.asCell() : nullptr);
     PropertySlot slot(base, PropertySlot::InternalMethodType::GetOwnProperty);
     bool found;
-    if (is(GetByIdDirect))
+    if (is(GetByIdDirect)) {
+        SharedCellLocker locker { objectToLock(base) };
         found = base.getOwnPropertySlot(m_globalObject, name, slot);
-    else {
+    } else {
         JSObject* object = base.toObject(m_globalObject);
         RETURN_IF_EXCEPTION(scope, { });
         found = object->getPrivateField(m_globalObject, name, slot);
     }
     RETURN_IF_EXCEPTION(scope, { });
+
+    if (found && (!slot.isCacheableValue() || slot.slotBase() != base || slot.watchpointSet()))
+        cannotCache();
+    else if (learns)
+        learnOwnLookup(chain, name, found, found ? slot.cachedOffset() : invalidOffset);
     RELEASE_AND_RETURN(scope, found ? slot.getValue(m_globalObject, name) : jsUndefined());
+}
+
+void AccessWithThreads::learnAbsentElement(JSCell* base, int32_t index)
+{
+    if (index < 0)
+        return cannotCache();
+    PrototypeChainSnapshot chain(base);
+    if (cacheableDepth(chain, nullptr) == notFound)
+        return;
+    for (auto [object, structure, polyProtoChanges] : chain.links()) {
+        if (structure->hasPolyProto() || hasIndexedProperties(structure->indexingType()) || structure->mayInterceptIndexedAccesses() || structure->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero())
+            return cannotCache();
+    }
+    auto description = describe(chain[0].structure, chain.links().subspan(1), [&](JSObject* object, Structure* structure) {
+        return ObjectPropertyCondition::absenceOfIndexedProperties(m_vm, m_codeBlock, object, structure->storedPrototypeObject());
+    });
+    if (description)
+        addCase(AccessCase::create(m_vm, m_codeBlock, isQuery() ? AccessCase::IndexedNoIndexingInMiss : AccessCase::IndexedNoIndexingMiss, nullptr, invalidOffset, chain[0].structure, description->conditions), WTF::move(description->chain));
+}
+
+static bool hasNoElements(JSCell* cell)
+{
+    return cell->isObject() && !hasIndexedProperties(cell->indexingType()) && !cell->structure()->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero();
 }
 
 JSValue AccessWithThreads::getByVal(JSValue base, JSValue receiver, JSValue key, ArrayProfile* profile)
 {
     EnsureStillAliveScope ownerOfName(key);
-    if (key.isSymbol() && base.isCell())
-        return get(base, receiver, &asSymbol(key)->uid());
+    if (auto name = nameOf(key); name && base.isCell())
+        return get(base, receiver, name);
+    if (shouldLearnElement(base, key, profile)) {
+        if (hasNoElements(base.asCell()))
+            learnAbsentElement(base.asCell(), key.asInt32());
+        else
+            repatchArrayGetByVal(m_globalObject, m_codeBlock, base, key, m_cache, is(GetByVal) ? GetByKind::ByVal : GetByKind::ByValWithThis);
+    }
     return getByValWithThreads(m_globalObject, base, receiver, key, profile);
 }
 
@@ -114,16 +491,29 @@ JSObject* AccessWithThreads::operandOfIn(JSValue base)
     return nullptr;
 }
 
-bool AccessWithThreads::has(JSValue base, PropertyName name)
+bool AccessWithThreads::has(JSValue base, CacheableIdentifier name)
 {
     auto scope = DECLARE_THROW_SCOPE(m_vm);
     JSObject* object = operandOfIn(base);
     RETURN_IF_EXCEPTION(scope, false);
-    RELEASE_AND_RETURN(scope, table().has(m_globalObject, object, name));
+    bool learns = shouldLearn(base, name);
+    if (!learns && shouldUseTable(name))
+        RELEASE_AND_RETURN(scope, table().has(m_globalObject, object, name));
+    PropertySlot slot(object, PropertySlot::InternalMethodType::HasProperty);
+    RELEASE_AND_RETURN(scope, lookUp(base, name, slot, learns));
 }
 
 bool AccessWithThreads::hasByVal(JSValue base, JSValue key, ArrayProfile* profile)
 {
+    EnsureStillAliveScope ownerOfName(key);
+    if (auto name = nameOf(key))
+        return has(base, name);
+    if (base.isObject() && shouldLearnElement(base, key, profile)) {
+        if (hasNoElements(base.asCell()))
+            learnAbsentElement(base.asCell(), key.asInt32());
+        else
+            repatchArrayInByVal(m_globalObject, m_codeBlock, base, key, m_cache, InByKind::ByVal);
+    }
     return CommonSlowPaths::opInByVal(m_globalObject, base, key, profile);
 }
 
@@ -132,57 +522,178 @@ bool AccessWithThreads::hasPrivate(JSValue base, JSValue key)
     auto scope = DECLARE_THROW_SCOPE(m_vm);
     JSObject* object = operandOfIn(base);
     RETURN_IF_EXCEPTION(scope, false);
-    SharedCellLocker locker { object };
-    return is(HasPrivateBrand) ? object->hasPrivateBrand(m_globalObject, key) : object->hasPrivateField(m_globalObject, &asSymbol(key)->uid());
+    auto name = nameOf(key);
+    bool learns = shouldLearn(base, name);
+    PrototypeChainSnapshot chain(learns ? object : nullptr);
+    PropertySlot slot(object, PropertySlot::InternalMethodType::HasProperty);
+    bool found = is(HasPrivateBrand) ? object->hasPrivateBrand(m_globalObject, key) : JSObject::getPrivateFieldSlot(object, m_globalObject, name, slot);
+    if (learns)
+        learnOwnLookup(chain, name, found, slot.isCacheableValue() ? slot.cachedOffset() : invalidOffset);
+    return found;
 }
 
-void AccessWithThreads::put(JSValue base, PropertyName name, JSValue value)
+static bool mayInterceptPut(Structure* structure, UniquedStringImpl* uid)
+{
+    return structure->typeInfo().overridesPut() && JSObject::mightBeSpecialProperty(structure->typeInfo().type(), uid);
+}
+
+// The setter has run, and may have changed the receiver. That was locked until the call.
+void AccessWithThreads::learnSetter(const PrototypeChainSnapshot& chain, CacheableIdentifier name, JSObject* holder)
+{
+    size_t depth = cacheableDepth(chain, holder);
+    if (depth == notFound || !chain.isUnchanged(1, depth))
+        return;
+
+    auto* uid = name.uid();
+    for (size_t i = 0; i < depth; ++i) {
+        Structure* structure = chain[i].structure;
+        if (isValidOffset(structure->get(m_vm, uid)) || structure->hasNonReifiedStaticProperty(uid) || (i && mayInterceptPut(structure, uid)))
+            return cannotCache();
+    }
+    unsigned attributes = 0;
+    PropertyOffset offset = chain[depth].structure->get(m_vm, uid, attributes);
+    if (!isValidOffset(offset) || !(attributes & PropertyAttribute::Accessor))
+        return cannotCache();
+
+    chain[depth].structure->startWatchingPropertyForReplacements(m_vm, offset);
+    if (auto description = describeLookup(chain[0].structure, chain.links().subspan(1, depth), uid, holder))
+        addCase(GetterSetterAccessCase::create(m_vm, m_codeBlock, AccessCase::Setter, chain[0].structure, name, offset, description->conditions, nullptr, false), WTF::move(description->chain));
+}
+
+void AccessWithThreads::learnStore(const PrototypeChainSnapshot& chain, Structure* newStructure, CacheableIdentifier name, const PutPropertySlot& slot)
+{
+    if (chain.links().empty())
+        return cannotCache();
+    Structure* structure = chain[0].structure;
+    if (structure->mayHaveImmutableProperties() || newStructure->mayHaveImmutableProperties() || isCopyOnWrite(structure->indexingMode()))
+        return cannotCache();
+    bool isMegamorphic = m_cache.isMegamorphicWithThreads;
+    if (slot.isCacheableSetter() && !isMegamorphic)
+        return learnSetter(chain, name, slot.base());
+    if (!slot.isCacheablePut() || slot.base() != chain[0].object || (isMegamorphic && structure->typeInfo().overridesPut()))
+        return cannotCache();
+
+    PropertyOffset offset = slot.cachedOffset();
+    if (slot.type() == PutPropertySlot::ExistingProperty) {
+        if (newStructure != structure)
+            return;
+        structure->didCachePropertyReplacement(m_vm, offset);
+        if (isMegamorphic)
+            return addEntry(true, structure, { }, name, offset);
+        return addCase(AccessCase::createReplace(m_vm, m_codeBlock, name, offset, structure, false));
+    }
+
+    if (structure->isDictionary() || (isPrivatePut() && !structure->privateElementAdditionsAreCacheable()))
+        return;
+    // The code of a megamorphic store does not allocate.
+    if (isMegamorphic && structure->outOfLineCapacity() != newStructure->outOfLineCapacity())
+        return;
+    if (structure->mayBePrototype() || newStructure->isDictionary() || !newStructure->propertyAccessesAreCacheable()
+        || Structure::addPropertyTransitionToExistingStructureConcurrently(structure, name.uid(), static_cast<unsigned>(PropertyAttribute::None), offset) != newStructure)
+        return cannotCache();
+
+    Links prototypes;
+    if (!isDirectPut() && !isPrivatePut()) {
+        size_t depth = cacheableDepth(chain, nullptr);
+        if (depth == notFound || !chain.isUnchanged(1, depth))
+            return;
+        prototypes = chain.links().subspan(1);
+    }
+    if (isMegamorphic) {
+        if (std::ranges::none_of(prototypes, [&](auto& link) { return mayInterceptPut(link.structure, name.uid()); }))
+            addEntry(true, structure, prototypes, name, offset, { .newStructureID = newStructure->id() });
+        return;
+    }
+    auto description = describe(structure, prototypes, [&](JSObject* object, Structure* structureOfPrototype) {
+        return ObjectPropertyCondition::absenceOfSetEffect(m_vm, m_codeBlock, object, name.uid(), structureOfPrototype->storedPrototypeObject());
+    });
+    if (description)
+        addCase(AccessCase::createTransition(m_vm, m_codeBlock, name, offset, structure, newStructure, description->conditions, nullptr, m_cache), WTF::move(description->chain));
+}
+
+void AccessWithThreads::put(JSValue base, CacheableIdentifier name, JSValue value)
 {
     auto scope = DECLARE_THROW_SCOPE(m_vm);
-    bool defines = is(DefinePrivateNameById, DefinePrivateNameByVal);
-    bool isPrivate = defines || is(SetPrivateNameById, SetPrivateNameByVal);
-    if (isPrivate) {
+    if (isPrivatePut()) {
         base = base.toObject(m_globalObject);
         RETURN_IF_EXCEPTION(scope, void());
     }
 
-    scope.release();
+    bool learns = shouldLearn(base, name);
     CellLocker locker { objectToLock(base) };
-    PutPropertySlot slot(base, isStrict(), m_codeBlock->putByIdContext());
-    if (defines)
+    PrototypeChainSnapshot chain(learns ? base.asCell() : nullptr);
+    // Many keys at one site are a sign of a table.
+    PutPropertySlot slot(base, isStrict(), m_cache.identifier() || !m_cache.tookSlowPath ? m_codeBlock->putByIdContext() : PutPropertySlot::UnknownContext);
+    VMEntryObserver entryObserver(m_vm);
+    if (is(DefinePrivateNameById, DefinePrivateNameByVal))
         asObject(base)->definePrivateField(m_globalObject, name, value, slot);
-    else if (isPrivate)
+    else if (isPrivatePut())
         asObject(base)->setPrivateField(m_globalObject, name, value, slot);
     else if (isDirectPut())
         CommonSlowPaths::putDirectWithReify(m_vm, m_globalObject, asObject(base), name, value, slot);
     else
         base.putInline(m_globalObject, name, value, slot);
+    RETURN_IF_EXCEPTION(scope, void());
+    if (!learns)
+        return;
+
+    if (entryObserver.didEnter() && slot.isCacheablePut())
+        slot.disableCaching();
+    Structure* newStructure = base.asCell()->structure();
+    EnsureStillAliveScope keepNewStructure(newStructure);
+    locker.unlockEarly();
+    learnStore(chain, newStructure, name, slot);
 }
 
 void AccessWithThreads::putByVal(JSValue base, JSValue key, JSValue value, ArrayProfile* profile)
 {
     EnsureStillAliveScope ownerOfName(key);
-    // The register of the profile is not set for these.
-    if (is(DefinePrivateNameByVal, SetPrivateNameByVal))
-        return put(base, &asSymbol(key)->uid(), value);
+    // The register of the profile is not set for private names.
+    if (auto name = nameOf(key); name && (base.isObject() || isPrivatePut()))
+        return put(base, name, value);
+    if (base.isObject() && !isCopyOnWrite(base.asCell()->indexingMode()) && shouldLearnElement(base, key, profile)) {
+        auto kind = isDirectPut() ? (isStrict() ? PutByKind::ByValDirectStrict : PutByKind::ByValDirectSloppy) : (isStrict() ? PutByKind::ByValStrict : PutByKind::ByValSloppy);
+        repatchArrayPutByVal(m_globalObject, m_codeBlock, base, key, m_cache, kind);
+    }
     putByValWithThreads(m_globalObject, base, key, value, profile, ECMAMode::fromBool(isStrict()), isDirectPut());
 }
 
-bool AccessWithThreads::remove(JSValue base, PropertyName name)
+bool AccessWithThreads::remove(JSValue base, CacheableIdentifier name)
 {
     auto scope = DECLARE_THROW_SCOPE(m_vm);
     JSObject* object = base.toObject(m_globalObject);
     RETURN_IF_EXCEPTION(scope, false);
+
+    bool learns = base.isObject() && !parseIndex(name) && shouldLearn(base, name);
+    CellLocker locker { learns ? object : nullptr };
+    Structure* structure = WTF::opaque(object->structure());
+    bool wasDictionary = structure->isDictionary();
     DeletePropertySlot slot;
     bool result = object->methodTable()->deleteProperty(object, m_globalObject, name, slot);
     RETURN_IF_EXCEPTION(scope, false);
-    if (!result && isStrict())
+    Structure* newStructure = object->structure();
+    locker.unlockEarly();
+    if (!result && isStrict()) {
         throwTypeError(m_globalObject, scope, UnableToDeletePropertyError);
+        return false;
+    }
+    if (!learns)
+        return result;
+
+    if (!slot.isCacheableDelete() || slot.isDeleteHit() || wasDictionary || !structureTellsWherePropertiesAre(structure) || !structureTellsWhatIsAbsent(structure))
+        cannotCache();
+    else if (newStructure == structure)
+        addCase(AccessCase::create(m_vm, m_codeBlock, slot.isNonconfigurable() ? AccessCase::DeleteNonConfigurable : AccessCase::DeleteMiss, name, invalidOffset, structure));
     return result;
 }
 
 bool AccessWithThreads::removeByVal(JSValue base, JSValue key)
 {
+    EnsureStillAliveScope ownerOfName(key);
+    if (auto name = nameOf(key))
+        return remove(base, name);
+    if (key.isNumber())
+        cannotCache();
     return deleteByValWithThreads(m_globalObject, base, key, ECMAMode::fromBool(isStrict()));
 }
 
@@ -191,15 +702,64 @@ void AccessWithThreads::accessBrand(JSValue base, JSValue brand)
     auto scope = DECLARE_THROW_SCOPE(m_vm);
     JSObject* object = base.toObject(m_globalObject);
     RETURN_IF_EXCEPTION(scope, void());
-    scope.release();
-    if (is(SetPrivateBrand))
-        return object->setPrivateBrand(m_globalObject, brand);
-    SharedCellLocker locker { object };
-    object->checkPrivateBrand(m_globalObject, brand);
+    auto name = nameOf(brand);
+    bool learns = shouldLearn(object, name);
+
+    if (is(CheckPrivateBrand)) {
+        PrototypeChainSnapshot chain(learns ? object : nullptr);
+        object->checkPrivateBrand(m_globalObject, brand);
+        RETURN_IF_EXCEPTION(scope, void());
+        if (learns)
+            learnOwnLookup(chain, name, true, invalidOffset);
+        return;
+    }
+
+    CellLocker locker { object };
+    Structure* structure = WTF::opaque(object->structure());
+    object->setPrivateBrand(m_globalObject, brand);
+    RETURN_IF_EXCEPTION(scope, void());
+    Structure* newStructure = object->structure();
+    locker.unlockEarly();
+    if (!learns)
+        return;
+    if (structure->isDictionary() || newStructure->isDictionary() || structure->mayBePrototype() || !structure->privateElementAdditionsAreCacheable() || !structureTellsWherePropertiesAre(structure)
+        || Structure::setBrandTransitionFromExistingStructureConcurrently(structure, name.uid()) != newStructure)
+        return cannotCache();
+    addCase(AccessCase::createSetPrivateBrand(m_vm, m_codeBlock, name, structure, newStructure));
+}
+
+// The answer follows from the structures alone.
+void AccessWithThreads::learnInstanceOf(JSCell* value, JSObject* prototype)
+{
+    if (!value->isObject())
+        return addCase(InstanceOfAccessCase::create(m_vm, m_codeBlock, AccessCase::InstanceOfMiss, value->structure(), { }, prototype));
+
+    Vector<Link, PrototypeChainSnapshot::maxDepth + 1> links;
+    JSCell* object = value;
+    do {
+        if (object != value)
+            tryFlattenForCaching(m_vm, object);
+        Structure* structure = loadStructureIDWithoutLock(object).decode();
+        if (links.size() == links.capacity() || structure->hasPolyProto() || structure->isDictionary() || structure->isProxy() || structure->isCompiledStructure()
+            || !structure->prototypeQueriesAreCacheable() || structure->typeInfo().overridesGetPrototype())
+            return addCase(AccessCase::create(m_vm, m_codeBlock, AccessCase::InstanceOfMegamorphic, nullptr));
+        links.append({ object, structure, 0 });
+        object = structure->storedPrototypeObject();
+    } while (object && object != prototype);
+
+    auto description = describe(links[0].structure, links.subspan(1), [&](JSObject* link, Structure* structure) {
+        return ObjectPropertyCondition::hasPrototype(m_vm, m_codeBlock, link, structure->storedPrototypeObject());
+    });
+    if (description)
+        addCase(InstanceOfAccessCase::create(m_vm, m_codeBlock, object ? AccessCase::InstanceOfHit : AccessCase::InstanceOfMiss, links[0].structure, description->conditions, prototype), WTF::move(description->chain));
 }
 
 bool AccessWithThreads::instanceOf(JSValue value, JSValue prototype)
 {
+    if (!prototype.isObject())
+        cannotCache();
+    else if (shouldLearn(value, { }))
+        learnInstanceOf(value.asCell(), asObject(prototype));
     return JSObject::defaultHasInstance(m_globalObject, value, prototype);
 }
 

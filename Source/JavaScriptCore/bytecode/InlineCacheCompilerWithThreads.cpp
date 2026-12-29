@@ -1,0 +1,875 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#include "config.h"
+#include "InlineCacheCompiler.h"
+
+#if ENABLE(JIT)
+
+#include "CacheableIdentifierInlines.h"
+#include "ElementAssembler.h"
+#include "InlineCacheHandler.h"
+#include "InstanceOfAccessCase.h"
+#include "JSCInlines.h"
+#include "JSGlobalProxy.h"
+#include "MegamorphicCacheWithThreads.h"
+#include "PropertyInlineCache.h"
+#include "ThreadsAccessAssembler.h"
+
+namespace JSC {
+
+#define CASES_OF_PRIMITIVE_KEYS(what) \
+    AccessCase::IndexedUndefinedKey##what: case AccessCase::IndexedNullKey##what: case AccessCase::IndexedTrueKey##what: case AccessCase::IndexedFalseKey##what
+#define CASES_OF_SHAPES(what) \
+    AccessCase::IndexedInt32##what: case AccessCase::IndexedDouble##what: case AccessCase::IndexedContiguous##what
+#define CASES_OF_TYPED_ARRAY(type) \
+    AccessCase::IndexedTypedArray##type##Load: case AccessCase::IndexedResizableTypedArray##type##Load: \
+    case AccessCase::IndexedTypedArray##type##Store: case AccessCase::IndexedResizableTypedArray##type##Store: \
+    case AccessCase::IndexedTypedArray##type##In: case AccessCase::IndexedResizableTypedArray##type##In
+
+AccessCaseWithThreads accessCaseWithThreads(AccessCase::AccessType type)
+{
+    switch (type) {
+    // A vector and a length are good until the next poll.
+    case CASES_OF_TYPED_ARRAY(Int8):
+    case CASES_OF_TYPED_ARRAY(Uint8):
+    case CASES_OF_TYPED_ARRAY(Uint8Clamped):
+    case CASES_OF_TYPED_ARRAY(Int16):
+    case CASES_OF_TYPED_ARRAY(Uint16):
+    case CASES_OF_TYPED_ARRAY(Int32):
+    case CASES_OF_TYPED_ARRAY(Uint32):
+    case CASES_OF_TYPED_ARRAY(Float16):
+    case CASES_OF_TYPED_ARRAY(Float32):
+    case CASES_OF_TYPED_ARRAY(Float64):
+    // The fiber is loaded once, and the length of a rope stays when it is resolved.
+    case AccessCase::StringLength:
+    case AccessCase::IndexedStringLoad:
+    case AccessCase::IndexedStringInHit:
+    // Variables are read without a lock.
+    case AccessCase::ModuleNamespaceLoad:
+    case AccessCase::DirectArgumentsLength:
+    case AccessCase::ScopedArgumentsLength:
+    case AccessCase::IndexedDirectArgumentsLoad:
+    case AccessCase::IndexedDirectArgumentsInHit:
+        return AccessCaseWithThreads::Safe;
+
+    case AccessCase::Load:
+    case AccessCase::Miss:
+    case AccessCase::Replace:
+    case AccessCase::Transition:
+    case CASES_OF_PRIMITIVE_KEYS(Load):
+    case CASES_OF_PRIMITIVE_KEYS(Miss):
+    case CASES_OF_PRIMITIVE_KEYS(Replace):
+    case CASES_OF_PRIMITIVE_KEYS(Transition):
+    case AccessCase::Getter:
+    case AccessCase::Setter:
+    case AccessCase::IntrinsicGetter:
+    case AccessCase::CustomValueGetter:
+    case AccessCase::CustomAccessorGetter:
+    case AccessCase::InHit:
+    case AccessCase::InMiss:
+    case AccessCase::DeleteMiss:
+    case AccessCase::DeleteNonConfigurable:
+    case AccessCase::CheckPrivateBrand:
+    case AccessCase::SetPrivateBrand:
+    case AccessCase::InstanceOfHit:
+    case AccessCase::InstanceOfMiss:
+    case AccessCase::InstanceOfMegamorphic:
+    case AccessCase::IndexedNoIndexingMiss:
+    case AccessCase::IndexedNoIndexingInMiss:
+    case AccessCase::LoadMegamorphic:
+    case AccessCase::LoadMegamorphicGetter:
+    case AccessCase::StoreMegamorphic:
+    case AccessCase::InMegamorphic:
+    case AccessCase::IndexedMegamorphicLoad:
+    case AccessCase::IndexedMegamorphicStore:
+    case AccessCase::IndexedMegamorphicIn:
+    case AccessCase::ArrayLength:
+    case CASES_OF_SHAPES(Load):
+    case CASES_OF_SHAPES(Store):
+    case CASES_OF_SHAPES(InHit):
+        return AccessCaseWithThreads::HasOwnForm;
+
+    // These are made under the lock of the receiver.
+    case AccessCase::CustomValueSetter:
+    case AccessCase::CustomAccessorSetter:
+    case AccessCase::ArrayLengthStore:
+    case AccessCase::Delete:
+    case CASES_OF_SHAPES(Delete):
+    case AccessCase::IndexedArrayStorageLoad:
+    case AccessCase::IndexedArrayStorageStore:
+    case AccessCase::IndexedArrayStorageInHit:
+    case AccessCase::IndexedScopedArgumentsLoad:
+    case AccessCase::IndexedScopedArgumentsInHit:
+    // See targetToLock().
+    case AccessCase::ProxyObjectIn:
+    case AccessCase::ProxyObjectLoad:
+    case AccessCase::ProxyObjectStore:
+    case AccessCase::IndexedProxyObjectIn:
+    case AccessCase::IndexedProxyObjectLoad:
+    case AccessCase::IndexedProxyObjectStore:
+    // The current value may be in a stripe.
+    case AccessCase::RegExpLastIndexLoad:
+    case AccessCase::RegExpLastIndexStore:
+    // Nothing makes this.
+    case AccessCase::GetGetter:
+        return AccessCaseWithThreads::Generic;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
+void* megamorphicTableWithThreads(VM& vm, AccessCase::AccessType type)
+{
+    switch (type) {
+    case AccessCase::LoadMegamorphic:
+    case AccessCase::LoadMegamorphicGetter:
+    case AccessCase::InMegamorphic:
+    case AccessCase::IndexedMegamorphicLoad:
+    case AccessCase::IndexedMegamorphicIn:
+        return MegamorphicCacheWithThreads::of(vm).loads().data();
+    case AccessCase::StoreMegamorphic:
+    case AccessCase::IndexedMegamorphicStore:
+        return MegamorphicCacheWithThreads::of(vm).stores().data();
+    default:
+        return nullptr;
+    }
+}
+
+static JSValue primitiveKeyOf(AccessCase::AccessType type)
+{
+#define CASES_OF_KEY(key) \
+    AccessCase::Indexed##key##KeyLoad: case AccessCase::Indexed##key##KeyMiss: case AccessCase::Indexed##key##KeyReplace: case AccessCase::Indexed##key##KeyTransition
+    switch (type) {
+    case CASES_OF_KEY(Undefined):
+        return jsUndefined();
+    case CASES_OF_KEY(Null):
+        return jsNull();
+    case CASES_OF_KEY(True):
+        return jsBoolean(true);
+    case CASES_OF_KEY(False):
+        return jsBoolean(false);
+    default:
+        return { };
+    }
+#undef CASES_OF_KEY
+}
+
+static unsigned depthOf(const AccessCase& accessCase)
+{
+    return accessCase.polyProtoAccessChain() ? accessCase.polyProtoAccessChain()->chain().size() : 0;
+}
+
+namespace {
+
+// How a case makes room for its property, in slots.
+struct GrowthOfStorage {
+    explicit GrowthOfStorage(const AccessCase& accessCase)
+    {
+        switch (accessCase.type()) {
+        case AccessCase::Transition:
+        case CASES_OF_PRIMITIVE_KEYS(Transition):
+            break;
+        default:
+            return;
+        }
+        unsigned oldCapacity = accessCase.structure()->outOfLineCapacity();
+        unsigned newCapacity = accessCase.newStructure()->outOfLineCapacity();
+        if (oldCapacity == newCapacity)
+            return;
+        needsOperation = newCapacity > 64 || accessCase.structure()->couldHaveIndexingHeader();
+        if (!needsOperation) {
+            from = oldCapacity;
+            to = newCapacity;
+        }
+    }
+
+    uint8_t from { 0 };
+    uint8_t to { 0 };
+    bool needsOperation { false };
+};
+
+} // namespace
+
+uint64_t InlineCacheCompiler::shapeOfHandlerWithThreads(const AccessCase& accessCase) const
+{
+    auto type = accessCase.type();
+    if (!useHandlerIC() || accessCase.usesPolyProto() || type == AccessCase::IntrinsicGetter || type == AccessCase::CustomValueGetter || type == AccessCase::CustomAccessorGetter)
+        return 0;
+
+    GrowthOfStorage growth(accessCase);
+    uint64_t shape = 1;
+    for (uint8_t byte : { static_cast<uint8_t>(m_propertyCache.accessType), static_cast<uint8_t>(type), static_cast<uint8_t>(depthOf(accessCase)), growth.from, growth.to })
+        shape = shape << 8 | byte;
+    bool comparesSymbol = !hasConstantIdentifier(m_propertyCache.accessType) && accessCase.requiresIdentifierNameMatch() && accessCase.uid()->isSymbol();
+    for (bool bit : std::initializer_list<bool> { growth.needsOperation, isInlineOffset(accessCase.offset()), accessCase.viaGlobalProxy(), comparesSymbol,
+        m_propertyCache.propertyIsInt32, m_propertyCache.propertyIsString, m_propertyCache.propertyIsSymbol, m_propertyCache.throwsIfAbsent })
+        shape = shape << 1 | bit;
+    return shape;
+}
+
+CacheType InlineCacheCompiler::cacheTypeWithThreads(const AccessCase& accessCase)
+{
+    if (accessCase.viaGlobalProxy())
+        return CacheType::Unset;
+    unsigned depth = depthOf(accessCase);
+    switch (accessCase.type()) {
+    case AccessCase::Load:
+        return !depth ? CacheType::GetByIdSelf : depth == 1 ? CacheType::GetByIdPrototype : CacheType::Unset;
+    case AccessCase::Replace:
+        return CacheType::PutByIdReplace;
+    case AccessCase::InHit:
+        return !depth ? CacheType::InByIdSelf : CacheType::Unset;
+    default:
+        return CacheType::Unset;
+    }
+}
+
+// The code of one case. If the case has a shapeOfHandlerWithThreads(), that is all that the code may depend on, and it gets
+// the rest from the handler. All threads then run the same code.
+class InlineCacheCompiler::CaseWithThreads {
+public:
+    CaseWithThreads(InlineCacheCompiler& compiler, unsigned index, AccessCase& accessCase, CCallHelpers::JumpList& otherCase)
+        : m_compiler(compiler)
+        , m_jit(*compiler.m_jit)
+        , m_cache(compiler.m_propertyCache)
+        , m_case(accessCase)
+        , m_index(index)
+        , m_isShared(compiler.shapeOfHandlerWithThreads(accessCase))
+        , m_base(m_cache.baseGPR())
+        , m_value(m_cache.valueGPR())
+        , m_scratch(compiler.m_scratchGPR)
+        , m_allocator(compiler.makeDefaultScratchAllocator(m_scratch))
+        , m_otherCase(otherCase)
+    {
+    }
+
+    void generateGuard();
+    void generate();
+
+private:
+    using Address = CCallHelpers::Address;
+    using BaseIndex = CCallHelpers::BaseIndex;
+    using Jump = CCallHelpers::Jump;
+    using JumpList = CCallHelpers::JumpList;
+    using TrustedImm32 = CCallHelpers::TrustedImm32;
+    using TrustedImmPtr = CCallHelpers::TrustedImmPtr;
+    using Entry = MegamorphicCacheWithThreads::Entry;
+    using Prototype = PolyProtoAccessChain::Prototype;
+
+    static Address inHandler(ptrdiff_t offset) { return Address(GPRInfo::handlerGPR, offset); }
+    static Address structureIDOf(GPRReg cell) { return Address(cell, JSCell::structureIDOffset()); }
+    static TrustedImm32 immediate(StructureID structureID) { return TrustedImm32(structureID.bits()); }
+
+    // Once for a case, before its first jump to m_mismatch or m_busy.
+    std::array<GPRReg, 4> takeRegisters(unsigned count);
+    void restoreRegisters() { m_allocator.restoreReusedRegistersByPopping(m_jit, m_preservedState); }
+    void succeed();
+    void succeedWith(JSValue);
+    void succeedWith(GPRReg);
+    void continueAsUsual(GPRReg valueForScratch);
+
+    void checkPrototypes(GPRReg holder, GPRReg temporary);
+    GPRReg findHolder(GPRReg holder, GPRReg temporary);
+    void withSlot(GPRReg object, GPRReg temporary, NOESCAPE const auto& access);
+    GPRReg loadProperty();
+    void callCustomGetter();
+    void change();
+    void allocateStorage(const GrowthOfStorage&, GPRReg storage, GPRReg temporary);
+    void moveToStorage(const GrowthOfStorage&, GPRReg storage, GPRReg temporary);
+    void walkPrototypesForInstanceOf();
+
+    void loadArrayLength();
+    void withIndex(IndexingType shape, GPRReg temporary, NOESCAPE const Invocable<JumpList(GPRReg)> auto& access);
+    void loadElement(IndexingType shape);
+    void storeElement(IndexingType shape);
+
+    void findEntry(GPRReg entry, GPRReg temporary);
+    void checkPrototypesOfEntry(GPRReg entry, GPRReg holder, GPRReg temporary);
+    void loadMegamorphic();
+    void hasMegamorphic();
+    void storeMegamorphic();
+
+    InlineCacheCompiler& m_compiler;
+    CCallHelpers& m_jit;
+    PropertyInlineCache& m_cache;
+    AccessCase& m_case;
+    const unsigned m_index;
+    const bool m_isShared;
+    const GPRReg m_base;
+    const GPRReg m_value;
+    // It has the structure ID that was compared last, for as long as that is needed.
+    const GPRReg m_scratch;
+    ScratchRegisterAllocator m_allocator;
+    ScratchRegisterAllocator::PreservedState m_preservedState;
+    JumpList& m_otherCase;
+    JumpList m_mismatch;
+    // The case is the right one, so there is nothing to add to the cache.
+    JumpList m_busy;
+};
+
+std::array<GPRReg, 4> InlineCacheCompiler::CaseWithThreads::takeRegisters(unsigned count)
+{
+    std::array<GPRReg, 4> registers;
+    for (unsigned i = 0; i < registers.size(); ++i)
+        registers[i] = i < count ? m_allocator.allocateScratchGPR() : InvalidGPRReg;
+    m_preservedState = m_allocator.preserveReusedRegistersByPushing(m_jit, ScratchRegisterAllocator::ExtraStackSpace::NoExtraSpace);
+    return registers;
+}
+
+void InlineCacheCompiler::CaseWithThreads::succeed()
+{
+    restoreRegisters();
+    m_compiler.succeed();
+}
+
+// The register of the result can be that of an operand or of the handler, so it is written last.
+void InlineCacheCompiler::CaseWithThreads::succeedWith(JSValue result)
+{
+    m_jit.moveTrustedValue(result, m_value);
+    succeed();
+}
+
+void InlineCacheCompiler::CaseWithThreads::succeedWith(GPRReg result)
+{
+    m_jit.move(result, m_value);
+    succeed();
+}
+
+void InlineCacheCompiler::CaseWithThreads::continueAsUsual(GPRReg valueForScratch)
+{
+    m_jit.move(valueForScratch, m_scratch);
+    restoreRegisters();
+    m_compiler.generateAccessCase(m_index, m_case);
+}
+
+void InlineCacheCompiler::CaseWithThreads::generateGuard()
+{
+    if (!m_case.structure() && m_case.type() != AccessCase::ArrayLength)
+        return;
+
+    auto checkPointer = [&](GPRReg gpr, ptrdiff_t offsetInHandler, const void* expected) {
+        m_otherCase.append(m_isShared ? m_jit.branchPtr(CCallHelpers::NotEqual, gpr, inHandler(offsetInHandler)) : m_jit.branchPtr(CCallHelpers::NotEqual, gpr, TrustedImmPtr(expected)));
+    };
+    if (JSValue key = primitiveKeyOf(m_case.type()))
+        m_otherCase.append(m_jit.branch64(CCallHelpers::NotEqual, m_cache.propertyGPR(), CCallHelpers::TrustedImm64(JSValue::encode(key))));
+    else if (m_cache.accessType == AccessType::InstanceOf)
+        checkPointer(m_cache.prototypeGPR(), InlineCacheHandler::offsetOfHolder(), m_case.as<InstanceOfAccessCase>().prototype());
+    else if (m_case.requiresInt32PropertyCheck())
+        m_otherCase.append(m_jit.branch32(CCallHelpers::LessThan, m_cache.propertyGPR(), TrustedImm32(0)));
+    else if (!hasConstantIdentifier(m_cache.accessType)) {
+        RELEASE_ASSERT(m_case.requiresIdentifierNameMatch());
+        m_jit.loadPtr(Address(m_cache.propertyGPR(), m_case.uid()->isSymbol() ? Symbol::offsetOfSymbolImpl() : JSString::offsetOfValue()), m_scratch);
+        checkPointer(m_scratch, InlineCacheHandler::offsetOfUid(), m_case.uid());
+    }
+
+    if (m_case.type() == AccessCase::ArrayLength) {
+        m_otherCase.append(m_jit.branchTest8(CCallHelpers::Zero, Address(m_base, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(IsArray)));
+        return;
+    }
+    if (m_case.viaGlobalProxy()) {
+        m_otherCase.append(m_jit.branchIfNotType(m_base, GlobalProxyType));
+        return;
+    }
+    m_jit.load32(structureIDOf(m_base), m_scratch);
+    m_otherCase.append(m_isShared ? m_jit.branch32(CCallHelpers::NotEqual, m_scratch, inHandler(InlineCacheHandler::offsetOfStructureID())) : m_jit.branch32(CCallHelpers::NotEqual, m_scratch, immediate(m_case.structureID())));
+}
+
+// Leaves the last one in `holder`. That can be m_scratch, unless the chain has a poly proto object.
+void InlineCacheCompiler::CaseWithThreads::checkPrototypes(GPRReg holder, GPRReg temporary)
+{
+    unsigned depth = depthOf(m_case);
+    if (depth && m_isShared)
+        m_jit.loadPtr(inHandler(InlineCacheHandler::offsetOfPrototypes()), temporary);
+
+    Structure* structure = m_case.structure();
+    for (unsigned i = 0; i < depth; ++i) {
+        if (m_isShared) {
+            Ordering::makeDependent32(m_jit, temporary, m_scratch);
+            m_mismatch.append(ThreadsAccess::checkPrototype(m_jit, Address(temporary, i * sizeof(Prototype)), holder, m_scratch));
+            continue;
+        }
+
+        if (structure->hasPolyProto()) {
+            m_busy.append(ThreadsAccess::loadProperty(m_jit, i ? holder : m_base, m_scratch, knownPolyProtoOffset, temporary));
+            m_mismatch.append(m_jit.branchIfNotCell(temporary));
+        } else {
+            m_jit.move(TrustedImmPtr(asObject(structure->prototypeForLookup(m_compiler.m_globalObject))), temporary);
+            Ordering::makeDependent32(m_jit, temporary, m_scratch);
+        }
+        structure = m_case.polyProtoAccessChain()->chain()[i].decode();
+        m_jit.move(temporary, holder);
+        m_jit.load32(structureIDOf(holder), m_scratch);
+        m_mismatch.append(m_jit.branch32(CCallHelpers::NotEqual, m_scratch, immediate(structure->id())));
+    }
+}
+
+GPRReg InlineCacheCompiler::CaseWithThreads::findHolder(GPRReg holder, GPRReg temporary)
+{
+    if (!m_case.viaGlobalProxy()) {
+        checkPrototypes(holder, temporary);
+        return depthOf(m_case) ? holder : m_base;
+    }
+    RELEASE_ASSERT(!depthOf(m_case));
+    m_jit.loadPtr(Address(m_base, JSGlobalProxy::targetOffset()), holder);
+    m_jit.load32(structureIDOf(holder), m_scratch);
+    m_mismatch.append(m_isShared ? m_jit.branch32(CCallHelpers::NotEqual, m_scratch, inHandler(InlineCacheHandler::offsetOfStructureID())) : m_jit.branch32(CCallHelpers::NotEqual, m_scratch, immediate(m_case.structureID())));
+    return holder;
+}
+
+void InlineCacheCompiler::CaseWithThreads::withSlot(GPRReg object, GPRReg temporary, NOESCAPE const auto& access)
+{
+    bool isInline = isInlineOffset(m_case.offset());
+    Address butterfly(object, JSObject::butterflyOffset());
+    if (!m_isShared) {
+        if (!isInline)
+            m_jit.loadPtr(butterfly, temporary);
+        return access(Address(isInline ? object : temporary, offsetRelativeToBase(m_case.offset())));
+    }
+    m_jit.load32SignedExtendTo64(inHandler(InlineCacheHandler::offsetOfEncodedOffset()), temporary);
+    if (isInline)
+        return access(BaseIndex(object, temporary, CCallHelpers::TimesEight));
+    m_jit.lshift64(TrustedImm32(3), temporary);
+    m_jit.add64(butterfly, temporary);
+    access(Address(temporary));
+}
+
+GPRReg InlineCacheCompiler::CaseWithThreads::loadProperty()
+{
+    auto registers = takeRegisters(depthOf(m_case) || m_case.viaGlobalProxy() ? 2 : 1);
+    GPRReg result = registers[0];
+    GPRReg holder = findHolder(registers[1], result);
+    Ordering::makeDependent32(m_jit, holder, m_scratch);
+    withSlot(holder, result, [&](auto slot) {
+        m_jit.load64(slot, result);
+    });
+    m_busy.append(ThreadsAccess::validateProperty(m_jit, holder, m_scratch, result));
+    return result;
+}
+
+void InlineCacheCompiler::CaseWithThreads::callCustomGetter()
+{
+    auto registers = takeRegisters(2);
+    GPRReg value = registers[0];
+    GPRReg holder = findHolder(registers[1], value);
+    for (auto& condition : m_case.conditionSet()) {
+        if (condition.kind() != PropertyCondition::Equivalence)
+            continue;
+        PropertyOffset offset = m_case.polyProtoAccessChain()->chain().last().decode()->getConcurrently(m_case.uid());
+        m_busy.append(ThreadsAccess::loadProperty(m_jit, holder, m_scratch, offset, value));
+        m_mismatch.append(m_jit.branchPtr(CCallHelpers::NotEqual, value, TrustedImmPtr(condition.requiredValue().asCell())));
+    }
+    Ordering::fenceLoads(m_jit);
+    continueAsUsual(holder);
+}
+
+void InlineCacheCompiler::CaseWithThreads::allocateStorage(const GrowthOfStorage& growth, GPRReg storage, GPRReg temporary)
+{
+    size_t size = growth.to * sizeof(JSValue);
+    m_jit.loadPtr(&m_compiler.vm().auxiliarySpace().allocatorsForSizeSteps()[MarkedSpace::sizeClassToIndex(size)], m_scratch);
+    m_jit.emitAllocate(storage, JITAllocator::variable(), m_scratch, temporary, m_busy);
+    m_jit.emitFillStorageWithJSEmpty(storage, 0, growth.to - growth.from, m_scratch);
+    m_jit.addPtr(TrustedImm32(size + sizeof(IndexingHeader)), storage);
+}
+
+void InlineCacheCompiler::CaseWithThreads::moveToStorage(const GrowthOfStorage& growth, GPRReg storage, GPRReg temporary)
+{
+    Address butterfly(m_base, JSObject::butterflyOffset());
+    if (growth.from)
+        m_jit.loadPtr(butterfly, m_scratch);
+    for (PropertyOffset offset = firstOutOfLineOffset; offset < firstOutOfLineOffset + growth.from; ++offset) {
+        m_jit.load64(Address(m_scratch, offsetRelativeToBase(offset)), temporary);
+        m_jit.store64(temporary, Address(storage, offsetRelativeToBase(offset)));
+    }
+    Ordering::storeRelease64(m_jit, storage, butterfly);
+}
+
+// The caller of the cache runs the write barrier.
+void InlineCacheCompiler::CaseWithThreads::change()
+{
+    RELEASE_ASSERT(!m_case.viaGlobalProxy());
+    GrowthOfStorage growth(m_case);
+    auto registers = takeRegisters(growth.to ? 3 : m_case.usesPolyProto() ? 2 : 1);
+    GPRReg state = registers[0];
+    checkPrototypes(m_case.usesPolyProto() ? registers[1] : m_scratch, state);
+    if (growth.needsOperation) {
+        m_busy.append(m_jit.jump());
+        return;
+    }
+    if (growth.to)
+        allocateStorage(growth, registers[1], registers[2]);
+
+    auto write = m_isShared ? ThreadsAccess::Write(m_jit, m_base, inHandler(InlineCacheHandler::offsetOfStructureID()), state, m_scratch)
+        : ThreadsAccess::Write(m_jit, m_base, immediate(m_case.structureID()), state, m_scratch);
+    if (growth.to)
+        moveToStorage(growth, registers[1], registers[2]);
+
+    if (m_case.type() != AccessCase::SetPrivateBrand) {
+        withSlot(m_base, m_scratch, [&](auto slot) {
+            m_jit.store64(m_value, slot);
+        });
+    }
+
+    switch (m_case.type()) {
+    case AccessCase::Replace:
+    case CASES_OF_PRIMITIVE_KEYS(Replace):
+        break;
+    default:
+        if (m_isShared)
+            m_jit.load32(inHandler(InlineCacheHandler::offsetOfNewStructureID()), m_scratch);
+        else
+            m_jit.move(immediate(m_case.newStructureID()), m_scratch);
+        write.storeStructureID(m_scratch);
+    }
+    write.end();
+    succeed();
+
+    write.linkFailures();
+    m_busy.append(m_jit.jump());
+}
+
+void InlineCacheCompiler::CaseWithThreads::walkPrototypesForInstanceOf()
+{
+    auto registers = takeRegisters(2);
+    GPRReg object = registers[0];
+    GPRReg prototype = registers[1];
+    m_busy.append(m_jit.branchIfNotObject(m_cache.prototypeGPR()));
+    Jump isPrimitive = m_jit.branchIfNotObject(m_base);
+    m_jit.move(m_base, object);
+
+    auto loop = m_jit.label();
+    m_jit.load32(structureIDOf(object), m_scratch);
+    m_jit.emitNonNullDecodeZeroExtendedStructureID(m_scratch, prototype);
+    m_busy.append(m_jit.branchTest8(CCallHelpers::NonZero, Address(prototype, Structure::indexingModeIncludingHistoryOffset() + JSCell::typeInfoFlagsOffset() - JSCell::indexingTypeAndMiscOffset()), TrustedImm32(OverridesGetPrototype)));
+    m_jit.load64(Address(prototype, Structure::prototypeOffset()), prototype);
+    Jump hasMonoProto = m_jit.branchIfNotEmpty(prototype);
+    m_busy.append(ThreadsAccess::loadProperty(m_jit, object, m_scratch, knownPolyProtoOffset, prototype));
+    hasMonoProto.link(&m_jit);
+    Jump isInstance = m_jit.branchPtr(CCallHelpers::Equal, prototype, m_cache.prototypeGPR());
+    m_jit.move(prototype, object);
+    m_jit.branchIfCell(object).linkTo(loop, &m_jit);
+
+    isPrimitive.link(&m_jit);
+    succeedWith(jsBoolean(false));
+    isInstance.link(&m_jit);
+    succeedWith(jsBoolean(true));
+}
+
+void InlineCacheCompiler::CaseWithThreads::loadArrayLength()
+{
+    GPRReg length = takeRegisters(1)[0];
+    m_busy.append(ElementAssembler::loadLength(m_jit, m_base, length, m_scratch));
+    m_jit.boxInt32(length, m_value);
+    succeed();
+}
+
+// The access succeeds or jumps. A handler needs no temporary, because its operands only have to be kept if it fails.
+void InlineCacheCompiler::CaseWithThreads::withIndex(IndexingType shape, GPRReg temporary, NOESCAPE const Invocable<JumpList(GPRReg)> auto& access)
+{
+    GPRReg index = m_isShared ? m_cache.propertyGPR() : temporary;
+    m_jit.zeroExtend32ToWord(m_cache.propertyGPR(), index);
+    access(index).link(&m_jit);
+
+    m_jit.boxInt32(index, index);
+    m_jit.load8(Address(m_base, JSCell::indexingTypeAndMiscOffset()), m_scratch);
+    m_jit.and32(TrustedImm32(IndexingShapeMask), m_scratch);
+    m_mismatch.append(m_jit.branch32(CCallHelpers::NotEqual, m_scratch, TrustedImm32(shape)));
+    m_busy.append(m_jit.jump());
+}
+
+void InlineCacheCompiler::CaseWithThreads::loadElement(IndexingType shape)
+{
+    auto registers = takeRegisters(m_isShared ? 2 : 3);
+    withIndex(shape, registers[2], [&](GPRReg index) {
+        JumpList failed = ElementAssembler::loadElement(m_jit, shape, m_base, index, m_scratch, registers[0], registers[1]);
+        if (m_cache.accessType == AccessType::InByVal)
+            succeedWith(jsBoolean(true));
+        else
+            succeedWith(m_scratch);
+        return failed;
+    });
+}
+
+void InlineCacheCompiler::CaseWithThreads::storeElement(IndexingType shape)
+{
+    // So that a site with several shapes locks once.
+    m_jit.load8(Address(m_base, JSCell::indexingTypeAndMiscOffset()), m_scratch);
+    m_jit.and32(TrustedImm32(IndexingShapeMask | CopyOnWrite), m_scratch);
+    m_otherCase.append(m_jit.branch32(CCallHelpers::NotEqual, m_scratch, TrustedImm32(shape)));
+    if (shape == Int32Shape)
+        m_otherCase.append(m_jit.branchIfNotInt32(m_value));
+
+    bool isDouble = shape == DoubleShape;
+    auto registers = takeRegisters(1 + isDouble + !m_isShared);
+    GPRReg bits = isDouble ? registers[1] : m_value;
+    if (isDouble) {
+        FPRReg number = m_compiler.m_scratchFPR;
+        // What is no double becomes a NaN.
+        m_jit.unboxDoubleWithoutAssertions(m_value, bits, number);
+        Jump fits = m_jit.branchIfNotNaN(number);
+        m_mismatch.append(m_jit.branchIfNotInt32(m_value));
+        m_jit.convertInt32ToDouble(m_value, number);
+        m_jit.moveDoubleTo64(number, bits);
+        fits.link(&m_jit);
+    }
+
+    withIndex(shape, registers[1 + isDouble], [&](GPRReg index) {
+        JumpList failed;
+        auto storeBelow = [&](ElementAssembler::Bound bound) {
+            failed.append(ElementAssembler::storeElement(m_jit, shape, bound, m_base, index, bits, m_scratch, registers[0]));
+            succeed();
+        };
+        // The first append is left to the slow path, which notes it.
+        if (GPRReg profile = m_cache.arrayProfileGPR(); profile != InvalidGPRReg) {
+            constexpr OptionSet<ArrayProfileFlag> flags { ArrayProfileFlag::MayStoreHole, ArrayProfileFlag::OutOfBounds };
+            Jump hasAppended = m_jit.branchTest32(CCallHelpers::NonZero, Address(profile, ArrayProfile::offsetOfArrayProfileFlags()), TrustedImm32(flags.toRaw()));
+            storeBelow(ElementAssembler::Bound::Length);
+            hasAppended.link(&m_jit);
+        }
+        storeBelow(ElementAssembler::Bound::Vector);
+        return failed;
+    });
+}
+
+void InlineCacheCompiler::CaseWithThreads::findEntry(GPRReg entry, GPRReg temporary)
+{
+    // An entry holds on to its name, so no rope and no string that is not that atom has the same pointer.
+    GPRReg uid = temporary;
+    if (!hasConstantIdentifier(m_cache.accessType)) {
+        GPRReg key = m_cache.propertyGPR();
+        m_mismatch.append(m_jit.branchIfNotCell(key));
+        Jump isString = m_jit.branchIfString(key);
+        m_mismatch.append(m_jit.branchIfNotSymbol(key));
+        isString.link(&m_jit);
+        static_assert(Symbol::offsetOfSymbolImpl() == JSString::offsetOfValue());
+        m_jit.loadPtr(Address(key, JSString::offsetOfValue()), uid);
+    } else if (m_isShared)
+        m_jit.loadPtr(inHandler(InlineCacheHandler::offsetOfUid()), uid);
+    else
+        m_jit.move(TrustedImmPtr(m_cache.identifier().uid()), uid);
+
+    m_jit.load32(structureIDOf(m_base), m_scratch);
+    m_jit.add32(m_scratch, uid, entry);
+    m_jit.mul32(TrustedImm32(MegamorphicCacheWithThreads::hashMultiplier), entry, entry);
+    m_jit.urshift32(TrustedImm32(32 - MegamorphicCacheWithThreads::hashBits), entry);
+    static_assert(std::has_single_bit(sizeof(MegamorphicCacheWithThreads::Places)));
+    m_jit.lshift32(TrustedImm32(std::countr_zero(sizeof(MegamorphicCacheWithThreads::Places))), entry);
+    if (m_isShared)
+        m_jit.addPtr(inHandler(InlineCacheHandler::offsetOfMegamorphicTable()), entry);
+    else
+        m_jit.addPtr(TrustedImmPtr(megamorphicTableWithThreads(m_compiler.vm(), m_case.type())), entry);
+
+    Address structureIDOfEntry(entry, OBJECT_OFFSETOF(Entry, structureID));
+    Address uidOfEntry(entry, OBJECT_OFFSETOF(Entry, uid));
+    Jump hasOtherStructure = m_jit.branch32(CCallHelpers::NotEqual, m_scratch, structureIDOfEntry);
+    Jump found = m_jit.branchPtr(CCallHelpers::Equal, uid, uidOfEntry);
+    hasOtherStructure.link(&m_jit);
+    m_jit.addPtr(TrustedImm32(sizeof(Entry)), entry);
+    m_mismatch.append(m_jit.branch32(CCallHelpers::NotEqual, m_scratch, structureIDOfEntry));
+    m_mismatch.append(m_jit.branchPtr(CCallHelpers::NotEqual, uid, uidOfEntry));
+    found.link(&m_jit);
+}
+
+// Leaves the last one in `holder`, if there is any. That can be m_scratch.
+void InlineCacheCompiler::CaseWithThreads::checkPrototypesOfEntry(GPRReg entry, GPRReg holder, GPRReg temporary)
+{
+    m_jit.loadPtr(Address(entry, OBJECT_OFFSETOF(Entry, prototypes)), temporary);
+    Jump hasNone = m_jit.branchTestPtr(CCallHelpers::Zero, temporary);
+    auto loop = m_jit.label();
+    Ordering::makeDependent32(m_jit, temporary, m_scratch);
+    m_mismatch.append(ThreadsAccess::checkPrototype(m_jit, Address(temporary), holder, m_scratch));
+    m_jit.addPtr(TrustedImm32(sizeof(Prototype)), temporary);
+    m_jit.branchTestPtr(CCallHelpers::NonZero, Address(temporary, OBJECT_OFFSETOF(Prototype, object))).linkTo(loop, &m_jit);
+    hasNone.link(&m_jit);
+}
+
+void InlineCacheCompiler::CaseWithThreads::loadMegamorphic()
+{
+    auto registers = takeRegisters(3);
+    GPRReg entry = registers[0];
+    GPRReg holder = registers[1];
+    GPRReg offset = registers[2];
+    GPRReg result = entry;
+    findEntry(entry, offset);
+    m_jit.move(m_base, holder);
+    checkPrototypesOfEntry(entry, holder, offset);
+
+    m_jit.load32SignedExtendTo64(Address(entry, OBJECT_OFFSETOF(Entry, encodedOffset)), offset);
+    Jump isAbsent = m_jit.branchTest32(CCallHelpers::Zero, offset);
+    Jump isAccessor = m_jit.branchTest8(CCallHelpers::NonZero, Address(entry, OBJECT_OFFSETOF(Entry, isAccessor)));
+    m_busy.append(ThreadsAccess::loadPropertyWithEncodedOffset(m_jit, holder, m_scratch, offset, result));
+    succeedWith(result);
+
+    if (m_cache.throwsIfAbsent || m_cache.accessType == AccessType::GetPrivateName || m_cache.accessType == AccessType::GetPrivateNameById)
+        m_busy.append(isAbsent);
+    else {
+        isAbsent.link(&m_jit);
+        succeedWith(jsUndefined());
+    }
+
+    if (m_case.type() != AccessCase::LoadMegamorphicGetter) {
+        m_busy.append(isAccessor);
+        return;
+    }
+    isAccessor.link(&m_jit);
+    m_busy.append(ThreadsAccess::loadPropertyWithEncodedOffset(m_jit, holder, m_scratch, offset, result));
+    continueAsUsual(result);
+}
+
+void InlineCacheCompiler::CaseWithThreads::hasMegamorphic()
+{
+    auto registers = takeRegisters(2);
+    GPRReg entry = registers[0];
+    findEntry(entry, registers[1]);
+    checkPrototypesOfEntry(entry, m_scratch, registers[1]);
+    m_jit.load32(Address(entry, OBJECT_OFFSETOF(Entry, encodedOffset)), entry);
+    m_jit.compare32(CCallHelpers::NotEqual, entry, TrustedImm32(0), entry);
+    m_jit.boxBoolean(entry, m_value);
+    succeed();
+}
+
+void InlineCacheCompiler::CaseWithThreads::storeMegamorphic()
+{
+    auto registers = takeRegisters(3);
+    GPRReg entry = registers[0];
+    GPRReg state = registers[1];
+    GPRReg offset = registers[2];
+    findEntry(entry, offset);
+    checkPrototypesOfEntry(entry, m_scratch, offset);
+
+    ThreadsAccess::Write write(m_jit, m_base, Address(entry, OBJECT_OFFSETOF(Entry, structureID)), state, m_scratch);
+    m_jit.load32SignedExtendTo64(Address(entry, OBJECT_OFFSETOF(Entry, encodedOffset)), offset);
+    m_jit.storePropertyWithEncodedOffset(m_value, m_base, offset, m_scratch);
+    m_jit.load32(Address(entry, OBJECT_OFFSETOF(Entry, newStructureID)), m_scratch);
+    Jump replaces = m_jit.branchTest32(CCallHelpers::Zero, m_scratch);
+    write.storeStructureID(m_scratch);
+    replaces.link(&m_jit);
+    write.end();
+    succeed();
+
+    write.linkFailures();
+    m_busy.append(m_jit.jump());
+}
+
+void InlineCacheCompiler::CaseWithThreads::generate()
+{
+    switch (m_case.type()) {
+    case AccessCase::Load:
+    case CASES_OF_PRIMITIVE_KEYS(Load):
+        succeedWith(loadProperty());
+        break;
+
+    case AccessCase::Getter:
+    case AccessCase::Setter:
+    case AccessCase::IntrinsicGetter:
+        continueAsUsual(loadProperty());
+        break;
+
+    case AccessCase::CustomValueGetter:
+    case AccessCase::CustomAccessorGetter:
+        callCustomGetter();
+        break;
+
+    case AccessCase::Miss:
+    case CASES_OF_PRIMITIVE_KEYS(Miss):
+    case AccessCase::IndexedNoIndexingMiss:
+    case AccessCase::IndexedNoIndexingInMiss:
+    case AccessCase::InHit:
+    case AccessCase::InMiss:
+    case AccessCase::InstanceOfHit:
+    case AccessCase::InstanceOfMiss:
+    case AccessCase::DeleteMiss:
+    case AccessCase::DeleteNonConfigurable: {
+        RELEASE_ASSERT(!m_case.viaGlobalProxy());
+        auto registers = takeRegisters(m_case.usesPolyProto() ? 2 : !!depthOf(m_case));
+        checkPrototypes(m_case.usesPolyProto() ? registers[1] : m_scratch, registers[0]);
+        continueAsUsual(m_scratch);
+        break;
+    }
+
+    case AccessCase::CheckPrivateBrand:
+        m_compiler.succeed();
+        break;
+
+    case AccessCase::Replace:
+    case CASES_OF_PRIMITIVE_KEYS(Replace):
+    case AccessCase::Transition:
+    case CASES_OF_PRIMITIVE_KEYS(Transition):
+    case AccessCase::SetPrivateBrand:
+        change();
+        break;
+
+    case AccessCase::ArrayLength:
+        loadArrayLength();
+        break;
+
+#define ELEMENTS(name) \
+    case AccessCase::Indexed##name##Load: \
+    case AccessCase::Indexed##name##InHit: \
+        loadElement(name##Shape); \
+        break; \
+    case AccessCase::Indexed##name##Store: \
+        storeElement(name##Shape); \
+        break;
+    ELEMENTS(Int32)
+    ELEMENTS(Double)
+    ELEMENTS(Contiguous)
+#undef ELEMENTS
+
+    case AccessCase::InstanceOfMegamorphic:
+        walkPrototypesForInstanceOf();
+        break;
+
+    case AccessCase::LoadMegamorphic:
+    case AccessCase::LoadMegamorphicGetter:
+    case AccessCase::IndexedMegamorphicLoad:
+        loadMegamorphic();
+        break;
+
+    case AccessCase::InMegamorphic:
+    case AccessCase::IndexedMegamorphicIn:
+        hasMegamorphic();
+        break;
+
+    case AccessCase::StoreMegamorphic:
+    case AccessCase::IndexedMegamorphicStore:
+        storeMegamorphic();
+        break;
+
+    default:
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+
+    auto leave = [&](JumpList& from, JumpList& to) {
+        if (!m_allocator.didReuseRegisters() || from.empty())
+            return to.append(from);
+        from.link(&m_jit);
+        restoreRegisters();
+        to.append(m_jit.jump());
+    };
+    leave(m_mismatch, m_otherCase);
+    leave(m_busy, m_compiler.m_failAndIgnore);
+}
+
+bool InlineCacheCompiler::tryGenerateWithThreads(unsigned index, AccessCase& accessCase, CCallHelpers::JumpList* failedGuard)
+{
+    auto kind = accessCaseWithThreads(accessCase.type());
+    RELEASE_ASSERT(kind != AccessCaseWithThreads::Generic);
+    if (kind == AccessCaseWithThreads::Safe)
+        return false;
+
+    CaseWithThreads generator(*this, index, accessCase, failedGuard ? *failedGuard : m_failAndRepatch);
+    if (failedGuard)
+        generator.generateGuard();
+    generator.generate();
+    return true;
+}
+
+#undef CASES_OF_PRIMITIVE_KEYS
+#undef CASES_OF_SHAPES
+#undef CASES_OF_TYPED_ARRAY
+
+} // namespace JSC
+
+#endif

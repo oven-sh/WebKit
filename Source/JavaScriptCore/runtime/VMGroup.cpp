@@ -19,6 +19,7 @@
 #include "LLIntThreads.h"
 #include "LoopHolds.h"
 #include "MachineStackMarker.h"
+#include "MegamorphicCacheWithThreads.h"
 #include "OwnLastIndices.h"
 #include "StableSlots.h"
 #include "ThreadCarrier.h"

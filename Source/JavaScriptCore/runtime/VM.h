@@ -1097,7 +1097,12 @@ public:
 
     LazyUniqueRef<VM, MegamorphicCache> m_megamorphicCache;
     ALWAYS_INLINE MegamorphicCache* megamorphicCache() { return m_megamorphicCache.getIfExists(); }
-    MegamorphicCache& ensureMegamorphicCache() { return m_megamorphicCache.get(*this); }
+    MegamorphicCache& ensureMegamorphicCache()
+    {
+        // See MegamorphicCacheWithThreads.
+        RELEASE_ASSERT(!threadsEnabled());
+        return m_megamorphicCache.get(*this);
+    }
 
     LazyUniqueRef<VM, StringSplitCache> m_stringSplitCache;
     ALWAYS_INLINE StringSplitCache* stringSplitCache() { return m_stringSplitCache.getIfExists(); }

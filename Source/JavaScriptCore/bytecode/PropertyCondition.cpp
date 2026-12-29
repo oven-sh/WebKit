@@ -367,7 +367,9 @@ bool PropertyCondition::isStillValid(Concurrency concurrency, Structure* structu
 
 bool PropertyCondition::isWatchableWhenValid(Structure* structure, WatchabilityEffort effort, Concurrency concurrency) const
 {
-    structure->prepareToWatchTransitions();
+    // A compiler only guesses. The condition is tested again when its code is installed.
+    if (threadsEnabled() && !isCompilationThread())
+        structure->prepareToWatchTransitions();
     if (structure->transitionWatchpointSetHasBeenInvalidated())
         return false;
     

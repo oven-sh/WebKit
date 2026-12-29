@@ -80,6 +80,9 @@ union GetByIdModeMetadata {
         hitCountForLLIntCaching = Options::prototypeHitCountForLLIntCaching();
     }
 
+    // For threads, see LLInt::PropertyCacheOfThread.
+    bool loadsFromPrototype() const { return threadsEnabled() ? !!defaultMode.padding1 : mode == GetByIdMode::ProtoLoad; }
+
     void clearToDefaultModeWithoutCache();
     void setUnsetMode(Structure*);
     void setArrayLengthMode();

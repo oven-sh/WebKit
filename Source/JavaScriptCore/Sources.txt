@@ -323,6 +323,7 @@ bytecode/InByStatus.cpp
 bytecode/InByVariant.cpp
 bytecode/InlineAccess.cpp
 bytecode/InlineCacheCompiler.cpp
+bytecode/InlineCacheCompilerWithThreads.cpp @no-unify
 bytecode/InlineCacheHandler.cpp
 bytecode/InlineCallFrame.cpp
 bytecode/InlineCallFrameSet.cpp
@@ -335,6 +336,7 @@ bytecode/JumpTable.cpp
 bytecode/LLIntPrototypeLoadAdaptiveStructureWatchpoint.cpp
 bytecode/LazyValueProfile.cpp
 bytecode/LinkTimeConstant.cpp
+bytecode/MegamorphicCacheWithThreads.cpp @no-unify
 bytecode/MetadataTable.cpp
 bytecode/MethodOfGettingAValueProfile.cpp
 bytecode/ModuleNamespaceAccessCase.cpp

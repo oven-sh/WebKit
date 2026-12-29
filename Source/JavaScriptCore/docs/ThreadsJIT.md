@@ -58,7 +58,7 @@ An entry also answers for the operations that its node calls.
 
 ## Shared code
 
-What is generated in a `SharedCodeScope` can run on any VM of the group. That is Baseline code and all that comes from `getCTIStub()`.
+What is generated in a `SharedCodeScope` can run on any VM of the group. That is Baseline code, most handlers of [inline caches](#inline-caches) and all that comes from `getCTIStub()`.
 
 - **The assembler does the work.** A `TrustedImmPtr` or `AbsoluteAddress` that points into the VM, which includes its heap, becomes `loadCurrentVM()` and an offset. So does one into
   the few objects that `VMRelativeAddress::of()` lists. That changes no other register and no flag. An integer is never taken for an address, and neither is a constant of B3.
@@ -252,11 +252,6 @@ On ARM64 they need not, and the fence on B's thread in step 3 makes up for it: a
 With threads the operation does both under `EngineLock::Watchpoints`: the first store and then `IsWatched`, or else the firing and then the store. Compiled code stores by itself only once the set is `IsInvalidated`, so `NotifyWrite` becomes part of the store.
 A transition fires behind the new structure, but the object is locked until that is over.
 
-### Inline caches
-
-Only B changes its caches. A handler that rests on a watchpoint has a flag of its own, which its code tests first and A sets. The slow path then drops the handler. That covers a value, a miss and a setter that is called.
-A property that is loaded from a prototype needs the test of the holder as well: its structure and its lock, as in the interpreter.
-
 ### Installing a plan
 
 A compiler thread reads objects that threads are changing, so whatever it has read is a guess until B installs the code:
@@ -267,6 +262,17 @@ A compiler thread reads objects that threads are changing, so whatever it has re
 3. From here on A finds the flag. So it does not matter that B installs the code later, or whether A fires in between: the point at the entry sees it.
 
 A loaded value without a watchpoint (`addLoadedProperty()`) is tested in the same step and not before it.
+
+## Inline caches
+
+Only the thread of a `CodeBlock` changes its caches, and **no case rests on a watchpoint.** A case names the structure of each prototype on its way, and its code compares them at each use.
+
+- `accessCaseWithThreads()` is the table of cases. `InlineCacheCompiler::CaseWithThreads` emits those that have a form for threads, for handlers and for the stubs of the FTL. They get at objects through `ThreadsAccess` and `ElementAssembler`, and take no lock by themselves.
+- A handler's code depends only on `shapeOfHandlerWithThreads()`, and is [shared](#shared-code). Those of custom and intrinsic getters and of poly proto objects belong to a VM.
+- A site has one slow operation for good, in `RepatchWithThreads.cpp`. That notes the structures of the chain before the access (`PrototypeChainSnapshot`), and makes a case only if they are the same afterwards.
+  It drops the cases of changed prototypes when it adds one.
+- A case also has the usual `ObjectPropertyConditionSet`. That is for the `*Status` classes, and nothing has watched it.
+- `MegamorphicCacheWithThreads` has the structures of the prototypes in its entries, in place of an epoch. There is no `MegamorphicCache`, so a megamorphic site tells the DFG that it takes the slow path, and gets a cache there too.
 
 ## Compiling for several VMs
 

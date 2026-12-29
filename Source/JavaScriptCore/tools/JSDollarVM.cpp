@@ -2212,6 +2212,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionCpuClflush);
 static JSC_DECLARE_HOST_FUNCTION(functionLLintTrue);
 static JSC_DECLARE_HOST_FUNCTION(functionBaselineJITTrue);
 static JSC_DECLARE_HOST_FUNCTION(functionCurrentTier);
+static JSC_DECLARE_HOST_FUNCTION(functionMissesOfInlineCaches);
 static JSC_DECLARE_HOST_FUNCTION(functionNoInline);
 static JSC_DECLARE_HOST_FUNCTION(functionSetStartupJITDeferralScale);
 static JSC_DECLARE_HOST_FUNCTION(functionTriggerMemoryPressure);
@@ -2895,6 +2896,15 @@ JSC_DEFINE_HOST_FUNCTION(functionCurrentTier, (JSGlobalObject* globalObject, Cal
     default:
         return JSValue::encode(jsNumber(0));
     }
+}
+
+// With threads, how often the property caches of this VM's JIT code have called their operations.
+// Usage: count = $vm.missesOfInlineCaches()
+JSC_DEFINE_HOST_FUNCTION(functionMissesOfInlineCaches, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    auto* member = globalObject->vm().groupMember();
+    return JSValue::encode(jsNumber(member ? member->missesOfInlineCaches : 0));
 }
 
 // Set that the argument function should not be inlined.
@@ -6639,6 +6649,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "llintTrue"_s, functionLLintTrue, 0);
     addFunction(vm, alwaysAllow, "baselineJITTrue"_s, functionBaselineJITTrue, 0);
     addFunction(vm, alwaysAllow, "currentTier"_s, functionCurrentTier, 0);
+    addFunction(vm, allowIfNotFuzz, "missesOfInlineCaches"_s, functionMissesOfInlineCaches, 0);
 
     addFunction(vm, alwaysAllow, "noInline"_s, functionNoInline, 1);
     addFunction(vm, alwaysAllow, "setStartupJITDeferralScale"_s, functionSetStartupJITDeferralScale, 1);

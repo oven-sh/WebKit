@@ -10,6 +10,7 @@
 #include "CodeBlock.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
+#include "PrototypeChainSnapshot.h"
 #include "StringPrototype.h"
 #include "VMEntryScopeInlines.h"
 #include "VMGroup.h"
@@ -79,36 +80,12 @@ void PropertyCacheOfThread::addPut(PutEntry&& entry)
     m_puts.add(WTF::move(entry));
 }
 
-static ALWAYS_INLINE JSValue loadPropertyWithoutLock(JSCell* object, PropertyOffset offset)
-{
-    auto wordAt = [](const void* base, ptrdiff_t bytes) {
-        return WTF::atomicLoad<MemoryOrder::Acquire>(std::bit_cast<EncodedJSValue*>(static_cast<const char*>(base) + bytes));
-    };
-    const void* storage = isInlineOffset(offset) ? object : std::bit_cast<const void*>(wordAt(object, JSObject::butterflyOffset()));
-    return JSValue::decode(wordAt(storage, offsetRelativeToBase(offset)));
-}
-
-static ALWAYS_INLINE StructureID loadStructureIDWithoutLock(JSCell* cell)
-{
-    static_assert(!JSCell::structureIDOffset());
-    return std::bit_cast<StructureID>(WTF::atomicLoad<MemoryOrder::Acquire>(std::bit_cast<uint32_t*>(cell)));
-}
-
 static ALWAYS_INLINE JSValue tryLoadPropertyOfStructure(JSCell* object, StructureID structureID, PropertyOffset offset)
 {
     JSValue value = loadPropertyWithoutLock(object, offset);
     if ((ThreadLocks::wordOf(object).load(std::memory_order_acquire) & ThreadLocks::heldBit) || loadStructureIDWithoutLock(object) != structureID)
         return { };
     return value;
-}
-
-static ALWAYS_INLINE JSCell* loadPrototypeWithoutLock(JSCell* object, StructureID structureID)
-{
-    Structure* structure = structureID.decode();
-    if (structure->hasMonoProto())
-        return structure->storedPrototypeObject();
-    JSValue prototype = loadPropertyWithoutLock(object, knownPolyProtoOffset);
-    return prototype.isCell() && loadStructureIDWithoutLock(object) == structureID ? prototype.asCell() : nullptr;
 }
 
 // A string has no named property of its own but its length, and that of its prototype is never cached.
@@ -166,53 +143,13 @@ static void cacheEntryPointOfAccessor(JSObject* function)
         executable->entrypointFor(CodeSpecializationKind::CodeForCall, ArityCheckMode::MustCheckArity);
 }
 
-static bool structureTellsWherePropertiesAre(Structure* structure)
-{
-    return structure->isObject() && structure->propertyAccessesAreCacheable() && !structure->needImpurePropertyWatchpoint()
-        && !structure->isProxy() && !structure->isCompiledStructure() && !isCompiledCalleeType(structure->typeInfo().type());
-}
-
-static bool structureTellsWhatIsAbsent(Structure* structure)
-{
-    JSType type = structure->typeInfo().type();
-    return !structure->isDictionary() && structure->propertyAccessesAreCacheableForAbsence() && !structure->typeInfo().overridesGetPrototype()
-        && (type < FirstScopeType || type > LastScopeType);
-}
-
-static bool tryFlattenForCaching(VM& vm, JSCell* object)
-{
-    Structure* structure = object->structure();
-    if (!structure->isDictionary() || !structure->canFlattenForCaching() || !structure->prototypeQueriesAreCacheable() || structure->isCompiledStructure())
-        return false;
-    structure->flattenDictionaryStructure(vm, asObject(object));
-    return true;
-}
-
 bool PropertyCacheOfThread::getPropertySlotAndRemember(JSGlobalObject* globalObject, JSCell* base, PropertyName name, PropertySlot& slot)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    // An object never gets a structure back. So if the chain is the same after the lookup, that is what the lookup went through,
-    // unless a poly proto object has had another prototype in between.
-    struct Link {
-        JSCell* object;
-        Structure* structure;
-        unsigned polyProtoChanges;
-    };
-    Vector<Link, GetEntry::maxDepth + 1> chain;
-    JSCell* obstacle = firstObjectOfLookup(globalObject, base);
-    while (obstacle && chain.size() <= GetEntry::maxDepth) {
-        Structure* structure = loadStructureIDWithoutLock(obstacle).decode();
-        if (!structureTellsWherePropertiesAre(structure))
-            break;
-        chain.append({ obstacle, structure, structure->hasPolyProto() ? VMGroup::polyProtoChanges(obstacle).load() : 0 });
-        if (!structureTellsWhatIsAbsent(structure))
-            break;
-        obstacle = loadPrototypeWithoutLock(obstacle, structure->id());
-    }
-    WTF::loadLoadFence();
-
+    static_assert(PrototypeChainSnapshot::maxDepth == GetEntry::maxDepth);
+    PrototypeChainSnapshot chain(firstObjectOfLookup(globalObject, base));
     VMEntryObserver entryObserver(vm);
     bool isPresent = JSValue(base).getPropertySlot(globalObject, name, slot);
     RETURN_IF_EXCEPTION(scope, false);
@@ -221,23 +158,15 @@ bool PropertyCacheOfThread::getPropertySlotAndRemember(JSGlobalObject* globalObj
     if (slot.isTaintedByOpaqueObject() || slot.watchpointSet() || entryObserver.didEnter() || !Options::useLLIntICs())
         return isPresent;
 
-    size_t depth = chain.findIf([&](auto& link) {
-        return isPresent ? link.object == slot.slotBase() : !obstacle && link.structure->hasMonoProto() && link.structure->storedPrototype().isNull();
-    });
-    bool lookupReachedObstacle = obstacle && (depth == notFound || chain[depth].object == obstacle);
-    bool obstacleIsUsedAsTable = obstacle == base && (!isPresent || slot.slotBase() == base);
-    if ((lookupReachedObstacle && !obstacleIsUsedAsTable && tryFlattenForCaching(vm, obstacle)) || depth == notFound)
+    size_t depth = chain.depthOf(isPresent ? slot.slotBase() : nullptr);
+    bool obstacleIsUsedAsTable = chain.obstacle() == base && (!isPresent || slot.slotBase() == base);
+    if ((chain.reachesObstacle(depth) && !obstacleIsUsedAsTable && tryFlattenForCaching(vm, chain.obstacle())) || depth == notFound || !chain.isUnchanged(0, depth))
         return isPresent;
 
-    WTF::loadLoadFence();
     decltype(GetEntry::prototypes) prototypes;
     bool storeCallsSetter = isPresent && slot.isAccessor() && !(slot.attributes() & PropertyAttribute::ReadOnly);
     for (size_t i = 0; i <= depth; ++i) {
-        auto [object, structure, polyProtoChanges] = chain[i];
-        if (loadStructureIDWithoutLock(object) != structure->id() || (i < depth && loadPrototypeWithoutLock(object, structure->id()) != chain[i + 1].object))
-            return isPresent;
-        if (i < depth && structure->hasPolyProto() && VMGroup::polyProtoChanges(object) != polyProtoChanges)
-            return isPresent;
+        Structure* structure = chain[i].structure;
         // Objects of one structure can differ in what they have yet to reify.
         if (!isPresent && structure->typeInfo().overridesGetOwnPropertySlot() && !(structure->indexingType() & IsArray))
             return false;

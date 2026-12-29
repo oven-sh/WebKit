@@ -562,7 +562,7 @@ void JIT::emit_op_get_by_id(const JSInstruction* currentInstruction)
     GetByIdModeMetadata modeMetadata = bytecode.metadata(m_profiledCodeBlock).m_modeMetadata;
 
     CacheType cacheType = CacheType::GetByIdSelf;
-    if (modeMetadata.mode == GetByIdMode::ProtoLoad)
+    if (modeMetadata.loadsFromPrototype())
         cacheType = CacheType::GetByIdPrototype;
 
     using BaselineJITRegisters::GetById::baseGPR;

@@ -124,6 +124,12 @@ Ref<InlineCacheHandler> InlineCacheHandler::createPreCompiled(Ref<InlineCacheHan
     result->m_uid = propertyCache.identifier().uid();
     if (!result->m_uid)
         result->m_uid = accessCase.uid();
+    if (threadsEnabled()) [[unlikely]] {
+        if (auto* chain = accessCase.polyProtoAccessChain())
+            result->u.s4.m_prototypes = chain->knownPrototypes().span().data();
+        else
+            result->u.s4.m_megamorphicTable = megamorphicTableWithThreads(vm, accessCase.type());
+    }
     switch (accessCase.m_type) {
     case AccessCase::Load:
     case AccessCase::GetGetter:
