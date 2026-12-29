@@ -147,6 +147,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Size, maximumCachedAssemblerDataCapacity, 4 * MB, Normal, "When useCachedAssemblerDataCapacityLimit is true, a thread does not keep an AssemblerData buffer larger than this cached for reuse. (In bytes.)"_s) \
     \
     v(Bool, forceCodeBlockLiveness, false, Normal, nullptr) \
+    v(Unsigned, maxCodeBlocksToAgeOutWithThreads, 20000, Normal, "Roughly, in one collection, unless all threads are idle. They are destroyed in its pause."_s) \
     v(Bool, forceICFailure, false, Normal, nullptr) \
     v(Bool, forceUnlinkedDFG, false, Normal, nullptr) \
     \

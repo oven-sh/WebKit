@@ -1922,7 +1922,9 @@ NEVER_INLINE void CodeBlock::noteWhetherAllCopiesAreOld(SlotVisitor& visitor)
     if (!threadsUseJIT() || codeType() != FunctionCode || m_vm->heap.collectionScope() != CollectionScope::Full || visitor.isMarked(this))
         return;
     bool areOld = true;
+    size_t count = 0;
     forEachCopy([&](CodeBlock& copy) {
+        ++count;
         // Each is asked, since that also notes its counter.
         CodeBlock* version = copy.replacement();
         ConcurrentJSLocker locker(version->m_lock);
@@ -1934,6 +1936,12 @@ NEVER_INLINE void CodeBlock::noteWhetherAllCopiesAreOld(SlotVisitor& visitor)
 #endif
     });
     ConcurrentJSLocker locker(m_lock);
+    if (areOld && !m_visitChildrenSkippedDueToOldAge) {
+        VMGroup& group = *m_vm->group();
+        if (group.numberOfOldCopies >= group.limitOfOldCopies)
+            return;
+        group.numberOfOldCopies += count;
+    }
     m_visitChildrenSkippedDueToOldAge = areOld && !visitor.isMarked(this);
 }
 
@@ -1943,6 +1951,8 @@ NEVER_INLINE void CodeBlock::jettisonAllCopiesAtGCEnd()
     forEachCopy([&](CodeBlock& copy) {
         CodeBlock* version = copy.replacement();
         RELEASE_ASSERT(!vm.heap.isMarked(&copy) && !vm.heap.isMarked(version));
+        if (auto& number = vm.group()->numberOfOldCopies; number)
+            --number;
         VMGroup::exchangeCurrentVM(copy.m_vm);
         version->unlinkOrUpgradeIncomingCalls(*copy.m_vm, nullptr);
         copy.unlinkOrUpgradeIncomingCalls(*copy.m_vm, nullptr);

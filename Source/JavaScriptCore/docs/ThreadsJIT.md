@@ -388,7 +388,8 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
   An instance that ages out invalidates nothing. The original stays as long as any instance does. The offers of a function age together, since a new VM gets to the FTL's through the DFG's.
 - Each VM has profiles and inline caches for all that it has run. With over 2,000 copies in all, the markers reconcile them a heap at a time, because longer pauses also make eden larger.
 - **The copies of a function age together,** in a full collection, once what each VM runs of it is old. They keep each other alive, so a frame, a Baseline plan or an inlined call on any VM keeps them all. Other plans are cancelled.
-  The last pause unlinks their calls and clears the executable (`jettisonAllCopiesAtGCEnd()`), and destroys them, at about 1 µs each. So a `CodeBlock` that is on no stack needs a root across any wait. Code at the top level stays, and without the JIT all code does.
+  The last pause unlinks their calls and clears the executable (`jettisonAllCopiesAtGCEnd()`), and destroys them, at about 1 µs each. Unless all threads are idle, it drops at most `maxCodeBlocksToAgeOutWithThreads` more than the last collection found old and had to keep.
+  A `CodeBlock` that is on no stack needs a root across any wait. Code at the top level stays, and without the JIT all code does.
 - Other dead code is unlinked by its own thread.
 - The exits, calls and caches of a posted `CodeBlock` stay valid until B has dealt with it.
 
