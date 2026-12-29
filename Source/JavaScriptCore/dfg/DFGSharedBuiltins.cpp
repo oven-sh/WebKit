@@ -859,6 +859,8 @@ static JumpList performAtomicOnProperty(CCallHelpers& jit, const Context& r)
         return BaseIndex(scratch1, place, CCallHelpers::TimesOne, OBJECT_OFFSETOF(AtomicSlots, entries) + offset);
     };
 
+    if (op == AtomicsLoad)
+        jit.memoryFence();
     // The word of a rope matches no name.
     jit.loadPtr(Address(key, JSString::offsetOfValue()), scratch2);
     jit.load32(Address(object, JSCell::structureIDOffset()), result);
@@ -875,31 +877,35 @@ static JumpList performAtomicOnProperty(CCallHelpers& jit, const Context& r)
     jit.jump().linkTo(search, &jit);
 
     found.link(&jit);
-    if (op != AtomicsLoad) {
-        jit.loadPtr(field(OBJECT_OFFSETOF(Entry, plainStores)), scratch2);
-        slowCases.append(jit.branchTestPtr(CCallHelpers::Zero, scratch2));
-        slowCases.append(jit.branch8(CCallHelpers::NotEqual, Address(scratch2, WatchpointSet::offsetOfState()), TrustedImm32(IsWatched)));
-    }
+    if (op != AtomicsLoad)
+        slowCases.append(jit.branchTest8(CCallHelpers::Zero, field(OBJECT_OFFSETOF(Entry, hasAskedToStore))));
     // The address depends on the load of the structure.
-    jit.load32(field(OBJECT_OFFSETOF(Entry, offset)), place);
-    if (op == AtomicsLoad)
-        slowCases.append(jit.branch32(CCallHelpers::AboveOrEqual, place, TrustedImm32(firstOutOfLineOffset)));
+    jit.load16(field(OBJECT_OFFSETOF(Entry, offset)), place);
+    slowCases.append(jit.branch32(CCallHelpers::AboveOrEqual, place, TrustedImm32(firstOutOfLineOffset)));
     jit.getEffectiveAddress(BaseIndex(object, place, CCallHelpers::TimesEight, JSObject::offsetOfInlineStorage()), place);
-
-    CCallHelpers::Label retry = jit.label();
+    auto load = [&] {
 #if CPU(ARM64)
-    jit.loadAcq64(Address(place), result);
+        jit.loadAcq64(Address(place), result);
 #else
-    jit.load64(Address(place), result);
+        jit.load64(Address(place), result);
 #endif
-    slowCases.append(jit.branchIfEmpty(result));
-    if (op == AtomicsLoad)
+        return jit.branchIfEmpty(result);
+    };
+    if (op == AtomicsLoad) {
+        slowCases.append(load());
         return slowCases;
+    }
+
+    loadVM(jit, r.runningVM, scratch1);
+    auto begin = ThreadsAccess::beginWrite(jit, scratch1, object, scratch2);
+    JumpList givesUp = jit.branch32(CCallHelpers::NotEqual, Address(object, JSCell::structureIDOffset()), result);
+    CCallHelpers::Label retry = jit.label();
+    givesUp.append(load());
 
     JumpList done;
     auto checkAreInt32s = [&] {
         jit.and64(result, operand, scratch2);
-        slowCases.append(jit.branchIfNotInt32(scratch2, DoNotHaveTagRegisters));
+        givesUp.append(jit.branchIfNotInt32(scratch2, DoNotHaveTagRegisters));
     };
     if (op == AtomicsCompareExchange) {
         Jump isSame = jit.branch64(CCallHelpers::Equal, result, operand);
@@ -916,9 +922,9 @@ static JumpList performAtomicOnProperty(CCallHelpers& jit, const Context& r)
     else {
         checkAreInt32s();
         if (op == AtomicsAdd)
-            slowCases.append(jit.branchAdd32(CCallHelpers::Overflow, result, operand, scratch2));
+            givesUp.append(jit.branchAdd32(CCallHelpers::Overflow, result, operand, scratch2));
         else if (op == AtomicsSub)
-            slowCases.append(jit.branchSub32(CCallHelpers::Overflow, result, operand, scratch2));
+            givesUp.append(jit.branchSub32(CCallHelpers::Overflow, result, operand, scratch2));
         else if (op == AtomicsOr)
             jit.or32(result, operand, scratch2);
         else if (op == AtomicsXor)
@@ -926,15 +932,21 @@ static JumpList performAtomicOnProperty(CCallHelpers& jit, const Context& r)
         jit.or64(TrustedImm64(JSValue::NumberTag), scratch2);
     }
     jit.move(result, scratch1);
-    JumpList hasChanged = tryCompareAndSwap(jit, scratch1, scratch2, Address(place));
-    // The operation backs off.
-    if (op == AtomicsCompareExchange)
-        hasChanged.linkTo(retry, &jit);
-    else
-        slowCases.append(hasChanged);
+    tryCompareAndSwap(jit, scratch1, scratch2, Address(place)).linkTo(retry, &jit);
     if (op == AtomicsStore)
         jit.move(operand, result);
     done.link(&jit);
+    loadVM(jit, r.runningVM, scratch1);
+    auto end = ThreadsAccess::endWrite(jit, scratch1, ThreadsAccess::RunsBarrier::No);
+    Jump hasEnded = jit.jump();
+
+    givesUp.link(&jit);
+    loadVM(jit, r.runningVM, scratch1);
+    auto endWithoutChange = ThreadsAccess::endWrite(jit, scratch1, ThreadsAccess::RunsBarrier::No);
+    slowCases.append(jit.jump());
+    for (auto& slowPath : { begin, end, endWithoutChange })
+        slowPath.generate(jit);
+    hasEnded.link(&jit);
     return slowCases;
 }
 

@@ -62,7 +62,7 @@ ALWAYS_INLINE bool canPerformFastPropertyNameEnumerationForJSONStringifyWithSide
 }
 
 // Under the caller's SharedCellLocker other threads fill holes, but make none. So if a second pass finds no more elements than the first,
-// there was an instant at which the object had exactly those. This gives `count` back, with no pass, if no other thread can fill a hole.
+// there was an instant at which the object had exactly those. This gives `count` back, with no pass, if it can tell that no other thread fills a hole.
 unsigned recountElementsWithThreads(JSObject*, unsigned count);
 
 // After a pass that has found that many.

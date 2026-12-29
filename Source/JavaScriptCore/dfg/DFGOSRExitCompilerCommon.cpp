@@ -478,7 +478,11 @@ void adjustAndJumpToTarget(VM& vm, CCallHelpers& jit, const OSRExitBase& exit)
 
         if (exit.isExceptionHandler()) {
             jit.move(CCallHelpers::TrustedImmPtr(&currentInstruction), GPRInfo::regT2);
-            jit.storePtr(GPRInfo::regT2, &std::get<const JSInstruction*>(vm.targetInterpreterPCForThrow));
+            // With threads a ramp may be compiled again at any throw. This is the word that op_catch loads.
+            if (threadsEnabled()) [[unlikely]]
+                jit.storePtr(GPRInfo::regT2, static_cast<void*>(&vm.targetInterpreterPCForThrow));
+            else
+                jit.storePtr(GPRInfo::regT2, &std::get<const JSInstruction*>(vm.targetInterpreterPCForThrow));
         }
 
         jit.move(CCallHelpers::TrustedImmPtr(codeBlockForExit->metadataTable()), LLInt::Registers::metadataTableGPR);
