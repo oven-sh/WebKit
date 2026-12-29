@@ -3271,7 +3271,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
     UNUSED_PARAM(callOp);
     UNUSED_PARAM(specializationKind);
 
-    if (threadsEnabled() && !SharedBuiltins::mayInline(m_graph, intrinsic))
+    if (threadsEnabled() && !SharedBuiltins::mayInline(intrinsic))
         return CallOptimizationResult::DidNothing;
 
     if (!isOpcodeShape<OpCallShape>(m_currentInstruction)) {
@@ -5147,6 +5147,9 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             if (!iteratorResultStructure)
                 return CallOptimizationResult::DidNothing;
 
+            if (m_graph.usesThreads() && m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, ExoticObjectMode))
+                return CallOptimizationResult::DidNothing;
+
             insertChecks();
 
             Node* iterator = get(virtualRegisterForArgumentIncludingThis(0, registerOffset));
@@ -5165,12 +5168,16 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             Node* done = addToGraph(CompareStrictEq, Edge(nextPosition, Int32Use), Edge(doneIndex, Int32Use));
 
             Node* resultObject = addToGraph(NewObject, OpInfo(m_graph.registerStructure(iteratorResultStructure)));
+            static_assert(std::to_underlying(JSStringIterator::Field::Index) == std::to_underlying(JSArrayIterator::Field::Index));
+            if (m_graph.usesThreads()) [[unlikely]]
+                advanceSharedArrayIterator(iterator, position, nextPosition);
             handlePutByOffset(resultObject, m_graph.identifiers().ensure(Identifiers::valueAtom().impl()), iteratorResultObjectValuePropertyOffset, value);
             handlePutByOffset(resultObject, m_graph.identifiers().ensure(Identifiers::doneAtom().impl()), iteratorResultObjectDonePropertyOffset, done);
 
             // Advance the iterator only after all nodes that can OSR exit, so that an exit cannot
             // observe the updated index and run next() again with the advanced position.
-            addToGraph(PutInternalField, OpInfo(static_cast<uint32_t>(JSStringIterator::Field::Index)), iterator, nextPosition);
+            if (!m_graph.usesThreads()) [[likely]]
+                addToGraph(PutInternalField, OpInfo(static_cast<uint32_t>(JSStringIterator::Field::Index)), iterator, nextPosition);
 
             setResult(resultObject);
             return CallOptimizationResult::Inlined;
@@ -6579,7 +6586,7 @@ bool ByteCodeParser::handleDOMJITCall(Node* callTarget, Operand result, const DO
 template<typename ChecksFunctor>
 bool ByteCodeParser::handleIntrinsicGetter(Operand result, SpeculatedType prediction, const GetByVariant& variant, Node* thisNode, Node* unwrapped, NOESCAPE const ChecksFunctor& insertChecks)
 {
-    if (threadsEnabled() && !SharedBuiltins::mayInline(m_graph, variant.intrinsic()))
+    if (threadsEnabled() && !SharedBuiltins::mayInline(variant.intrinsic()))
         return false;
 
     if (thisNode != unwrapped)
