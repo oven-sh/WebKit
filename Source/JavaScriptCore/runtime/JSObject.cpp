@@ -3189,8 +3189,27 @@ void JSObject::getPropertyNames(JSGlobalObject* globalObject, PropertyNameArrayB
     }
 }
 
+// Listing the names creates the lazy properties. That would let go of a shared lock, between the indices and the names.
+static NEVER_INLINE void getOwnPropertyNamesOfLazyObjectWithThreads(JSObject* object, JSGlobalObject* globalObject, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    CellLocker locker { object };
+    // An error can run JavaScript for them, and a compiled closure can stop the other threads. Both let go of any lock.
+    if (object->type() != JSFunctionType && object->type() != ClonedArgumentsType) {
+        PropertyNameArrayBuilder ignored(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
+        object->methodTable()->getOwnSpecialPropertyNames(object, globalObject, ignored, mode);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+    scope.release();
+    object->getOwnIndexedPropertyNames(globalObject, propertyNames, mode);
+    object->getOwnNonIndexPropertyNames(globalObject, propertyNames, mode);
+}
+
 void JSObject::getOwnPropertyNames(JSObject* object, JSGlobalObject* globalObject, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
 {
+    if (threadsEnabled() && (isJSFunctionType(object->type()) || object->type() == ErrorInstanceType || object->type() == ClonedArgumentsType)) [[unlikely]]
+        return getOwnPropertyNamesOfLazyObjectWithThreads(object, globalObject, propertyNames, mode);
     SharedCellLocker threadLocker { object };
     ASSERT(!object->structure()->isCompiledStructure());
     object->getOwnIndexedPropertyNames(globalObject, propertyNames, mode);

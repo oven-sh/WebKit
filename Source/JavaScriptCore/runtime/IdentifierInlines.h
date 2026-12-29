@@ -193,8 +193,11 @@ inline JSValue identifierToJSValue(VM& vm, const Identifier& identifier)
 
 inline JSValue identifierToSafePublicJSValue(VM& vm, const Identifier& identifier) 
 {
-    if (identifier.isSymbol() && !identifier.isPrivateName())
+    if (identifier.isSymbol()) {
+        if (identifier.isPrivateName()) [[unlikely]]
+            return jsStringOfPrivateName(vm, identifier);
         return Symbol::create(vm, static_cast<SymbolImpl&>(*identifier.impl()));
+    }
     return jsString(vm, identifier.string().impl());
 }
 

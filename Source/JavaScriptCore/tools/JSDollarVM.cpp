@@ -5478,7 +5478,7 @@ JSC_DEFINE_HOST_FUNCTION(functionGetStructureTransitionList, (JSGlobalObject* gl
         result->push(globalObject, JSValue(structure->maxOffset()));
         RETURN_IF_EXCEPTION(scope, { });
         if (structure->transitionPropertyName())
-            result->push(globalObject, jsString(vm, String(*structure->transitionPropertyName()).releaseImpl()));
+            result->push(globalObject, jsString(vm, withoutSymbol(*structure->transitionPropertyName()).releaseImpl()));
         else
             result->push(globalObject, jsNull());
         RETURN_IF_EXCEPTION(scope, { });

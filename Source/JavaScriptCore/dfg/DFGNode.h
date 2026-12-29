@@ -721,8 +721,9 @@ public:
 
     void convertToAccessSharedElements(uint32_t accessWord, Edge child1, Edge child2, Edge child3)
     {
+        uint64_t modeWord = (m_op == AccessSharedElements ? formerArrayMode() : arrayMode()).asWord();
         m_op = AccessSharedElements;
-        m_opInfo = accessWord;
+        m_opInfo = modeWord << 32 | accessWord;
         clearFlags(NodeHasVarArgs);
         mergeFlags(NodeMustGenerate);
         children = AdjacencyList(AdjacencyList::Fixed, child1, child2, child3);
@@ -731,7 +732,14 @@ public:
     uint32_t sharedElementAccessWord()
     {
         ASSERT(m_op == AccessSharedElements);
-        return m_opInfo.as<uint32_t>();
+        return static_cast<uint32_t>(m_opInfo.as<uint64_t>());
+    }
+
+    // Of the node that this was converted from.
+    ArrayMode formerArrayMode()
+    {
+        ASSERT(m_op == AccessSharedElements);
+        return ArrayMode::fromWord(m_opInfo.as<uint64_t>() >> 32);
     }
 
     void convertToMultiGetByVal(MultiGetByValData* data)
