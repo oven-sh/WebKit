@@ -1050,7 +1050,7 @@ private:
             lowerRetest();
         if (isSharedAccess(m_node)) {
             m_lastTest = m_node->op() == CheckStructure ? m_node : nullptr;
-            m_hasPoint = false;
+            m_accessHasPoint = std::exchange(m_hasPoint, false);
         } else if (m_node->op() == InvalidationPoint && std::exchange(m_hasPoint, true) && m_node->flags() & NodeIsExitOfThreads)
             m_node->removeWithoutChecks(); // Its retest has been dropped.
     }
@@ -1100,6 +1100,7 @@ private:
                 loadButterflyAgain(m_node->child1(), m_node->child2());
             return;
         case GetButterfly:
+        case InvalidationPoint:
             return;
 
         case AccessSharedElements: {
@@ -1220,7 +1221,7 @@ private:
 
     void ensureWrite(Node* base, RegisteredStructureSet* structures)
     {
-        bool hasPoint = false;
+        bool hasPoint = m_objectOfWrite && m_accessHasPoint;
         if (!m_objectOfWrite) {
             // The store's own test can be the one in the write.
             unsigned index = m_index;
@@ -1276,6 +1277,7 @@ private:
     // Null if it is not the last shared access.
     Node* m_lastTest { nullptr };
     bool m_hasPoint { false };
+    bool m_accessHasPoint { false };
     BasicBlock* m_block { nullptr };
     unsigned m_index { 0 };
     Node* m_node { nullptr };
