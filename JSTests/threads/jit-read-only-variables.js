@@ -72,7 +72,9 @@ for (let round = 0; round < 400; round++) {
         Atomics.store(progress, "started", 1);
         try {
             realm.loadString(`"use strict"; var ${names}, x; try { for (let i = 0; i < 2e4; i++) x = i; } catch { }`);
-        } catch { }
+        } catch (error) {
+            assert(error.name === "TypeError", error);
+        }
     });
     while (!Atomics.load(progress, "started")) { }
     for (let spins = round * 8; spins--;)
