@@ -37,7 +37,7 @@ if (platformSupportsSamplingProfiler()) {
     async function expect(stack, ledHere, step) {
         const expected = [...stack, `after ${ledHere}`];
         // A Proxy takes time before it knows what to call.
-        const isRight = tally => tally?.withStack(...expected) > tally?.withTopFrame(stack[0]) / 3;
+        const isRight = tally => tally?.withStack(...expected) > tally?.withTopFrame(stack[0]) * (ledHere ? 0.3 : 0.9);
         for (let tally, attempts = 0; !isRight(tally); attempts++) {
             assert(attempts < 10, `${expected}: ${tally}`);
             tally = await new Tally(releaseSamples).repeatAsyncUntil(tally => tally.withTopFrame(stack[0]) >= 20, async () => {

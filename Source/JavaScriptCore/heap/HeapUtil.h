@@ -60,7 +60,7 @@ public:
         if (pointer->isPreciseAllocation()) {
             auto& set = heap.objectSpace().preciseAllocationSet();
             ASSERT(set);
-            return set->contains(pointer) && pointer->preciseAllocation().attributes().cellKind == HeapCell::JSCell;
+            return set->contains(pointer) && pointer->preciseAllocation().hasValidCell() && pointer->preciseAllocation().attributes().cellKind == HeapCell::JSCell;
         }
     
         const HashSet<MarkedBlock*>& set = heap.objectSpace().blocks().set();

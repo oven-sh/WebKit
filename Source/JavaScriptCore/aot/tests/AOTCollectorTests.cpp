@@ -770,6 +770,32 @@ static void checkCollectorThreadReleasesRetainedExternalStrings()
     checkConductorReleasesRetainedExternalStrings(GCConductor::Collector);
 }
 
+NEVER_INLINE static Weak<JSObject> makeLargeObject(VM& vm, JSGlobalObject* realm, uintptr_t& invertedAddress)
+{
+    constexpr unsigned length = MarkedSpace::largeCutoff / sizeof(JSValue);
+    JSObject* object = DirectArguments::create(vm, realm->directArgumentsStructure(), length, length);
+    invertedAddress = ~std::bit_cast<uintptr_t>(object);
+    return Weak<JSObject>(object);
+}
+
+static void testDeadLargeObjectWithWeakHandleIsNoObject()
+{
+    TestVM test;
+    JSGlobalObject* realm = test.createRealm();
+    test.heap().objectSpace().enablePreciseAllocationTracking();
+    unsigned numberOfDeadObjects = 0;
+    for (unsigned i = 0; i < 10; ++i) {
+        uintptr_t invertedAddress;
+        Weak<JSObject> object = makeLargeObject(test.vm(), realm, invertedAddress);
+        uintptr_t takesItsPlaceElsewhere;
+        makeLargeObject(test.vm(), realm, takesItsPlaceElsewhere);
+        test.heap().collectNow(Sync, CollectionScope::Full);
+        AOT_TEST_CHECK(HeapUtil::isPointerGCObjectJSCell(test.heap(), test.heap().objectSpace().blocks().filter(), std::bit_cast<JSCell*>(~invertedAddress)) == !!object);
+        numberOfDeadObjects += !object;
+    }
+    AOT_TEST_CHECK(numberOfDeadObjects);
+}
+
 static void testLargeAuxiliaryAllocationIsNoObject()
 {
     TestVM test;
@@ -819,6 +845,7 @@ std::span<const NativeTest> collectorTests()
         { "collector/structures/chain-stays-without-compiled-code"_s, testTransitionChainStaysWithoutCompiledCode },
         { "collector/retained-strings/a-conducting-mutator-releases-the-external-ones"_s, withCompiledCodeOptions<checkMutatorReleasesRetainedExternalStrings> },
         { "collector/retained-strings/a-conducting-collector-thread-releases-the-external-ones"_s, withCompiledCodeOptions<checkCollectorThreadReleasesRetainedExternalStrings> },
+        { "collector/unverified-pointer/a-dead-large-object-with-a-weak-handle-is-no-object"_s, testDeadLargeObjectWithWeakHandleIsNoObject },
         { "collector/unverified-pointer/a-large-auxiliary-allocation-is-no-object"_s, testLargeAuxiliaryAllocationIsNoObject },
 #if ASSERT_ENABLED
         { "collector/stack/misaligned-header-is-skipped"_s, withCompiledCodeOptions<checkMisalignedHeaderIsSkipped> },
