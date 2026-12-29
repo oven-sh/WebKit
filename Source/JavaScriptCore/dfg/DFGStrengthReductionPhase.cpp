@@ -69,7 +69,7 @@ public:
     {
         ASSERT(m_graph.m_fixpointState == FixpointNotConverged);
         
-        auto originOfFold = [this] { return m_node->origin.semantic; };
+        auto originOfFold = [this] { return SharedHeap::markFold(m_insertionSet, m_block, m_nodeIndex); };
         DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
 
         m_changed = false;
@@ -980,7 +980,8 @@ private:
                 for (unsigned otherNodeIndex = m_nodeIndex; otherNodeIndex--;) {
                     Node* otherNode = m_block->at(otherNodeIndex);
                     if (otherNode == regExpObjectNode) {
-                        if (regExpObjectNodeIsConstant)
+                        // With threads a new one may have been published since.
+                        if (regExpObjectNodeIsConstant || m_graph.usesThreads())
                             break;
                         // NewRegExp's child1 is the initial lastIndex. Bytecode emits it as 0, but
                         // ObjectAllocationSinking materializes it with the tracked lastIndex value.

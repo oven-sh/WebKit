@@ -263,8 +263,8 @@ namespace JSC::DFG {
     macro(AllocatePropertyStorage, NodeMustGenerate | NodeResultStorage) \
     macro(ReallocatePropertyStorage, NodeMustGenerate | NodeResultStorage) \
     macro(GetButterfly, NodeResultStorage) \
-    macro(GetValidatedButterfly, NodeResultStorage) \
-    macro(CheckButterfly, NodeMustGenerate) \
+    macro(GetValidatedButterfly, NodeResultStorage | NodeIsExitOfThreads) \
+    macro(CheckButterfly, NodeMustGenerate | NodeIsExitOfThreads) \
     macro(NukeStructureAndSetButterfly, NodeMustGenerate) \
     macro(CheckArray, NodeMustGenerate) \
     macro(CheckArrayOrEmpty, NodeMustGenerate) \
@@ -615,7 +615,7 @@ namespace JSC::DFG {
     /* With threads. See "The heap" in docs/ThreadsJIT.md. */\
     macro(RetestStructure, NodeMustGenerate) \
     macro(ExpectAccess, NodeMustGenerate) \
-    macro(CheckReload, NodeMustGenerate) \
+    macro(CheckReload, NodeMustGenerate | NodeIsExitOfThreads) \
     macro(BeginWrite, NodeMustGenerate) \
     macro(EndWrite, NodeMustGenerate) \
     macro(PublicationFence, NodeMustGenerate) \

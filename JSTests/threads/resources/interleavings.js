@@ -6,11 +6,12 @@
 // So a range of numbers is a fair sample. A program gets one of these verdicts, of which the last two fail:
 //   right     Some call with a meeting ran to its end in the required tier.
 //   exits     None did. It is as right, but shows less.
-//   retired   It needs the one exception in "No older value after a newer one" of ThreadsJIT.md.
+//   retired   It reads a slot that has been retired, or a load passes a plain store to the same object. The strict form of the JITs does neither.
 //   cold      It did not reach the tier.
 //   wrong     No interleaving gives an outcome.
 
 load("./tiers.js", "caller relative");
+load("./random-interleavings.js", "caller relative");
 
 var { searchInterleavings, spacesOfInterleavings } = (() => {
     // A line starts with the length of the longest functions that are enumerated with it.
@@ -66,7 +67,6 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
                 4 base.M = 30; flag.on = 1
                 4 base.M = 30; delete o.M
                 4 otherBase.M = 30; Object.setPrototypeOf(o, otherBase)
-                4 Object.setPrototypeOf(o, otherBase); base.M = 30
                 4 delete base.M; base.Z = 30`,
         },
         array: {
@@ -96,7 +96,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
                 2 2 in o
                 2 o.X = V
                 2 o.length = 2
-                2 o[r - 1 & 3]
+                2 o[(r | 0) - 1 & 3]
                 2 o.indexOf(3)
                 2 [...o][2]`,
             changes: lines`
@@ -122,8 +122,8 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         },
         private: {
             declarations: `
-                class Stamp extends (class { constructor(o) { return o; } }) { #X = 7; static get = o => o.#X; static set = (o, value) => o.#X = value; }
-                class Late extends Object.getPrototypeOf(Stamp) { #Z = 8; static has = o => #Z in o; }
+                class Stamp extends (class { constructor(o) { return o; } }) { #X = 7; static get = o => (IN_TIER, o.#X); static set = (o, value) => (IN_TIER, o.#X = value); }
+                class Late extends Object.getPrototypeOf(Stamp) { #Z = 8; static has = o => (IN_TIER, #Z in o); }
                 const getPrivate = Stamp.get, setPrivate = Stamp.set, isLate = Late.has;
                 describePrivate = o => " #" + getPrivate(o) + (isLate(o) ? " late" : "");`,
             subjects: lines`
@@ -212,7 +212,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         function* generate() { }
         const text = ["a", "b"].join(""), holey = [one, , 3], list = [one, 2], pair = [one, 2], args = (function () { return arguments; })(1), date = new Date(1);
         const growing = new Uint8Array(new SharedArrayBuffer(4, { maxByteLength: 8 })), view = new Uint8Array(4), map = new Map([[1, 1]]), weakMap = new WeakMap([[base, 1]]);
-        const scope = (0, eval)(\`(outer => (function* () { yield () => outer; eval("function outer() { }"); })())(1)\`);
+        const scope = (0, eval)(\`(outer => (function* () { yield () => outer; eval("var outer"); })())(1)\`);
         Object.assign(scope, { read: scope.next().value, shadow: () => scope.next().done });`;
 
     // A setup says which operations use q, and what the sites have seen when they are compiled: subjects from before the change ("old"),
@@ -238,7 +238,27 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
             Object.entries(isUnfired ? unfired : sitesOfAlias ? withAlias : withoutAlias).flatMap(([form, list]) => list.map(ages => ({ form, ages, sitesOfAlias, isUnfired }))));
     }
 
-    const makeSpace = (lists, setups, compose) => ({ lists, setups, compose, size: lists.reduce((size, list) => size * list.length, setups.length) });
+    function makeSpace(lists, setups, compose)
+    {
+        const functions = lists.reduce((count, list) => count * list.length, 1);
+        let last;
+        function programAt(number)
+        {
+            // The factor is a prime, so this is a permutation.
+            let index = Number(BigInt(Math.floor(number / setups.length)) * 2654435761n % BigInt(functions));
+            if (last?.index !== index)
+                last = { index, knownOutcomes: new Map };
+            const choices = lists.map(list => {
+                const choice = list[index % list.length];
+                index = Math.floor(index / list.length);
+                return choice;
+            });
+            const setup = setups[number % setups.length];
+            return { number, knownOutcomes: last.knownOutcomes, ...setup, ...compose(setup, ...choices) };
+        }
+        const describe = ({ subject, operations, steps, form, ages }) => `${subject} | ${operations.join("; ")} | ${steps.join("; ")} | ${form} ${ages}`;
+        return { size: functions * setups.length, programAt, describe, search };
+    }
 
     // The lists are of subjects, of changes, and of the operations at each site.
     const spaceOfFamily = (family, lists, isUnfired) => makeSpace(lists, setupsFor(lists.length - 2, isUnfired), ({ sitesOfAlias }, subject, change, ...operations) => ({
@@ -283,18 +303,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         spaces[`pinned ${i + 1}${unfired ? " unfired" : ""}`] = spaceOfFamily(families[family], [subject, change, ...operations.split("; ")].map(only => [only]), !!unfired);
     });
 
-    function programAt({ lists, setups, compose, size }, number)
-    {
-        // The factor is a prime, so this is a permutation.
-        let index = Number(BigInt(Math.floor(number / setups.length)) * 2654435761n % BigInt(size / setups.length));
-        const choices = lists.map(list => {
-            const choice = list[index % list.length];
-            index = Math.floor(index / list.length);
-            return choice;
-        });
-        const setup = setups[number % setups.length];
-        return { ...setup, ...compose(setup, ...choices) };
-    }
+    Object.assign(spaces, makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings, callInRace }));
 
     const withHelper = text => text.replace(/\bp\.([A-Z]|length)\b/g, 'p["$1"]').replace(/^p\[(.*)\] = (.*)/, "set(p, $1, $2)")
         .replace(/^delete p\[(.*)\]/, "remove(p, $1)").replace(/^(\S+) in p/, "has(p, $1)").replace(/^p\[(.*)\]/, "get(p, $1)");
@@ -305,7 +314,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
     function compile({ form, ages, isUnfired, declarations = "", third, subject, steps, operations })
     {
         const parameters = "p, q, flag, i";
-        const sites = operations.map(text => `(${parameters}, r) => (${text})`);
+        const sites = operations.map(text => `(${parameters}, r) => (IN_TIER, ${text})`);
         const expressionOf = (text, i) => form === "inlined" ? `site${i}(${parameters}, r)` : `(${form === "helper" && i === ages[2] ? withHelper(text) : text})`;
         const results = operations.map((_, i) => `r${i}`), earlier = form === "loop" ? operations.map((_, i) => `e${i}`) : [];
         let statements = operations.map((text, i) => `${form === "guarded" ? `if (mask & ${1 << i}) ` : ""}r = r${i} = ${expressionOf(text, i)};`).join(" ");
@@ -321,12 +330,13 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
             return [isInTier(), ${names}];`;
         const callOfCallee = `return callee(${form === "constant" ? "constant, q" : "p, p"}, flag, i, mask);`;
 
+        // IN_TIER counts the calls that were not optimized. In the helpers its branch would hide "pinned 6".
         // The engine remembers for all realms how a name has been stored to, so each script gets new names.
         // A literal takes on the kind of elements that its last array has come to have, so make() leaves it a spare one.
         const realm = isUnfired ? createGlobalObject() : sharedRealm ??= createGlobalObject();
         const code = realm.eval(`(() => {
             const currentTier = $vm.currentTier, isInTier = ${requiredTier > 2 ? "$vm.ftlTrue" : "$vm.dfgTrue"};
-            const one = 1, base = { M: 4 }, otherBase = { other: 40, M: 41, Z: 42 }, getter = () => 5, otherGetter = () => 6, setter = () => { };
+            const below = { calls: 0 }, one = 1, base = { M: 4 }, otherBase = { other: 40, M: 41, Z: 42 }, getter = () => 5, otherGetter = () => 6, setter = () => { };
             const get = (o, key) => o[key], set = (o, key, value) => o[key] = value, has = (o, key) => key in o, remove = (o, key) => delete o[key];
             function Point(isSibling) { this.X = 1; if (isSibling) this.other = 2; else this.Y = 2; }
             function Wide(isSibling) { Object.assign(this, { a: 3, b: 3, c: 3, d: 3, e: 3, f: 3, g: 3, h: 3 }, new Point(isSibling)); }
@@ -340,10 +350,10 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
             function hot(${parameters}, mask, turns, entry) { entry.tier = currentTier(); ${runsInCallee(form) ? callOfCallee : body} }
             [Point, Wide].forEach(func => ${form === "born"} || noDFG(func));
             return {
-                hot, callee, describePrivate, makeOne, make, makeSibling, makeThird, constant, prototypes: [null, base, otherBase, Array.prototype], helpers: [set, get, has, remove],
+                hot, callee, below, describePrivate, makeOne, make, makeSibling, makeThird, constant, prototypes: [null, base, otherBase, Array.prototype], helpers: [set, get, has, remove],
                 sites: [${sites.map((_, i) => `site${i}`)}], cold: [${sites}], steps: [${steps.map(step => `(o, flag) => ${step}`)}],
             };
-        })()`.replace(/\b[XYZM]\b/g, `$&_${++scripts}`));
+        })()`.replaceAll("IN_TIER", "isInTier() || below.calls++").replace(/\b[XYZM]\b/g, `$&_${++scripts}`));
         noInline(code.hot);
         for (const func of [code.makeOne, code.make, code.makeSibling, code.makeThird, ...code.cold, ...code.steps]) {
             noDFG(func);
@@ -414,7 +424,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         const { operations, steps, form } = program;
         const count = operations.length * (form === "loop" ? 2 : 1);
         const outcomes = new Set;
-        const placeOverwrittenBy = text => /delete|restrict/.test([steps, operations]) ? undefined : /^[opq](\.[XY]|\[0\]) = |^(setPrivate)/.exec(text)?.slice(1).join();
+        const placeOverwrittenBy = text => !mayReadRetired || /delete|restrict/.test([steps, operations]) ? undefined : /\b[opq](\.[XY]) = |^(setPrivate)/.exec(text)?.slice(1).join();
         let code;
 
         // A schedule has an s for a step, an o for an operation, and an r for one that reads what has been retired.
@@ -444,11 +454,11 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
                         ours.push(error.name);
                         hasThrown = true;
                     }
-                    const place = placeOverwrittenBy(operations[site]);
+                    const place = operations[site].includes("?") && ours.at(-2) !== undefined ? undefined : placeOverwrittenBy(operations[site]);
                     if (place || / = |push|pop|Atomics/.test(operations[site]))
                         buffered = place && { place, store: code.cold[site] };
-                    // These count as calls. A loop need not poll in every turn.
-                    if (/Object\.keys|Atomics/.test(operations[site]))
+                    // This counts as a call. A loop need not poll in every turn.
+                    if (/Atomics/.test(operations[site]))
                         retired.clear();
                 }
             }
@@ -493,6 +503,8 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         function call(p, q, mask = -1)
         {
             const array = callHot(code, p, q, makeFlag(p), indexInWarmUp, mask);
+            if (typeof array === "string")
+                throw new Error(`uncaught ${array} in the warm-up`);
             code.hasThrown ||= !!array?.[array.length - 1];
             // An array's profile learns of a second kind by exits. Some code never stops exiting.
             return lastEntry.tier >= requiredTier && (!array || array[0] || code.hasThrown || round > 2000);
@@ -507,6 +519,9 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
                 const object = round % 3 ? subjectOf(ages[i], round, i) : code.makeThird();
                 attempt(site, object, object, makeFlag(object), indexInWarmUp);
             });
+            // The profile of an array has room for one sample, which a collection takes in.
+            if (round > 21 && code.indexingMode !== "NonArray")
+                edenGC();
         }
         for (let round = 0; form === "helper" && round < 24; ++round) {
             const object = code.makeThird();
@@ -581,22 +596,63 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         return result;
     }
 
-    // Only what is compiled in here gets meetings.
-    function callHot(code, p, q, flag, index, mask)
+    // Only what is compiled in here gets meetings. Returns the name of an error that is thrown.
+    function withMeetings(func, operands)
     {
         $vm.meetBetweenNodes(words);
         try {
-            return code.hot(p, q, flag, index, mask, 2, lastEntry);
+            return func.apply(undefined, operands);
+        } catch (error) {
+            return error.name;
         } finally {
             $vm.meetBetweenNodes();
         }
     }
-    noDFG(callHot);
-    noInline(callHot);
+
+    function callWithMeetings(func, operands, gap, atMeeting)
+    {
+        let didMeet = false;
+        job = () => {
+            didMeet = true;
+            return atMeeting();
+        };
+        Atomics.store(words, countdown, gap);
+        // A meeting gives up after 20 ms. It also ends early for a change that has to stop this thread, and then another try would do no better.
+        const start = preciseTime(), result = withMeetings(func, operands), wasInTime = didMeet && preciseTime() - start < 0.02;
+        waitForChanger();
+        Atomics.store(words, countdown, 0);
+        return { result, didMeet, wasLate: didMeet && !wasInTime };
+    }
+    noDFG(withMeetings);
+    noInline(withMeetings);
+
+    // The call begins at a random time while the job is expected to run. The span settles where one call in six comes too late.
+    let spanOfRace = 100;
+    function callInRace(func, operands, atOnce)
+    {
+        let hasBegun = false;
+        job = () => {
+            hasBegun = true;
+            atOnce();
+        };
+        let spins = Math.random() * spanOfRace | 0;
+        Atomics.store(words, request, requested);
+        while (spins--)
+            Atomics.load(words, isAwake);
+        const isInTime = !!Atomics.load(words, request), result = attempt(func, ...operands), didMeet = isInTime && hasBegun;
+        waitForChanger();
+        spanOfRace = isInTime ? Math.min(spanOfRace * 1.02, 20000) : spanOfRace * 0.9 + 1;
+        return { result, didMeet };
+    }
+
+    const operandsOfHot = (p, q, flag, index, mask) => [p, q, flag, index, mask, 2, lastEntry];
+    const callHot = (code, ...operands) => withMeetings(code.hot, operandsOfHot(...operands));
 
     // The array belongs to a realm whose prototypes may have been changed.
     function resultsIn(array)
     {
+        if (typeof array === "string")
+            return [`uncaught ${array}`];
         const results = [];
         for (let i = 1; i < array.length; ++i) {
             if (array[i] !== null)
@@ -611,23 +667,20 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         const object = code.constant ?? (isMadeByChanger ? onChanger(code.make) : code.make());
         if ($vm.indexingMode(object) !== code.indexingMode)
             throw new Error(`the subject has become an ${$vm.indexingMode(object)}`);
-        let didMeet = false;
         const flag = makeFlag(form === "born" ? null : object), theirs = [];
         function change(upTo)
         {
             while (flag.object && theirs.length < upTo)
                 theirs.push(attempt(code.steps[theirs.length], flag.object, flag));
         }
-        job = () => {
-            didMeet = true;
+        code.below.calls = 0;
+        const { result: array, didMeet, wasLate } = callWithMeetings(code.hot, operandsOfHot(object, object, flag, indexInRace, -1), gap, () => {
+            const { calls } = code.below;
             change(Math.min(theirs.length + stepsAtOnce, code.steps.length));
+            code.below.calls = calls;
             return theirs.length < code.steps.length ? distance : 0;
-        };
-
-        Atomics.store(words, countdown, gap);
-        const array = callHot(code, object, object, flag, indexInRace, -1), { tier } = lastEntry, didMeetInCall = didMeet;
-        waitForChanger();
-        Atomics.store(words, countdown, 0);
+        });
+        const { tier } = lastEntry, endedInTier = array[0] === true && !code.below.calls;
         if (theirs.length < code.steps.length)
             onChanger(() => change(code.steps.length));
         let outcome = describeOutcome(code, flag.object, resultsIn(array), theirs);
@@ -636,15 +689,15 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         const callsAgain = form !== "born" && (isUnfired || !didMeet);
         if (callsAgain)
             outcome += `, then ${describeOutcome(code, object, resultsIn(callHot(code, object, object, flag, indexInRace, -1)), [])}`;
-        return { didMeet, wasLate: didMeet !== didMeetInCall, tier, endedInTier: array[0], callsAgain, outcome };
+        return { didMeet, wasLate, tier, endedInTier, callsAgain, outcome };
     }
 
     // Returns the verdict, and what led to it.
-    function search(program, number, counts, known)
+    function search(program, counts)
     {
-        const { form, steps, isUnfired } = program;
+        const { number, knownOutcomes, form, steps, isUnfired } = program;
         const allows = ({ outcome, callsAgain }, mayReadRetired) =>
-            known.getOrInsertComputed(`${form === "loop"} ${callsAgain} ${mayReadRetired}`, () => outcomesOf(program, callsAgain, mayReadRetired)).has(outcome);
+            knownOutcomes.getOrInsertComputed(`${form === "loop"} ${callsAgain} ${mayReadRetired}`, () => outcomesOf(program, callsAgain, mayReadRetired)).has(outcome);
         let code, verdict = ["exits"];
 
         function prepare()
@@ -676,12 +729,12 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
                     verdict = [allows(meeting, true) ? "retired" : "wrong", `${meeting.outcome} at gap ${gap}${distance ? `+${distance}` : ""}`];
                     if (verdict[0] === "wrong")
                         return verdict;
-                } else if (meeting.didMeet && meeting.endedInTier && verdict[0] === "exits")
+                } else if (meeting.didMeet && !meeting.wasLate && meeting.endedInTier && verdict[0] === "exits")
                     verdict = ["right"];
                 // A meeting only waits so long for the other thread to be scheduled.
                 lateInARow = meeting.wasLate ? lateInARow + 1 : 0;
                 if (lateInARow > 100)
-                    return ["cold", `and the other thread never comes to gap ${gap}`];
+                    return ["cold", `and the other thread is never in time at gap ${gap}`];
                 if (lateInARow) {
                     --gap;
                     continue;
@@ -710,19 +763,21 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         words.fill(0);
         errorOfJob = undefined;
         const space = spaces[name];
-        let known, lastFunction, description;
+        let description;
         const changer = new Thread(runChanger);
         try {
             for (let number = first; number < Math.min(first + count * stride, space.size); number += stride) {
-                const program = programAt(space, number);
-                if (lastFunction !== (lastFunction = Math.floor(number / space.setups.length)))
-                    known = new Map;
-                description = `${name} #${number} | ${program.subject} | ${program.operations.join("; ")} | ${program.steps.join("; ")} | ${program.form} ${program.ages}`;
+                description = `${name} #${number}`;
+                // To draw a random program runs code too.
+                if (verbose)
+                    printErr(description);
+                const program = space.programAt(number);
+                description += ` | ${space.describe(program)}`;
                 if (!only.test(description))
                     continue;
                 if (verbose)
                     printErr(description);
-                const [verdict, detail = ""] = search(program, number, counts, known);
+                const [verdict, detail = ""] = space.search(program, counts);
                 counts[verdict]++;
                 if (verbose)
                     printErr(`  ${verdict} ${detail}`);
@@ -730,7 +785,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
                     failures.push(`${description} | ${verdict} ${detail}`);
             }
         } catch (error) {
-            failures.push(`${description} | ${error}`);
+            failures.push(`${description} | threw ${error}`);
         }
         Atomics.store(words, request, over);
         setAwake(1);

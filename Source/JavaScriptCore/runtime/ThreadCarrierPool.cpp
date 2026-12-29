@@ -33,7 +33,6 @@ static constinit std::atomic<unsigned> s_numberOfExtraCarriers;
 static constexpr unsigned maxStartingCarriers = 12;
 static constexpr Seconds timeUntilCarrierIsUnused = 50_ms;
 static constexpr Seconds timeBetweenLooksAtLongRun = 100_ms;
-static constexpr Seconds timeToWarmUpFunction = 50_us;
 static constexpr unsigned slicesUntilOverdue = 5;
 static constexpr unsigned slicesUntilOverdueIfThreadsEnd = 50;
 
@@ -929,44 +928,6 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
     return true;
 }
 
-// With the JIT a new VM is slow at first, which makes more Threads overdue. So the pool grows no faster than VMs warm up.
-COLD bool ThreadCarrierPool::tryTakeTurnToGrow(const Survey& survey, MonotonicTime now)
-{
-    assertIsHeld(m_lock);
-    unsigned busy = survey.numberOfRunning + survey.numberOfLongRunning + m_numberOfStartingCarriers;
-    if (!threadsUseJIT() || !m_keepsThreadsApart || busy < width() || m_numberOfCarriersInUse < m_numberOfCarriers)
-        return true;
-    // The last turn went to a Thread that is waiting, maybe for the next.
-    ThreadCarrier& newest = *carriers().back();
-    if ((newest.m_inbox.load() & ThreadCarrier::isInEventLoopBit) || ((newest.m_isPrivate ? !newest.m_lastWaitWasForLock : !!newest.m_isStuck) && newest.isInBlockingCall()))
-        return true;
-
-    unsigned functions = 0;
-    uint32_t started = 0;
-    uint32_t finished = 0;
-    for (ThreadCarrier* carrier : carriers()) {
-        started += carrier->m_numberOfStartedThreads;
-        if (carrier->m_hasVM)
-            functions = std::max(functions, carrier->m_member->numberOfCopies.load(std::memory_order_relaxed));
-        finished += carrier->m_numberOfFinishedThreads;
-    }
-    Seconds warmUp = std::min(functions * timeToWarmUpFunction, 100_ms);
-    if (warmUp <= slicesUntilOverdue * Seconds::fromMicroseconds(Options::jsThreadTimeSlice()))
-        return true;
-    Seconds longTime = warmUp * (slicesUntilOverdueIfThreadsEnd / slicesUntilOverdue);
-    // Those that run may be spinning until all the others do.
-    unsigned heldForLong = std::ranges::count_if(carriers(), [&](ThreadCarrier* carrier) {
-        return carrier->m_isStuck && !carrier->isInBlockingCall() && now - carrier->m_sightingOfSameThread.m_time.get() >= longTime;
-    });
-    if (m_sightingOfTurnover.age(started + finished, now) >= longTime || 2 * heldForLong > busy)
-        return true;
-    bool threadsEnd = m_sightingOfFinished.age(finished, now) < warmUp;
-    if (now - m_timeOfLastGrowthWhileBusy < (threadsEnd ? longTime : warmUp))
-        return false;
-    m_timeOfLastGrowthWhileBusy = now;
-    return true;
-}
-
 // Those that are running may be spinning until one of the others has run.
 COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, MonotonicTime now)
 {
@@ -1035,8 +996,6 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
         if (load(host) && !(m_keepsThreadsApart && load(host) <= UINT32_MAX) && survey.numberOfOpen + m_numberOfStartingCarriers < limit) {
             if (m_keepsThreadsApart && m_numberOfStartingCarriers >= maxStartingCarriers)
                 break;
-            if (!tryTakeTurnToGrow(survey, now))
-                return;
             if (tryAddCarrier(ThreadCarrier::StartOverdue))
                 continue;
             stopKeepingThreadsApart();
@@ -1165,8 +1124,6 @@ void ThreadCarrierPool::runMonitor()
                     found.numberOfUnstarted = 0;
             }
             for (unsigned starting = m_numberOfStartingCarriers; !m_cannotGrow && starting < maxStartingCarriers && found.numberOfOpen + found.numberBehindLocks + starting < m_targetSize && found.numberOfEmpty + starting < found.numberOfUnstarted; ++starting) {
-                if (!tryTakeTurnToGrow(found, now))
-                    break;
                 m_cannotGrow = !tryAddCarrier();
                 m_timeToTryGrowing = now + 100_ms;
                 {
@@ -1191,7 +1148,7 @@ void ThreadCarrierPool::runMonitor()
         // In place of those that have become private.
         if (m_mostThreadsKeptApart && found.numberOfOffers && !found.taker && !isFull(found) && !m_numberOfStartingCarriers && !isTerminating() && !isFull(survey(m_root, now)) && !tryAddCarrier())
             stopKeepingThreadsApart();
-        if (needsCarrierForStranded(found) && now >= timeToGrowForStranded && !isTerminating() && needsCarrierForStranded(survey(m_root, now)) && tryTakeTurnToGrow(found, now)) {
+        if (needsCarrierForStranded(found) && now >= timeToGrowForStranded && !isTerminating() && needsCarrierForStranded(survey(m_root, now))) {
             if (!tryAddCarrier())
                 timeToGrowForStranded = now + 100_ms;
             else if (!found.stranded->keepsOldestForJoin()) {

@@ -191,6 +191,10 @@ private:
             if (other.lastAccess != lastAccess)
                 other.lastAccess = nullptr;
             other.hasPoint &= hasPoint;
+            for (auto& origin : begun)
+                other.begun.appendIfNotContains(origin);
+            for (auto& origin : withEffect)
+                other.withEffect.appendIfNotContains(origin);
             other.butterflies.removeAllMatching([&](Node* butterfly) { return !butterflies.contains(butterfly); });
             return other;
         }
@@ -199,6 +203,9 @@ private:
         Node* lastAccess { nullptr };
         bool hasPoint { true };
         Vector<Node*> butterflies;
+        // The current bytecode and the calls that it is inlined into, if they have changed anything, or something that the program can see.
+        Vector<CodeOrigin> begun;
+        Vector<CodeOrigin> withEffect;
     };
 
     // Whether it has escaped is not checked.
@@ -223,10 +230,41 @@ private:
         return result;
     }
 
+    bool changesSomething(Node* node)
+    {
+        if (node->op() == MovHint)
+            return !node->unlinkedOperand().isTmp() && (node->origin.exitOK || node->child1()->op() != Phi);
+        if (node->op() == PutByOffset && node->storageAccessData().initializes)
+            return false;
+        return writesOverlap(m_graph, node, Heap) && clobbersExitState(m_graph, node);
+    }
+
+    bool hasVisibleEffect(Node* node)
+    {
+        if (node->op() == CheckTraps || node->op() == GetLazyClosureVar || !clobbersExitState(m_graph, node))
+            return false;
+        // The load of a length that can grow counts as a write of MiscFields.
+        bool writes = false;
+        clobberize(m_graph, node, NoOpClobberize(), [&](AbstractHeap heap) { writes |= canChange(heap) && heap != MiscFields; }, NoOpClobberize());
+        return writes && (clobbersHeap(m_graph, node) || !isAllocation(Access(m_graph, node).object));
+    }
+
     void execute(Node* node)
     {
+        if (changesSomething(node) || node->op() == LoopHint || node->op() == StripGoesOn) {
+            m_state.begun = node->origin.semantic.inlineStack();
+            for (const CodeOrigin& origin : node->origin.semantic.inlineStack()) {
+                for (unsigned checkpoint = origin.bytecodeIndex().checkpoint(); checkpoint--;)
+                    m_state.begun.append(CodeOrigin(BytecodeIndex(origin.bytecodeIndex().offset(), checkpoint), origin.inlineCallFrame()));
+            }
+            m_state.withEffect.removeAllMatching([&](auto& origin) { return !m_state.begun.contains(origin); });
+            if (hasVisibleEffect(node))
+                m_state.withEffect = m_state.begun;
+        }
         if (Access access(m_graph, node); access.isShared && (access.isGeneric() || !isAllocation(access.object))) {
-            m_state = { node, false, { } };
+            m_state.lastAccess = node;
+            m_state.hasPoint = false;
+            m_state.butterflies.clear();
             if (Node* butterfly = butterflyOf(node))
                 m_state.butterflies.append(butterfly);
         }
@@ -299,10 +337,14 @@ private:
 
             // Only the test of its own object lies between a store and its point.
             bool beginsStore = node->op() == FilterPutByStatus && !node->putByStatus()->makesCalls();
-            if ((beginsStore || (isEffect && node->origin.semantic != originOfStore)) && node->origin.exitOK && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
+            bool usesFold = beginsStore || ((changesSomething(node) || node->op() == Branch) && node->origin.semantic != originOfStore);
+            if (usesFold && !m_state.begun.contains(node->origin.semantic) && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
                 require(m_state.hasPoint, node, "A fold has no invalidation point behind the last shared access"_s);
             if (beginsStore)
                 originOfStore = node->origin.semantic;
+
+            if (node->flags() & NodeIsExitOfThreads)
+                require(node->origin.exitOK && !m_state.withEffect.contains(node->origin.forExit), node, "A new exit would repeat an effect"_s);
 
             switch (node->op()) {
             case ExpectAccess: {
