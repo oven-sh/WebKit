@@ -250,7 +250,7 @@ ArrayMode ArrayMode::refine(
         return ArrayMode(Array::ForceExit, action());
     }
     
-    if (graph.usesThreads() && graph.m_sharedHeap.readsThatMayBeRepeated.contains(node)) [[unlikely]]
+    if (threadsEnabled() && graph.m_sharedHeap.readsThatMayBeRepeated.contains(node)) [[unlikely]]
         return *this;
 
     if (!isInt32Speculation(index) && !mayBeLargeTypedArray()) {

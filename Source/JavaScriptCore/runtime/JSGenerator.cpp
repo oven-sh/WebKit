@@ -282,12 +282,13 @@ void installGeneratorMethodsForThreads(VM& vm, JSGlobalObject* globalObject)
     };
     if (Options::useDFGJIT()) {
         globalObject->generatorPrototype()->putDirectBuiltinFunction(vm, globalObject, Identifiers::nextAtom(), threadOperationsGeneratorNextWithThreadsCodeGenerator(vm), static_cast<unsigned>(PropertyAttribute::DontEnum));
+        globalObject->generatorPrototype()->putDirectBuiltinFunction(vm, globalObject, Identifiers::returnAtom(), threadOperationsGeneratorReturnWithThreadsCodeGenerator(vm), static_cast<unsigned>(PropertyAttribute::DontEnum));
         globalObject->iteratorHelperPrototype()->putDirectBuiltinFunction(vm, globalObject, Identifiers::nextAtom(), threadOperationsIteratorHelperNextWithThreadsCodeGenerator(vm), static_cast<unsigned>(PropertyAttribute::DontEnum));
     } else {
         install(globalObject->generatorPrototype(), Identifiers::nextAtom(), 1, generatorNextWithThreads);
+        install(globalObject->generatorPrototype(), Identifiers::returnAtom(), 1, generatorReturnWithThreads);
         install(globalObject->iteratorHelperPrototype(), Identifiers::nextAtom(), 0, iteratorHelperNextWithThreads);
     }
-    install(globalObject->generatorPrototype(), Identifiers::returnAtom(), 1, generatorReturnWithThreads);
     install(globalObject->generatorPrototype(), Identifiers::throwAtom(), 1, generatorThrowWithThreads);
     install(globalObject->iteratorHelperPrototype(), Identifiers::returnAtom(), 0, iteratorHelperReturnWithThreads);
 }

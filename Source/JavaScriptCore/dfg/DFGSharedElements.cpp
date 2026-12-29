@@ -24,6 +24,7 @@
 #include "FrameTracers.h"
 #include "JSArrayIterator.h"
 #include "JSCInlines.h"
+#include "JSStringIterator.h"
 #include "JSCellButterfly.h"
 #include "JSSentinel.h"
 #include "LoopHolds.h"
@@ -338,6 +339,13 @@ static JSValue accessSharedElements(JSGlobalObject* globalObject, VM& vm, JSObje
     case Includes:
         return searchSharedElements(globalObject, vm, object, index, value(), access.kind == Includes);
     case Advance:
+        if (auto* iterator = dynamicDowncast<JSStringIterator>(object)) {
+            CellLocker locker { iterator };
+            if (iterator->index() != jsNumber(index))
+                return { };
+            iterator->setIndex(value().asInt32());
+            return jsBoolean(true);
+        }
         return uncheckedDowncast<JSArrayIterator>(object)->tryAdvance(index, value().asInt32()) ? jsBoolean(true) : JSValue();
     case Next: {
         JSValue next;

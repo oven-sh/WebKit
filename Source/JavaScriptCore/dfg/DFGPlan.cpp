@@ -307,6 +307,10 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 #endif
     RUN_PHASE(performFixup);
     RUN_PHASE(performInvalidationPointInjection);
+    if (threadsEnabled() && !usesThreads() && usesHeapBeforeInvalidationPoint(dfg)) [[unlikely]] {
+        m_finalizer = makeUnique<FailedFinalizer>(*this);
+        return FailPath;
+    }
 #if ASSERT_ENABLED
     if (usesThreads() && Options::validateSharedAccesses())
         RUN_PHASE(performSharedAccessMarking);
@@ -380,7 +384,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         if (usesThreads()) [[unlikely]]
             RUN_PHASE(performButterflyCheckInsertion);
-        if (usesThreads() ? !tryLowerSharedAccesses(dfg) : threadsEnabled() && isRefusedForThreads(dfg)) {
+        if (usesThreads() ? !tryLowerSharedAccesses(dfg) : threadsEnabled() && !tryFinishCodeBeforeFirstThread(dfg)) {
             m_finalizer = makeUnique<FailedFinalizer>(*this);
             return FailPath;
         }
@@ -537,7 +541,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         RUN_PHASE(performGraphPackingAndLivenessAnalysis);
         RUN_PHASE(performCFA);
-        if (usesThreads() ? !tryLowerSharedAccesses(dfg) : threadsEnabled() && isRefusedForThreads(dfg)) {
+        if (usesThreads() ? !tryLowerSharedAccesses(dfg) : threadsEnabled() && !tryFinishCodeBeforeFirstThread(dfg)) {
             m_finalizer = makeUnique<FailedFinalizer>(*this);
             return FailPath;
         }

@@ -25,7 +25,7 @@ using JumpList = CCallHelpers::JumpList;
 using RunningVM = Variant<VM*, GPRReg>;
 
 // Any other stays a call.
-bool mayInline(Graph&, Intrinsic);
+bool mayInline(Intrinsic);
 
 // With threads a WebAssembly function has no intrinsic. Its entry for call caches checks the thread, and is faster than a direct call.
 bool prefersCallCache(JSFunction*);
@@ -62,8 +62,13 @@ JumpList loadFirstLink(CCallHelpers&, GPRReg table, GPRReg storage, GPRReg hash,
 
 JumpList loadEnumeratedProperty(CCallHelpers&, GPRReg base, GPRReg enumerator, GPRReg index, GPRReg result, GPRReg scratch);
 
-// For a /g or /y RegExp it fails unless storeLastIndex() is likely to work. For any other the result only tells whether it is an int32.
+// For a /g or /y RegExp it fails unless lastIndex is writable and the thread has its own. For any other the result only tells whether it is an int32.
 JumpList loadLastIndexForSearch(CCallHelpers&, RunningVM, GPRReg object, GPRReg isGlobalOrSticky, GPRReg result, GPRReg scratch);
+// For code that uses the word in the object. With the forms for threads it also jumps for one that threads can share.
+CCallHelpers::Jump branchIfLastIndexCannotBeStored(CCallHelpers&, Graph&, GPRReg object);
+JumpList branchIfSearchMayTakeLong(CCallHelpers&, RunningVM, GPRReg length, GPRReg start, GPRReg scratch1, GPRReg scratch2);
+// The VM can be in `result`, and for the store in `scratch2`.
+JumpList loadLastIndex(CCallHelpers&, RunningVM, GPRReg object, GPRReg result, GPRReg scratch);
 JumpList storeLastIndex(CCallHelpers&, RunningVM, GPRReg object, GPRReg value, GPRReg scratch1, GPRReg scratch2);
 // RegExp::forCurrentThread(), in place.
 JumpList replaceByCopyOfThread(CCallHelpers&, RunningVM, GPRReg regExp, GPRReg scratch1, GPRReg scratch2);
@@ -99,6 +104,8 @@ JSC_DECLARE_JIT_OPERATION(operationCompareStringGreaterWithThreads, uintptr_t, (
 JSC_DECLARE_JIT_OPERATION(operationCompareStringGreaterEqWithThreads, uintptr_t, (JSGlobalObject*, JSString*, JSString*));
 JSC_DECLARE_JIT_OPERATION(operationHasOwnPropertyWithThreads, size_t, (JSGlobalObject*, JSObject*, EncodedJSValue));
 JSC_DECLARE_JIT_OPERATION(operationMapHashWithThreads, UCPUStrictInt32, (JSGlobalObject*, EncodedJSValue input));
+// If Graph::usesThreads(), the result of MapGet for a Map is the bits of the value, since an entry in stripes has no lasting address.
+JSC_DECLARE_JIT_OPERATION(operationFindInSharedTable, JSValue*, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));
 JSC_DECLARE_JIT_OPERATION(operationMapGetWithThreads, JSValue*, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));
 JSC_DECLARE_JIT_OPERATION(operationSetGetWithThreads, JSValue*, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));
 JSC_DECLARE_JIT_OPERATION(operationSetAddWithThreads, void, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));

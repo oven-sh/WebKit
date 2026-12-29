@@ -99,15 +99,36 @@ function scenario(statement) {
     }
 }
 
+// restrict() ends such code too, with no Thread.
+function restriction() {
+    let isReal = false;
+    const restrict = object => isReal && Thread.restrict(object);
+    noInline(restrict);
+    noDFG(restrict);
+    const tiers = new Int32Array(2);
+    function hot(object) {
+        tiers[0] = currentTier();
+        restrict(object);
+        return tiers[1] = currentTier();
+    }
+    noInline(hot);
+    shouldReachTier("restrict()", () => hot({ }));
+    isReal = true;
+    hot({ });
+    assert(tiers[0] >= requiredTier, "it was not compiled");
+    assert(tiers[1] < 2, "the frame went on");
+    shouldReachTier("restrict(), again", () => hot({ }));
+}
+
 const failures = [];
-for (const [name, statement] of Object.entries(ways)) {
+for (const [name, statement, run = scenario] of [...Object.entries(ways), ["restrict()", "", restriction]]) {
     $.agent.start(`
         globalThis.requiredTier = ${requiredTier};
         try {
             ${[assert, shouldBe].join("\n")}
             Object.assign(globalThis, { assert, shouldBe });
             loadString(${JSON.stringify(readFile("./resources/tiers.js", "caller relative"))});
-            (${scenario})(${JSON.stringify(statement)});
+            (${run})(${JSON.stringify(statement)});
             $.agent.report("");
         } catch (error) {
             $.agent.report(error + " " + error.stack);

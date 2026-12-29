@@ -37,7 +37,7 @@ struct SharedElementAccess {
         // Of the value, from the index on, in an array of ContiguousShape with an original structure.
         IndexOf,
         Includes,
-        // JSArrayIterator::tryAdvance(), from the index to the value.
+        // JSArrayIterator::tryAdvance(), from the index to the value. Also for the iterator of a string.
         Advance,
         Push,
         Pop,
