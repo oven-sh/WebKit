@@ -701,7 +701,7 @@ Futex::~Futex()
 #if OS(DARWIN)
 
 // The kernel takes a thread off its core to read its registers. This is how .NET does FlushProcessWriteBuffers().
-static bool tryInterrupt(thread_t thread)
+static kern_return_t interrupt(thread_t thread)
 {
     std::array<uintptr_t, 128> registers;
     kern_return_t result;
@@ -712,7 +712,7 @@ static bool tryInterrupt(thread_t thread)
         result = thread_get_register_pointer_values(thread, &stackPointer, &count, registers.data());
     } while (result == KERN_ABORTED);
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    return result == KERN_SUCCESS;
+    return result;
 }
 
 // Two threads must not wait for each other to stop.
@@ -735,7 +735,7 @@ bool tryFenceThread(Thread& thread)
         return true;
     }
     Locker locker { s_lockOfInterrupts };
-    return tryInterrupt(thread.machThread());
+    return interrupt(thread.machThread()) == KERN_SUCCESS;
 }
 
 bool tryFenceAllThreads()
@@ -745,11 +745,14 @@ bool tryFenceAllThreads()
     if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS)
         return false;
     Locker locker { s_lockOfInterrupts };
-    // One that has just ended fails too.
     bool hasFenced = true;
     for (thread_t thread : std::span { threads, count }) {
-        if (thread != Thread::currentSingleton().machThread())
-            hasFenced &= tryInterrupt(thread);
+        if (thread != Thread::currentSingleton().machThread()) {
+            kern_return_t result = interrupt(thread);
+            // One that has ended runs no more code.
+            bool hasEnded = result == KERN_TERMINATED || result == KERN_INVALID_ARGUMENT || result == MACH_SEND_INVALID_DEST;
+            hasFenced &= result == KERN_SUCCESS || hasEnded;
+        }
         mach_port_deallocate(mach_task_self(), thread);
     }
     vm_deallocate(mach_task_self(), std::bit_cast<vm_address_t>(threads), count * sizeof(thread_t));
