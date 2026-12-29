@@ -223,7 +223,7 @@ void runCallbackOfBlockedCall(JSFFICallback& cell, const uint64_t* slots, const 
 void callWithThreads(CallFrame* callFrame, const ScopedLambda<void()>& invoke, const ScopedLambda<void()>* didReturn)
 {
     CallWithThreads call;
-    for (unsigned i = 0; i < callFrame->argumentCount(); ++i)
+    for (unsigned i = 0; callFrame && i < callFrame->argumentCount(); ++i)
         call.willPass(Type::Pointer, callFrame->uncheckedArgument(i));
     call.run(Type::Void, invoke);
     if (didReturn)
@@ -321,6 +321,23 @@ JSC_DEFINE_JIT_OPERATION(operationFFICallSlowPath, EncodedJSValue, (JSGlobalObje
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     OPERATION_RETURN(scope, FFI::ffiCall<FFI::CallWithoutThreads>(globalObject, callFrame));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationFFICallWithThreads, void, (VM* vmPointer, JSCell* cell, uint64_t* slots))
+{
+    VM& vm = *vmPointer;
+    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
+    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    auto* function = uncheckedDowncast<JSFFIFunction>(cell);
+    auto thunk = function->signature().invokeThunk().taggedPtr<FFI::InvokeThunkFunction>();
+    FFI::callWithThreads(nullptr, [thunk, target = function->target(), slots] {
+        thunk(target, slots);
+    });
+    // It keeps its library loaded.
+    ensureStillAliveHere(function);
+    OPERATION_RETURN(scope);
 }
 
 } // namespace JSC
