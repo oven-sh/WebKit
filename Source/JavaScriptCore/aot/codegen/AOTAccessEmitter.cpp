@@ -712,6 +712,28 @@ Boxed AccessEmitter::constantOfGlobalBindingOrEmpty(const ValueContext& read)
     return Boxed(m_out.load64(m_out.address(m_heaps.AOTInstance_globalBindings, record.value(), OBJECT_OFFSETOF(GlobalBinding, constant))));
 }
 
+Boxed AccessEmitter::filedValueOfGlobalBindingOrEmpty(const ValueContext& read)
+{
+    Boxed constant = constantOfGlobalBindingOrEmpty(read);
+    LBasicBlock isConstant = newBlock();
+    LBasicBlock isNotConstant = newBlock();
+    LBasicBlock isNotFiled = newBlock();
+    ScopeFork scope = m_out.forkScope();
+    Join<Boxed> join(m_out);
+    branch(isNotEmpty(constant), { normalEdge(isConstant), normalEdge(isNotConstant) });
+
+    m_out.appendTo(isConstant);
+    join.add(constant);
+
+    m_out.appendTo(isNotConstant);
+    Pointer record = globalBindingAddress(read->key(), read->seesScriptBindings() ? OptionSet { GlobalBindingFlags::SeesScriptBindings } : OptionSet<GlobalBindingFlags> { });
+    join.add(Boxed(m_out.load64(globalBindingLocationOrElse(record, read->seesScriptBindings(), isNotFiled))));
+
+    m_out.appendTo(isNotFiled);
+    join.add(constant);
+    return join.finishBehind(scope);
+}
+
 void AccessEmitter::generateGetGlobalBinding(const ValueContext& value)
 {
     PropertyKeyID key = value->key();

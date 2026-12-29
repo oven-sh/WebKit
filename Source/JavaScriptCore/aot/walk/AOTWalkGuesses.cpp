@@ -1966,6 +1966,10 @@ static BodySpeculationCache& usesOfValues(Walker&, const BodyIndex&);
 
 void sayWhetherCallMeetsDecimals(Walker& walker, const BodyValue& call, Draft& draft)
 {
+    if (draft.opcode == Opcode::Construct) {
+        draft.setCalleeMakesDecimals(walker.facts().held().constructsDecimal(walker.currentFunction(), call.id()));
+        return;
+    }
     // What was taken for a list has failed the test.
     if (draft.methodOfReceiverAsMade() && !draft.methodIsNamedByKeyAlone() && walker.code().at(walker.currentBlock()).keepsSitesThoughRare && std::ranges::binary_search(usesOfValues(walker, walker.currentBodyIndex()).callsThatHandCallbacksWithDecimals, call.id().index()))
         draft.setMethodOfReceiverAsMade({ });
@@ -14319,6 +14323,8 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
         return GuessOpened::WithArms;
     bool isInLoop = walker.isInLoop();
     if (isLeftWithoutGuessInLongBlock(walker, opcode))
+        return GuessOpened::None;
+    if (walker.program().expectsDecimals && opcode == Opcode::Construct && walker.facts().held().constructsDecimal(walker.currentFunction(), operation.id())) [[unlikely]]
         return GuessOpened::None;
     bool isForCallbackWithDecimals = walker.program().expectsDecimals && readsMethodForCallbackWithDecimals(walker, operation);
     if (isForCallbackWithDecimals ? walker.isNestedTooDeeply() : noGuessIsOpenedWhereWalkStandsForGuesses(walker, isInLoop)) {

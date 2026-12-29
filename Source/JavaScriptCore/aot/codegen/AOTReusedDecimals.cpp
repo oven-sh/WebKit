@@ -929,6 +929,8 @@ private:
         EffectTraits traits = m_code.at(value).traits();
         if (traits.mayRunOtherCode() || !traits.mayTouchMemory())
             return traits.mayRunOtherCode();
+        if (m_runs.isLiteral(value))
+            return false;
         // The namespace of a module answers with its variables.
         Effects effects = m_effectsOf(value);
         return effects.reads.contains(AbstractHeap::NamedProperties) || effects.reads.overlapsWithin(heapsOfPlaces, m_effectsOf(store).writes);

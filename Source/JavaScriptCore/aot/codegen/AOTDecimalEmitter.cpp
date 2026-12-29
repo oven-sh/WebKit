@@ -665,7 +665,8 @@ void DecimalEmitter::generate(const ValueContext& context, const DecimalRun::Par
         call(context, part);
         return;
     case Step::ReadsConstructor: {
-        Boxed constructor = emitter<AccessEmitter>().constantOfGlobalBindingOrEmpty(context);
+        // What has been stored to is watched no more.
+        Boxed constructor = m_facts.held().decimals.constructorIsStoredAgain ? emitter<AccessEmitter>().filedValueOfGlobalBindingOrEmpty(context) : emitter<AccessEmitter>().constantOfGlobalBindingOrEmpty(context);
         requireWordOfClass(constructor, AOT_INSTANCE_OFFSET(decimals.constructor));
         define(context, constructor);
         return;

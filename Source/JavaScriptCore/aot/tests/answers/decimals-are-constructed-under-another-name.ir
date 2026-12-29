@@ -1,0 +1,108 @@
+# What the name holds is checked.
+# const D = globalThis.Decimal; let last; sink(value => new D(value), () => new D("1.50"), (l, keep) => { const kept = []; for (let i = 0; i < l.length; i++) { last = new D(l[i]); if (i === keep) kept.push(last); } kept.push(last); return kept; });
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalRuns >= 3
+# STATISTIC: DecimalsReused = 1
+# RUN(NATIVE): run-in-shell --useDecimal=1 globalThis.sink = (f, g, h) => { const show = f => { try { print(String(f()) + ";"); } catch (error) { print(error.name + ";"); } }; for (const value of ["2.50", 7, 8n, "x", null]) show(() => f(value)); show(g); show(() => f(1) === f(1)); show(() => h(["1", "2", "3", "4"], 1)); show(() => h(["1", "x"], 0)); };
+# NATIVE: 2.5;
+# NATIVE-NEXT: 7;
+# NATIVE-NEXT: 8;
+# NATIVE-NEXT: SyntaxError;
+# NATIVE-NEXT: TypeError;
+# NATIVE-NEXT: 1.5;
+# NATIVE-NEXT: false;
+# NATIVE-NEXT: 2,4;
+# NATIVE-NEXT: SyntaxError;
+# NATIVE-NEXT: exited with 0
+# RUN(OTHER): run-in-shell --useDecimal=1 globalThis.Decimal = class { constructor(v) { this.v = v; } toString() { return "<" + this.v + ">"; } }; globalThis.sink = (f, g, h) => { const show = f => { try { print(String(f()) + ";"); } catch (error) { print(error.name + ";"); } }; show(() => f("2.50")); show(g); show(() => h(["1", "2", "3", "4"], 1)); };
+# OTHER: <2.50>;
+# OTHER-NEXT: <1.50>;
+# OTHER-NEXT: <2>,<4>;
+# OTHER-NEXT: exited with 0
+# RUN(DERIVED): run-in-shell --useDecimal=1 globalThis.Decimal = class extends Decimal { toString() { return "derived " + super.toString(); } }; globalThis.sink = (f, g, h) => { const show = f => { try { print(String(f()) + ";"); } catch (error) { print(error.name + ";"); } }; show(() => f("2.50")); show(g); show(() => h(["1", "2"], 0)); };
+# DERIVED: derived 2.5;
+# DERIVED-NEXT: derived 1.5;
+# DERIVED-NEXT: derived 1,derived 2;
+# DERIVED-NEXT: exited with 0
+# RUN(NONE): run-in-shell --useDecimal=1 delete globalThis.Decimal; globalThis.sink = (f, g, h) => { const show = f => { try { print(String(f()) + ";"); } catch (error) { print(error.name + ";"); } }; show(() => f("2.50")); show(g); show(() => h(["1"], 0)); };
+# NONE: TypeError;
+# NONE-NEXT: TypeError;
+# NONE-NEXT: TypeError;
+# NONE-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+entry module=m0
+data d0 root=Array{contents=anything} module=m0
+variable g0 name="D" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=1
+variable g1 name="last" module=m0 declared={type=anything|absent} place=2
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="globalThis" [isFreeName]
+    v2 = Convert v1 declared={type=builtin(GlobalThis) flags=[IsExpected]}
+    v3 = PropGet v2 key="Decimal"
+    PutModuleVariable v3 variable=g0
+    v5 = Undefined
+    PutModuleVariable v5 variable=g1
+    v7 = Builtin builtin=GlobalThis
+    v8 = PropGet v7 key="sink" [isFreeName]
+    v9 = NewClosure function=f1
+    v10 = NewClosure function=f2
+    v11 = NewClosure function=f3
+    v12 = Call v8, -, v9, v10, v11 calleeName="sink"
+    v13 = Undefined
+    Return v13
+}
+function f1 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = GetModuleVariable variable=g0
+    v2 = CheckInitialized v1 name="D"
+    v3 = Construct v2, -, v0 calleeName="D"
+    Return v3
+}
+function f2 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g0
+    v1 = CheckInitialized v0 name="D"
+    v2 = String string="1.50"
+    v3 = Construct v1, -, v2 calleeName="D"
+    Return v3
+}
+function f3 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=undefined|null|string|Array flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|string|Array, v1: anything):
+    v2 = Data data=d0
+    v3 = Integer
+    v4 = Convert v3 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v4)
+  b1(v5):
+    LoopHint
+    v7 = PropGet v0 key="length"
+    v8 = Less v5, v7
+    Branch v8 -> taken b2(), notTaken b5()
+  b2():
+    v9 = GetModuleVariable variable=g1
+    v10 = CheckInitialized v9 name="last"
+    v11 = GetModuleVariable variable=g0
+    v12 = CheckInitialized v11 name="D"
+    v13 = ElemGet v0, v5
+    v14 = Construct v12, -, v13 calleeName="D"
+    PutModuleVariable v14 variable=g1
+    v16 = StrictEq v5, v1
+    Branch v16 -> taken b3(), notTaken b4()
+  b3():
+    v17 = PropGet v2 key="push"
+    v18 = GetModuleVariable variable=g1
+    v19 = CheckInitialized v18 name="last"
+    v20 = Call v17, v2, v19 calleeKey="push" calleeName="kept.push"
+    Jump -> next b4()
+  b4():
+    v21 = Increment v5
+    v22 = Convert v21 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v22)
+  b5():
+    v23 = PropGet v2 key="push"
+    v24 = GetModuleVariable variable=g1
+    v25 = CheckInitialized v24 name="last"
+    v26 = Call v23, v2, v25 calleeKey="push" calleeName="kept.push"
+    Return v2
+}
