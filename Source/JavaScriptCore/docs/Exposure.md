@@ -1,6 +1,6 @@
 # What is exposed to other threads
 
-**Measurements only. Nothing here tracks exposure, and the simulation is unsafe if more than one thread runs JavaScript.** The question was whether
+**Measurements only. The simulation is unsafe if more than one thread runs JavaScript, and the prototype misses stores.** The question was whether
 optimized code could be the ordinary code wherever no other thread can interfere, with the forms of [ThreadsJIT.md](ThreadsJIT.md) as the fallback.
 
 | Candidate | An access qualifies if | What it would need |
@@ -42,3 +42,24 @@ CPU time over that without threads, on one Thread on Linux x86-64. The means are
 
 No row pays for publishing or for waiting. The least that publishing costs (`$vm.simulatePublication()`) is 18% of splay and 77% of `exchange.mjs`.
 If a site gives up once a quarter of its objects are published, and makes the rest exposed, 99% of that work goes away. Neither program is then slower than in the second row.
+
+## The prototype
+
+`--useExposure=1` is the first candidate, for each site, in the shell.
+
+- A cell has a bit in its flags (`IsExposed`). `new Thread` publishes the realm and the Thread. `WriteBarrier::set()` and each tier publish a value before they store it into an exposed cell.
+- Baseline code notes the sites that have seen an exposed object. At the others the DFG and the FTL test the bit (`CheckLocal`), keep their facts, and store with no write.
+- `--verifyExposure=1` prints a barrier that came behind its store (`late`), a local object that an exposed one refers to when a Thread ends (`edge`), and one that Baseline code of another VM uses (`use`).
+- **Missing:** C++ that stores without `set()`, saved locals of generators, lazy properties, reactions, handles, `WeakRef`, WebAssembly and the embedder. No site gives up.
+
+These times are with plain stores off, and with flags at invalidation points. The exceptions are the five options that relax the order of accesses.
+
+| | No exception | Five exceptions | Prototype | 887 |
+| --- | --- | --- | --- | --- |
+| JetStream, loaded by the main thread | 1.83 | 1.61 | 1.61 | 1.12 |
+| JetStream, loaded by its Thread | 1.87 | 1.61 | 1.46 | 1.11 |
+| Prettier, loaded by the main thread | 1.19 | 1.18 | 1.21 | 1.08 |
+| tsc, likewise | 1.25 | 1.23 | 1.28 | 1.10 |
+| 24 of `bench/threads` on 4 Threads, over the first column | 1 | 0.95 | 0.98 | |
+
+It adds 35 KB of code to the shell, without LTO. Without threads, eight of nine programs ran within 0.06% of their instructions. The ninth ran 3.6% more, in `operationMapSet()` and `operationSetAdd()`.
