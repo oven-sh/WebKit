@@ -33,6 +33,7 @@ static constinit std::atomic<unsigned> s_numberOfExtraCarriers;
 static constexpr unsigned maxStartingCarriers = 12;
 static constexpr Seconds timeUntilCarrierIsUnused = 50_ms;
 static constexpr Seconds timeBetweenLooksAtLongRun = 100_ms;
+static constexpr Seconds timeToWarmUpFunction = 50_us;
 static constexpr unsigned slicesUntilOverdue = 5;
 static constexpr unsigned slicesUntilOverdueIfThreadsEnd = 50;
 
@@ -928,6 +929,43 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
     return true;
 }
 
+// With the JIT a new VM is slow at first, which makes more Threads overdue. So the pool grows no faster than VMs warm up.
+COLD bool ThreadCarrierPool::tryTakeTurnToGrow(const Survey& survey, MonotonicTime now)
+{
+    assertIsHeld(m_lock);
+    unsigned busy = survey.numberOfRunning + survey.numberOfLongRunning + m_numberOfStartingCarriers;
+    if (!threadsUseJIT() || !m_keepsThreadsApart || busy < width() || m_numberOfCarriersInUse < m_numberOfCarriers)
+        return true;
+    // The last turn went to a Thread that is waiting, maybe for the next.
+    ThreadCarrier& newest = *carriers().back();
+    if ((newest.m_inbox.load() & ThreadCarrier::isInEventLoopBit) || ((newest.m_isPrivate ? !newest.m_lastWaitWasForLock : !!newest.m_isStuck) && newest.isInBlockingCall()))
+        return true;
+
+    unsigned functions = 0;
+    uint32_t finished = 0;
+    Seconds longestWait;
+    for (ThreadCarrier* carrier : carriers()) {
+        finished += carrier->m_numberOfFinishedThreads;
+        if (carrier->m_hasVM)
+            functions = std::max(functions, carrier->m_member->numberOfCopies.load(std::memory_order_relaxed));
+        if (carrier->m_unstarted.size())
+            longestWait = std::max(longestWait, carrier->m_sightingOfOldest.age(carrier->m_unstarted.positionOfOldest(), now));
+    }
+    Seconds slice = Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
+    Seconds warmUp = std::min(functions * timeToWarmUpFunction, slicesUntilOverdueIfThreadsEnd * slice);
+    if (warmUp <= slicesUntilOverdue * slice)
+        return true;
+    // No VM becomes free, so waiting saves none.
+    if (m_sightingOfFinished.age(finished, now) >= 5 * warmUp)
+        return true;
+    // One now and then costs little.
+    Seconds sinceLast = now - m_timeOfLastGrowthWhileBusy;
+    if (std::min(longestWait, sinceLast) < warmUp && sinceLast < 10 * warmUp)
+        return false;
+    m_timeOfLastGrowthWhileBusy = now;
+    return true;
+}
+
 // Those that are running may be spinning until one of the others has run.
 COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, MonotonicTime now)
 {
@@ -971,7 +1009,7 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
     }
     if (!victim)
         return;
-    m_timeOfLastOverdueStart = now;
+    MonotonicTime timeOfPreviousStart = std::exchange(m_timeOfLastOverdueStart, now);
     m_overdueVictim.store(victim);
 
     unsigned limit = std::max(m_targetSize + std::min(m_targetSize, Options::jsThreadSpareCarriers()), m_keepsThreadsApart ? m_mostThreadsKeptApart.get() : 0);
@@ -996,6 +1034,11 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
         if (load(host) && !(m_keepsThreadsApart && load(host) <= UINT32_MAX) && survey.numberOfOpen + m_numberOfStartingCarriers < limit) {
             if (m_keepsThreadsApart && m_numberOfStartingCarriers >= maxStartingCarriers)
                 break;
+            if (!stalledOffers && !tryTakeTurnToGrow(survey, now)) {
+                if (bool hasStartedNone = count + 1 == std::min(m_numberOfOverdueStarts, waiting); hasStartedNone)
+                    m_timeOfLastOverdueStart = timeOfPreviousStart;
+                return;
+            }
             if (tryAddCarrier(ThreadCarrier::StartOverdue))
                 continue;
             stopKeepingThreadsApart();
