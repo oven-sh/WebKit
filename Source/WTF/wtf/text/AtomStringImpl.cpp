@@ -261,6 +261,15 @@ struct BufferFromStaticDataTranslator {
 
     static void translate(AtomStringTable::StringEntry* location, const Buffer& buf, unsigned hash)
     {
+#if USE(BUN_JSC_ADDITIONS)
+        // See mayBecomeAtom().
+        if constexpr (std::is_same_v<CharType, char16_t>) {
+            if (charactersAreAllLatin1(buf.characters)) [[unlikely]] {
+                UTF16BufferTranslator::translate(location, buf, hash);
+                return;
+            }
+        }
+#endif
         Ref stringImpl = StringImpl::createWithoutCopying(buf.characters);
         stringImpl->initializeHashAndIsAtom(hash);
         std::construct_at(location, &stringImpl.leakRef());
@@ -466,8 +475,15 @@ struct CopyOfStringTranslator {
     }
 };
 
-// The atom of the text of a string that may not become the atom itself (AtomStringImpl::ownsCharacters()). The string
-// stays as it is.
+// The atom of a Latin-1 text is 8-bit, whichever string it is first made of. It is that name for every VM of the process,
+// maybe for good, and a 16-bit one would keep all of them off the paths for 8-bit names, such as JSON.stringify()'s.
+// Whoever keeps such a string to use it as a name again and again does better with an 8-bit one: each add() is a lookup.
+static ALWAYS_INLINE bool mayBecomeAtom(const StringImpl& string)
+{
+    return AtomStringImpl::ownsCharacters(string) && (string.is8Bit() || !string.containsOnlyLatin1());
+}
+
+// The atom of the text of a string that may not become the atom itself. The string stays as it is.
 static Ref<AtomStringImpl> addCopyOfCharacters(StringImpl& string)
 {
     return addToStringTable<const StringImpl*, CopyOfStringTranslator>(&string);
@@ -488,7 +504,7 @@ Ref<AtomStringImpl> AtomStringImpl::addSlowCase(StringImpl& string)
         return addSymbol(string);
 
 #if USE(BUN_JSC_ADDITIONS)
-    if (!ownsCharacters(string)) [[unlikely]]
+    if (!mayBecomeAtom(string)) [[unlikely]]
         return addCopyOfCharacters(string);
     if (haveSeveralThreadsCreatedVM()) [[unlikely]]
         return findExistingAmongThreads(string, IfAbsent::Add).releaseNonNull();
@@ -513,7 +529,7 @@ Ref<AtomStringImpl> AtomStringImpl::addSlowCase(Ref<StringImpl>&& string)
         return addSymbol(WTF::move(string));
 
 #if USE(BUN_JSC_ADDITIONS)
-    if (!ownsCharacters(string.get())) [[unlikely]]
+    if (!mayBecomeAtom(string.get())) [[unlikely]]
         return addCopyOfCharacters(string.get());
     if (haveSeveralThreadsCreatedVM()) [[unlikely]]
         return findExistingAmongThreads(string.get(), IfAbsent::Add).releaseNonNull();
