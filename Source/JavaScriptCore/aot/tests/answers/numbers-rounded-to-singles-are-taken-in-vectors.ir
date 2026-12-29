@@ -1,0 +1,176 @@
+# A loop with Math.fround runs in vectors. An operation on what Math.fround gave that is rounded again is done on singles; one on elements, or with a double, is not.
+# -- source: main.ts
+# declare function register(...loops: ((o: Float32Array, a: Float32Array) => void)[]): void;
+# register(
+#   function twice(o: Float32Array, a: Float32Array) { for (let i = 0; i < o.length; i++) o[i] = Math.fround(Math.fround(a[i] * a[i]) - 1); },
+#   function once(o: Float32Array, a: Float32Array) { for (let i = 0; i < o.length; i++) o[i] = Math.fround(a[i] * a[i] - 1); },
+#   function noSingle(o: Float32Array, a: Float32Array) { for (let i = 0; i < o.length; i++) o[i] = Math.fround(Math.fround(a[i]) - 1.0001); },
+#   function root(o: Float32Array, a: Float32Array) { for (let i = 0; i < o.length; i++) o[i] = Math.fround(Math.sqrt(Math.fround(a[i] * a[i]))); },
+# );
+# -- end of source
+# RUN: run-in-shell globalThis.register = (...loops) => { const a = new Float32Array(19); for (let i = 0; i < a.length; i++) a[i] = 1 + (i + 1) / 10000; for (const loop of loops) { const o = new Float32Array(a.length); loop(o, a); print(loop.name, o[0], o[1], o[14], o[15], o[18]); } };
+# CHECK: twice 0.00020003318786621094 0.0004000663757324219 0.0030022859573364258 0.0032025575637817383 0.0038034915924072266
+# CHECK-NEXT: once 0.00020004318503197283 0.0004001063934992999 0.003002271056175232 0.003202614141628146 0.0038035251200199127
+# CHECK-NEXT: noSingle 1.6593933338526767e-8 0.00010003319039242342 0.0014000105438753963 0.0015000271378085017 0.0017999577103182673
+# CHECK-NEXT: root 1.000100016593933 1.0002000331878662 1.0015000104904175 1.0016000270843506 1.0018999576568604
+# RUN(VECTORS): compile LoopsInVectors mechanisms=all
+# REQUIRES(VECTORS): as-written
+# VECTORS: statistic LoopsInVectors 4
+# RUN(TWICE): emit f1 mechanisms=all
+# REQUIRES(TWICE): as-written
+# TWICE: Double @[[difference]] = Patch(@{{*}}:SomeRegister, @{{*}}:SomeRegister,
+# TWICE: = Store(@[[difference]],
+# The scalar loop runs where the load is an odd number of elements below 16 behind the store: (bytes & ~56) == 4.
+# RUN(BEHIND): emit f1 mechanisms=all
+# REQUIRES(BEHIND): x86_64 as-written
+# BEHIND: Int64 @[[rest]] = BitAnd(@{{*}}, @[[mask]]
+# BEHIND: = NotEqual(@[[rest]],
+# BEHIND: Int64 @[[mask]] = Const64(-57)
+# RUN(ONCE): emit f2 mechanisms=all
+# ONCE-NOT: Double @{{*}} = Patch(@{{*}}:SomeRegister, @{{*}}:SomeRegister,
+# RUN(DOUBLE): emit f3 mechanisms=all
+# DOUBLE-NOT: Double @{{*}} = Patch(@{{*}}:SomeRegister, @{{*}}:SomeRegister,
+# RUN(ROOT): emit f4 mechanisms=all
+# REQUIRES(ROOT): as-written
+# ROOT: Double @[[square]] = Patch(
+# ROOT: Double @[[root]] = Patch(@[[square]]:SomeRegister,
+# ROOT: = Store(@[[root]],
+
+module m0 path="main.ts" displayPath="main.ts" body=f0 namespaceLayout=L(m0)
+entry module=m0
+function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis @91
+    v1 = PropGet v0 key="register" [isFreeName] @91
+    v2 = NewClosure function=f1 @103
+    v3 = NewClosure function=f2 @244
+    v4 = NewClosure function=f3 @371
+    v5 = NewClosure function=f4 @513
+    v6 = Call v1, -, v2, v3, v4, v5 calleeName="register" @91
+    v7 = Undefined @91
+    Return v7 @91
+}
+function f1 name="twice" module=m0 position=103 flags=[IsChecked, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|Float32Array flags=[OmitsNull, OmitsUndefined]}, {type=undefined|null|Float32Array flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Float32Array, v1: undefined|null|Float32Array):
+    v2 = Integer @167
+    v3 = Convert v2 declared={type=number} @167
+    Jump -> next b1(v3) @163
+  b1(v4: number):
+    LoopHint @163
+    v6 = PropGet v0 key="length" @174
+    v7 = Less v4, v6 @170
+    Branch v7 -> taken b2(), notTaken b3() @170
+  b2():
+    v8 = Builtin builtin=Math @196
+    v9 = Builtin builtin=MathFround @196
+    v10 = Builtin builtin=Math @208
+    v11 = Builtin builtin=MathFround @208
+    v12 = ElemGet v1, v4 @220
+    v13 = ElemGet v1, v4 @227
+    v14 = Mul v12, v13 @220
+    v15 = Call v11, v10, v14 calleeName="Math.fround" @213
+    v16 = Convert v15 declared={type=number} illTypedCause=DeclarationWithoutBody @208
+    v17 = Integer integer=1 @235
+    v18 = Sub v16, v17 @208
+    v19 = Call v9, v8, v18 calleeName="Math.fround" @201
+    v20 = Convert v19 declared={type=number} illTypedCause=DeclarationWithoutBody @196
+    ElemSet v0, v4, v20 @189
+    v22 = Increment v4 @184
+    v23 = Convert v22 declared={type=number} @184
+    Jump -> next b1(v23) @184
+  b3():
+    v24 = Undefined @184
+    Return v24 @184
+}
+function f2 name="once" module=m0 position=244 flags=[IsChecked, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|Float32Array flags=[OmitsNull, OmitsUndefined]}, {type=undefined|null|Float32Array flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Float32Array, v1: undefined|null|Float32Array):
+    v2 = Integer @307
+    v3 = Convert v2 declared={type=number} @307
+    Jump -> next b1(v3) @303
+  b1(v4: number):
+    LoopHint @303
+    v6 = PropGet v0 key="length" @314
+    v7 = Less v4, v6 @310
+    Branch v7 -> taken b2(), notTaken b3() @310
+  b2():
+    v8 = Builtin builtin=Math @336
+    v9 = Builtin builtin=MathFround @336
+    v10 = ElemGet v1, v4 @348
+    v11 = ElemGet v1, v4 @355
+    v12 = Mul v10, v11 @348
+    v13 = Integer integer=1 @362
+    v14 = Sub v12, v13 @348
+    v15 = Call v9, v8, v14 calleeName="Math.fround" @341
+    v16 = Convert v15 declared={type=number} illTypedCause=DeclarationWithoutBody @336
+    ElemSet v0, v4, v16 @329
+    v18 = Increment v4 @324
+    v19 = Convert v18 declared={type=number} @324
+    Jump -> next b1(v19) @324
+  b3():
+    v20 = Undefined @324
+    Return v20 @324
+}
+function f3 name="noSingle" module=m0 position=371 flags=[IsChecked, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|Float32Array flags=[OmitsNull, OmitsUndefined]}, {type=undefined|null|Float32Array flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Float32Array, v1: undefined|null|Float32Array):
+    v2 = Integer @438
+    v3 = Convert v2 declared={type=number} @438
+    Jump -> next b1(v3) @434
+  b1(v4: number):
+    LoopHint @434
+    v6 = PropGet v0 key="length" @445
+    v7 = Less v4, v6 @441
+    Branch v7 -> taken b2(), notTaken b3() @441
+  b2():
+    v8 = Builtin builtin=Math @467
+    v9 = Builtin builtin=MathFround @467
+    v10 = Builtin builtin=Math @479
+    v11 = Builtin builtin=MathFround @479
+    v12 = ElemGet v1, v4 @491
+    v13 = Call v11, v10, v12 calleeName="Math.fround" @484
+    v14 = Convert v13 declared={type=number} illTypedCause=DeclarationWithoutBody @479
+    v15 = Double number=1.0001 @499
+    v16 = Sub v14, v15 @479
+    v17 = Call v9, v8, v16 calleeName="Math.fround" @472
+    v18 = Convert v17 declared={type=number} illTypedCause=DeclarationWithoutBody @467
+    ElemSet v0, v4, v18 @460
+    v20 = Increment v4 @455
+    v21 = Convert v20 declared={type=number} @455
+    Jump -> next b1(v21) @455
+  b3():
+    v22 = Undefined @455
+    Return v22 @455
+}
+function f4 name="root" module=m0 position=513 flags=[IsChecked, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|Float32Array flags=[OmitsNull, OmitsUndefined]}, {type=undefined|null|Float32Array flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Float32Array, v1: undefined|null|Float32Array):
+    v2 = Integer @576
+    v3 = Convert v2 declared={type=number} @576
+    Jump -> next b1(v3) @572
+  b1(v4: number):
+    LoopHint @572
+    v6 = PropGet v0 key="length" @583
+    v7 = Less v4, v6 @579
+    Branch v7 -> taken b2(), notTaken b3() @579
+  b2():
+    v8 = Builtin builtin=Math @605
+    v9 = Builtin builtin=MathFround @605
+    v10 = Builtin builtin=Math @617
+    v11 = Builtin builtin=MathSqrt @617
+    v12 = Builtin builtin=Math @627
+    v13 = Builtin builtin=MathFround @627
+    v14 = ElemGet v1, v4 @639
+    v15 = ElemGet v1, v4 @646
+    v16 = Mul v14, v15 @639
+    v17 = Call v13, v12, v16 calleeName="Math.fround" @632
+    v18 = Convert v17 declared={type=number} illTypedCause=DeclarationWithoutBody @627
+    v19 = Call v11, v10, v18 calleeName="Math.sqrt" @622
+    v20 = Convert v19 declared={type=number} illTypedCause=DeclarationWithoutBody @617
+    v21 = Call v9, v8, v20 calleeName="Math.fround" @610
+    v22 = Convert v21 declared={type=number} illTypedCause=DeclarationWithoutBody @605
+    ElemSet v0, v4, v22 @598
+    v24 = Increment v4 @593
+    v25 = Convert v24 declared={type=number} @593
+    Jump -> next b1(v25) @593
+  b3():
+    v26 = Undefined @593
+    Return v26 @593
+}
