@@ -548,8 +548,11 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorAssign, (JSGlobalObject* globalObject,
 
 NEVER_INLINE unsigned recountElementsWithThreads(JSObject* object, unsigned count)
 {
-    // Without that bit the caller is the only holder of the lock. With that tag, the others need none.
-    if (!(ThreadLocks::wordOf(object).load() & ThreadLocks::sharedBit) && AOT::Ownership::tagOf(object) != AOT::Ownership::SharedRead)
+    // JIT code stores to a SharedRead cell whoever has the lock. No locked cell gets that tag, but a collection during a pass drops it.
+    bool isBehindPass = count != object->butterfly()->publicLength();
+    bool mayHaveSections = threadsUseJIT() && (isBehindPass || AOT::Ownership::tagOf(object) == AOT::Ownership::SharedRead);
+    // Without that bit the caller is the only holder of the lock.
+    if (!mayHaveSections && !(ThreadLocks::wordOf(object).load() & ThreadLocks::sharedBit))
         return count;
     WTF::loadLoadFence();
     IndexingType type = object->indexingType();
