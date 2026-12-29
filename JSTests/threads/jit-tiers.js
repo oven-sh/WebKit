@@ -86,6 +86,21 @@ const kinds = {
         shouldBe(+RegExp.$1, id);
         return +currentTier();
     },
+    "last match in two realms"() {
+        const other = createGlobalObject(), matchInOther = other.eval("() => 'other'.replace(/.+/, '')"), subjects = ["ab", "ac"];
+        noInline(matchInOther);
+        return id => {
+            matchInOther();
+            /a./.test(subjects[id & 1]);
+            shouldBe(other.RegExp.lastMatch, "other");
+            shouldBe(RegExp.lastMatch, subjects[id & 1]);
+            // The compiler could fold this one.
+            matchInOther();
+            /b/.test("abc");
+            shouldBe(RegExp.lastMatch, "b");
+            return +currentTier();
+        };
+    },
 };
 
 // join() would run a Thread that has not started on the joiner's VM.

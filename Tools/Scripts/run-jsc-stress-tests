@@ -1715,6 +1715,7 @@ end
 THREADS_JIT_MODES = {
     "baseline-eager" => [1, "--useDFGJIT=false", *EAGER_OPTIONS],
     "baseline-eager-no-cjit" => [1, "--useDFGJIT=false", *NO_CJIT_OPTIONS, *EAGER_OPTIONS],
+    "baseline-eager-small-heap" => [1, "--useDFGJIT=false", "--gcMaxHeapSize=2000000", "--scribbleFreeCells=true", *EAGER_OPTIONS],
     "dfg-eager" => [2, *EAGER_OPTIONS],
     "dfg-eager-no-cjit" => [2, *NO_CJIT_OPTIONS, *EAGER_OPTIONS],
     "ftl-eager" => [3, *FTL_OPTIONS, *EAGER_OPTIONS],
@@ -1768,7 +1769,7 @@ def runInThreads
     }
 end
 
-# useJSThreads turns off the JIT tiers, which are what most of the other modes vary.
+# Of the JIT modes, only those that pass. JSTests/threads-jit.yaml has all.
 def defaultRunThreads
     unless supportsJSThreads?
         skip
@@ -1781,6 +1782,7 @@ def defaultRunThreads
     run("no-jit-destroy-vm", "--useJIT=false", "--destroy-vm")
     run("small-heap", "--gcMaxHeapSize=2000000", "--scribbleFreeCells=true")
     run("collect-continuously", *COLLECT_CONTINUOUSLY_OPTIONS) if shouldCollectContinuously?
+    threadsJITModes.each { | kind, tier, options | run(kind, *options) if tier == 1 }
 end
 
 def defaultSpotCheckNoMaximalFlush

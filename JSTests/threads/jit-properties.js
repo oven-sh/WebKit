@@ -38,6 +38,16 @@ raceHotCode({
             Object.defineProperty(x, "a", { value: 3, writable: false }); Object.defineProperty(x, "a", { value: 4 })
             Object.assign(x, { a: 3 }); Object.freeze(x)`,
     },
+    // Only its slot refers to the value.
+    collected: {
+        subjects: objects.map(object => `Object.assign(${object}, { a: { value: [1] } })`),
+        reads: lines`
+            x.a?.value[0]
+            (a => (new Array(50).fill(a), a?.value[0]))(x.a)`,
+        changes: lines`
+            delete x.a; edenGC(); x.other = { value: [9] }; fullGC()
+            Object.defineProperty(x, "a", { get: () => ({ value: [2] }) }); fullGC(); x.other = { value: [9] }; Object.defineProperty(x, "a", { value: { value: [3] } }); edenGC()`,
+    },
     absent: {
         subjects: objects,
         reads: lines`
