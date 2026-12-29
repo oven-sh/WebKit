@@ -804,6 +804,9 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationMaterializeObjectInOSR, HeapCell*, (J
 
         // FIXME: Share the code with CommonSlowPaths. Currently, codeBlock etc. are slightly different.
         IndexingType indexingMode = profile->selectIndexingType();
+        // The VM that compiled the code may have seen more than this one.
+        if (threadsEnabled()) [[unlikely]]
+            indexingMode = std::max(indexingMode, immutableButterfly->indexingMode());
         Structure* structure = globalObject->arrayStructureForIndexingTypeDuringAllocation(indexingMode);
         ASSERT(isCopyOnWrite(indexingMode));
         ASSERT(!structure->outOfLineCapacity());

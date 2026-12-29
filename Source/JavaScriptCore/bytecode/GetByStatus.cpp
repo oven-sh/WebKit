@@ -260,8 +260,11 @@ GetByStatus::GetByStatus(const ModuleNamespaceAccessCase& accessCase)
 GetByStatus GetByStatus::computeForPropertyInlineCacheWithoutExitSiteFeedback(const ConcurrentJSLocker& locker, CodeBlock* profiledBlock, PropertyInlineCache* propertyCache, CallLinkStatus::ExitSiteData callExitSiteData, CodeOrigin)
 {
     PropertyInlineCacheSummary summary = PropertyInlineCache::summary(locker, profiledBlock->vm(), propertyCache);
-    if (!isInlineable(summary))
+    if (!isInlineable(summary)) {
+        if (threadsEnabled() && propertyCache && propertyCache->canBeMegamorphic && !propertyCache->hasMegamorphicGetterWithThreads)
+            return GetByStatus(Megamorphic, /* wasSeenInJIT */ true);
         return GetByStatus(summary, propertyCache);
+    }
     
     // Finally figure out if we can derive an access strategy.
     GetByStatus result;

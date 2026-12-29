@@ -134,6 +134,7 @@ bool DesiredWatchpoints::hasFoldAt(const CodeOrigin& origin) const
 
 NEVER_INLINE void DesiredWatchpoints::didFold(const CodeOrigin* origin)
 {
+    ASSERT(!isTooLateToFold(origin));
     if (origin || m_currentOrigin)
         m_originsOfFolds.add(withoutCheckpoint(origin ? *origin : (*m_currentOrigin)()));
     else

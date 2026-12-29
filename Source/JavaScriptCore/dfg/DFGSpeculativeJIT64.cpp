@@ -6106,6 +6106,7 @@ void SpeculativeJIT::compile(Node* node)
     case ReleaseHolds:
     case BeginStrip:
     case RetestStructure:
+    case ExpectAccess:
     case CheckReload:
     case StripGoesOn:
         DFG_CRASH(m_graph, node, "Unexpected node"_s);

@@ -449,6 +449,7 @@ static bool isBrief(Graph& graph, Node* node)
     case BooleanToNumber:
     case CheckStructure:
     case RetestStructure:
+    case ExpectAccess:
     case CheckReload:
     case CheckStructureOrEmpty:
     case CheckArray:
@@ -740,6 +741,7 @@ private:
         case AssertNotEmpty:
         case CheckStructure:
         case RetestStructure:
+        case ExpectAccess:
         case CheckReload:
         case CheckStructureOrEmpty:
         case CheckPrivateBrand:
@@ -956,6 +958,7 @@ public:
         if (m_graph.m_form == SSA)
             findNewObjects();
         insertPointsOfFolds();
+        m_graph.watchpoints().didInsertPoints();
 
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             m_block = block;
@@ -1028,6 +1031,9 @@ private:
                     m_insertionSet.insertNode(indexOfPoint, SpecNone, InvalidationPoint, node->origin)->owner = block;
                     hasLoaded = false;
                 };
+                // The back ends ask for this.
+                if (node->op() == GetByVal && node->arrayMode().type() == Array::String && node->arrayMode().isOutOfBounds())
+                    m_graph.isWatchingStringPrototypeChainIsSaneWatchpoint(node);
                 // The test of a store's structure belongs to its write, which has no point in it.
                 if (node->op() == FilterPutByStatus && !node->putByStatus()->makesCalls()) {
                     originOfStore = { };
@@ -1211,6 +1217,8 @@ private:
 
     bool tryAllowPlainStore(const StructureSet& structures, unsigned identifierNumber, PropertyOffset offset)
     {
+        if (!Options::usePlainStoresWithThreads())
+            return false;
         for (Structure* structure : structures) {
             WatchpointSet* set = PlainStores::tryAllow(vm(), structure, m_graph.identifiers()[identifierNumber], offset);
             if (!set)

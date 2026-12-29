@@ -270,10 +270,16 @@ AccessGenerationResult PropertyInlineCache::addAccessCase(const GCSafeConcurrent
         return result;
     })(accessCase.releaseNonNull());
     if (threadsEnabled()) [[unlikely]] {
-        isMegamorphicWithThreads = result.generatedMegamorphicCode();
-        isFullWithThreads = isMegamorphicWithThreads || result.shouldGiveUpNow();
-        // So the DFG uses a cache there too. Its megamorphic nodes read the MegamorphicCache.
-        tookSlowPath |= isMegamorphicWithThreads;
+        isFullWithThreads = result.shouldGiveUpNow() || (result.generatedMegamorphicCode() && accessType == AccessType::InstanceOf);
+        if (isMegamorphicWithThreads && result.generatedSomeCode()) {
+            // The megamorphic handler stays first.
+            result.handler()->setNext(m_handler->next());
+            m_handler->setNext(result.handler());
+            result.handler()->addOwner(codeBlock);
+            vm.writeBarrier(codeBlock);
+            return result;
+        }
+        isMegamorphicWithThreads |= result.generatedMegamorphicCode();
     }
     if (result.generatedSomeCode()) {
         if (is<HandlerPropertyInlineCache>(*this))
@@ -289,8 +295,6 @@ AccessGenerationResult PropertyInlineCache::addAccessCase(const GCSafeConcurrent
 NEVER_INLINE void PropertyInlineCache::reset(const ConcurrentJSLockerBase& locker, CodeBlock* codeBlock)
 {
     JSC_REMOVABLE_DEFINITION(JIT, &PropertyInlineCache::reset);
-    isFullWithThreads = false;
-    isMegamorphicWithThreads = false;
     m_inlineAccessBaseStructureID.clear();
     if (auto* handlerIC = dynamicDowncast<HandlerPropertyInlineCache>(*this)) {
         if (handlerIC->m_inlinedHandler)
@@ -304,6 +308,14 @@ NEVER_INLINE void PropertyInlineCache::reset(const ConcurrentJSLockerBase& locke
     // This can be called from GC destructor calls, so we don't try to do a full dump
     // of the CodeBlock.
     dataLogLnIf(Options::verboseOSR(), "Clearing structure cache (kind ", static_cast<int>(accessType), ") in ", RawPointer(codeBlock), ".");
+
+    if (threadsEnabled()) [[unlikely]] {
+        isFullWithThreads = false;
+        isMegamorphicWithThreads = false;
+        resetStubAsJumpInAccess(codeBlock);
+        deref();
+        return setCacheType(locker, CacheType::Unset);
+    }
 
     switch (accessType) {
     case AccessType::GetById:
@@ -908,6 +920,7 @@ void HandlerPropertyInlineCache::setInlinedHandler(CodeBlock* codeBlock, Ref<Inl
     }
     case CacheType::ArrayLength:
     case CacheType::StringLength:
+    case CacheType::MegamorphicWithThreads:
     case CacheType::Unset:
     case CacheType::Stub:
         RELEASE_ASSERT_NOT_REACHED();

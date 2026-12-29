@@ -196,6 +196,7 @@ public:
     OSRExitStubs& exitStubs() LIFETIME_BOUND { return m_exitStubs; }
     // Shared code is not patched to go to them.
     void* findExitStub(unsigned exitIndex) const;
+    void addExitStubOfSharedCode(VM&, unsigned exitIndex, MacroAssemblerCodeRef<OSRExitPtrTag>);
 
     bool isInvalidated() const { return !!m_isInvalidated; }
 

@@ -1634,7 +1634,7 @@ const WTF::BitSet<256>* Graph::tryGetConstantRegExpFirstCharacterBitmap(Node* no
 {
     JSGlobalObject* globalObject = nullptr;
     RegExp* regExp = constantRegExpFor(*this, node, globalObject);
-    if (!regExp)
+    if (!regExp || watchpoints().isTooLateToFold(nullptr))
         return nullptr;
 
     // The filter reads one fixed position, so the flags must guarantee a match can only begin there.
@@ -1668,7 +1668,7 @@ std::optional<unsigned> Graph::tryGetConstantRegExpTestMinimumSize(Node* node)
 {
     JSGlobalObject* globalObject = nullptr;
     RegExp* regExp = constantRegExpFor(*this, node, globalObject);
-    if (!regExp || globalObject->isRegExpRecompiled())
+    if (!regExp || globalObject->isRegExpRecompiled() || watchpoints().isTooLateToFold(nullptr))
         return std::nullopt;
 
     unsigned minimumSize = 0;

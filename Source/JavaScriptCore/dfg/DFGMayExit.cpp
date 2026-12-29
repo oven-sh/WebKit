@@ -124,6 +124,7 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
     case FilterPutByStatus:
     case FilterInByStatus:
     case FilterDeleteByStatus:
+    case ExpectAccess:
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
     case ExtractFromTuple:

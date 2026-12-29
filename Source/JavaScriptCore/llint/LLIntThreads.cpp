@@ -171,6 +171,8 @@ bool PropertyCacheOfThread::getPropertySlotAndRemember(JSGlobalObject* globalObj
         // Objects of one structure can differ in what they have yet to reify.
         if (!isPresent && structure->typeInfo().overridesGetOwnPropertySlot() && !(structure->indexingType() & IsArray))
             return false;
+        if (i < depth && structure->typeInfo().type() == JSFunctionType && JSObject::mightBeSpecialProperty(JSFunctionType, name.uid()))
+            return true;
         if (i)
             prototypes[i - 1] = structure->id();
         storeCallsSetter &= !structure->typeInfo().overridesPut() && !structure->mayHaveImmutableProperties();

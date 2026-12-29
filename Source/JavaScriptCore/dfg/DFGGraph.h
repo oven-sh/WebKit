@@ -1046,8 +1046,11 @@ public:
 
         // The first two fire with the other threads stopped. Only tests make an object that masquerades.
         using enum LinkerIR::Type;
-        if (usesThreads() && type != HavingABadTimeWatchpointSet && type != ArrayBufferDetachWatchpointSet && type != MasqueradesAsUndefinedWatchpointSet) [[unlikely]]
+        if (usesThreads() && type != HavingABadTimeWatchpointSet && type != ArrayBufferDetachWatchpointSet && type != MasqueradesAsUndefinedWatchpointSet) [[unlikely]] {
+            if (watchpoints().isTooLateToFold(origin))
+                return false;
             watchpoints().didFold(origin);
+        }
 
         if (watchpoints().isWatched(set))
             return true;

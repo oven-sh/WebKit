@@ -1,0 +1,362 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#include "config.h"
+#include "DFGSharedAccessValidation.h"
+
+#if ENABLE(DFG_JIT) && ASSERT_ENABLED
+
+#include "DFGClobberize.h"
+#include "DFGClobbersExitState.h"
+#include "DFGGraph.h"
+#include "DFGInsertionSet.h"
+#include "DFGPhase.h"
+#include "JSCInlines.h"
+#include "JSLexicalEnvironment.h"
+
+namespace JSC::DFG {
+
+// This goes by clobberize() alone, and uses nothing of the phases that it checks.
+namespace SharedAccessValidation {
+
+static bool canChange(AbstractHeap heap)
+{
+    for (auto kind : { CatchLocals, HeapObjectCount, InternalState, MathDotRandomState, RegExpState, WallClock, Watchpoint_fire, GetterSetter_getter, GetterSetter_setter,
+        JSCell_cellState, JSCell_typeInfoFlags, JSPropertyNameEnumerator_cachedPropertyNames, JSObject_butterfly, Butterfly_vectorLength }) {
+        if (heap.kind() == kind)
+            return false;
+    }
+    return heap.overlaps(Heap) && heap != SharedHeap::fixedMiscFields();
+}
+
+struct Access {
+    Access(Graph& graph, Node* node)
+    {
+        auto visit = [&](AbstractHeap heap, bool isRead) {
+            if (!canChange(heap))
+                return;
+            isShared = true;
+            if (isRead && heap.overlaps(JSCell_structureID))
+                header = heap;
+            else if (isRead && heap != JSCell_indexingType && (!contents || contents == Butterfly_publicLength || contents == MiscFields))
+                contents = heap;
+        };
+        clobberize(graph, node, [&](AbstractHeap heap) { visit(heap, true); }, [&](AbstractHeap heap) { visit(heap, false); }, NoOpClobberize());
+        if (!isShared || contents.kind() == Absolute || node->op() == PutGlobalVariable)
+            return;
+        if (node->hasStorageAccessData()) {
+            object = node->child2().node();
+            return;
+        }
+        graph.doToChildren(node, [&](Edge edge) {
+            if (!object && !edge->isTuple() && edge->hasJSResult() && (!isGeneric() || edge->prediction() & SpecObject))
+                object = edge.node();
+        });
+    }
+
+    bool isGeneric() const { return !!header && header != JSCell_structureID; }
+
+    bool isShared { false };
+    AbstractHeap header;
+    AbstractHeap contents;
+    Node* object { nullptr };
+};
+
+class MarkingPhase : public Phase {
+public:
+    MarkingPhase(Graph& graph)
+        : Phase(graph, "shared access marking"_s)
+    {
+    }
+
+    bool run()
+    {
+        InsertionSet insertionSet(m_graph);
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            for (unsigned index = 0; index < block->size(); ++index) {
+                Node* node = block->at(index);
+                Access access(m_graph, node);
+                if (node->op() == MovHint && node->origin.exitOK && hasFoldedResult(node))
+                    access.contents = Watchpoint_fire;
+                else if ((!access.header && !access.contents) || (!!access.header && !access.object) || mayBeAnsweredByType(node))
+                    continue;
+                Node* object = access.object ? access.object : insertionSet.insertConstant(index, node->origin, jsUndefined());
+                insertionSet.insertNode(index, SpecNone, ExpectAccess, node->origin, OpInfo(std::bit_cast<uint64_t>(access.header)), OpInfo(std::bit_cast<uint64_t>(access.contents)), Edge(object));
+            }
+            insertionSet.execute(block);
+        }
+        return true;
+    }
+
+private:
+    static bool mayBeAnsweredByType(Node* node)
+    {
+        switch (node->op()) {
+        case CompareEq:
+        case CompareGreater:
+        case CompareGreaterEq:
+        case CompareLess:
+        case CompareLessEq:
+        case UnwrapGlobalProxy:
+        // The access has a butterfly of that shape, which is checked.
+        case CheckArray:
+        case CheckArrayOrEmpty:
+        case Arrayify:
+        case ArrayifyToStructure:
+        case GetValidatedButterfly:
+            return true;
+        case CheckStructure:
+        case CheckStructureOrEmpty:
+            return node->structureSet().isEmpty() || !node->structureSet().at(0)->isObject();
+        default:
+            return false;
+        }
+    }
+
+    // What the parser has folded, as far as that shows without asking for its watchpoints.
+    bool hasFoldedResult(Node* hint)
+    {
+        Node* value = hint->child1().node();
+        CodeOrigin origin = hint->origin.semantic;
+        if (value->origin.semantic != origin)
+            return false;
+        switch (m_graph.baselineCodeBlockFor(origin)->instructions().at(origin.bytecodeIndex())->opcodeID()) {
+        case op_get_by_id:
+            if (value->op() == MultiGetByOffset)
+                return value->multiGetByOffsetData().cases.containsIf([](auto& getCase) { return getCase.method().kind() == GetByOffsetMethod::Constant && !getCase.method().constant()->value().isUndefined(); });
+            return false;
+        case op_create_this:
+        case op_create_generator:
+        case op_create_async_generator:
+            return value->op() == NewObject || value->op() == NewInternalFieldObject;
+        default:
+            return false;
+        }
+    }
+};
+
+class ValidationPhase : public Phase {
+public:
+    ValidationPhase(Graph& graph)
+        : Phase(graph, "shared access validation"_s)
+    {
+    }
+
+    bool run()
+    {
+        Vector<std::optional<State>> atHead(m_graph.numBlocks());
+        Vector<BasicBlock*> worklist;
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            if (block->predecessors.isEmpty()) {
+                atHead[block->index()].emplace();
+                worklist.append(block);
+            }
+        }
+        while (!worklist.isEmpty()) {
+            BasicBlock* block = worklist.takeLast();
+            m_state = *atHead[block->index()];
+            for (Node* node : *block)
+                execute(node);
+            for (BasicBlock* successor : block->successors()) {
+                auto& state = atHead[successor->index()];
+                if (State met = m_state.meet(state.value_or(m_state)); state != met) {
+                    state = met;
+                    worklist.append(successor);
+                }
+            }
+        }
+
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            if (atHead[block->index()]) {
+                m_state = *atHead[block->index()];
+                validateBlock(block);
+            }
+        }
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            for (Node* node : *block) {
+                if (node->op() == ExpectAccess)
+                    node->removeWithoutChecks();
+            }
+        }
+        return true;
+    }
+
+private:
+    // The last shared access, and what has been looked at behind it.
+    struct State {
+        State meet(State other) const
+        {
+            if (other.lastAccess != lastAccess)
+                other.lastAccess = nullptr;
+            other.hasPoint &= hasPoint;
+            other.butterflies.removeAllMatching([&](Node* butterfly) { return !butterflies.contains(butterfly); });
+            return other;
+        }
+        friend bool operator==(const State&, const State&) = default;
+
+        Node* lastAccess { nullptr };
+        bool hasPoint { true };
+        Vector<Node*> butterflies;
+    };
+
+    // Whether it has escaped is not checked.
+    bool isAllocation(Node* node)
+    {
+        if (!node || node->op() == GetLazyClosureVar || node->op() == ToThis)
+            return false;
+        return node->op() == CreateThis || node->op() == ObjectCreate || (writesOverlap(m_graph, node, HeapObjectCount) && !clobbersHeap(m_graph, node));
+    }
+
+    static bool isSame(Node* a, Node* b) { return a == b || (a && b && a->hasConstant() && b->hasConstant() && a->constant() == b->constant()); }
+
+    Node* butterflyOf(Node* node)
+    {
+        Node* result = nullptr;
+        if (node->hasArrayMode() && node->arrayMode().usesButterfly()) {
+            m_graph.doToChildren(node, [&](Edge edge) {
+                if (edge->hasStorageResult())
+                    result = edge.node();
+            });
+        }
+        return result;
+    }
+
+    void execute(Node* node)
+    {
+        if (Access access(m_graph, node); access.isShared && (access.isGeneric() || !isAllocation(access.object))) {
+            m_state = { node, false, { } };
+            if (Node* butterfly = butterflyOf(node))
+                m_state.butterflies.append(butterfly);
+        }
+        if (node->op() == InvalidationPoint)
+            m_state.hasPoint = true;
+        else if (node->op() == GetValidatedButterfly || node->op() == CheckButterfly)
+            m_state.butterflies.append(node->op() == CheckButterfly ? node->child2().node() : node);
+    }
+
+    bool accesses(Node* node, Node* object, AbstractHeap heap)
+    {
+        if (!node || !heap || !accessesOverlap(m_graph, node, heap))
+            return false;
+        Access access(m_graph, node);
+        return access.isShared && (!access.object || object->isUndefinedOrNullConstant() || access.isGeneric() || isSame(access.object, object));
+    }
+
+    static std::pair<AbstractHeap, AbstractHeap> heapsOf(Node* mark)
+    {
+        auto [header, contents] = mark->expectedHeaps();
+        return { std::bit_cast<AbstractHeap>(header), std::bit_cast<AbstractHeap>(contents) };
+    }
+
+    bool answers(Node* node, Node* mark)
+    {
+        auto [header, contents] = heapsOf(mark);
+        return accesses(node, mark->child1().node(), !header ? header : AbstractHeap(JSCell_structureID)) || accesses(node, mark->child1().node(), contents);
+    }
+
+    bool isFolded(Node* mark)
+    {
+        auto [header, contents] = heapsOf(mark);
+        if (auto* scope = mark->child1()->dynamicCastConstant<JSLexicalEnvironment*>(); scope && contents.kind() == ScopeProperties) {
+            ConcurrentJSLocker locker(scope->symbolTable()->m_lock);
+            auto* entry = scope->symbolTable()->entryFor(locker, ScopeOffset(contents.payload().value32()));
+            if (!entry || entry->isReadOnly())
+                return true;
+        }
+        if (!!header && mark->child1()->hasConstant() && !mark->child1()->asJSValue().isObject())
+            return true;
+        return m_state.hasPoint && header != JSCell_structureID && (mark->child1()->hasConstant() || m_graph.watchpoints().hasFoldAt(mark->origin.semantic));
+    }
+
+    void validateBlock(BasicBlock* block)
+    {
+        Vector<Node*> marks;
+        // The end of a write is as good as a test.
+        Node* objectOfWrite = nullptr;
+        bool isInWrite = false;
+        CodeOrigin originOfStore;
+        for (Node* node : *block) {
+            if (node->op() == ForceOSRExit || node->op() == Unreachable)
+                return;
+            auto require = [&](bool condition, Node* culprit, ASCIILiteral message) {
+                if (!condition)
+                    DFG_CRASH(m_graph, culprit, message);
+            };
+            auto hasTest = [&](Node* object) {
+                return isAllocation(object) || isSame(object, objectOfWrite) || (m_state.lastAccess && !clobbersHeap(m_graph, m_state.lastAccess) && accesses(m_state.lastAccess, object, JSCell_structureID));
+            };
+
+            bool isEffect = node->isTerminal() || clobbersExitState(m_graph, node);
+            marks.removeAllMatching([&](Node* mark) {
+                bool isLate = node->origin.forExit != mark->origin.forExit;
+                if ((!isLate && answers(node, mark)) || ((isEffect || isLate) && isFolded(mark)))
+                    return true;
+                require(!isLate && !node->isTerminal(), mark, "A read is answered from before the last shared access"_s);
+                return false;
+            });
+
+            // Only the test of its own object lies between a store and its point.
+            bool beginsStore = node->op() == FilterPutByStatus && !node->putByStatus()->makesCalls();
+            if ((beginsStore || (isEffect && node->origin.semantic != originOfStore)) && node->origin.exitOK && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
+                require(m_state.hasPoint, node, "A fold has no invalidation point behind the last shared access"_s);
+            if (beginsStore)
+                originOfStore = node->origin.semantic;
+
+            switch (node->op()) {
+            case ExpectAccess: {
+                Node* last = m_state.lastAccess;
+                if (!isAllocation(node->child1().node()) && !(!heapsOf(node).second && hasTest(node->child1().node())) && !(last && !clobbersHeap(m_graph, last) && answers(last, node)))
+                    marks.append(node);
+                break;
+            }
+            case BeginWrite:
+                objectOfWrite = node->child1().node();
+                isInWrite = true;
+                if (m_state.hasPoint)
+                    originOfStore = node->origin.semantic;
+                break;
+            case EndWrite:
+                isInWrite = false;
+                break;
+            case GetByOffset:
+            case GetGetterSetterByOffset:
+            case PutByOffset:
+                require(hasTest(node->child2().node()) || (node->child2()->hasConstant() && m_graph.watchpoints().hasFoldAt(node->origin.semantic)), node, "A structure is used behind another shared access"_s);
+                break;
+            case GetByVal:
+            case GetArrayLength:
+                if (Node* butterfly = butterflyOf(node); butterfly && !isAllocation(m_graph.child(node, 0).node())) {
+                    require(m_state.butterflies.contains(butterfly), node, "A butterfly is used behind another shared access"_s);
+                    if (node->op() == GetByVal && m_graph.m_form == SSA && node->arrayMode().permitsBoundsCheckLowering())
+                        require(m_state.lastAccess && m_state.lastAccess->op() == GetArrayLength && butterflyOf(m_state.lastAccess) == butterfly, node, "A length is used behind another shared access"_s);
+                }
+                break;
+            default:
+                break;
+            }
+            execute(node);
+            if (!isInWrite && m_state.lastAccess == node)
+                objectOfWrite = nullptr;
+        }
+    }
+
+    State m_state;
+};
+
+} // namespace SharedAccessValidation
+
+bool performSharedAccessMarking(Graph& graph)
+{
+    return runPhase<SharedAccessValidation::MarkingPhase>(graph);
+}
+
+bool performSharedAccessValidation(Graph& graph)
+{
+    return runPhase<SharedAccessValidation::ValidationPhase>(graph);
+}
+
+} // namespace JSC::DFG
+
+#endif // ENABLE(DFG_JIT) && ASSERT_ENABLED

@@ -100,16 +100,18 @@ What is generated in a `SharedCodeScope` can run on any VM of the group. That is
 ## Shared optimized code
 
 A function that has a copy on another VM is optimized once for all (`DFG::SharedCode`). Each VM runs that `JITCode` through an optimized `CodeBlock` of its own, an *instance*. The one that was compiled is the *original*.
-Any other function, and code at the top level, gets code for its own VM, with constant addresses and patched calls.
+Any other function, and code at the top level, gets code for its own VM, with constant addresses and patched calls. That is a few percent faster.
 
 - **An instance has all that changes,** in its `JITData`: inline caches, call links, counters, the state of entry at loops, and the ramps of exits. So with threads the FTL's caches call handlers too, and direct calls go through data.
   The compiler emits the address of a model, which the assembler turns into a load from the `JITData`.
 - **The original has the watchpoints and the weak references,** and the instances keep it alive. A change of a fact posts each instance to its VM.
-- **An instance that exits too much leaves alone.** The code is no longer offered, but the VMs that it suits keep it. A VM that has had to leave three times compiles that function for itself.
+- **An instance that exits too much leaves alone.** None of the function's code is offered any more, but the VMs that it suits keep it, unless a frame of the one that has left goes on long enough for the FTL. A VM that has had to leave three times compiles that function for itself.
+- **A VM that has made the same classes again compiles for itself.** It finds that out before it takes the code, from the structures in its inline caches (`isForOtherClassesThan()`).
+  That misses classes with private fields and objects from `Object.create()`, which exit first. Over the budget, the VM takes the code all the same.
 - **One VM compiles, from its own profiles.** The first to get to the threshold claims the function and tier, and the others stay in the tier below until they can take the code. A claim runs out,
   because only its own thread can finalize the plan, and that may be waiting.
 - **An exit goes on in the copies of the VM that takes it.** So a VM that takes code makes a copy of each inlined function. It may have no closure of that, so its variables are resolved as those of the first copy are.
-- **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest.
+- **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest. Over the budget a ramp is kept only from its second use, and in a pool that is nearly full not at all.
 - **A node that needs something of one VM calls `SharedCodeScope::keepToOneVM()`.** Then each VM compiles that function for itself. Direct `eval` is one.
 
 `--useSharedOptimizedCode=0` turns it off. `--forceSharedOptimizedCode=1` makes this kind of code with one VM too, so that any test covers it.
@@ -124,9 +126,9 @@ So readers need no owner, no right and no watchpoint, and do not write to the ob
 | --- | --- |
 | Read a named property or a variable | As without threads |
 | Read an element or a length | As without threads, from a butterfly that was validated when it was loaded |
-| Overwrite a property in the cell, or a variable | As without threads |
+| Overwrite a variable | As without threads |
 | Any store to an object that has not escaped | As without threads |
-| Add a property, overwrite one in the butterfly, store an element, `push()` | In a [write](#writes): no atomic operation for the owner, and the lock for others |
+| Add or overwrite a property, store an element, `push()` | In a [write](#writes): no atomic operation for the owner, and the lock for others |
 | Overwrite elements in a loop that calls nothing | As without threads, behind a [hold](#holds) |
 
 Ownership only makes the fifth row cheaper. No fact rests on it, so a tag may vanish at any time, and a failed test of one is never an exit.
@@ -150,7 +152,7 @@ Memory safety never rests on a structure being the current one. So a proof by `t
 
 With `threadsUseJIT()`, **a slot has one name and one kind for as long as its object lives** (`StableSlots.h`). The kinds are value, accessor, custom value and custom accessor. The interpreter and C++ keep their protocols, and add only this:
 
-- A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties but the private ones.
+- A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties but the private ones, and stops the other threads for the `lastIndex` of a RegExp.
 - **A retired slot keeps its value** until every other thread has polled. So code that has missed the change goes on as if that had not happened yet. The first collection after that lets go of the value.
 - An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary, and with 1024 it is not flattened again.
 - The header of an array with named properties does not move, so its `shift()` moves the elements.
@@ -161,7 +163,10 @@ On ARM64 each read depends on a load of the structure, and each store that needs
 
 ### Overwriting in the cell
 
-A late store is safe too: it lands in the property's slot, or in a retired one, and then counts as made before the deletion. But it must not land in a property that has become read-only, whose value has been folded,
+Only `Atomics` do this outside of a write, and optimized code with `usePlainStoresWithThreads`, which is off: the processor can test the structure before an earlier store is visible,
+so `o.x = 10; o.y = 11` against `delete o.y; o.x = 1` could end with the first store and without the second.
+
+A late store is safe: it lands in the property's slot, or in a retired one, and then counts as made before the deletion. But it must not land in a property that has become read-only, whose value has been folded,
 or that `Object.defineProperty()` reads and writes back. So the group has two bits for each hash of a name, an offset and an inline capacity. They go from *unclaimed* to *plain* or *guarded*, by a compare-and-swap.
 
 - The compiler claims *plain* for an overwrite, and watches that. If the key is guarded, the store is a write.
@@ -189,11 +194,21 @@ Every heap is shared unless `isShared()` lists it. That goes for each node that 
 So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsKeepProgramOrder` a load would only count as a store to its own heap.
 
 - **A bytecode that rests on a watchpoint has an invalidation point** behind its loads and in front of its effects, unless there has been no shared access since the last one. `DesiredWatchpoints::addLazily()` notes the bytecode, and the last phase
-  inserts the point. If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late to ask for a point.
+  inserts the point. If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late for a point, so it is told that the watchpoint has fired unless the bytecode has one.
 - There are four exceptions, which are off and only for testing: `keepProofsOfOwnReadsWithThreads` (a deleted property can be read behind a store to its successor), `keepProofsOfElementsWithThreads`,
   `keepBoundsWithThreads` (an element can be read behind a shorter length) and `compareReloadsWithThreads`.
 
 `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
+
+### Validation
+
+`--validateSharedAccesses=1`, in a build with assertions, checks the final graph by `clobberize()` alone. Behind fixup, each node that reads something mutable gets an `ExpectAccess` in front, which stays whatever becomes of the node. In the end:
+
+- Each is answered by an access to that heap of that object, in its own bytecode or as the last shared access. For a constant object an invalidation point will do, but not in place of a test.
+- The last shared access in front of a `GetByOffset` or `PutByOffset` is a test of its object, and in front of an element it is the load of the length. A butterfly has been loaded or compared since.
+- A bytecode that rests on a watchpoint has a point with no shared access between that and its first effect.
+
+It takes `clobberize()` and the inside of a node on trust, tells no two indices apart, and takes any allocation for unescaped. Of the parser's folds it knows only those that were noted, and a few by their shape.
 
 ### Writes
 
@@ -209,7 +224,7 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
 - `ThreadsAccess` has this for the assembler. Any cell can get a tag, so `CellLockAssembler::tryLock()` is not for the JITs. In the DFG and the FTL a late phase puts `BeginWrite` and `EndWrite` around the usual nodes, with one pair for a run of stores to one object, and none if it has not escaped.
 - An array or plain object that JIT code makes is born with the tag. Any other cell gets it from its first write, also after a collection. A sample of the locks gives one to a cell of another heap, while the VM is within its budget.
   For a shared write that is `SharedRead`, which lets all threads make such writes in sections.
-- **Handing over** costs nothing if the consumer reads, or overwrites in the cell. Otherwise it takes each object with a fence, until the producer's budget is spent. Then taking is free, and the producer's writes lock for some 60 ms. Nobody stops or waits for a poll.
+- **Handing over** costs nothing if the consumer only reads. Otherwise it takes each object with a fence, until the producer's budget is spent. Then taking is free, and the producer's writes lock for some 60 ms. Nobody stops or waits for a poll.
 
 ### Polls and loops
 
@@ -317,12 +332,15 @@ A loaded value without a watchpoint (`addLoadedProperty()`) is tested in the sam
 
 Only the thread of a `CodeBlock` changes its caches, and **no case rests on a watchpoint.** A case names the structure of each prototype on its way, and its code compares them at each use.
 
-- `accessCaseWithThreads()` is the table of cases. `InlineCacheCompiler::CaseWithThreads` emits those that have a form for threads, for handlers and for the stubs of the FTL. They get at objects through `ThreadsAccess` and `ElementAssembler`, and take no lock by themselves.
+- `accessCaseWithThreads()` is the table of cases. `InlineCacheCompiler::CaseWithThreads` emits those that have a form for threads. All tiers use handlers. They get at objects through `ThreadsAccess` and `ElementAssembler`, and take no lock by themselves.
 - A handler's code depends only on `shapeOfHandlerWithThreads()`, and is [shared](#shared-code). Those of custom and intrinsic getters and of poly proto objects belong to a VM.
 - A site has one slow operation for good, in `RepatchWithThreads.cpp`. That notes the structures of the chain before the access (`PrototypeChainSnapshot`), and makes a case only if they are the same afterwards.
   It drops the cases of changed prototypes when it adds one.
 - A case also has the usual `ObjectPropertyConditionSet`. That is for the `*Status` classes, and nothing has watched it.
-- `MegamorphicCacheWithThreads` has the structures of the prototypes in its entries, in place of an epoch. There is no `MegamorphicCache`, so a megamorphic site tells the DFG that it takes the slow path, and gets a cache there too.
+- `MegamorphicCacheWithThreads` has the structures of the prototypes in its entries, in place of an epoch. There is no `MegamorphicCache`, so a megamorphic site tells the DFG that it takes the slow path, and gets a cache there too. `instanceof` needs neither.
+  A megamorphic `GetById` looks at the table in line, and its cache fills it.
+  A site becomes megamorphic whatever its other cases are. What no entry can stand for gets a case behind the megamorphic handler.
+  A key never takes an atom of the other width for its own, so it makes its site megamorphic, and has entries under its own characters.
 
 ## Compiling for several VMs
 

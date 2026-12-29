@@ -334,7 +334,10 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileOSRExit, void, (CallFrame* cal
                 exitIndex, exit.m_dfgNodeIndex, toUTF8CString(exit.m_codeOrigin),
                 toUTF8CString(exit.m_kind), toUTF8CString(*codeBlock),
                 toUTF8CString(ignoringContext<DumpContext>(operands)));
-        codeBlock->dfgJITData()->appendExitStub(exitIndex, exitCode);
+        if (jitCode->common.shared) [[unlikely]]
+            codeBlock->dfgJITData()->addExitStubOfSharedCode(vm, exitIndex, exitCode);
+        else
+            codeBlock->dfgJITData()->appendExitStub(exitIndex, exitCode);
     }
 
     if (jitCode->isUnlinked())

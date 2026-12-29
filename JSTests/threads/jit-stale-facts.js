@@ -252,3 +252,11 @@ atEachNode("a folded property of an object that has had a transition", {
     change(flag) { constantHolder.more = 1; constantHolder.x = "new"; flag.isOn = true; },
     check: ([, isOn, x]) => !isOn || x === "new",
 });
+
+atEachNode("the lastIndex of a restricted RegExp", {
+    prepare() { },
+    make: () => [/a/g],
+    use(regExp) { return regExp.lastIndex; },
+    change(regExp) { Thread.restrict(regExp); regExp.lastIndex = 77; },
+    check: result => result !== 77,
+});

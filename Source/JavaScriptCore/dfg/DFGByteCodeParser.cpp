@@ -7883,6 +7883,11 @@ void ByteCodeParser::handleGetById(
         }
     }
     if (type == AccessType::GetById) {
+        if (getByStatus.isMegamorphicWithThreads() && identifier != Identifiers::lengthAtom()) {
+            data->m_cacheType = CacheType::MegamorphicWithThreads;
+            set(destination, addToGraph(GetById, OpInfo(data), OpInfo(prediction), base));
+            return;
+        }
         if (getByStatus.isMegamorphic() && canUseMegamorphicGetById(identifier.uid())) {
             set(destination, addToGraph(GetByIdMegamorphic, OpInfo(data), OpInfo(prediction), base));
             return;

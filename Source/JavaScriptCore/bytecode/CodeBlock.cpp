@@ -1036,8 +1036,11 @@ NEVER_INLINE CodeBlock* CodeBlock::createCopyForThread(VM& vm, JSScope* scope)
     LLInt::setEntrypoint(copy);
     copy->m_rareData->m_originalOfCopy.set(vm, copy, this);
 #if ENABLE(JIT)
-    if (threadsUseJIT() && copy->sharedBaselineCode())
-        copy->jitSoon();
+    if (threadsUseJIT()) {
+        if (copy->sharedBaselineCode())
+            copy->jitSoon();
+        vm.groupMember()->numberOfCopies.fetch_add(1, std::memory_order_relaxed);
+    }
 #endif
     if (Debugger* debugger = globalObject()->debugger()) [[unlikely]]
         debugger->registerCodeBlock(copy);
@@ -1091,6 +1094,13 @@ auto CodeBlock::offerOfOptimizedCode(const ConcurrentJSLocker&, unsigned key) ->
     }
     offers.append({ { }, { }, key });
     return offers.last();
+}
+
+void CodeBlock::withdrawOffersOfOptimizedCode()
+{
+    ConcurrentJSLocker locker(m_lock);
+    for (auto& offer : m_rareData->m_offersOfOptimizedCode)
+        offer.code.clear();
 }
 
 // Code that several VMs run counts once toward the size of the heap.
@@ -1422,6 +1432,9 @@ CodeBlock::~CodeBlock()
         vm.m_perBytecodeProfiler->notifyDestruction(this);
 
     if (!vm.heap.isShuttingDown()) [[likely]] {
+        if (threadsUseJIT() && m_rareData && m_rareData->m_originalOfCopy && !m_alternative) [[unlikely]]
+            vm.groupMember()->numberOfCopies.fetch_sub(1, std::memory_order_relaxed);
+
         // FIXME: This check should really not be necessary, see https://webkit.org/b/272787
         ASSERT(!m_metadata || m_metadata->unlinkedMetadata());
         if (m_metadata && !m_metadata->isDestroyed()) {

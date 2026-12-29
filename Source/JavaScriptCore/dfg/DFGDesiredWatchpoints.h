@@ -285,6 +285,8 @@ public:
     void didFold(const CodeOrigin* = nullptr);
     bool hasFoldAnywhere() const { return m_hasFoldAnywhere; }
     bool hasFoldAt(const CodeOrigin&) const;
+    void didInsertPoints() { m_hasPoints = true; }
+    bool isTooLateToFold(const CodeOrigin* origin) const { return m_hasPoints && !(origin ? hasFoldAt(*origin) : m_hasFoldAnywhere); }
 
     void addLazily(WatchpointSet&, NeedsPoint = NeedsPoint::Yes);
     void addLazily(InlineWatchpointSet&, NeedsPoint = NeedsPoint::Yes);
@@ -362,6 +364,7 @@ private:
     const ScopedLambda<CodeOrigin()>* m_currentOrigin { nullptr };
     HashSet<CodeOrigin> m_originsOfFolds;
     bool m_hasFoldAnywhere { false };
+    bool m_hasPoints { false };
 };
 
 } // namespace JSC::DFG
