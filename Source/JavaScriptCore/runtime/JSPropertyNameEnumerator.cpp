@@ -157,7 +157,8 @@ void getEnumerablePropertyNames(JSGlobalObject* globalObject, JSObject* base, Pr
     };
 
     Structure* structure = base->structure();
-    if (structure->canAccessPropertiesQuicklyForEnumeration() && indexedLength == base->getArrayLength()) {
+    // Creating the lazy properties of a function lets go of the shared lock.
+    if (structure->canAccessPropertiesQuicklyForEnumeration() && indexedLength == base->getArrayLength() && !(threadsEnabled() && isJSFunctionType(base->type()))) {
         // Inlined JSObject::getOwnNonIndexPropertyNames()
         base->methodTable()->getOwnSpecialPropertyNames(base, globalObject, propertyNames, DontEnumPropertiesMode::Exclude);
         RETURN_IF_EXCEPTION(scope, void());
