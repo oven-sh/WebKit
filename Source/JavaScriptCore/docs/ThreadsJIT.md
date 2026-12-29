@@ -100,16 +100,18 @@ What is generated in a `SharedCodeScope` can run on any VM of the group. That is
 ## Shared optimized code
 
 A function that has a copy on another VM is optimized once for all (`DFG::SharedCode`). Each VM runs that `JITCode` through an optimized `CodeBlock` of its own, an *instance*. The one that was compiled is the *original*.
-Any other function, and code at the top level, gets code for its own VM, with constant addresses and patched calls.
+Any other function, and code at the top level, gets code for its own VM, with constant addresses and patched calls. That is a few percent faster.
 
 - **An instance has all that changes,** in its `JITData`: inline caches, call links, counters, the state of entry at loops, and the ramps of exits. So with threads the FTL's caches call handlers too, and direct calls go through data.
   The compiler emits the address of a model, which the assembler turns into a load from the `JITData`.
 - **The original has the watchpoints and the weak references,** and the instances keep it alive. A change of a fact posts each instance to its VM.
-- **An instance that exits too much leaves alone.** The code is no longer offered, but the VMs that it suits keep it. A VM that has had to leave three times compiles that function for itself.
+- **An instance that exits too much leaves alone.** None of the function's code is offered any more, but the VMs that it suits keep it, unless a frame of the one that has left goes on long enough for the FTL. A VM that has had to leave three times compiles that function for itself.
+- **A VM that has made the same classes again compiles for itself.** It finds that out before it takes the code, from the structures in its inline caches (`isForOtherClassesThan()`).
+  That misses classes with private fields and objects from `Object.create()`, which exit first. Over the budget, the VM takes the code all the same.
 - **One VM compiles, from its own profiles.** The first to get to the threshold claims the function and tier, and the others stay in the tier below until they can take the code. A claim runs out,
   because only its own thread can finalize the plan, and that may be waiting.
 - **An exit goes on in the copies of the VM that takes it.** So a VM that takes code makes a copy of each inlined function. It may have no closure of that, so its variables are resolved as those of the first copy are.
-- **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest.
+- **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest. Over the budget a ramp is kept only from its second use, and in a pool that is nearly full not at all.
 - **A node that needs something of one VM calls `SharedCodeScope::keepToOneVM()`.** Then each VM compiles that function for itself. Direct `eval` is one.
 
 `--useSharedOptimizedCode=0` turns it off. `--forceSharedOptimizedCode=1` makes this kind of code with one VM too, so that any test covers it.
@@ -397,9 +399,9 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
   A store tests the current length. Unless its array has not escaped, it is in a shared write or behind a [hold](#holds), and tests the shape and the butterfly there.
 - Any other becomes an `AccessSharedElements`, which stands alone. It takes from `CheckArray` and its like only that it has an object, or an array, which has had the shape.
   A miss that gives `undefined` is confirmed in a shared write. A lock that is held, any other miss, an `ArrayStorage` and elements that may move go to an operation, which locks.
-- A read whose length is from before a `pop()` can find the element of a `push()` that has not stored its length yet.
-- On ARM64 a vector does not grow in place, since the load of an element can pass that of the length.
   It needs no write if its array has not escaped. A store to a negative index exits, since a setter could publish the array.
+- Behind its load, a read compares the index with the length again, [as the interpreter does](Threads.md#elements).
+- On ARM64 a vector does not grow in place, since the load of an element can pass that of the length.
 - In the FTL, each case of a polymorphic access has the code of such a node for a shared array.
 - `indexOf()` and `includes()` have their ordinary code in a shared write, if they search numbers, or for an object or a symbol. Otherwise an operation searches, with no lock if the array is an unchanged literal.
 - `slice()` in the FTL allocates by a validated length, and copies in a shared write if the structure, the butterfly and the length are still the same.
@@ -464,6 +466,7 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 ```
 run-jsc-stress-tests --jsc <jsc> JSTests/threads-jit.yaml --filter 'baseline-eager$'
 run-jsc-stress-tests --jsc <jsc> JSTests/threads-stress.yaml --filter 'three-threads-ftl-eager$'
+bun Tools/Scripts/search-interleavings.ts <jsc> --quick --tier ftl
 ```
 
 The first collection is `JSTests/threads` with each tier forced early (`THREADS_JIT_MODES`). The second is `JSTests/stress` inside one Thread and inside three. CI runs the Baseline modes of the first, as part of `JSTests/threads.yaml`.
@@ -478,6 +481,7 @@ as "stayed in the Baseline JIT". To run only the races, set a lower `requiredTie
 | `jit-properties.js`, `jit-assumptions.js`, `jit-elements.js`, `jit-library.js` | Compile a loop around one access, and have another thread change what it rests on. See `resources/hot-races.js` |
 | `jit-one-carrier.js` | The same, with the change made on the reader's VM |
 | `jit-between-instructions.js` | Makes the change behind each instruction of an access in turn, by single-stepping. `hotRaceOptions = { places: 500 }` does that for the other tables. Linux on x86-64 only |
+| `jit-interleavings.js` | A sample of `resources/interleavings.js`, which enumerates short functions, makes each change between each two nodes, and compares the outcome with every interleaving |
 | `jit-memory-order.js` | Stop flags, older values, publication, `Lock` and `Atomics`, for each kind of place |
 | `jit-fuzz-races.js` | The race fuzzer with compiled operations |
 

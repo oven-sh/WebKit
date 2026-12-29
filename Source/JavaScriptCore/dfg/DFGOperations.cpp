@@ -6807,6 +6807,13 @@ static bool shouldTriggerFTLCompile(CodeBlock* codeBlock, JITCode* jitCode)
         dataLogLnIf(Options::verboseOSR(), "Choosing not to FTL-optimize ", *codeBlock, " yet.");
         return false;
     }
+
+    // A frame has gone on for long in code that its VM has left. It can only get further by way of an exit.
+    if (jitCode->common.shared && codeBlock->isJettisoned()) [[unlikely]] {
+        SharedCode::invalidate(*codeBlock, Profiler::JettisonDueToOSRExit, DontCountReoptimization);
+        jitCode->dontOptimizeAnytimeSoon(codeBlock);
+        return false;
+    }
     return true;
 }
 

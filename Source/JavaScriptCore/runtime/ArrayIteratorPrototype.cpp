@@ -40,6 +40,17 @@ JSC_DEFINE_HOST_FUNCTION(arrayIteratorPrivateFuncTryAdvance, (JSGlobalObject*, C
     return JSValue::encode(jsBoolean(iterator->tryAdvance(callFrame->uncheckedArgument(1).asAnyInt(), callFrame->uncheckedArgument(2).asAnyInt())));
 }
 
+JSC_DEFINE_HOST_FUNCTION(arrayIteratorPrivateFuncNextUnderLock, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+
+    JSValue value;
+    bool hasValue = uncheckedDowncast<JSArrayIterator>(callFrame->uncheckedArgument(0))->nextOfArrayLike(globalObject, value);
+    RETURN_IF_EXCEPTION(scope, { });
+    return JSValue::encode(hasValue ? value : globalObject->linkTimeConstant(LinkTimeConstant::orderedHashTableSentinel));
+}
+
+static JSC_DECLARE_HOST_FUNCTION(arrayIteratorProtoFuncNextWithThreads);
 JSC_DEFINE_HOST_FUNCTION(arrayIteratorProtoFuncNextWithThreads, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
