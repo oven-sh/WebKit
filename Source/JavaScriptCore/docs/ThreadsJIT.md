@@ -489,6 +489,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `next()` uses it too. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
   A contended table is [striped](Threads.md#striped-tables), but not while code from before the first Thread can run. It then has a storage that is obsolete and its own successor, so machine code calls the operation.
   The last word of that storage has the stripes. Settling makes an ordinary storage its successor, and clears that word last.
+  Stripes find a substring without resolving it. So in the FTL a `MapGet` whose key may be a rope has no `MapHash`, and gives a rope to an operation.
 - **Weak tables** are searched as in C++, with a look at the version for each bucket.
 - **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, unless that has found the searches of a `test()` dense there, and no match is folded.
   That exception keeps lexers fast, and is a limit: in every tier, after 32 searches in one 16 KB region of a subject, a thread that searches there is a straggler ("Stopping threads" in `Threads.md`).
