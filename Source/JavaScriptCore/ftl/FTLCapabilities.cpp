@@ -238,6 +238,11 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case CheckArrayOrEmpty:
     case CheckDetached:
     case CountExecution:
+    case BeginWrite:
+    case EndWrite:
+    case PublicationFence:
+    case BeginStrip:
+    case StripGoesOn:
     case SuperSamplerBegin:
     case SuperSamplerEnd:
     case GetExecutable:

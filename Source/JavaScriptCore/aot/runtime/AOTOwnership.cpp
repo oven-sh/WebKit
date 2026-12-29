@@ -65,6 +65,8 @@ struct DataWatchpoint {
 };
 
 struct alignas(128) Carrier {
+    OwnershipWords* words { nullptr };
+    // Null with the JIT.
     Instance* instance { nullptr };
     std::atomic<VM*> vm { nullptr };
     std::atomic<LoopHolds*> loopHolds { nullptr };
@@ -100,7 +102,7 @@ enum class MayBeginToMatch : bool { No, Yes };
 
 static void updateWords(Carrier& carrier, MayBeginToMatch mayBeginToMatch = MayBeginToMatch::Yes)
 {
-    OwnershipWords& words = carrier.instance->ownership;
+    OwnershipWords& words = *carrier.words;
     auto expect = [&](uint32_t& word, const DataWatchpoint& watchpoint, uint32_t tag, IndexingType shape = NoIndexingShape) {
         bool isSet = !carrier.isMarking && !watchpoint.hasFired && words.tag != NoTag;
         if (!isSet || mayBeginToMatch == MayBeginToMatch::Yes)
@@ -118,7 +120,7 @@ static void clearWordsThatHaveFired(std::span<Carrier> carriers)
 {
     Locker locker { s_lock };
     for (Carrier& carrier : carriers) {
-        if (carrier.instance)
+        if (carrier.words)
             updateWords(carrier, MayBeginToMatch::No);
     }
 }
@@ -140,7 +142,7 @@ static bool sectionNames(OwnershipWords& words, JSCell* cell)
 static std::span<Carrier> fromFirstThatMatches(std::span<Carrier> carriers, NOESCAPE const Invocable<bool(OwnershipWords&)> auto& matches)
 {
     Locker locker { s_lock };
-    auto first = std::ranges::find_if(carriers, [&](Carrier& carrier) { return carrier.instance && matches(carrier.instance->ownership); });
+    auto first = std::ranges::find_if(carriers, [&](Carrier& carrier) { return carrier.words && matches(*carrier.words); });
     return carriers.subspan(first - carriers.begin());
 }
 
@@ -153,7 +155,7 @@ static void fenceThreadsOf(std::span<Carrier> carriers)
     }
     Locker locker { s_lock };
     for (Carrier& carrier : carriers) {
-        if (!carrier.instance)
+        if (!carrier.words)
             continue;
         // A native thread takes this lock before it first enters the VM, and before it ends.
         MachineThreads& threads = carrier.vm.load()->heap.machineThreads();
@@ -264,10 +266,12 @@ static void stopTaggingPromisesIfOneIsTaken(Carrier& owner, JSCell* cell)
     if (owner.handsOverPromises || (cell->type() != JSPromiseType && !cell->inherits<SavedFrame>()))
         return;
     Locker locker { s_lock };
-    Instance* instance = owner.instance;
-    if (!instance || owner.handsOverPromises.exchange(true))
+    if (!owner.words || owner.handsOverPromises.exchange(true))
         return;
-    WTF::atomicStore<MemoryOrder::Relaxed>(&instance->ownership.handsOverPromises, 1u);
+    WTF::atomicStore<MemoryOrder::Relaxed>(&owner.words->handsOverPromises, 1u);
+    Instance* instance = owner.instance;
+    if (!instance)
+        return;
     for (uint64_t* header : { &instance->allocation.inlineAllocations[static_cast<unsigned>(InlineAllocation::Promise)].header, &instance->coroutines.savedFrameHeader })
         WTF::atomicStore<MemoryOrder::Relaxed>(std::bit_cast<uint8_t*>(header) + JSCell::cellStateOffset(), static_cast<uint8_t>(CellState::DefinitelyWhite));
 }
@@ -289,7 +293,7 @@ uint32_t takeFromOtherOwner(JSCell* cell)
         }
         Carrier& owner = s_carriers[tag];
         if (VM* vm = VMGroup::currentVM(); vm && owner.vm == vm) {
-            s_wordsOfThread = &owner.instance->ownership;
+            s_wordsOfThread = owner.words;
             return header;
         }
         if (!tryChangeTag(cell, tag, BeingTaken))
@@ -474,16 +478,16 @@ uint32_t tryAppendWithoutLock(Instance& instance, JSArray* array, JSValue value)
     return 0;
 }
 
-void didCreateInstance(Instance& instance)
+static void enroll(OwnershipWords& words, VM* vm, Instance* instance)
 {
-    OwnershipWords& words = instance.ownership;
+    words.vm = vm;
     words.tag = NoTag;
     words.processorHasLSE = isARM64_LSE();
     words.loopHolds = &LoopHolds::take();
     static_assert(sizeof(Carrier) == 1 << OwnershipWords::shiftOfQuietOwners);
     words.quietOwners = &s_carriers[0].ownersAreAlone.isQuiet;
     Carrier withoutTag;
-    withoutTag.instance = &instance;
+    withoutTag.words = &words;
     updateWords(withoutTag);
     if (!canFenceAllCores())
         return;
@@ -491,40 +495,111 @@ void didCreateInstance(Instance& instance)
     Locker locker { s_lock };
     for (uint32_t tag = FirstOwner; tag <= LastOwner; ++tag) {
         Carrier& carrier = s_carriers[tag];
-        if (carrier.instance)
+        if (carrier.words)
             continue;
         words.tag = tag;
         carrier.handsOverPromises = false;
         words.bitsOfBirth = static_cast<uint64_t>(tag ^ static_cast<uint8_t>(CellState::DefinitelyWhite)) << 56;
-        carrier.instance = &instance;
-        carrier.vm = instance.vm;
+        carrier.words = &words;
+        carrier.instance = instance;
+        carrier.vm = vm;
         carrier.loopHolds = words.loopHolds;
         carrier.isMarking = true;
         return;
     }
 }
 
-void willDestroyInstance(Instance& instance)
+static void withdraw(OwnershipWords& words)
 {
     forgetWordsOfThread();
-    if (LoopHolds* holds = std::exchange(instance.ownership.loopHolds, nullptr))
+    if (LoopHolds* holds = std::exchange(words.loopHolds, nullptr))
         holds->giveBack();
-    if (instance.ownership.tag == NoTag || !instance.ownership.tag)
+    if (words.tag == NoTag || !words.tag)
         return;
     Locker locker { s_lock };
-    s_carriers[instance.ownership.tag].vm = nullptr;
-    s_carriers[instance.ownership.tag].instance = nullptr;
+    s_carriers[words.tag].vm = nullptr;
+    s_carriers[words.tag].words = nullptr;
+    s_carriers[words.tag].instance = nullptr;
+}
+
+static void setIsMarking(OwnershipWords& words, bool isMarking)
+{
+    if (words.tag == NoTag || !words.tag)
+        return;
+    RELEASE_ASSERT(!words.section);
+    Locker locker { s_lock };
+    Carrier& carrier = s_carriers[words.tag];
+    carrier.isMarking = isMarking;
+    updateWords(carrier);
+}
+
+void didCreateInstance(Instance& instance)
+{
+    enroll(instance.ownership, instance.vm, &instance);
+}
+
+void willDestroyInstance(Instance& instance)
+{
+    withdraw(instance.ownership);
 }
 
 void setIsMarking(Instance& instance, bool isMarking)
 {
-    if (instance.ownership.tag == NoTag || !instance.ownership.tag)
-        return;
-    RELEASE_ASSERT(!instance.ownership.section);
-    Locker locker { s_lock };
-    Carrier& carrier = s_carriers[instance.ownership.tag];
-    carrier.isMarking = isMarking;
-    updateWords(carrier);
+    setIsMarking(instance.ownership, isMarking);
+}
+
+void didCreateVM(VM& vm)
+{
+    enroll(vm.ownership(), &vm, nullptr);
+    didChangeBarrier(vm);
+}
+
+void willDestroyVM(VM& vm)
+{
+    withdraw(vm.ownership());
+    vm.ownership().tag = NoTag;
+}
+
+void didChangeBarrier(VM& vm)
+{
+    setIsMarking(vm.ownership(), vm.heap.mutatorShouldBeFenced());
+}
+
+void useWordsOf(VM& vm)
+{
+    if (OwnershipWords& words = vm.ownership(); words.tag && words.tag != NoTag)
+        s_wordsOfThread = &words;
+}
+
+static bool tryAdopt(VM& vm, JSCell* cell)
+{
+    OwnershipWords& words = vm.ownership();
+    if (words.tag == NoTag)
+        return false;
+    DataWatchpoint& watchpoint = s_carriers[words.tag].ownersAreAlone;
+    setAgainIfPaid(watchpoint);
+    catchUpWithWatchpoints(words);
+
+    int tag = tagOf(cell);
+    if (vm.heap.mutatorShouldBeFenced() || watchpoint.hasFired || tag > Closed || ThreadLocks::wordOf(cell).load() & lockBits)
+        return false;
+    // Another thread may want it back, which must not be what fires the watchpoint.
+    if ((tag >= Unowned || &cell->owningVM() != &vm) && !watchpoint.maySetAgain())
+        return false;
+
+    CellLocker locker { cell };
+    if (!tag && !paysToRemember(words, cell))
+        return false;
+    vm.writeBarrier(cell);
+    return tryChangeTag(cell, tag ? tag : static_cast<int>(CellState::PossiblyGrey), words.tag);
+}
+
+void reviewWrite(VM& vm, JSCell* cell)
+{
+    OwnershipWords& words = vm.ownership();
+    words.random = words.random * 1664525 + 1013904223;
+    words.locksUntilReview = 1 + (words.random >> (tryAdopt(vm, cell) ? 26 : 23));
+    countForLog(s_numberOfLocksOfStubs, words.locksUntilReview);
 }
 
 } // namespace JSC::AOT::Ownership

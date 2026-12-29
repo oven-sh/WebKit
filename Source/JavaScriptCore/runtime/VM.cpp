@@ -29,6 +29,7 @@
 #include "config.h"
 #include "VM.h"
 
+#include "AOTOwnership.h"
 #include "AOTRemovableFeature.h"
 #include "AbortReason.h"
 #include "AccessCase.h"
@@ -144,6 +145,7 @@
 #include "SideDataRepository.h"
 #include "SimpleTypedArrayController.h"
 #include "SourceProviderCache.h"
+#include "StableSlots.h"
 #include "StringSplitCache.h"
 #include "StrongInlines.h"
 #include "StructureChainInlines.h"
@@ -933,6 +935,8 @@ VM::~VM()
     delete m_notExecutedTailCallSiteData;
     if (m_groupMember)
         m_groupMember->propertyCacheOfInterpreter = nullptr;
+    if (threadsUseJIT())
+        AOT::Ownership::willDestroyVM(*this);
     delete emptyList;
 
     if (m_cachedBytecodeTwoCharacterAtoms) {
@@ -2796,6 +2800,10 @@ void VM::removeLoopHintExecutionCounter(const JSInstruction* instruction)
 
 void VM::beginMarking()
 {
+    if (auto* slots = m_groupMember ? m_groupMember->retiredSlots.get() : nullptr) {
+        slots->releaseValues(*this);
+        m_group->plainStores().dropPassingClaimsIfMany();
+    }
     m_microtaskQueues.forEach([&](MicrotaskQueue* microtaskQueue) {
         microtaskQueue->beginMarking();
     });
@@ -2809,6 +2817,8 @@ void VM::reconcileWeakReferencesAtGCEnd()
         cache->reconcileTransitionsAtGCEnd();
     if (auto* cache = m_groupMember ? m_groupMember->propertyCacheOfInterpreter.get() : nullptr)
         cache->reconcileWeakReferencesAtGCEnd(*this);
+    if (auto* slots = m_groupMember ? m_groupMember->retiredSlots.get() : nullptr)
+        slots->removeDeadObjects(*this);
     if (m_retainedStrings)
         m_retainedStrings->removeDeadOwners(heap);
     if (m_hasOwnLastIndices) {

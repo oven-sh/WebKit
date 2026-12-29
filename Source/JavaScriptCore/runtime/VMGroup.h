@@ -24,6 +24,8 @@ class Heap;
 class JSThread;
 class MarkedBlock;
 class OwnLastIndices;
+class PlainStores;
+class RetiredSlots;
 class ThreadCarrier;
 class ThreadMemory;
 class ThreadParker;
@@ -71,6 +73,10 @@ public:
     // Null in the root VM.
     std::unique_ptr<ThreadMemory> memory;
     std::unique_ptr<LLInt::PropertyCacheOfThread> propertyCacheOfInterpreter;
+    // Null unless threadsUseJIT().
+    std::unique_ptr<RetiredSlots> retiredSlots;
+    // See $vm.meetBetweenNodes().
+    std::atomic<int32_t>* wordsOfMeeting { nullptr };
 
     // Set for good by ThreadScheduler::terminateThreads().
     std::atomic<bool> isTerminated { false };
@@ -205,6 +211,9 @@ public:
 
     // Once true, stays true. Only the root's thread can see it change.
     bool hasThreads() const { return m_hasThreads; }
+
+    // Only with threadsUseJIT().
+    PlainStores& plainStores() const { return *m_plainStores; }
     bool tryPrepareForFirstThread();
     // A collection is due and there is no collector thread, and so no thread but the root's.
     void setRootMustConduct(bool value) { m_rootMustConduct.store(value, std::memory_order_relaxed); }
@@ -392,6 +401,8 @@ private:
     Vector<VMGroupMember*> m_membersToAdmit WTF_GUARDED_BY_LOCK(m_lock);
     unsigned m_numberOfStopsOfAll WTF_GUARDED_BY_LOCK(m_lock) { 0 };
     Condition m_didAdmitMembers;
+
+    std::unique_ptr<PlainStores> m_plainStores;
 
     std::atomic<unsigned> m_numberOfWaitingStoppers { 0 };
     // Held by the thread that stops the others. It guards what follows.

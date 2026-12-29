@@ -228,6 +228,8 @@ public:
     
     void filterICStatus(Node*);
     
+    void forgetStructuresThatAreReadAgain(Node*);
+
     void clobberWorld();
     void didFoldClobberWorld();
 private:

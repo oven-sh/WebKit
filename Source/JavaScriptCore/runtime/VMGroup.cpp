@@ -20,6 +20,7 @@
 #include "LoopHolds.h"
 #include "MachineStackMarker.h"
 #include "OwnLastIndices.h"
+#include "StableSlots.h"
 #include "ThreadCarrier.h"
 #include "ThreadMemory.h"
 #include "ThreadScheduler.h"
@@ -75,6 +76,8 @@ VM* VMGroup::currentVM()
 VM* VMGroup::exchangeCurrentVM(VM* vm)
 {
     AOT::Ownership::forgetWordsOfThread();
+    if (vm)
+        AOT::Ownership::useWordsOf(*vm);
     s_rootOfCurrentVM = vm ? &vm->rootVM() : nullptr;
     if (threadsUseJIT())
         CurrentVMSlot::set(vm);
@@ -217,6 +220,12 @@ void VMGroup::didConstruct(VM& vm)
     if (&vm == &m_rootVM) {
         AtomStringImpl::willBeShared();
         updateBytesAllowedPerCycle();
+    }
+    if (threadsUseJIT()) {
+        if (&vm == &m_rootVM)
+            m_plainStores = makeUnique<PlainStores>();
+        vm.groupMember()->retiredSlots = makeUnique<RetiredSlots>();
+        AOT::Ownership::didCreateVM(vm);
     }
     vm.groupMember()->m_isConstructed.store(true);
 }
@@ -526,6 +535,8 @@ bool VMGroup::stopAtPoll(VM& vm)
     if (isHeld(member.m_state.load() | stopped))
         stopWhileWanted(vm, stopped);
     stopForCollectionIfNecessary(vm);
+    if (member.retiredSlots)
+        member.retiredSlots->didPoll();
     return vm.didSynchronizeWithOtherThreads() && !(member.m_state.load() & wantedBits) && !ThreadCarrier::shouldTrapAgain(vm);
 }
 

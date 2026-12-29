@@ -612,6 +612,13 @@ namespace JSC::DFG {
     macro(StoreBarrier, NodeMustGenerate) \
     macro(FencedStoreBarrier, NodeMustGenerate) \
     \
+    /* With threads. See "The heap" in docs/ThreadsJIT.md. */\
+    macro(BeginWrite, NodeMustGenerate) \
+    macro(EndWrite, NodeMustGenerate) \
+    macro(PublicationFence, NodeMustGenerate) \
+    macro(BeginStrip, NodeMustGenerate) \
+    macro(StripGoesOn, NodeResultBoolean | NodeMustGenerate) \
+    \
     /* Must generate because of Proxies on the prototype chain */ \
     macro(HasIndexedProperty, NodeMustGenerate | NodeResultBoolean | NodeHasVarArgs) \
     /* For-in enumeration opcodes */\

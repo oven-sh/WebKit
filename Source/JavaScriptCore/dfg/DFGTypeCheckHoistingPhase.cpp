@@ -93,7 +93,8 @@ public:
         disableHoistingForVariablesWithInsufficientVotes<StructureTypeCheck>();
 
         clearVariableVotes();
-        identifyRedundantArrayChecks();
+        if (!m_graph.usesThreads())
+            identifyRedundantArrayChecks();
         disableHoistingForVariablesWithInsufficientVotes<ArrayTypeCheck>();
 
         disableHoistingAcrossOSREntries<StructureTypeCheck>();
@@ -650,6 +651,9 @@ private:
 
     void noticeStructureCheck(VariableAccessData* variable, RegisteredStructure structure)
     {
+        // No other proof outlasts a poll.
+        if (m_graph.usesThreads() && structure && !structure->dfgMayWatch())
+            structure = RegisteredStructure();
         if (structure && !isPredictionAcceptedByCheck(variable, speculationFromStructure(structure.get())))
             structure = RegisteredStructure();
         HashMap<VariableAccessData*, CheckData>::AddResult result = m_map.add(variable, CheckData(structure.get()));

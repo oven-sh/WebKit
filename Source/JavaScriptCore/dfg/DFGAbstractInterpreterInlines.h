@@ -26,6 +26,7 @@
 #pragma once
 
 #include "DFGSharedElements.h"
+#include "DFGSharedHeap.h"
 #include "dfg/DFGNodeType.h"
 #if ENABLE(DFG_JIT)
 
@@ -172,8 +173,20 @@ void AbstractInterpreter<AbstractStateType>::startExecuting()
 }
 
 template<typename AbstractStateType>
+NEVER_INLINE void AbstractInterpreter<AbstractStateType>::forgetStructuresThatAreReadAgain(Node* node)
+{
+    m_graph.doToChildren(node, [&](Edge edge) {
+        if (!edge->isTuple() && (forNode(edge).m_type & SpecObject))
+            SharedHeap::forgetStructureIfReadAgain(m_graph, node, edge, forNode(edge));
+    });
+}
+
+template<typename AbstractStateType>
 void AbstractInterpreter<AbstractStateType>::executeEdges(Node* node)
 {
+    if (m_graph.usesThreads()) [[unlikely]]
+        forgetStructuresThatAreReadAgain(node);
+
     m_graph.doToChildren(
         node,
         [&](Edge& edge) {
@@ -184,6 +197,9 @@ void AbstractInterpreter<AbstractStateType>::executeEdges(Node* node)
 template<typename AbstractStateType>
 void AbstractInterpreter<AbstractStateType>::executeKnownEdgeTypes(Node* node)
 {
+    if (m_graph.usesThreads()) [[unlikely]]
+        forgetStructuresThatAreReadAgain(node);
+
     // Some use kinds are required to not have checks, because we know somehow that the incoming
     // value will already have the type we want. In those cases, AI may not be smart enough to
     // prove that this is indeed the case. But the existance of the edge is enough to prove that
@@ -4809,12 +4825,6 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         if (node->arrayMode().alreadyChecked(m_graph, node, value))
             break;
 
-        // Another thread may have given it a shape that an earlier test has ruled out.
-        if (m_graph.usesThreads() && node->arrayMode().usesButterfly() && value.m_type & SpecCell) [[unlikely]] {
-            value.m_structure.makeTop();
-            value.m_arrayModes = ALL_ARRAY_MODES;
-        }
-
         switch (node->arrayMode().type()) {
         case Array::String:
             filter(node->child1(), SpecString | admittedTypes);
@@ -5773,6 +5783,18 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
 
     case CheckTraps:
+        if (m_graph.usesThreads())
+            clobberWorld();
+        break;
+
+    case StripGoesOn:
+        setNonCellTypeForNode(node, SpecBoolean);
+        break;
+
+    case BeginWrite:
+    case EndWrite:
+    case PublicationFence:
+    case BeginStrip:
     case LogShadowChickenPrologue:
     case LogShadowChickenTail:
     case ProfileType:
@@ -6123,6 +6145,9 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         DFG_CRASH(m_graph, node, "Unexpected node type"_s);
         break;
     }
+
+    if (m_graph.usesThreads() && node->hasResult() && !node->isTuple() && forNode(node).m_value) [[unlikely]]
+        SharedHeap::forgetValueIfLoaded(m_graph, node, forNode(node));
     
     return m_state.isValid();
 }

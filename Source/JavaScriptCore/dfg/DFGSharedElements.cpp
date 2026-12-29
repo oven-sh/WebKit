@@ -71,7 +71,7 @@ void SharedElementAccess::dump(PrintStream& out) const
     out.print(kind, "+"_s, IndexingTypeDump(shape), "+"_s, miss);
 }
 
-MacroAssembler::JumpList SharedElementAccess::emit(MacroAssembler& jit, VM& vm, GPRReg object, GPRReg index, GPRReg bits, GPRReg result, GPRReg scratch1, GPRReg scratch2) const
+MacroAssembler::JumpList SharedElementAccess::emit(MacroAssembler& jit, VM&, GPRReg object, GPRReg index, GPRReg bits, GPRReg result, GPRReg scratch1, GPRReg scratch2) const
 {
     if (shape == NoIndexingShape && kind != Kind::Length)
         return jit.jump();
@@ -92,9 +92,7 @@ MacroAssembler::JumpList SharedElementAccess::emit(MacroAssembler& jit, VM& vm, 
         break;
     case Kind::Put:
     case Kind::PutDirect:
-        failed = ElementAssembler::storeElement(jit, shape, doesAnything() ? ElementAssembler::Bound::Vector : ElementAssembler::Bound::Length, object, index, bits, scratch1, scratch2, [&](GPRReg gpr) {
-            jit.move(MacroAssembler::TrustedImmPtr(&vm), gpr);
-        });
+        failed = ElementAssembler::storeElement(jit, shape, doesAnything() ? ElementAssembler::Bound::Vector : ElementAssembler::Bound::Length, object, index, bits, scratch1, scratch2);
         break;
     case Kind::Next:
         RELEASE_ASSERT_NOT_REACHED();
