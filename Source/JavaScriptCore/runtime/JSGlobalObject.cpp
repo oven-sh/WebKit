@@ -2784,9 +2784,17 @@ void JSGlobalObject::createGlobalFunctionBinding(const Identifier& ident)
 template void JSGlobalObject::createGlobalFunctionBinding<BindingCreationContext::Global>(const Identifier&);
 template void JSGlobalObject::createGlobalFunctionBinding<BindingCreationContext::Eval>(const Identifier&);
 
+static ALWAYS_INLINE void willAddGlobalVariable(JSGlobalObject* globalObject)
+{
+    // Inline caches take any other structure to mean that the name is still absent.
+    if (threadsUseJIT() && !globalObject->structure()->isDictionary()) [[unlikely]]
+        globalObject->convertToDictionary(globalObject->vm());
+}
+
 void JSGlobalObject::addSymbolTableEntry(const Identifier& ident)
 {
     CellLocker threadLocker { this };
+    willAddGlobalVariable(this);
     ConcurrentJSLocker locker(symbolTable()->m_lock);
     ASSERT(!symbolTable()->contains(locker, ident.impl()));
 
@@ -3796,6 +3804,7 @@ NEVER_INLINE IntlNumberFormat* JSGlobalObject::cachedToLocaleStringNumberFormat(
 void JSGlobalObject::addStaticGlobals(std::span<GlobalPropertyInfo> globals)
 {
     CellLocker threadLocker { this };
+    willAddGlobalVariable(this);
     SharedStateLocker tableLocker { symbolTable()->m_lock.forThreads() };
     ScopeOffset startOffset = addVariables(globals.size(), jsUndefined());
 

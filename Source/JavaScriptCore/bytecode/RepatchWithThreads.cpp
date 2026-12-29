@@ -497,7 +497,7 @@ void AccessWithThreads::learnLookup(const PrototypeChainSnapshot& chain, JSCell*
         return addEntriesOfLookup(links, name, offset, isAccessor ? Kind::Accessor : Kind::Plain);
     if (!mayAddCase())
         return;
-    if (viaGlobalProxy && (depth || !found || isQuery()))
+    if (viaGlobalProxy && (isQuery() || (depth && found && !slot.isValue()) || leadsThroughPolyProto(structure, prototypes)))
         return cannotCache();
     if (isCustom && (leadsThroughPolyProto(structure, prototypes) || (chain[depth].structure->isDictionary() && !isValidOffset(slot.cachedOffset()))))
         return cannotCache();
@@ -548,7 +548,7 @@ ALWAYS_INLINE bool AccessWithThreads::lookUp(JSValue base, CacheableIdentifier n
         first = first->structure()->prototypeForLookup(m_globalObject).asCell();
     else if (first && first->type() == GlobalProxyType)
         first = uncheckedDowncast<JSGlobalProxy>(first)->target();
-    PrototypeChainSnapshot chain(first);
+    PrototypeChainSnapshot chain(first, /* acceptsGlobalObject */ first && base.asCell()->type() == GlobalProxyType);
 
     VMEntryObserver entryObserver(m_vm);
     bool found = base.getPropertySlot(m_globalObject, name, slot);
