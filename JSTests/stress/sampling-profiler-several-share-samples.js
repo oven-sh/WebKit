@@ -225,16 +225,17 @@ if (platformSupportsSamplingProfiler()) {
         }
 
         // The report of one does not hold up the others.
-        for (let share = 1; share > 0.15;) {
+        for (let share = 1, samples = 150; share > 0.15;) {
             failIfOutOfTime(() => share);
             startSamplingProfiler({ intervalInMicroseconds: 200 });
-            for (const end = preciseTime() + 0.04; preciseTime() < end;)
-                recurse(100);
+            new Profiler(0.2, { maximumStackDepth: 1 }).sample(samples, () => recurse(100)).shutdown();
             pauseSamplingProfiler();
             const other = new Profiler(1).sample(1);
             samplingProfilerStackTraces();
             const { gaps } = other.update().sample(1).shutdown();
             share = Math.max(...gaps) / gaps.reduce((sum, gap) => sum + gap);
+            if (gaps.length < 20)
+                samples = Math.min(samples * 2, 1200);
         }
 
         // A tick of the collector is a stack trace for one, and a sample without frames for the other.
