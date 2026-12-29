@@ -678,6 +678,7 @@ void checkSymbolTableOffsets(SymbolTable& table)
 
 void didCreateFunction(JSGlobalObject* globalObject, FunctionExecutable* executable, JSFunction* function)
 {
+    assumeThreadsEnabledIs<false>();
     if (!executable->singleton().hasBeenInvalidated())
         return;
     Instance* instance = instanceOfTables(globalObject);

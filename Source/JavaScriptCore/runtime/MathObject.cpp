@@ -370,6 +370,10 @@ JSC_DEFINE_HOST_FUNCTION(mathProtoFuncTan, (JSGlobalObject* globalObject, CallFr
 
 JSC_DEFINE_HOST_FUNCTION(mathProtoFuncIMul, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    // This case cannot throw. So it does without the VM, which costs a test of threadsEnabled().
+    if (JSValue a = callFrame->argument(0), b = callFrame->argument(1); a.isNumber() && b.isNumber()) [[likely]]
+        return JSValue::encode(jsNumber(static_cast<int32_t>(a.toUInt32(globalObject) * b.toUInt32(globalObject))));
+
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     int32_t left = callFrame->argument(0).toInt32(globalObject);
