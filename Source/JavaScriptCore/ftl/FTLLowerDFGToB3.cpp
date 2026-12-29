@@ -776,11 +776,14 @@ private:
         if constexpr (validateDFGDoesGC) {
             if (Options::validateDoesGC()) {
                 bool expectDoesGC = doesGC(m_graph, m_node);
-                // In halves, because the whole can look like an address to the assertion in isRelativeToVM().
                 DoesGCCheck check;
                 check.set(expectDoesGC, m_node->index(), m_node->op());
-                m_out.store32(m_out.constInt32(check.u.other), m_out.absolute(&vm().addressOfDoesGC()->u.other));
-                m_out.store32(m_out.constInt32(check.u.nodeIndex), m_out.absolute(&vm().addressOfDoesGC()->u.nodeIndex));
+                if (m_graph.m_plan.sharedCode()) {
+                    // In halves, because the whole can look like an address to the assertion in isRelativeToVM().
+                    m_out.store32(m_out.constInt32(check.u.other), m_out.absolute(&vm().addressOfDoesGC()->u.other));
+                    m_out.store32(m_out.constInt32(check.u.nodeIndex), m_out.absolute(&vm().addressOfDoesGC()->u.nodeIndex));
+                } else
+                    m_out.store(m_out.constInt64(check.u.encoded), m_out.absolute(vm().addressOfDoesGC()));
             }
         }
 
