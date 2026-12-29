@@ -7493,7 +7493,7 @@ bool ByteCodeParser::check(const ObjectPropertyCondition& condition)
     addToGraph(
         CheckStructure,
         OpInfo(m_graph.addStructureSet(structure)),
-        weakJSConstant(condition.object()));
+        weakJSConstant(condition.object()))->mergeFlags(NodeIsTestOfCondition);
     return true;
 }
 
@@ -7628,7 +7628,7 @@ GetByOffsetMethod ByteCodeParser::planLoad(const ObjectPropertyCondition& condit
     addToGraph(
         CheckStructure, 
         OpInfo(m_graph.addStructureSet(structure)),
-        addToGraph(JSConstant, OpInfo(base)));
+        addToGraph(JSConstant, OpInfo(base)))->mergeFlags(NodeIsTestOfCondition);
     return m_graph.promoteToConstant(GetByOffsetMethod::loadFromPrototype(base, condition.offset()));
 }
 
