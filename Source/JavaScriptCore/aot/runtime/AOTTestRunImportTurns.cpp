@@ -933,10 +933,10 @@ void didRequireOwnOriginal(JSGlobalObject* realm, ModuleID module)
         modules->didRequireOwnOriginal(module);
 }
 
-void willEndMocksOfTestFile(JSGlobalObject* realm)
+void willEndMocksOfTestFile(JSGlobalObject* realm, std::span<const ModuleID> mocked, std::span<const ModuleID> mockedByPreload)
 {
     if (Modules* modules = modulesOf(realm))
-        modules->willEndMocksOfTestFile();
+        modules->willEndMocksOfTestFile(mocked, mockedByPreload);
 }
 
 void didEndMocksOfTestFile(JSGlobalObject* realm)
