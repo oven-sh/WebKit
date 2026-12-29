@@ -53,7 +53,7 @@ function useAfterNarrowing(text) {
     const substring = key.slice(4, 15);
     const rope = key + "\u3042";
     const object = { [key]: 1 };
-    shouldBe(is8BitString(key), true);
+    shouldBe(is8BitString(key), typeof Thread === "undefined"); // With threads, a flat string keeps its width.
     shouldBe(substring.charCodeAt(10), "N".charCodeAt(0));
     shouldBe(substring, "ThatIsUsedN");
     shouldBe(rope, text + "\u3042");

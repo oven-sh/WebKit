@@ -128,9 +128,6 @@ for (const length of [20, 3000, 70000]) {
     assert(is8BitString(Object.keys(object)[0]));
     assert(!is8BitString(key));
     for (const make of [() => "<" + text, () => narrow("<" + text), () => narrow("<" + text + ">").slice(0, -1)]) {
-        // The DFG would fold the concatenation to the 16-bit atom itself.
-        noDFG(make);
-        noInline(make);
         for (const use of [string => object[string], string => string in object]) {
             const string = make();
             assert(is8BitString(string));
