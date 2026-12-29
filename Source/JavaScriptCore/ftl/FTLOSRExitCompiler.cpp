@@ -717,12 +717,12 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileFTLOSRExit, void*, (CallFrame*
     auto stub = compileStub(vm, exitID, jitCode, exit, exitValues, valueReps, codeBlock);
     CodePtr<OSRExitPtrTag> code = stub.code();
 
-    if (jitCode->common.shared) [[unlikely]]
-        codeBlock->dfgJITData()->addExitStubOfSharedCode(vm, exitID, WTF::move(stub));
-    else {
+    if (!vm.groupMember()) [[likely]]
         jitCode->m_osrExitStubs.append({ exitID, WTF::move(stub) });
-        MacroAssembler::replaceWithJump(jitCode->osrExitEntrance(exit), CodeLocationLabel<OSRExitPtrTag>(code));
-    }
+    else if (!DFG::tryKeepExitStubWithThreads(vm, jitCode->osrExitStubsOf(codeBlock), exitID, exit.m_kind, WTF::move(stub)) || jitCode->common.shared)
+        return code.taggedPtr();
+
+    MacroAssembler::replaceWithJump(jitCode->osrExitEntrance(exit), CodeLocationLabel<OSRExitPtrTag>(code));
 
     return code.taggedPtr();
 }
