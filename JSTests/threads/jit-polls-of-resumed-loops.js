@@ -57,3 +57,71 @@ for (const run of [(source, wanted) => Array.from(yields(source, wanted)), catch
     run(counter, -1);
     stopper.join();
 }
+
+// Runs until another thread has stopped it three times, with thousands of turns in front of each.
+function runUntilStopped(run)
+{
+    words[last] = 0;
+    words[end] = 0x10000;
+    const stopper = new Thread(() => {
+        for (let stops = 0; stops < 3; ++stops) {
+            while (Atomics.load(words, last) >= 0x8000) { }
+            while (Atomics.load(words, last) < 0x8000) { }
+            new Uint8Array(8).buffer.transfer();
+        }
+        Atomics.store(words, end, 0);
+    });
+    run();
+    stopper.join();
+}
+
+// A throw is no edge of the graph, and the catch comes back through an entry.
+function throwsOften(source)
+{
+    tier = currentTier();
+    let sum = 0;
+    for (const x of source) {
+        try {
+            if (!(x & 63))
+                throw x;
+        } catch {
+            continue;
+        }
+        sum = sum + x | 0;
+    }
+    return sum;
+}
+noInline(throwsOften);
+words[end] = 100;
+for (let i = 0; i < 300; ++i)
+    throwsOften(counter);
+shouldReachTier("throwsOften", () => (throwsOften(counter), tier));
+runUntilStopped(() => throwsOften(counter));
+
+// The catch enters the DFG's code, and that enters the FTL's at the loop.
+runUntilStopped(() => loadString(`
+    for (let i = 0, sum = 0; words[end]; words[last] = i = i + 1 & 0xffff) {
+        try {
+            if (!(i & 63))
+                throw i;
+            sum = sum + i | 0;
+        } catch { }
+    }`));
+
+// With an entry at the inner loop, the four turns are a loop of their own, which is unrolled.
+runUntilStopped(() => {
+    let i = 0, sum = 0, round = 0;
+    for (;;) {
+        sum = sum + i | 0;
+        if (++i < 4)
+            continue;
+        if (!words[end])
+            return sum;
+        words[last] = round < 100 ? round : words[last] + 1 & 0xffff;
+        if (round < 100 && ++round === 5) {
+            for (let j = 0; j < 1e6; ++j)
+                sum = sum * 31 + j | 0;
+        }
+        i = 0;
+    }
+});

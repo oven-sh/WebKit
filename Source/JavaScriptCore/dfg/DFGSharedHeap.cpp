@@ -498,12 +498,7 @@ public:
     bool run()
     {
         auto& loops = m_graph.ensureCPSNaturalLoops();
-        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
-            for (Node* node : *block) {
-                if (node->op() == CheckTraps)
-                    m_blocksWithPoll.set(block->index());
-            }
-        }
+        m_blocksWithPoll = blocksWithPoll(m_graph);
         for (unsigned index = loops.numLoops(); index--;)
             handleLoop(loops, loops.loop(index));
         if (!m_insertionSet.execute())
@@ -541,12 +536,13 @@ private:
     }
 
     // The end of a turn is no part of the natural loop if a generator's resumption or the entry of a catch also leads there.
+    // And a turn that has left this code can come back through an entry.
     bool followsHeaderWithoutPoll(CPSNaturalLoops& loops, BasicBlock* header, BasicBlock* predecessor)
     {
         BlockWorklist worklist;
         worklist.push(predecessor);
         while (BasicBlock* block = worklist.pop()) {
-            if (block == header)
+            if (block == header || (m_graph.isRoot(block) && !m_blocksWithPoll.get(block->index())))
                 return true;
             // The header of a loop keeps its poll for sure only if that lies around this one.
             auto* other = loops.headerOf(block);
@@ -632,9 +628,12 @@ private:
         }
 
         for (BasicBlock* predecessor : header->predecessors) {
+            BasicBlock* target = loops.belongsTo(predecessor, loop) ? latch : followsHeaderWithoutPoll(loops, header, predecessor) ? pause : start;
+            if (target == pause)
+                pause->executionCount = timesEntered;
             for (unsigned index = predecessor->numSuccessors(); index--;) {
                 if (predecessor->successor(index) == header)
-                    predecessor->successor(index) = loops.belongsTo(predecessor, loop) ? latch : followsHeaderWithoutPoll(loops, header, predecessor) ? pause : start;
+                    predecessor->successor(index) = target;
             }
         }
     }
@@ -1325,6 +1324,66 @@ private:
 };
 
 } // namespace SharedHeap
+
+static BitVector blocksWith(Graph& graph, NodeType op)
+{
+    BitVector blocks;
+    for (BasicBlock* block : graph.blocksInNaturalOrder())
+        blocks.set(block->index(), std::ranges::any_of(*block, [&](Node* node) { return node->op() == op; }));
+    return blocks;
+}
+
+BitVector blocksWithPoll(Graph& graph)
+{
+    BitVector blocks = blocksWith(graph, CheckTraps);
+    if (graph.pollsInPrologue())
+        blocks.set(0);
+    return blocks;
+}
+
+bool pollsOnEveryPath(Graph& graph)
+{
+    auto refuse = [&](ASCIILiteral what, BasicBlock* block) {
+        dataLogLnIf(Options::logDFGRefusalsForThreads(), "Refused for threads: ", what, " without a poll, in ", graph.m_codeBlock->inferredNameWithHash(), " at ", block->at(0)->origin.semantic);
+        DFG_ASSERT(graph, block->terminal(), !ASSERT_ENABLED || !Options::validateSharedAccesses());
+        return false;
+    };
+
+    BitVector endsPath = blocksWithPoll(graph);
+    BitVector beginsStrip = blocksWith(graph, BeginStrip);
+    BlockWorklist worklist;
+    worklist.pushAll(graph.m_roots);
+    while (BasicBlock* block = worklist.pop()) {
+        if (beginsStrip.get(block->index()))
+            return refuse("an entry"_s, block);
+        if (endsPath.get(block->index()))
+            continue;
+        for (BasicBlock* successor : block->successors())
+            worklist.push(successor);
+    }
+
+    // Takes away each block that no edge leads to any more. What stays lies in or behind a cycle.
+    endsPath.merge(blocksWith(graph, StripGoesOn));
+    Vector<unsigned> edgesTo(FillWith { }, graph.numBlocks(), 0);
+    for (BasicBlock* block : graph.blocksInNaturalOrder()) {
+        for (BasicBlock* successor : block->successors())
+            edgesTo[successor->index()] += !endsPath.get(block->index());
+    }
+    Vector<BasicBlock*> unreached;
+    for (BasicBlock* block : graph.blocksInNaturalOrder()) {
+        if (!edgesTo[block->index()])
+            unreached.append(block);
+    }
+    while (!unreached.isEmpty()) {
+        BasicBlock* block = unreached.takeLast();
+        for (BasicBlock* successor : block->successors()) {
+            if (!endsPath.get(block->index()) && !--edgesTo[successor->index()])
+                unreached.append(successor);
+        }
+    }
+    size_t index = edgesTo.findIf([](unsigned edges) { return !!edges; });
+    return index == notFound || refuse("a cycle"_s, graph.block(index));
+}
 
 bool performStripMining(Graph& graph)
 {
