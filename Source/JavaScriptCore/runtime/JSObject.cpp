@@ -26,6 +26,7 @@
 
 #include "AllocationFailureMode.h"
 #include "BlockDirectory.h"
+#include "CellWatch.h"
 #include "ClonedArguments.h"
 #include "CompleteSubspace.h"
 #include "CustomGetterSetter.h"
@@ -604,8 +605,7 @@ bool ordinarySetWithOwnDescriptor(JSGlobalObject* globalObject, JSObject* object
                 return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
 
             // 9.1.9.1-4-d-iii Let valueDesc be the PropertyDescriptor{[[Value]]: V}.
-            PropertyDescriptor valueDescriptor;
-            valueDescriptor.setValue(value);
+            PropertyDescriptor valueDescriptor = PropertyDescriptor::forStoring(value);
 
             // 9.1.9.1-4-d-iv Return ? Receiver.[[DefineOwnProperty]](P, valueDesc).
             RELEASE_AND_RETURN(scope, receiverObject->methodTable()->defineOwnProperty(receiverObject, globalObject, propertyName, valueDescriptor, shouldThrow));
@@ -938,8 +938,7 @@ static NEVER_INLINE bool definePropertyOnReceiverSlow(JSGlobalObject* globalObje
                 RELEASE_AND_RETURN(scope, customSetter(receiver->realm(), JSValue::encode(receiver), JSValue::encode(value), propertyName));
         }
 
-        PropertyDescriptor descriptor;
-        descriptor.setValue(value);
+        PropertyDescriptor descriptor = PropertyDescriptor::forStoring(value);
         RELEASE_AND_RETURN(scope, definitionReceiver->methodTable()->defineOwnProperty(definitionReceiver, globalObject, propertyName, descriptor, shouldThrow));
     }
 
@@ -2808,6 +2807,9 @@ NEVER_INLINE bool JSObject::deletePropertyImpl(JSCell* cell, JSGlobalObject* glo
         }
 #endif
 
+        if constexpr (withThreads)
+            CellWatch::note(CellWatch::Change::Deletion, thisObject, propertyName);
+
         auto vacate = [&](PropertyOffset offset) ALWAYS_INLINE_LAMBDA {
             if (threadsEnabled() && structure->retires(offset)) [[unlikely]] {
                 RetiredSlots::add(vm, thisObject, offset);
@@ -2848,6 +2850,16 @@ bool JSObject::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Proper
     return deletePropertyImpl<false>(cell, globalObject, propertyName, slot);
 }
 
+// Who is taking the steps of Object.freeze() on this object has already moved all its elements to the sparse map.
+static JSC_THREADS_CALL void willDeleteElementWithThreads(JSObject* object, unsigned index)
+{
+    if (!object->inSparseIndexingMode() || index > MAX_ARRAY_INDEX)
+        return;
+    SparseArrayValueMap* map = object->butterfly()->arrayStorage()->m_sparseMap.get();
+    if (auto entry = map->find(index); entry != map->notFound() && !(entry->attributes() & PropertyAttribute::DontDelete))
+        CellWatch::note(CellWatch::Change::Deletion, object, index);
+}
+
 // The DeleteByVal IC inlines this for FinalObjectType and ArrayType. A subclass of JSArray that overrides it must use DerivedArrayType.
 static_assert(JSFinalObject::deletePropertyByIndex == JSObject::deletePropertyByIndex);
 static_assert(JSArray::deletePropertyByIndex == JSObject::deletePropertyByIndex);
@@ -2855,6 +2867,8 @@ static_assert(JSArray::deletePropertyByIndex == JSObject::deletePropertyByIndex)
 bool JSObject::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned i)
 {
     CellLocker threadLocker { cell };
+    if (threadsEnabled()) [[unlikely]]
+        willDeleteElementWithThreads(asObject(cell), i);
     VM& vm = globalObject->vm();
     JSObject* thisObject = uncheckedDowncast<JSObject>(cell);
 
@@ -3363,9 +3377,18 @@ JSString* JSObject::toString(JSGlobalObject* globalObject) const
     RELEASE_AND_RETURN(scope, primitive.toString(globalObject));
 }
 
+// Who is taking the steps of Object.freeze() on this object has already made it not extensible.
+static JSC_THREADS_CALL void willSealWithThreads(VM& vm, JSObject* object, bool freezes)
+{
+    if (!object->isStructureExtensible() && !object->structure()->isCompiledStructure() && !(freezes ? object->isFrozen(vm) : object->isSealed(vm)))
+        CellWatch::noteSealing(object);
+}
+
 void JSObject::seal(VM& vm)
 {
     CellLocker threadLocker { this };
+    if (threadsEnabled()) [[unlikely]]
+        willSealWithThreads(vm, this, false);
     // The attributes do not change. Object.seal() does not come here for such an object: it takes the generic path, which reports the refusal.
     if (structure()->hasImmutableProperties()) [[unlikely]]
         return;
@@ -3392,6 +3415,8 @@ void JSObject::seal(VM& vm)
 void JSObject::freeze(VM& vm)
 {
     CellLocker threadLocker { this };
+    if (threadsEnabled()) [[unlikely]]
+        willSealWithThreads(vm, this, true);
     // The attributes do not change. Object.freeze() does not come here for such an object: it takes the generic path, which reports the refusal.
     if (structure()->hasImmutableProperties()) [[unlikely]]
         return;
@@ -3852,6 +3877,7 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         }
     }
 #endif
+    CellWatch::noteReplacement(this, propertyName, value, attributes);
     Structure* structure = this->structure();
     DeferredStructureTransitionWatchpointFire deferred(vm, structure);
     PropertyMoveScope moveScope(vm);
@@ -4028,6 +4054,32 @@ static bool putIndexedDescriptor(JSGlobalObject* globalObject, SparseArrayValueM
     return true;
 }
 
+// Whether a definition will be accepted, and change the attributes.
+static bool changesAttributes(const PropertyDescriptor& current, const PropertyDescriptor& descriptor)
+{
+    bool changesKind = !descriptor.isGenericDescriptor() && descriptor.isAccessorDescriptor() != current.isAccessorDescriptor();
+    bool changesOthers = (descriptor.enumerablePresent() && descriptor.enumerable() != current.enumerable()) || (descriptor.configurablePresent() && descriptor.configurable() != current.configurable());
+    if (changesKind || changesOthers)
+        return current.configurable();
+    return descriptor.writablePresent() && descriptor.writable() != current.writable() && (current.configurable() || current.writable());
+}
+
+// Returns whether the definition was out of date, and is done. That one does not start over, because each definition
+// of an element of a global object can let go of the lock again.
+static JSC_THREADS_CALL bool willDefineElementWithThreads(JSGlobalObject* globalObject, JSObject* object, SparseArrayValueMap* map, unsigned index, const PropertyDescriptor& descriptor)
+{
+    VM& vm = globalObject->vm();
+    auto entry = map->find(index);
+    if (entry == map->notFound())
+        return descriptor.sealsOrFreezes() && CellWatch::explainsAbsence(vm, index);
+    PropertyDescriptor current;
+    entry->get(current);
+    bool isOutOfDate = descriptor.freezesOtherKind(current.isAccessorDescriptor()) && CellWatch::hasSeenChange(vm, index);
+    if (isOutOfDate || changesAttributes(current, descriptor))
+        CellWatch::note(CellWatch::Change::Redefinition, object, index);
+    return isOutOfDate && putIndexedDescriptor(globalObject, map, &SparseArrayValueMap::entryFor(entry), descriptor.forOtherKind(), current);
+}
+
 ALWAYS_INLINE static bool canDoFastPutDirectIndex(JSObject* object)
 {
     if (TypeInfo::isArgumentsType(object->type()))
@@ -4093,9 +4145,13 @@ bool JSObject::defineOwnIndexedProperty(JSGlobalObject* globalObject, unsigned i
     SparseArrayValueMap* map = this->butterfly()->arrayStorage()->m_sparseMap.get();
     RELEASE_ASSERT(map);
 
-    // JSArray::defineOwnProperty() has checked this, but other threads get at a prototype before they are stopped for a bad time.
-    if (threadsEnabled() && map->lengthIsReadOnly() && index >= this->butterfly()->arrayStorage()->length()) [[unlikely]]
-        return typeError(globalObject, scope, throwException, "Attempting to define numeric property on array with non-writable length property."_s);
+    if (threadsEnabled()) [[unlikely]] {
+        if (willDefineElementWithThreads(globalObject, this, map, index, descriptor))
+            return true;
+        // JSArray::defineOwnProperty() has checked this, but other threads get at a prototype before they are stopped for a bad time.
+        if (map->lengthIsReadOnly() && index >= this->butterfly()->arrayStorage()->length())
+            return typeError(globalObject, scope, throwException, "Attempting to define numeric property on array with non-writable length property."_s);
+    }
     
     // 1. Let current be the result of calling the [[GetOwnProperty]] internal method of O with property name P.
     SparseArrayValueMap::AddResult result = map->add(this, index);
@@ -4883,6 +4939,29 @@ unsigned JSObject::countElements()
     }
 }
 
+bool JSObject::hasElement()
+{
+    auto isValue = [](const auto& value) { return !!value; };
+    switch (indexingType()) {
+    case ALL_BLANK_INDEXING_TYPES:
+    case ALL_UNDECIDED_INDEXING_TYPES:
+        return false;
+    case ALL_INT32_INDEXING_TYPES:
+    case ALL_CONTIGUOUS_INDEXING_TYPES:
+        return std::ranges::any_of(unsafeMakeSpan(butterfly()->contiguous().data(), butterfly()->publicLength()), isValue);
+    case ALL_DOUBLE_INDEXING_TYPES:
+        return std::ranges::any_of(unsafeMakeSpan(butterfly()->contiguousDouble().data(), butterfly()->publicLength()), [](double value) { return value == value; });
+    case ALL_ARRAY_STORAGE_INDEXING_TYPES: {
+        ArrayStorage* storage = arrayStorage();
+        if (auto* map = storage->m_sparseMap.get(); map && !map->isEmpty())
+            return true;
+        return std::ranges::any_of(unsafeMakeSpan(storage->m_vector, std::min(storage->vectorLength(), storage->length())), isValue);
+    }
+    default:
+        return true;
+    }
+}
+
 bool JSObject::increaseVectorLength(VM& vm, unsigned newLength)
 {
     ArrayStorage* storage = arrayStorage();
@@ -5302,9 +5381,96 @@ bool validateAndApplyPropertyDescriptor(JSGlobalObject* globalObject, JSObject* 
     return true;
 }
 
+static NEVER_INLINE bool defineOwnNonIndexPropertyWithThreads(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& givenDescriptor, bool throwException)
+{
+    assumeThreadsEnabledIs<true>();
+    CellLocker threadLocker { object };
+    VM& vm = globalObject->vm();
+    auto throwScope = DECLARE_THROW_SCOPE(vm);
+
+    PropertyDescriptor descriptor = givenDescriptor;
+    PropertyDescriptor current;
+    bool isCurrentDefined;
+    // To describe a custom property can let go of the lock: the getter of a value may run JavaScript. This starts over if another thread has changed it.
+    for (bool hasStartedOver = false;; hasStartedOver = true) {
+        PropertySlot slot(object, PropertySlot::InternalMethodType::GetOwnProperty);
+        isCurrentDefined = object->methodTable()->getOwnPropertySlot(object, globalObject, propertyName, slot);
+        RETURN_IF_EXCEPTION(throwScope, false);
+        if (hasStartedOver && descriptor.stores()) [[unlikely]] {
+            // It counts as made before the other thread's change. To apply it now would make a read-only property.
+            if (!isCurrentDefined || slot.isAccessor())
+                return true;
+            if (slot.attributes() & PropertyAttribute::ReadOnly)
+                return typeError(globalObject, throwScope, throwException, ReadonlyPropertyWriteError);
+        }
+        current = { };
+        if (!isCurrentDefined)
+            break;
+
+        if (!slot.isCustom()) [[likely]] {
+            current.setPropertySlot(globalObject, propertyName, slot);
+            RETURN_IF_EXCEPTION(throwScope, false);
+            break;
+        }
+
+        auto plainValue = [&] {
+            unsigned attributes = 0;
+            JSValue value = object->getDirect(vm, propertyName, attributes);
+            return attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue ? JSValue() : value;
+        };
+        bool canBeReplaced = !plainValue() && (object->getDirect(vm, propertyName) || object->structure()->hasNonReifiedStaticProperty(propertyName));
+        CellWatch watch { vm, object, propertyName.uid() };
+        current.setPropertySlot(globalObject, propertyName, slot);
+        RETURN_IF_EXCEPTION(throwScope, false);
+        // A store is not noted. It shows as a new plain value that is neither the getter's result nor this thread's doing.
+        JSValue result = current.value();
+        JSValue stored = result && canBeReplaced ? plainValue() : JSValue();
+        bool wasStoredTo = stored && stored != result && watch.ownReplacement().value_or(result) == result;
+        if (!wasStoredTo && !CellWatch::hasSeenChange(vm, propertyName))
+            break;
+    }
+
+    if (descriptor.sealsOrFreezes()) {
+        if (!isCurrentDefined && CellWatch::explainsAbsence(vm, propertyName))
+            return true;
+        if (isCurrentDefined && descriptor.freezesOtherKind(current.isAccessorDescriptor()) && CellWatch::hasSeenChange(vm, propertyName))
+            descriptor = descriptor.forOtherKind();
+    }
+
+    bool isExtensible = object->isExtensible(globalObject);
+    RETURN_IF_EXCEPTION(throwScope, false);
+#if ENABLE(AOT)
+    auto stopsOtherThreads = [&] ALWAYS_INLINE_LAMBDA {
+        if (isCurrentDefined)
+            return !descriptor.isGenericDescriptor() && (descriptor.isAccessorDescriptor() != current.isAccessorDescriptor() ? current.configurable() && isReadInPlaceByOtherThreads(vm, object) : AOT::RuntimeHooks::redefinitionStopsOtherThreads(vm, object, current, descriptor));
+        // A burst tests only once that a view of a built-in class has no length of its own, and a stop ends it.
+        JSObject* prototype = isTypedView(object->type()) && isExtensible && propertyName == Identifiers::lengthAtom() ? object->getPrototypeDirect().getObject() : nullptr;
+        return prototype && prototype->type() == ObjectType && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
+    };
+    if (vm.hasCompiledCode() && stopsOtherThreads()) [[unlikely]] {
+        bool result = false;
+        throwScope.release();
+        vm.group()->runWithOtherThreadsStopped(vm, [&] {
+            result = defineOwnNonIndexPropertyWithThreads(object, globalObject, propertyName, descriptor, throwException);
+        });
+        return result;
+    }
+#endif
+    // To the structure, the redefinition of an entry of a static table is an addition.
+    if (isCurrentDefined && object->hasNonReifiedStaticProperties() && changesAttributes(current, descriptor)) [[unlikely]]
+        CellWatch::note(CellWatch::Change::Redefinition, object, propertyName);
+    if (isCurrentDefined && object->classInfo() == ErrorConstructor::info()) [[unlikely]] {
+        if (callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::tryRedefine>(object, propertyName, current, descriptor))
+            return true;
+    }
+    RELEASE_AND_RETURN(throwScope, validateAndApplyPropertyDescriptor(globalObject, object, propertyName, isExtensible, descriptor, isCurrentDefined, current, throwException));
+}
+
 bool JSObject::defineOwnNonIndexProperty(JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool throwException)
 {
-    CellLocker threadLocker { this };
+    if (threadsEnabled()) [[unlikely]]
+        return defineOwnNonIndexPropertyWithThreads(this, globalObject, propertyName, descriptor, throwException);
+
     VM& vm  = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
 
@@ -5313,27 +5479,6 @@ bool JSObject::defineOwnNonIndexProperty(JSGlobalObject* globalObject, PropertyN
     RETURN_IF_EXCEPTION(throwScope, false);
     bool isExtensible = this->isExtensible(globalObject);
     RETURN_IF_EXCEPTION(throwScope, false);
-#if ENABLE(AOT)
-    auto stopsOtherThreads = [&] ALWAYS_INLINE_LAMBDA {
-        if (isCurrentDefined)
-            return !descriptor.isGenericDescriptor() && (descriptor.isAccessorDescriptor() != current.isAccessorDescriptor() ? current.configurable() && isReadInPlaceByOtherThreads(vm, this) : AOT::RuntimeHooks::redefinitionStopsOtherThreads(vm, this, current, descriptor));
-        // A burst tests only once that a view of a built-in class has no length of its own, and a stop ends it.
-        JSObject* prototype = isTypedView(type()) && isExtensible && propertyName == Identifiers::lengthAtom() ? getPrototypeDirect().getObject() : nullptr;
-        return prototype && prototype->type() == ObjectType && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
-    };
-    if (threadsEnabled() && vm.hasCompiledCode() && stopsOtherThreads()) [[unlikely]] {
-        bool result = false;
-        throwScope.release();
-        vm.group()->runWithOtherThreadsStopped(vm, [=, this, &result, &descriptor] {
-            result = defineOwnNonIndexProperty(globalObject, propertyName, descriptor, throwException);
-        });
-        return result;
-    }
-#endif
-    if (threadsEnabled() && isCurrentDefined && classInfo() == ErrorConstructor::info()) [[unlikely]] {
-        if (callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::tryRedefine>(this, propertyName, current, descriptor))
-            return true;
-    }
     RELEASE_AND_RETURN(throwScope, validateAndApplyPropertyDescriptor(globalObject, this, propertyName, isExtensible, descriptor, isCurrentDefined, current, throwException));
 }
 
