@@ -73,6 +73,13 @@ raceHotCode({
         reads: ["variable + closure.get() + object.method()"],
         changes: ["variable = 2", "closure.set(2)", "base.method = () => 2"].map(store => `together(() => ${store})`),
     },
+    secondClosure: {
+        script: "const close = value => () => value, first = close(null), regExp = Object.assign(/a/, { exec: first }); noInline(first)",
+        reads: lines`
+            regExp.exec()?.length
+            regExp.test("a")`,
+        changes: ["close([])", "regExp.exec = close([])"],
+    },
     firstStore: {
         script: "var a",
         reads: ["(value => value?.field ?? value)(a)"],
