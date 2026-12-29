@@ -45,6 +45,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "DFGMayExit.h"
 #include "DFGOSRExitFuzz.h"
 #include "DFGSaneStringGetByValSlowPathGenerator.h"
+#include "DFGSharedBuiltins.h"
 #include "DFGSlowPathGenerator.h"
 #include "DFGSnippetParams.h"
 #include "DirectArguments.h"
@@ -136,6 +137,8 @@ SpeculativeJIT::~SpeculativeJIT() = default;
 static void emitStackOverflowCheck(JITCompiler& jit, MacroAssembler::JumpList& stackOverflow)
 {
     int frameTopOffset = virtualRegisterForLocal(jit.graph().requiredRegisterCountForExecutionAndExit() - 1).offset() * sizeof(Register);
+    if (jit.graph().pollsInPrologue())
+        return jit.emitStackCheckAndPoll(jit.vm(), -frameTopOffset);
 
     jit.addPtr(MacroAssembler::TrustedImm32(frameTopOffset), GPRInfo::callFrameRegister, GPRInfo::regT1);
     stackOverflow.append(jit.branchPtr(MacroAssembler::GreaterThan, MacroAssembler::AbsoluteAddress(jit.vm().addressOfSoftStackLimit()), GPRInfo::regT1));
@@ -8486,6 +8489,11 @@ void SpeculativeJIT::compileEnqueueAsyncGeneratorDriver(Node* node)
     GPRReg resumeValueGPR = resumeValue.gpr();
 
     flushRegisters();
+    if (node->op() == AsyncIteratorNext) {
+        GPRFlushedCallResult result(this);
+        callOperation(operationAsyncIteratorNext, result.gpr(), LinkableConstant::globalObject(*this, node), iteratorGPR, resumeValueGPR);
+        return jsValueResult(result.gpr(), node);
+    }
     callOperation(operationEnqueueAsyncGeneratorDriver, LinkableConstant::globalObject(*this, node), iteratorGPR, driverGPR, resumeValueGPR, TrustedImmPtr(&vm().syncResumeCallCache()));
 
     noResult(node);
@@ -11814,6 +11822,8 @@ void SpeculativeJIT::compileNewWeakMap(Node* node)
     store32(TrustedImm32(JSWeakMap::emptyCapacity), Address(resultGPR, JSWeakMap::offsetOfCapacity()));
     store32(TrustedImm32(0), Address(resultGPR, JSWeakMap::offsetOfKeyCount()));
     store32(TrustedImm32(0), Address(resultGPR, JSWeakMap::offsetOfDeleteCount()));
+    if (threadsEnabled())
+        store64(TrustedImm32(0), Address(resultGPR, JSWeakMap::offsetOfVersion()));
     mutatorFence(vm());
 
     addSlowPathGenerator(slowPathCall(slowCases, this, operationNewWeakMap, resultGPR, TrustedImmPtr(&vm()), TrustedImmPtr(structure)));
@@ -11840,6 +11850,8 @@ void SpeculativeJIT::compileNewWeakSet(Node* node)
     store32(TrustedImm32(JSWeakSet::emptyCapacity), Address(resultGPR, JSWeakSet::offsetOfCapacity()));
     store32(TrustedImm32(0), Address(resultGPR, JSWeakSet::offsetOfKeyCount()));
     store32(TrustedImm32(0), Address(resultGPR, JSWeakSet::offsetOfDeleteCount()));
+    if (threadsEnabled())
+        store64(TrustedImm32(0), Address(resultGPR, JSWeakSet::offsetOfVersion()));
     mutatorFence(vm());
 
     addSlowPathGenerator(slowPathCall(slowCases, this, operationNewWeakSet, resultGPR, TrustedImmPtr(&vm()), TrustedImmPtr(structure)));
@@ -12064,6 +12076,8 @@ void SpeculativeJIT::compileNewRegExp(Node* node)
     emitAllocateJSObject<RegExpObject>(resultGPR, TrustedImmPtr(structure), butterfly, scratch1GPR, scratch2GPR, slowPath, SlowAllocationResult::UndefinedBehavior);
 
     storeLinkableConstant(LinkableConstant(*this, node->cellOperand()->cell()), Address(resultGPR, RegExpObject::offsetOfRegExpAndFlags()));
+    if (threadsEnabled())
+        or32(TrustedImm32(RegExpObject::sharedByThreadsFlags), Address(resultGPR, RegExpObject::offsetOfRegExpAndFlags()));
     storeValue(lastIndexGPR, Address(resultGPR, RegExpObject::offsetOfLastIndex()));
     mutatorFence(vm());
 
@@ -13729,6 +13743,9 @@ void SpeculativeJIT::compilePutAccessorByVal(Node* node)
 
 void SpeculativeJIT::compileGetRegExpObjectLastIndex(Node* node)
 {
+    if (threadsEnabled())
+        return compileBuiltinWithThreads(node);
+
     SpeculateCellOperand regExp(this, node->child1());
     GPRTemporary result(this);
     GPRReg regExpGPR = regExp.gpr();
@@ -13740,6 +13757,9 @@ void SpeculativeJIT::compileGetRegExpObjectLastIndex(Node* node)
 
 void SpeculativeJIT::compileSetRegExpObjectLastIndex(Node* node)
 {
+    if (threadsEnabled() && !node->ignoreLastIndexIsWritable())
+        return compileBuiltinWithThreads(node);
+
     SpeculateCellOperand regExp(this, node->child1());
     JSValueOperand value(this, node->child2());
     GPRReg regExpGPR = regExp.gpr();
@@ -13975,6 +13995,8 @@ void SpeculativeJIT::emitLoadRegExpAndInputForDirectJITCall(GPRReg argumentGPR, 
     }
 
     andPtr(TrustedImmPtr(RegExpObject::regExpMask), regExpGPR);
+    if (m_graph.usesThreads())
+        slowCases.append(SharedBuiltins::replaceByCopyOfThread(*this, &vm(), regExpGPR, charactersGPR, lengthGPR));
     slowCases.append(branchTestPtr(Zero, Address(regExpGPR, RegExp::offsetOfDirectMatchOnly8BitJITCode())));
 
     emitLoad8BitStringCharactersAndLength(argumentGPR, argumentCanBeRope, charactersGPR, lengthGPR, slowCases);
@@ -14046,8 +14068,12 @@ void SpeculativeJIT::emitRegExpTestDirectJITCall(GPRReg globalObjectGPR, GPRReg 
         operationCases.append(branchIfNotString(argumentGPR));
     }
 
+    if (m_graph.usesThreads())
+        operationCases.append(SharedBuiltins::checkCanRecordMatch(*this, &vm(), globalObjectGPR, lengthGPR));
     loadPtr(Address(baseGPR, RegExpObject::offsetOfRegExpAndFlags()), regExpGPR);
     andPtr(TrustedImmPtr(RegExpObject::regExpMask), regExpGPR);
+    if (m_graph.usesThreads())
+        operationCases.append(SharedBuiltins::replaceByCopyOfThread(*this, &vm(), regExpGPR, charactersGPR, lengthGPR));
     load64(Address(baseGPR, RegExpObject::offsetOfLastIndex()), startGPR);
     operationCases.append(branchIfNotInt32(startGPR));
 
@@ -14090,6 +14116,8 @@ void SpeculativeJIT::emitRegExpTestDirectJITCall(GPRReg globalObjectGPR, GPRReg 
         atEnd.link(this);
     }
 
+    if (m_graph.usesThreads())
+        operationCases.append(branch32(AboveOrEqual, lengthGPR, TrustedImm32(RegExp::minLengthOfLongSearch)));
     Jump notMatched = emitCallRegExpMatchOnly8BitJITCode(globalObjectGPR, baseGPR, argumentGPR, charactersGPR, lengthGPR, startGPR, regExpGPR);
     GPRReg matchStartGPR = startGPR;
     GPRReg matchEndGPR = lengthGPR;
@@ -14124,9 +14152,13 @@ void SpeculativeJIT::emitRegExpSearchDirectJITCall(GPRReg globalObjectGPR, GPRRe
     GPRReg regExpGPR = regExpAndFlagsGPR;
     JumpList operationCases;
 
+    if (m_graph.usesThreads())
+        operationCases.append(SharedBuiltins::checkCanRecordMatch(*this, &vm(), globalObjectGPR, lengthGPR));
     emitLoadRegExpAndInputForDirectJITCall(argumentGPR, argumentIsString, argumentCanBeRope, regExpGPR, charactersGPR, lengthGPR, operationCases);
     move(TrustedImm32(0), startGPR);
 
+    if (m_graph.usesThreads())
+        operationCases.append(branch32(AboveOrEqual, lengthGPR, TrustedImm32(RegExp::minLengthOfLongSearch)));
     Jump notMatched = emitCallRegExpMatchOnly8BitJITCode(globalObjectGPR, baseGPR, argumentGPR, charactersGPR, lengthGPR, startGPR, regExpGPR);
     GPRReg matchStartGPR = startGPR;
     GPRReg matchEndGPR = lengthGPR;
@@ -14539,9 +14571,14 @@ void SpeculativeJIT::compileRegExpSearch(Node* node)
         GPRReg regExpAndFlagsGPR = regExpAndFlags.gpr();
 
         loadPtr(Address(baseGPR, RegExpObject::offsetOfRegExpAndFlags()), regExpAndFlagsGPR);
-        speculationCheck(
-            ExoticObjectMode, JSValueSource(), nullptr,
-            branchTestPtr(NonZero, regExpAndFlagsGPR, TrustedImm32(RegExpObject::lastIndexIsNotWritableFlag)));
+        if (threadsEnabled()) {
+            and32(TrustedImm32(RegExpObject::sharedByThreadsFlags), regExpAndFlagsGPR, resultGPR);
+            speculationCheck(ExoticObjectMode, JSValueSource(), nullptr, branch32(Equal, resultGPR, TrustedImm32(RegExpObject::lastIndexIsNotWritableFlag)));
+        } else {
+            speculationCheck(
+                ExoticObjectMode, JSValueSource(), nullptr,
+                branchTestPtr(NonZero, regExpAndFlagsGPR, TrustedImm32(RegExpObject::lastIndexIsNotWritableFlag)));
+        }
 
         flushRegisters();
         JumpList doneCases;
@@ -14664,7 +14701,7 @@ void SpeculativeJIT::emitStoreRegExpCachedResult(GPRReg globalObjectGPR, GPRReg 
     static_assert(RegExpCachedResult::offsetOfOneCharacterMatch() == RegExpCachedResult::offsetOfReified() + 1);
     static_assert(RegExpCachedResult::offsetOfLastRegExp() == RegExpCachedResult::offsetOfLastInput() + 8);
 
-    addPtr(TrustedImm32(JSGlobalObject::regExpGlobalDataOffset() + RegExpGlobalData::offsetOfCachedResult()), globalObjectGPR, scratchGPR);
+    addPtr(TrustedImm32(JSGlobalObject::regExpGlobalDataOffset() + RegExpGlobalData::offsetOfCachedResult()), SharedBuiltins::baseForRecordingMatch(*this, &vm(), globalObjectGPR, scratchGPR), scratchGPR);
     if (matchBoundsAre64Bit)
         storePair64(matchStartGPR, matchEndGPR, scratchGPR, TrustedImm32(RegExpCachedResult::offsetOfResult() + OBJECT_OFFSETOF(MatchResult, start)));
     else {
@@ -15142,7 +15179,8 @@ void SpeculativeJIT::compileLoadMapValue(Node* node)
 
     Jump notPresentInTable = branchIfEmpty(keySlotGPR);
     loadValue(Address(keySlotGPR, sizeof(EncodedJSValue)), resultGPR);
-    Jump done = jump();
+    // Another thread may have deleted the entry since it was found.
+    Jump done = m_graph.usesThreads() ? branchLinkableConstant(NotEqual, resultGPR, LinkableConstant(*this, vm().orderedHashTableDeletedValue())) : jump();
 
     notPresentInTable.link(this);
     moveValue(jsUndefined(), resultGPR);
@@ -15246,6 +15284,9 @@ void SpeculativeJIT::compileMapIteratorValue(Node* node)
 
 void SpeculativeJIT::compileMapIterationNext(Node* node)
 {
+    if (threadsEnabled())
+        return compileBuiltinWithThreads(node);
+
     bool isMap = node->bucketOwnerType() == BucketOwnerType::Map;
     SpeculateCellOperand storage(this, node->child1());
     SpeculateInt32Operand currentEntry(this, node->child2());
@@ -15315,6 +15356,9 @@ void SpeculativeJIT::compileMapIterationNext(Node* node)
 
 void SpeculativeJIT::compileMapIterationEntry(Node* node)
 {
+    if (threadsEnabled())
+        return compileBuiltinWithThreads(node);
+
     bool isMap = node->bucketOwnerType() == BucketOwnerType::Map;
     SpeculateCellOperand storage(this, node->child1());
     GPRTemporary result(this, Reuse, storage);
@@ -15349,11 +15393,17 @@ void SpeculativeJIT::compileMapIterationEntryData(Node* node, unsigned dataOffse
 
 void SpeculativeJIT::compileMapIterationEntryKey(Node* node)
 {
+    if (threadsEnabled())
+        return compileBuiltinWithThreads(node);
+
     compileMapIterationEntryData(node, 0);
 }
 
 void SpeculativeJIT::compileMapIterationEntryValue(Node* node)
 {
+    if (threadsEnabled())
+        return compileBuiltinWithThreads(node);
+
     ASSERT(node->bucketOwnerType() == BucketOwnerType::Map);
     compileMapIterationEntryData(node, 1);
 }
@@ -16988,6 +17038,9 @@ void SpeculativeJIT::compileLogShadowChickenTail(Node* node)
 
 void SpeculativeJIT::compileMapOrSetSize(Node* node)
 {
+    if (m_graph.usesThreads())
+        return compileBuiltinWithThreads(node);
+
     SpeculateCellOperand mapOrSet(this, node->child1());
     GPRTemporary storage(this);
     GPRTemporary result(this);
@@ -17101,6 +17154,9 @@ void SpeculativeJIT::compileMapOrSetDelete(Node* node)
 
 void SpeculativeJIT::compileWeakMapGet(Node* node)
 {
+    if (m_graph.usesThreads())
+        return compileBuiltinWithThreads(node);
+
     GPRTemporary mask(this);
     GPRTemporary buffer(this);
     GPRTemporary result(this);
@@ -18036,7 +18092,10 @@ void SpeculativeJIT::compileMakeRope(Node* node)
                 auto done = jump();
 
                 isRope.link(this);
-                load32(Address(opGPRs[0], JSRopeString::offsetOfFlags()), scratchGPR);
+                if (m_graph.usesThreads())
+                    zeroExtend32ToWord(scratch2GPR, scratchGPR);
+                else
+                    load32(Address(opGPRs[0], JSRopeString::offsetOfFlags()), scratchGPR);
                 load32(Address(opGPRs[0], JSRopeString::offsetOfLength()), allocatorGPR);
                 done.link(this);
             }
@@ -18074,7 +18133,10 @@ void SpeculativeJIT::compileMakeRope(Node* node)
                     auto done = jump();
 
                     isRope.link(this);
-                    and32(Address(opGPRs[i], JSRopeString::offsetOfFlags()), scratchGPR);
+                    if (m_graph.usesThreads())
+                        and32(scratch2GPR, scratchGPR);
+                    else
+                        and32(Address(opGPRs[i], JSRopeString::offsetOfFlags()), scratchGPR);
                     load32(Address(opGPRs[i], JSRopeString::offsetOfLength()), scratch2GPR);
                     outOfMemory.append(branchAdd32(Overflow, scratch2GPR, allocatorGPR));
                     done.link(this);
@@ -18302,7 +18364,13 @@ void SpeculativeJIT::compileEnumeratorGetByVal(Node* node)
 
             // FIXME: We shouldn't generate this code if we know base is not an object.
             notFastNamedCases.append(branchTest32(NonZero, modeGPR, TrustedImm32(JSPropertyNameEnumerator::IndexedMode | JSPropertyNameEnumerator::GenericMode)));
-            {
+            if (m_graph.usesThreads()) {
+                DFG_ASSERT(m_graph, node, !storageEdge);
+                genericOrRecoverCase.append(branchIfNotCell(baseGPR));
+                genericOrRecoverCase.append(SharedBuiltins::loadEnumeratedProperty(*this, baseGPR, enumeratorGPR, indexGPR, scratchGPR, storageGPR));
+                move(scratchGPR, resultGPR);
+                doneCases.append(jump());
+            } else {
                 if (!m_state.forNode(baseEdge).isType(SpecCell))
                     genericOrRecoverCase.append(branchIfNotCell(baseGPR));
 
@@ -19258,6 +19326,8 @@ void SpeculativeJIT::compilePerformPromiseThenOneHandler(Node* node)
     constexpr uint64_t mask = pointerMask | flagMask;
 
     JumpList slowCases;
+    if (threadsEnabled())
+        slowCases.append(jump());
     load64(Address(inputPromiseGPR, JSPromise::offsetOfPacked()), packedGPR);
     slowCases.append(branchTest64(NonZero, packedGPR, TrustedImm64(mask)));
 

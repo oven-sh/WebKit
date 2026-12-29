@@ -58,6 +58,7 @@
 #include "FrameTracers.h"
 #include "GlobalObjectMethodTable.h"
 #include "InlineCallFrame.h"
+#include "ThreadSynchronization.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "InternalFieldTuple.h"
 #endif
@@ -1640,6 +1641,8 @@ NEVER_INLINE CatchInfo Interpreter::unwind(VM& vm, CallFrame*& callFrame, Except
     std::optional<DeferTerminationForAWhile> deferScope;
     if (!vm.isTerminationException(exception))
         deferScope.emplace(vm);
+    else if (threadsEnabled())
+        JSThreadLock::endBuiltinHoldsOfTopEntry(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
     ASSERT(reinterpret_cast<void*>(callFrame) != vm.topEntryFrame);

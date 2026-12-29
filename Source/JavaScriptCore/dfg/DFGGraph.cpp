@@ -1615,11 +1615,11 @@ static RegExp* constantRegExpFor(Graph& graph, Node* node, JSGlobalObject*& glob
 {
     if (RegExpObject* regExpObject = node->dynamicCastConstant<RegExpObject*>()) {
         globalObject = regExpObject->realm();
-        return regExpObject->regExp();
+        return regExpObject->storedRegExp()->existingFor(graph.m_vm);
     }
     if (node->op() == NewRegExp) {
         globalObject = graph.globalObjectFor(node->origin.semantic);
-        return node->castOperand<RegExp*>();
+        return node->castOperand<RegExp*>()->existingFor(graph.m_vm);
     }
     return nullptr;
 }
@@ -2049,6 +2049,7 @@ MethodOfGettingAValueProfile Graph::methodOfGettingAValueProfileFor(Node* curren
         }
 
         switch (node->op()) {
+        case ExtractFromTuple:
         case BooleanToNumber:
         case Identity:
         case ValueRep:

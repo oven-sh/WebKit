@@ -901,7 +901,7 @@ private:
                         break;
                     }
                     m_graph.watchpoints().addLazily(globalObject->regExpRecompiledWatchpointSet());
-                    regExp = regExpObject->regExp();
+                    regExp = regExpObject->storedRegExp();
                     regExpRealm = globalObject;
                     regExpObjectNodeIsConstant = true;
                 } else if (regExpObjectNode->op() == NewRegExp) {
@@ -919,6 +919,10 @@ private:
                 }
             } else
                 regExp = m_node->castOperand<RegExp*>();
+
+            regExp = regExp->existingFor(vm());
+            if (!regExp)
+                break;
 
             if (m_node->op() == RegExpMatchFast) {
                 if (regExp->global()) {
@@ -1013,7 +1017,7 @@ private:
                     }
 
                     if (RegExpObject* object = regExpObjectNode->dynamicCastConstant<RegExpObject*>()) {
-                        if (!object->getLastIndex().isInt32()) {
+                        if (!object->storedLastIndex().isInt32()) {
                             dataLogLnIf(verbose, "Giving up because the constant RegExpObject's lastIndex is not Int32 already.");
                             break;
                         }
@@ -1027,6 +1031,10 @@ private:
                 lastIndex = 0;
 
             auto foldToConstant = [&] {
+                // RecordRegExpCachedResult writes to the realm.
+                if (m_graph.usesThreads())
+                    return false;
+
                 Node* stringNode = nullptr;
                 if (m_node->op() == RegExpExecNonGlobalOrSticky)
                     stringNode = m_node->child2().node();
@@ -1374,7 +1382,7 @@ private:
                     break;
                 }
                 m_graph.watchpoints().addLazily(globalObject->regExpRecompiledWatchpointSet());
-                regExp = regExpObject->regExp();
+                regExp = regExpObject->storedRegExp();
             } else if (regExpObjectNode->op() == NewRegExp) {
                 JSGlobalObject* globalObject = m_graph.globalObjectFor(regExpObjectNode->origin.semantic);
                 if (m_graph.m_plan.isUnlinked() && globalObject != m_graph.globalObjectFor(m_node->origin.semantic)) {
@@ -1391,6 +1399,10 @@ private:
                 dataLogLnIf(verbose, "Giving up because the regexp is unknown.");
                 break;
             }
+
+            regExp = regExp->existingFor(vm());
+            if (!regExp)
+                break;
 
             if (regExp->sticky() && !regExp->global()) {
                 dataLogLnIf(verbose, "Giving up because a sticky non-global RegExp depends on and updates lastIndex.");

@@ -260,6 +260,10 @@ namespace JSC {
     macro(resizeAsyncFunctionGenerator) \
     macro(appendToDisposableStack) \
     macro(tryClaimDisposableStack) \
+    macro(claimGenerator) \
+    macro(releaseGenerator) \
+    macro(beginHold) \
+    macro(endHold) \
 
 
 #define JSC_PRIVATE_NAMES_WITHOUT_BUILTIN_PUBLIC_NAME(macro) \

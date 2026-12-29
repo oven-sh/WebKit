@@ -51,6 +51,8 @@ An entry also answers for the operations that its node calls.
 - **An executable keeps its first `CodeBlock` and the entry points of the interpreter.** Those find the current VM's copy and jump to its machine code, if it has any (`emitJumpToCodeOfThread()`).
   Virtual and bound calls and calls from C++ go that way. A call that is linked goes straight to the version of its own VM, so a list of incoming calls has one writer.
 - `CodeBlock::versionFor()` is what a VM runs, in any tier. `installCode()` ends in `installForThread()`, which changes only that VM's copy. The interpreter counts in the copy too.
+- **The poll at the entry of optimized code is its stack check,** made against the limit that a trap raises. Behind the trap the call begins again, in whatever the VM runs by then.
+  So the compiler sees no poll there, unless a tail call has made a loop of the function.
 - **The budget.** The VMs of Threads optimize nothing more while over half of the pool is in use (`hasRoomToOptimize()`). They ask again later.
 - **A switch of Threads** sets the side state of checkpoints and the active scratch buffers aside with the fiber. Frames come back to the same address, and a fiber with a `CachedCall` is pinned.
 
@@ -330,6 +332,25 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
 Views have their ordinary code. A poll counts as changing every view's vector, length and elements. Those of a constant view are folded until its realm first detaches one.
 `Atomics` count as changing everything. In line they exit if the thread has a `lastIndex` of its own to give up.
 
+## Built-in objects
+
+`dfg/DFGSharedBuiltins.cpp` has the forms for both tiers, and `mayInline()`, the list of the intrinsics that have been looked at. Any other stays a call. The forms reach what belongs to a thread from `loadVM()`.
+
+- **Strings.** A rope can be resolved between two loads of its first word. So code tests the word that it goes on to use, and does not take the per-cell bit as proof that a `StringImpl` which it has loaded before is an atom.
+  A flat string stays flat and keeps its width, and the other words of a rope never change, so all else is as without threads.
+- **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. An entry stays where it was found, also in a storage that becomes obsolete, so its address can be kept. Its value is compared with the deleted mark.
+  A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `forEach()` steps its `ForEachCursor`. Changes are made by operations, under the lock.
+- **Weak tables** are searched as in C++, with a look at the version for each bucket.
+- **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, and no match is folded.
+  `lastIndex` is read and stored among the recent `OwnLastIndices`, without the lock, so that of a `/g` or `/y` RegExp is made read-only with the other threads stopped.
+  Another thread can store an object there at any time. So each node whose operation reads it counts as running JavaScript.
+- **`for`-`in`** validates the read of an own property as the interpreter does. A store is an ordinary `PutByVal`, and the operation finds the next element.
+- **Generators.** With the DFG, `next()` is a function of `ThreadOperations.js`, so the body can be inlined. It takes the same claim as the native `return()` and `throw()`. `for await` awaits a promise (`AsyncIteratorNext`).
+- **`Lock.prototype.hold()`** is such a function too. It takes and releases the lock [as compiled code does](Threads.md#lock-in-compiled-code). Its `CompiledHold` comes from a list of the VM, and names the entry into the VM
+  whose termination ends it. The nodes of a claim and of a hold clobber the world, so no access moves past them.
+- **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
+- **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call always goes through its native function.
+
 ## Order
 
 The temporary option `useJSThreadsJIT` is off by default until the last step, which removes it. The usual options choose the tiers.
@@ -339,8 +360,28 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 3. Invalidation across threads, and the optimizations that rest on it and on ownership.
 4. No node that real programs use is refused. Warm-up and memory: optimized code is shared too.
 5. On by default with threads.
+   With it, `InspectorDebuggerAgent::didCreateNativeExecutable()` has to return unless `mayCompileJavaScript()`. Where thunks are not shared, a symbolic
+   breakpoint on a native function installs one that looks for exceptions in the first VM, so other threads run past what the function throws.
+   The test, in Bun: after `Debugger.addSymbolicBreakpoint` for `parse`, a Thread catches what `JSON.parse("{")` throws, with and without the JIT.
 
 ## Testing
 
-A test has to show that it reached its tier. `JSTests/threads` runs with each tier forced early, and `JSTests/stress` runs with threads on, also inside a Thread.
-Each fast path gets a line in the race fuzzer, and a test that fails when its check is taken out.
+```
+run-jsc-stress-tests --jsc <jsc> JSTests/threads-jit.yaml --filter 'baseline-eager$'
+run-jsc-stress-tests --jsc <jsc> JSTests/threads-stress.yaml --filter 'three-threads-ftl-eager$'
+```
+
+The first collection is `JSTests/threads` with each tier forced early (`THREADS_JIT_MODES`). The second is `JSTests/stress` inside one Thread and inside three. CI runs neither yet.
+
+A test has to show that it reached its tier. A mode sets `requiredTier`, and the `jit-*.js` tests fail for each loop in which `$vm.currentTier()` stays below it. So a refused node shows up
+as "stayed in the Baseline JIT". To run only the races, set a lower `requiredTier`. For any other test it is only shown that the mode gets a Thread to the tier.
+
+| Test | What it does |
+| --- | --- |
+| `jit-tiers.js` | Gets each kind of call, loop and exit to the tier on several VMs |
+| `jit-properties.js`, `jit-assumptions.js`, `jit-elements.js`, `jit-library.js` | Compile a loop around one access, and have another thread change what it rests on. See `resources/hot-races.js` |
+| `jit-one-carrier.js` | The same, with the change made on the reader's VM |
+| `jit-memory-order.js` | Stop flags, older values, publication, `Lock` and `Atomics`, for each kind of place |
+| `jit-fuzz-races.js` | The race fuzzer with compiled operations |
+
+Each fast path gets a line in the race fuzzer, and a read or a change in those tables that fails when its check is taken out.

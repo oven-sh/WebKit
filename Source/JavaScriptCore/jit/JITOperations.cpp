@@ -3074,6 +3074,29 @@ JSC_DEFINE_JIT_OPERATION(operationHandleTraps, UnusedPtr, (JSGlobalObject* globa
     OPERATION_RETURN(scope, nullptr);
 }
 
+// Returns where to begin the call again, or null to throw.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationPollInPrologue, void*, (CodeBlock* codeBlock))
+{
+    VM& vm = codeBlock->vm();
+    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
+    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+
+    CodeBlock* baseline = codeBlock->baselineAlternative();
+    callFrame->setCodeBlock(baseline);
+    ThreadCarrier::preemptIfRequested(vm);
+    vm.traps().handleTrapsIfNeeded(VMTraps::AsyncEvents);
+    if (scope.exception()) {
+        callFrame->convertToZombieFrame(vm, baseline);
+        return nullptr;
+    }
+
+    // Traps can be deferred. Only Baseline code gets past those.
+    codeBlock = vm.traps().stackLimitRequestsStop() ? baseline : baseline->replacement();
+    callFrame->setCodeBlock(codeBlock);
+    return codeBlock->jitCode()->addressForCall(ArityCheckMode::ArityCheckNotRequired).taggedPtr();
+}
+
 JSC_DEFINE_JIT_OPERATION(operationDebug, void, (VM* vmPointer, int32_t debugHookType, EncodedJSValue encodedData))
 {
     VM& vm = *vmPointer;
@@ -3220,7 +3243,7 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
         // attempt OSR entry. Hence it might even be correct for
         // shouldReoptimizeFromLoopNow() to always return true. But we make it do some
         // additional checking anyway, to reduce the amount of recompilation thrashing.
-        if (replacement->shouldReoptimizeFromLoopNow()) {
+        if (replacement->shouldReoptimizeFromLoopNow() && (bytecodeIndex.offset() || !threadsEnabled())) {
             CODEBLOCK_LOG_EVENT(codeBlock, "delayOptimizeToDFG", ("should reoptimize from loop now"));
             dataLogLnIf(Options::verboseOSR(),
                 "Triggering reoptimization of ", codeBlock,
@@ -3281,6 +3304,12 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
     CodeBlock* optimizedCodeBlock = codeBlock->replacement();
     ASSERT(optimizedCodeBlock && JSC::JITCode::isOptimizingJIT(optimizedCodeBlock->jitType()));
     
+    // A deferred trap has sent this call here. That says nothing against the code.
+    if (threadsEnabled() && !bytecodeIndex.offset() && optimizedCodeBlock->jitType() == JITType::FTLJIT) [[unlikely]] {
+        codeBlock->optimizeAfterWarmUpIgnoreQuickTierUp();
+        OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
+    }
+
     if (void* dataBuffer = DFG::prepareOSREntry(vm, callFrame, optimizedCodeBlock, bytecodeIndex)) {
         CODEBLOCK_LOG_EVENT(optimizedCodeBlock, "osrEntry", ("at bc#", bytecodeIndex));
         dataLogLnIf(Options::verboseOSR(), "Performing OSR ", codeBlock, " -> ", optimizedCodeBlock);

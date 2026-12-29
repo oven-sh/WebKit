@@ -938,6 +938,35 @@ static size_t softReservedZoneAtRest([[maybe_unused]] VM& vm)
     return Options::softReservedZoneSize();
 }
 
+#if ENABLE(DFG_JIT)
+NEVER_INLINE void ThreadCarrier::setStateOfJITAside(const ScopedLambda<void()>& function)
+{
+    JSC_REMOVABLE_DEFINITION(JIT, &ThreadCarrier::setStateOfJITAside);
+    VM& vm = *m_vm;
+    WordsSetAside words { *m_current };
+
+    auto checkpoints = std::exchange(vm.m_checkpointSideState, { });
+    Vector<std::span<uint8_t>> ranges;
+    for (auto& checkpoint : checkpoints)
+        ranges.append({ std::bit_cast<uint8_t*>(&checkpoint->tmps), sizeof(checkpoint->tmps) });
+    vm.forEachActiveScratchBuffer([&](void* begin, void* end) {
+        ranges.append({ static_cast<uint8_t*>(begin), static_cast<uint8_t*>(end) });
+        ScratchBuffer::fromData(begin)->setActiveLength(0);
+    });
+    for (auto bytes : ranges)
+        words.push(bytes);
+
+    setRareStateAside(function);
+
+    for (size_t i = ranges.size(); i--;) {
+        words.pop(ranges[i]);
+        if (i >= checkpoints.size())
+            ScratchBuffer::fromData(ranges[i].data())->setActiveLength(ranges[i].size());
+    }
+    vm.m_checkpointSideState = WTF::move(checkpoints);
+}
+#endif
+
 NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& function)
 {
     VM& vm = *m_vm;
@@ -1002,23 +1031,6 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
                 for (JSValue argument : { task.arg0, task.arg1, task.arg2, task.arg3 })
                     keep(argument);
             }
-        }
-        auto checkpoints = std::exchange(vm.m_checkpointSideState, { });
-        for (auto& checkpoint : checkpoints) {
-            for (JSValue value : checkpoint->tmps)
-                keep(value);
-        }
-        Vector<std::span<uint8_t>> scratchBuffers;
-#if ENABLE(DFG_JIT)
-        if (threadsUseJIT()) {
-            vm.forEachActiveScratchBuffer([&](void* begin, void* end) {
-                scratchBuffers.append({ static_cast<uint8_t*>(begin), static_cast<uint8_t*>(end) });
-            });
-        }
-#endif
-        for (auto bytes : scratchBuffers) {
-            words.push(bytes);
-            ScratchBuffer::fromData(bytes.data())->setActiveLength(0);
         }
         bool hadOwnLastIndices = vm.hasOwnLastIndices();
         bool changesQueueing = hadOwnLastIndices || vm.m_synchronousModuleQueue;
@@ -1108,12 +1120,6 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         words.putBack(fieldsOfVM());
         takeBackRegExpStatics(fiber);
         vm.apiLock().m_lockCount = lockCount;
-        while (!scratchBuffers.isEmpty()) {
-            auto bytes = scratchBuffers.takeLast();
-            words.pop(bytes);
-            ScratchBuffer::fromData(bytes.data())->setActiveLength(bytes.size());
-        }
-        vm.m_checkpointSideState = WTF::move(checkpoints);
         m_member->ownLastIndices->takeBack(WTF::move(lastIndices));
         if (changesQueueing)
             vm.setHasOwnLastIndices(hadOwnLastIndices);
@@ -1264,7 +1270,12 @@ ALWAYS_INLINE void ThreadCarrier::setThreadAside(bool hostHasState, const Functi
     };
     if (hostHasState || hasRareState() || hasRegExpStatics() || hasNativeFrames() || m_current->numberOfWaitsInsideTasks) [[unlikely]] {
         auto copy = swapCommonState;
-        setRareStateAside(copy);
+#if ENABLE(DFG_JIT)
+        if (threadsUseJIT())
+            setStateOfJITAside(copy);
+        else
+#endif
+            setRareStateAside(copy);
     } else
         swapCommonState();
     // Each Thread uses up the request.

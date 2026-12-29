@@ -98,6 +98,9 @@ public:
         return this;
     }
 
+    // What that gives on the VM, or null if it has no copy yet. For any thread.
+    RegExp* existingFor(VM&);
+
     // A thread cannot be stopped in a search. With threads, match() of a subject this long lets the others collect meanwhile.
     static constexpr unsigned minLengthOfLongSearch = 16 * KB;
 
@@ -106,13 +109,13 @@ public:
     static constexpr ptrdiff_t offsetOfDirectMatchOnly8BitJITCode() { return OBJECT_OFFSETOF(RegExp, m_directMatchOnly8BitJITCode); }
     static constexpr ptrdiff_t offsetOfState() { return OBJECT_OFFSETOF(RegExp, m_state); }
     static constexpr ptrdiff_t offsetOfLastUseEpoch() { return OBJECT_OFFSETOF(RegExp, m_lastUseEpoch); }
+    static constexpr ptrdiff_t offsetOfConcurrentData() { return OBJECT_OFFSETOF(RegExp, m_concurrentData); }
+    static constexpr ptrdiff_t offsetOfCopiesInConcurrentData() { return OBJECT_OFFSETOF(ConcurrentData, copiesOfThreads); }
 #if ENABLE(AOT)
     static constexpr uint8_t stateWithImageCode() { return ImageCode; }
     static constexpr uint8_t stateWithBytecode() { return ByteCode; }
     static constexpr ptrdiff_t offsetOfRegExpBytecode() { return OBJECT_OFFSETOF(RegExp, m_regExpBytecode); }
     static constexpr ptrdiff_t offsetOfImageRecordNumber() { return OBJECT_OFFSETOF(RegExp, m_imageRecordNumber); }
-    static constexpr ptrdiff_t offsetOfConcurrentData() { return OBJECT_OFFSETOF(RegExp, m_concurrentData); }
-    static constexpr ptrdiff_t offsetOfCopiesInConcurrentData() { return OBJECT_OFFSETOF(ConcurrentData, copiesOfThreads); }
 #endif
     static constexpr ptrdiff_t offsetOfNumSubpatterns() { return OBJECT_OFFSETOF(RegExp, m_numSubpatterns); }
     static constexpr ptrdiff_t offsetOfAtom() { return OBJECT_OFFSETOF(RegExp, m_atom); }

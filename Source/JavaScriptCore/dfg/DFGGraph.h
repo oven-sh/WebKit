@@ -1453,6 +1453,8 @@ public:
         UTF8CStringView assertion);
 
     bool usesThreads() const { return m_plan.usesThreads(); }
+    // Then op_enter needs no CheckTraps. The debugger would look for the scope in a frame that has none yet.
+    bool pollsInPrologue() const { return threadsEnabled() && m_codeBlock->codeType() == FunctionCode && m_plan.mode() != JITCompilationMode::FTLForOSREntry && !hasDebuggerEnabled(); }
 
     bool hasDebuggerEnabled() const { return m_hasDebuggerEnabled; }
 

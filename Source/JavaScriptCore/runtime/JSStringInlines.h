@@ -741,6 +741,10 @@ inline JSString* jsAtomString(JSGlobalObject* globalObject, VM& vm, JSString* st
 
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    // The string may have to keep a StringImpl of its own width.
+    if (threadsEnabled()) [[unlikely]]
+        RELEASE_AND_RETURN(scope, string->toStringThatHoldsAtom(globalObject));
+
     unsigned length = string->length();
     if (length > KeyAtomStringCache::maxStringLengthForCache) {
         scope.release();
@@ -821,9 +825,7 @@ inline JSString* jsAtomString(JSGlobalObject* globalObject, VM& vm, JSString* s1
     if (length > KeyAtomStringCache::maxStringLengthForCache) {
         auto* ropeString = jsString(globalObject, s1, s2);
         RETURN_IF_EXCEPTION(scope, nullptr);
-        ropeString->toIdentifier(globalObject);
-        RETURN_IF_EXCEPTION(scope, nullptr);
-        return ropeString;
+        RELEASE_AND_RETURN(scope, ropeString->toStringThatHoldsAtom(globalObject));
     }
 
     auto createFromFibers = [&](VM& vm, auto& buffer) {
@@ -847,7 +849,8 @@ inline JSString* jsAtomString(JSGlobalObject* globalObject, VM& vm, JSString* s1
                 view0.substring(offset, rope0->length()).getCharacters(buffer);
                 return;
             }
-            return JSRopeString::resolveToBuffer(rope0->fiber0(), rope0->fiber1(), rope0->fiber2(), buffer.first(rope0->length()), stackLimit);
+            auto fibers = rope0->fibers();
+            return JSRopeString::resolveToBuffer(fibers[0], fibers[1], fibers[2], buffer.first(rope0->length()), stackLimit);
         }
 
         if (fiber1->isRope()) {
@@ -860,7 +863,8 @@ inline JSString* jsAtomString(JSGlobalObject* globalObject, VM& vm, JSString* s1
                 view1.substring(offset, rope1->length()).getCharacters(buffer.subspan(view0.length()));
                 return;
             }
-            return JSRopeString::resolveToBuffer(rope1->fiber0(), rope1->fiber1(), rope1->fiber2(), buffer.subspan(view0.length(), rope1->length()), stackLimit);
+            auto fibers = rope1->fibers();
+            return JSRopeString::resolveToBuffer(fibers[0], fibers[1], fibers[2], buffer.subspan(view0.length(), rope1->length()), stackLimit);
         }
 
         StringView view0 = fiber0->valueInternal().get();
@@ -907,9 +911,7 @@ inline JSString* jsAtomString(JSGlobalObject* globalObject, VM& vm, JSString* s1
     if (length > KeyAtomStringCache::maxStringLengthForCache) {
         auto* ropeString = jsString(globalObject, s1, s2, s3);
         RETURN_IF_EXCEPTION(scope, nullptr);
-        ropeString->toIdentifier(globalObject);
-        RETURN_IF_EXCEPTION(scope, nullptr);
-        return ropeString;
+        RELEASE_AND_RETURN(scope, ropeString->toStringThatHoldsAtom(globalObject));
     }
 
     auto createFromFibers = [&](VM& vm, auto& buffer) {

@@ -500,6 +500,7 @@ dfg/DFGPutStackSinkingPhase.cpp
 dfg/DFGRegisteredStructureSet.cpp
 dfg/DFGSSAConversionPhase.cpp
 dfg/DFGSSALoweringPhase.cpp
+dfg/DFGSharedBuiltins.cpp
 dfg/DFGSharedElements.cpp
 dfg/DFGSnippetParams.cpp
 dfg/DFGSpeculativeJIT.cpp @no-unify-when(bundle<=8) @cost:9

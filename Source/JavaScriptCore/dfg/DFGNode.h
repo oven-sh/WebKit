@@ -1870,6 +1870,7 @@ public:
         case EnumeratorNextUpdateIndexAndMode:
         case StringIteratorNext:
         case StringIteratorNextWithUndefined:
+        case MapIteratorStep:
         case MapIteratorNext:
             return true;
         default:
@@ -1918,6 +1919,8 @@ public:
         case StringIteratorNextWithUndefined:
         case MapIteratorNext:
             return 2;
+        case MapIteratorStep:
+            return 3;
         default:
             break;
         }
@@ -2249,6 +2252,8 @@ public:
         case CallObjectConstructor:
         case MapGet:
         case LoadMapValue:
+        case MapIteratorStep:
+        case GetThreadLocal:
         case MapIteratorKey:
         case MapIteratorValue:
         case MapIterationEntryKey:

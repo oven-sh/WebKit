@@ -1189,6 +1189,26 @@ private:
             setPrediction(SpecInt32Only);
             break;
 
+        case ClaimGenerator:
+            setPrediction(SpecInt32Only);
+            break;
+
+        case ReleaseGenerator:
+            setPrediction(SpecBoolean);
+            break;
+
+        case GetThreadLocal:
+            setPrediction(m_currentNode->getHeapPrediction());
+            break;
+
+        case AsyncIteratorNext:
+            setPrediction(SpecPromiseObject);
+            break;
+
+        case MapIteratorStep:
+            setTuplePredictions(m_currentNode->getHeapPrediction(), m_currentNode->getHeapPrediction(), SpecBoolean);
+            break;
+
         case MapIteratorNext: {
             setTuplePredictions(SpecCellOther, SpecInt32Only);
             break;
@@ -1848,6 +1868,9 @@ private:
         case SetArgumentDefinitely:
         case SetArgumentMaybe:
         case SetFunctionName:
+        case BeginHold:
+        case EndHold:
+        case PutThreadLocal:
         case EnqueueAsyncGeneratorDriver:
         case CheckStructure:
         case CheckIsConstant:

@@ -131,6 +131,8 @@ public:
         }
         return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
     }
+    // With threads, one may see another value.
+    JSValue storedLastIndex() const { return m_lastIndex.get(); }
     JSValue getLastIndex() const
     {
         if (threadsEnabled()) [[unlikely]] {
