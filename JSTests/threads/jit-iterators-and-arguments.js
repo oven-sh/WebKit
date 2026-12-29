@@ -27,6 +27,23 @@ optimized("iterator", "return iterator.next();", func => {
     shouldBe(JSON.stringify([func(iterator), func(iterator), func(iterator), reads]), '[{"value":"a","done":false},{"done":true},{"done":true},2]');
 });
 
+// A length that steps the iterator is read once for each step, and the outer step keeps its index.
+for (const withLength of [read => ({ get length() { return read(); } }), read => ({ length: { valueOf: read } }), read => new Proxy({ }, { get: read })]) {
+    optimized("iterator", "return iterator.next().value;", func => {
+        let reads = 0;
+        const iterator = Array.prototype.keys.call(withLength(() => (++reads === 1 && (func(iterator), func(iterator)), 5)));
+        shouldBe(String([func(iterator), func(iterator), reads]), "0,1,4");
+    });
+}
+
+// The FTL makes no pair for an entry that is taken apart, and no result for a step.
+for (const loop of ["for (const [index, x] of array.entries()) sum += index & x;", "for (const index of Array.prototype.keys.call({ length: array.length })) sum += index & 1;"]) {
+    const sum = optimized("array", `let sum = 0; ${loop} return sum;`, func => func(filled(20, 1)));
+    const array = filled(20000, 1), before = $vm.heapTotalBytesAllocated();
+    shouldBe(sum(array), array.length / 2);
+    assert(requiredTier < 3 || $vm.heapTotalBytesAllocated() - before < 8 * array.length, `${loop} allocates`);
+}
+
 // An iterator ends only where its array does, even if that has got another butterfly meanwhile.
 atEachNode("the end of an iterator", {
     make() {
@@ -43,7 +60,8 @@ atEachNode("the end of an iterator", {
         array.push(...filled(100, 1));
         other.count = [1, 2, 3].filter(() => !iterator.next().done).length;
     },
-    check: (count, iterator, array, other) => other.count ? count + other.count + [...iterator].length === 102 : count === 2,
+    // The loop may end in front of the push(), or take all that it has added.
+    check: (count, iterator, array, other) => other.count ? count + other.count + [...iterator].length === 102 : count === 2 || count === 102,
 });
 
 // A parameter and its element of `arguments` are one place, for any thread.

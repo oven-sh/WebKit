@@ -40,7 +40,6 @@
 #include "LinkBuffer.h"
 #include "MacroAssemblerPrinter.h"
 #include "PropertyInlineCache.h"
-#include "RepatchWithThreads.h"
 #include "ThreadsAccessAssembler.h"
 
 namespace JSC {
@@ -88,8 +87,6 @@ void JITInlineCacheGenerator::finalize(
 {
     ASSERT(m_propertyCache);
     auto& repatchingIC = downcast<RepatchingPropertyInlineCache>(*m_propertyCache);
-    if (threadsEnabled()) [[unlikely]]
-        repatchingIC.m_slowOperation = slowOperationWithThreads(m_accessType).retagged<OperationPtrTag>();
     repatchingIC.startLocation = start;
     repatchingIC.doneLocation = fastPath.locationOf<JSInternalPtrTag>(m_done);
     repatchingIC.m_slowPathCallLocation = slowPath.locationOf<JSInternalPtrTag>(m_slowPathCall);
@@ -149,15 +146,17 @@ JITGetByIdGenerator::JITGetByIdGenerator(
     : JITByIdGenerator(codeBlock, propertyCache, jitType, codeOrigin, accessType, base, value)
     , m_isLengthAccess(codeBlock && propertyName.uid() == Identifiers::lengthAtom().impl())
     , m_cacheType(cacheType)
+    , m_uid(propertyName.uid())
 {
     RELEASE_ASSERT(base != InvalidGPRReg);
     WTF::visit([&](auto* propertyCache) {
         setUpPropertyInlineCache(*propertyCache, codeBlock, accessType, cacheType, codeOrigin, callSite, usedRegisters, propertyName, base, value, propertyCacheGPR);
+        propertyCache->canBeMegamorphic |= cacheType == CacheType::MegamorphicWithThreads;
     }, propertyCache);
 }
 
 // Like a handler, this may change any temporary register, and keeps the operands if it fails.
-static void generateGetByIdInlineAccessWithThreads(CCallHelpers& jit, GPRReg propertyCacheGPR, GPRReg baseGPR, GPRReg resultGPR, CacheType cacheType, CCallHelpers::JumpList& outSlowCases)
+static void generateGetByIdInlineAccessWithThreads(CCallHelpers& jit, GPRReg propertyCacheGPR, GPRReg baseGPR, GPRReg resultGPR, CacheType cacheType, UniquedStringImpl* uid, CCallHelpers::JumpList& outSlowCases)
 {
     using Address = CCallHelpers::Address;
     RegisterSet taken { propertyCacheGPR, baseGPR, resultGPR, BaselineJITRegisters::GetByIdWithThis::thisGPR };
@@ -170,6 +169,12 @@ static void generateGetByIdInlineAccessWithThreads(CCallHelpers& jit, GPRReg pro
     GPRReg scratchGPR = takeRegister();
     GPRReg valueGPR = resultGPR == baseGPR ? takeRegister() : resultGPR;
 
+    if (cacheType == CacheType::MegamorphicWithThreads) {
+        jit.move(CCallHelpers::TrustedImmPtr(uid), scratchGPR);
+        outSlowCases.append(loadMegamorphicPropertyWithThreads(jit, baseGPR, scratchGPR, valueGPR, takeRegister(), structureIDGPR));
+        jit.move(valueGPR, resultGPR);
+        return;
+    }
     if (cacheType == CacheType::ArrayLength) {
         outSlowCases.append(jit.branchTest8(CCallHelpers::Zero, Address(baseGPR, JSCell::indexingTypeAndMiscOffset()), CCallHelpers::TrustedImm32(IsArray)));
         outSlowCases.append(ElementAssembler::loadLength(jit, baseGPR, valueGPR, scratchGPR));
@@ -191,10 +196,10 @@ static void generateGetByIdInlineAccessWithThreads(CCallHelpers& jit, GPRReg pro
     jit.move(valueGPR, resultGPR);
 }
 
-static void generateGetByIdInlineAccessBaselineDataIC(CCallHelpers& jit, GPRReg propertyCacheGPR, GPRReg baseGPR, GPRReg scratch1GPR, GPRReg resultGPR, CacheType cacheType, CCallHelpers::JumpList& outSlowCases)
+static void generateGetByIdInlineAccessBaselineDataIC(CCallHelpers& jit, GPRReg propertyCacheGPR, GPRReg baseGPR, GPRReg scratch1GPR, GPRReg resultGPR, CacheType cacheType, CCallHelpers::JumpList& outSlowCases, UniquedStringImpl* uid = nullptr)
 {
     if (threadsEnabled()) [[unlikely]]
-        return generateGetByIdInlineAccessWithThreads(jit, propertyCacheGPR, baseGPR, resultGPR, cacheType, outSlowCases);
+        return generateGetByIdInlineAccessWithThreads(jit, propertyCacheGPR, baseGPR, resultGPR, cacheType, uid, outSlowCases);
 
     switch (cacheType) {
     case CacheType::GetByIdSelf: {
@@ -244,7 +249,7 @@ void JITGetByIdGenerator::generateDataICFastPath(CCallHelpers& jit)
     using BaselineJITRegisters::GetById::propertyCacheGPR;
     using BaselineJITRegisters::GetById::scratch1GPR;
 
-    generateGetByIdInlineAccessBaselineDataIC(jit, propertyCacheGPR, baseGPR, scratch1GPR, resultGPR, m_cacheType, m_dataICHandlerCases);
+    generateGetByIdInlineAccessBaselineDataIC(jit, propertyCacheGPR, baseGPR, scratch1GPR, resultGPR, m_cacheType, m_dataICHandlerCases, m_uid);
 
     m_done = jit.label();
 }

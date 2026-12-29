@@ -2217,6 +2217,8 @@ static JSC_DECLARE_HOST_FUNCTION(functionLLintTrue);
 static JSC_DECLARE_HOST_FUNCTION(functionBaselineJITTrue);
 static JSC_DECLARE_HOST_FUNCTION(functionCurrentTier);
 static JSC_DECLARE_HOST_FUNCTION(functionMissesOfInlineCaches);
+static JSC_DECLARE_HOST_FUNCTION(functionRunsTakenCode);
+static JSC_DECLARE_HOST_FUNCTION(functionFillExecutablePool);
 static JSC_DECLARE_HOST_FUNCTION(functionNoInline);
 static JSC_DECLARE_HOST_FUNCTION(functionSetStartupJITDeferralScale);
 static JSC_DECLARE_HOST_FUNCTION(functionTriggerMemoryPressure);
@@ -2312,8 +2314,10 @@ static JSC_DECLARE_HOST_FUNCTION(functionFindTypeForExpression);
 static JSC_DECLARE_HOST_FUNCTION(functionReturnTypeFor);
 static JSC_DECLARE_HOST_FUNCTION(functionFlattenDictionaryObject);
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenNodes);
+static JSC_DECLARE_HOST_FUNCTION(functionOwnsNewObjects);
 #if OS(LINUX) && CPU(X86_64)
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenInstructions);
+static JSC_DECLARE_HOST_FUNCTION(functionAppendSlowly);
 #endif
 static JSC_DECLARE_HOST_FUNCTION(functionDumpBasicBlockExecutionRanges);
 static JSC_DECLARE_HOST_FUNCTION(functionHasBasicBlockExecuted);
@@ -2873,6 +2877,38 @@ JSC_DEFINE_HOST_FUNCTION(functionBaselineJITTrue, (JSGlobalObject* globalObject,
     CallerFrameJITTypeFunctor functor;
     StackVisitor::visit(callFrame, vm, functor);
     return JSValue::encode(jsBoolean(functor.jitType() == JITType::BaselineJIT));
+}
+
+// Leaks executable memory until about 4 MB of the pool are left.
+// Usage: $vm.fillExecutablePool()
+JSC_DEFINE_HOST_FUNCTION(functionFillExecutablePool, (JSGlobalObject*, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+#if ENABLE(JIT)
+    constexpr size_t size = 512 * KB;
+    size_t total = 0;
+    while (ExecutableAllocator::singleton().allocate(size, JITCompilationCanFail).leakRef())
+        total += size;
+    // A quarter is kept for what must not fail.
+    for (size_t left = total / 3; left > 4 * MB; left -= size)
+        RELEASE_ASSERT(ExecutableAllocator::singleton().allocate(size, JITCompilationMustSucceed).leakRef());
+#endif
+    return JSValue::encode(jsUndefined());
+}
+
+// Returns whether a call of the function on this VM runs optimized code that another VM has compiled.
+// Usage: isTaken = $vm.runsTakenCode(func)
+JSC_DEFINE_HOST_FUNCTION(functionRunsTakenCode, ([[maybe_unused]] JSGlobalObject* globalObject, [[maybe_unused]] CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+#if ENABLE(DFG_JIT)
+    auto* function = dynamicDowncast<JSFunction>(callFrame->argument(0));
+    if (CodeBlock* first = threadsUseJIT() && function && !function->isHostFunction() ? function->jsExecutable()->codeBlockForCall() : nullptr) {
+        if (CodeBlock* version = first->versionFor(globalObject->vm()))
+            return JSValue::encode(jsBoolean(version->hasTakenItsCode()));
+    }
+#endif
+    return JSValue::encode(jsBoolean(false));
 }
 
 // Returns the tier of the machine code that calls it: 0 for the LLInt, 1 for the baseline JIT, 2 for the DFG and 3 for the FTL.
@@ -4523,6 +4559,13 @@ JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenNodes, (JSGlobalObject* globalObject
     return JSValue::encode(jsUndefined());
 }
 
+// Whether JIT code of this thread gives new objects its tag, which it stops doing while it has to lock them.
+JSC_DEFINE_HOST_FUNCTION(functionOwnsNewObjects, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsBoolean(WTF::atomicLoad<MemoryOrder::Relaxed>(&globalObject->vm().ownership().bitsOfBirth)));
+}
+
 #if OS(LINUX) && CPU(X86_64)
 static constexpr greg_t trapFlag = 0x100;
 static struct {
@@ -4583,6 +4626,36 @@ JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenInstructions, (JSGlobalObject*, Call
     s_stepping.countsAllCode = callFrame->argument(1).isTrue();
     WTF::compilerFence();
     __builtin_ia32_writeeflags_u64(__builtin_ia32_readeflags_u64() | trapFlag);
+    return JSValue::encode(jsUndefined());
+}
+
+// A push() to a dense array that has room, which answers a request of meetBetweenInstructions() between the element and the length.
+// It then waits for words[2] to be set, and sets it itself after a while, since the other thread may be waiting for the lock.
+// Usage: $vm.appendSlowly(array, int32, words)
+JSC_DEFINE_HOST_FUNCTION(functionAppendSlowly, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    auto* array = dynamicDowncast<JSArray>(callFrame->argument(0));
+    JSValue value = callFrame->argument(1);
+    auto* view = dynamicDowncast<JSInt32Array>(callFrame->argument(2));
+    if (!array || !value.isInt32() || !view || view->length() < 3)
+        return throwVMTypeError(globalObject, scope, "Expected an array, an int32 and three words"_s);
+    auto words = view->typedSpan();
+    CellLocker locker { array };
+    Butterfly* butterfly = array->butterfly();
+    IndexingType mode = array->indexingMode();
+    if ((mode != ArrayWithInt32 && mode != ArrayWithDouble && mode != ArrayWithContiguous) || butterfly->publicLength() == butterfly->vectorLength()) {
+        locker.unlockEarly();
+        return throwVMTypeError(globalObject, scope, "Expected a dense array with room"_s);
+    }
+    unsigned length = butterfly->publicLength();
+    unsafeMakeSpan(butterfly->indexingPayload<int64_t>(), butterfly->vectorLength())[length] = hasDouble(array->indexingType()) ? std::bit_cast<int64_t>(value.asNumber()) : JSValue::encode(value);
+    WTF::atomicStore(&words[1], 0);
+    for (auto deadline = MonotonicTime::now() + 1_ms; !WTF::atomicLoad(&words[2]) && MonotonicTime::now() < deadline;)
+        Thread::yield();
+    WTF::atomicStore(&words[2], 1);
+    butterfly->setPublicLength(length + 1);
     return JSValue::encode(jsUndefined());
 }
 #endif
@@ -6825,6 +6898,8 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "baselineJITTrue"_s, functionBaselineJITTrue, 0);
     addFunction(vm, alwaysAllow, "currentTier"_s, functionCurrentTier, 0);
     addFunction(vm, allowIfNotFuzz, "missesOfInlineCaches"_s, functionMissesOfInlineCaches, 0);
+    addFunction(vm, alwaysAllow, "runsTakenCode"_s, functionRunsTakenCode, 1);
+    addFunction(vm, allowIfNotFuzz, "fillExecutablePool"_s, functionFillExecutablePool, 0);
 
     addFunction(vm, alwaysAllow, "noInline"_s, functionNoInline, 1);
     addFunction(vm, alwaysAllow, "setStartupJITDeferralScale"_s, functionSetStartupJITDeferralScale, 1);
@@ -6928,8 +7003,10 @@ void JSDollarVM::finishCreation(VM& vm)
 
     addFunction(vm, allowIfNotFuzz, "flattenDictionaryObject"_s, functionFlattenDictionaryObject, 1);
     addFunction(vm, allowIfNotFuzz, "meetBetweenNodes"_s, functionMeetBetweenNodes, 1);
+    addFunction(vm, allowIfNotFuzz, "ownsNewObjects"_s, functionOwnsNewObjects, 0);
 #if OS(LINUX) && CPU(X86_64)
     addFunction(vm, allowIfNotFuzz, "meetBetweenInstructions"_s, functionMeetBetweenInstructions, 2);
+    addFunction(vm, allowIfNotFuzz, "appendSlowly"_s, functionAppendSlowly, 3);
 #endif
 
     addFunction(vm, allowIfNotFuzz, "dumpBasicBlockExecutionRanges"_s, functionDumpBasicBlockExecutionRanges , 0);

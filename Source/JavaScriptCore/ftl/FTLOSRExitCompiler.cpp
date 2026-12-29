@@ -687,6 +687,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileFTLOSRExit, void*, (CallFrame*
 
     JITCode* jitCode = codeBlock->jitCode()->ftl();
     unsigned exitID = jitCode->osrExitIndexForReturnPC(returnPC);
+    if (void* stub = jitCode->common.shared ? codeBlock->dfgJITData()->findExitStub(exitID) : nullptr) [[unlikely]]
+        return stub;
     dataLogLnIf(shouldDumpDisassembly() || Options::verboseOSR() || Options::verboseFTLOSRExit(), "Compiling OSR exit with exitID = ", exitID);
 
     OSRExit exit = jitCode->osrExit(exitID);
@@ -712,10 +714,16 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileFTLOSRExit, void*, (CallFrame*
         }
     }
 
-    jitCode->m_osrExitStubs.append({ exitID, compileStub(vm, exitID, jitCode, exit, exitValues, valueReps, codeBlock) });
-    CodePtr<OSRExitPtrTag> code = jitCode->m_osrExitStubs.last().code.code();
+    auto stub = compileStub(vm, exitID, jitCode, exit, exitValues, valueReps, codeBlock);
+    CodePtr<OSRExitPtrTag> code = stub.code();
 
-    MacroAssembler::replaceWithJump(jitCode->osrExitEntrance(exit), CodeLocationLabel<OSRExitPtrTag>(code));
+    if (jitCode->common.shared) [[unlikely]]
+        codeBlock->dfgJITData()->addExitStubOfSharedCode(vm, exitID, WTF::move(stub));
+    else {
+        jitCode->m_osrExitStubs.append({ exitID, WTF::move(stub) });
+        MacroAssembler::replaceWithJump(jitCode->osrExitEntrance(exit), CodeLocationLabel<OSRExitPtrTag>(code));
+    }
+
     return code.taggedPtr();
 }
 

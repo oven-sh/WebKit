@@ -3209,11 +3209,11 @@ static bool intrinsicSupportsCalleeFromAnyRealm(Intrinsic intrinsic)
 }
 
 // The native function is one step under the lock of its array. The node is not.
-static bool intrinsicOnElementsStaysCallWithThreads(Intrinsic intrinsic, int argumentCountIncludingThis)
+static bool intrinsicOnElementsStaysCallWithThreads(Graph& graph, Intrinsic intrinsic, int argumentCountIncludingThis)
 {
     switch (intrinsic) {
     case ArrayPushIntrinsic:
-        return argumentCountIncludingThis != 2;
+        return graph.usesThreads() && argumentCountIncludingThis != 2;
     case ArrayConcatIntrinsic:
     case ArrayJoinIntrinsic:
     case ArrayShiftIntrinsic:
@@ -3233,7 +3233,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
     UNUSED_PARAM(callOp);
     UNUSED_PARAM(specializationKind);
 
-    if (threadsEnabled() && !SharedBuiltins::mayInline(intrinsic))
+    if (threadsEnabled() && !SharedBuiltins::mayInline(m_graph, intrinsic))
         return CallOptimizationResult::DidNothing;
 
     if (!isOpcodeShape<OpCallShape>(m_currentInstruction)) {
@@ -3245,7 +3245,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
     }
 
-    if (m_graph.usesThreads() && intrinsicOnElementsStaysCallWithThreads(intrinsic, argumentCountIncludingThis)) [[unlikely]]
+    if (threadsEnabled() && intrinsicOnElementsStaysCallWithThreads(m_graph, intrinsic, argumentCountIncludingThis)) [[unlikely]]
         return CallOptimizationResult::DidNothing;
 
     // Natives from every realm share one executable, so the callee may come from a realm other than the calling code's.
@@ -6468,7 +6468,10 @@ bool ByteCodeParser::handleThreadFunction(Operand result, JSFunction* function, 
 
     Node* node = nullptr;
     if (!m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, ExoticObjectMode) && begin(arrayIteratorPrivateFuncTryAdvance, 3)) {
-        advanceSharedArrayIterator(argument(1), argument(2), argument(3));
+        if (m_graph.usesThreads())
+            advanceSharedArrayIterator(argument(1), argument(2), argument(3));
+        else
+            addToGraph(PutInternalField, OpInfo(static_cast<uint32_t>(JSArrayIterator::Field::Index)), argument(1), argument(3));
         node = jsConstant(jsBoolean(true));
     } else if (begin(generatorPrivateFuncClaim, 2))
         node = addToGraph(ClaimGenerator, Edge(argument(1), CellUse), Edge(argument(2)));
@@ -6517,7 +6520,7 @@ bool ByteCodeParser::handleDOMJITCall(Node* callTarget, Operand result, const DO
 template<typename ChecksFunctor>
 bool ByteCodeParser::handleIntrinsicGetter(Operand result, SpeculatedType prediction, const GetByVariant& variant, Node* thisNode, Node* unwrapped, NOESCAPE const ChecksFunctor& insertChecks)
 {
-    if (threadsEnabled() && !SharedBuiltins::mayInline(variant.intrinsic()))
+    if (threadsEnabled() && !SharedBuiltins::mayInline(m_graph, variant.intrinsic()))
         return false;
 
     if (thisNode != unwrapped)
@@ -7779,7 +7782,7 @@ Node* ByteCodeParser::load(
 
     if (needStructureCheck) {
         Node* check = addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(variant.structureSet())), unwrapped);
-        if (SharedHeap::ownReadsKeepProofs && !variant.isPropertyUnset() && variant.conditionSet().isEmpty() && !variant.callLinkStatus() && variant.intrinsic() == NoIntrinsic)
+        if (Options::keepProofsOfOwnReadsWithThreads() && !variant.isPropertyUnset() && variant.conditionSet().isEmpty() && !variant.callLinkStatus() && variant.intrinsic() == NoIntrinsic)
             check->mergeFlags(NodeNeedsNoRetest);
     }
 
@@ -7880,6 +7883,11 @@ void ByteCodeParser::handleGetById(
         }
     }
     if (type == AccessType::GetById) {
+        if (getByStatus.isMegamorphicWithThreads() && identifier != Identifiers::lengthAtom()) {
+            data->m_cacheType = CacheType::MegamorphicWithThreads;
+            set(destination, addToGraph(GetById, OpInfo(data), OpInfo(prediction), base));
+            return;
+        }
         if (getByStatus.isMegamorphic() && canUseMegamorphicGetById(identifier.uid())) {
             set(destination, addToGraph(GetByIdMegamorphic, OpInfo(data), OpInfo(prediction), base));
             return;
@@ -8307,8 +8315,14 @@ void ByteCodeParser::handleGetScope(VirtualRegister destination)
 
 void ByteCodeParser::handleCheckTraps()
 {
-    if (Options::usePollingTraps() || m_graph.m_plan.isUnlinked()) {
+    if (Options::usePollingTraps() || m_graph.m_plan.isUnlinked() || m_graph.usesThreads()) {
         addToGraph(CheckTraps);
+        // The first Thread can start at a poll.
+        if (threadsEnabled() && !m_graph.usesThreads()) [[unlikely]] {
+            m_exitOK = true;
+            addToGraph(ExitOK);
+            addToGraph(InvalidationPoint, OpInfo(true));
+        }
         return;
     }
     // With signal-based traps this InvalidationPoint is also where VMTraps::tryInstallTrapBreakpoints()
@@ -8845,12 +8859,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
             // only be re-initializing the locals and resetting the scope register
             emitExitOK();
 
-            // Another thread may have just made this closure, in a second instance of a scope that is folded.
-            if (m_graph.usesThreads() && inlineCallFrame() && inlineCallFrame()->isClosureCall)
-                addToGraph(InvalidationPoint, OpInfo(true));
-
             handleCheckTraps();
-            if (inlineCallFrame() ? threadsEnabled() : m_graph.pollsInPrologue())
+            if (m_graph.usesThreads() && (inlineCallFrame() || m_graph.pollsInPrologue()))
                 m_inlineStackTop->m_redundantPoll = m_currentBlock->last();
 
             NEXT_OPCODE(op_enter);
@@ -11223,8 +11233,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     // reading are added, we might access freed memory if we do variableAt().
                     WriteBarrier<Unknown>* pointer = std::bit_cast<WriteBarrier<Unknown>*>(operand);
                     JSValue value = pointer->get();
-                    if (value && (isReadOnly || m_graph.tryFoldMutableValue())) {
-                        m_graph.watchpoints().addLazily(*watchpoints);
+                    if (value) {
+                        m_graph.watchpoints().addLazily(*watchpoints, isReadOnly ? NeedsPoint::No : NeedsPoint::Yes);
                         set(bytecode.m_dst, weakJSConstant(value));
                         break;
                     }
@@ -12009,7 +12019,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
             // FIXME: Checking for a BadConstantValue causes us to always use the Generic variant if we switched from IndexedMode -> IndexedMode + OwnStructureMode even though that might be fine.
             PutByStatus putByStatus = PutByStatus::computeFor(m_inlineStackTop->m_profiledBlock, m_inlineStackTop->m_baselineMap, m_icContextStack, currentCodeOrigin());
-            if (putByStatus.isMegamorphic() || m_graph.usesThreads()) {
+            if (putByStatus.isMegamorphic() || threadsEnabled()) {
                 addVarArgChild(base);
                 addVarArgChild(propertyName);
                 addVarArgChild(value);
@@ -15116,11 +15126,14 @@ void ByteCodeParser::planInlining()
 
 bool ByteCodeParser::parse()
 {
-    m_graph.m_sharedHeap.tryAddInvalidationPoint = [this] {
-        if (m_exitOK && (m_currentBlock->isEmpty() || m_currentBlock->last()->op() != InvalidationPoint))
-            addToGraph(InvalidationPoint)->mergeFlags(NodeGuardsFold);
-        return m_exitOK;
+    auto originOfFold = [this] {
+        // The bytecode may leave no other node that says where its invalidation point belongs.
+        NodeOrigin origin = currentNodeOrigin();
+        if (m_exitOK && m_currentBlock && !m_currentBlock->terminal() && (m_currentBlock->isEmpty() || m_currentBlock->last()->op() != ExitOK || m_currentBlock->last()->origin != origin))
+            addToGraph(ExitOK);
+        return origin.semantic;
     };
+    DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
 
     // Set during construction.
     ASSERT(!m_currentIndex.offset());
@@ -15185,7 +15198,6 @@ bool parse(Graph& graph)
     graph.setReplacesFoldedLoads(true);
     bool result = ByteCodeParser(graph).parse();
     graph.setReplacesFoldedLoads(false);
-    graph.m_sharedHeap.tryAddInvalidationPoint = nullptr;
     return result;
 }
 

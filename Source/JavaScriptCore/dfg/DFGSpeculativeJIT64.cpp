@@ -41,6 +41,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "DFGSharedElements.h"
 #include "DFGSlowPathGenerator.h"
 #include "DateInstance.h"
+#include "ElementAssembler.h"
 #include "HasOwnPropertyCache.h"
 #include "IteratorOperations.h"
 #include "JSArray.h"
@@ -1050,6 +1051,7 @@ void SpeculativeJIT::emitCall(Node* node)
         unsigned requiredBytes = sizeof(CallerFrameAndPC) + sizeof(CallFrame*) * 2;
         requiredBytes = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(requiredBytes);
         subPtr(TrustedImm32(requiredBytes), stackPointerRegister);
+        SharedCodeScope::keepToOneVM();
         setupArguments<decltype(operationCallDirectEvalSloppy)>(calleeFrameGPR, evalScopeGPR, evalThisValueGPR, CCallHelpers::TrustedImmPtr(baselineCodeBlock), TrustedImm32(staticOrigin.bytecodeIndex().asBits()));
         prepareForExternalCall();
         appendCall(selectCallDirectEvalOperation(node->lexicallyScopedFeatures()));
@@ -1126,7 +1128,7 @@ void SpeculativeJIT::emitCall(Node* node)
             return;
         }
 
-        auto* callLinkInfo = m_jitCode->common.m_directCallLinkInfos.add(m_currentNode->origin.semantic, DirectCallLinkInfo::UseDataIC::No, m_graph.m_codeBlock, executable);
+        auto* callLinkInfo = m_jitCode->common.addDirectCallLinkInfo(m_currentNode->origin.semantic, m_graph.m_codeBlock, executable);
         callLinkInfo->setCallType(callType);
         callLinkInfo->setMaxArgumentCountIncludingThis(numAllocatedArgs);
 
@@ -1161,7 +1163,7 @@ void SpeculativeJIT::emitCall(Node* node)
 
             slowPath = label();
             slowCases.link(this);
-            if (isX86())
+            if (isX86() && !callLinkInfo->isDataIC())
                 pop(selectScratchGPR(calleeGPR));
 
             callOperation(operationLinkDirectCall, CCallHelpers::TrustedImmPtr(callLinkInfo), calleeGPR);
@@ -2684,6 +2686,8 @@ void SpeculativeJIT::compileGetByVal(Node* node, NOESCAPE const ScopedLambda<std
                 speculationCheck(
                     LoadFromHole, JSValueSource(), nullptr,
                     mayFindConvertedElement(m_graph, node) ? branchIfNotInt32(result) : branchIfEmpty(result));
+                if (mayFindUnfinishedAppend(m_graph, node)) [[unlikely]]
+                    speculationCheck(OutOfBounds, JSValueSource(), nullptr, ElementAssembler::branchIfNotYetAppended(*this, storageReg, propertyReg, result));
             }
             jsValueResult(result, node, format);
             break;
@@ -2754,6 +2758,11 @@ void SpeculativeJIT::compileGetByVal(Node* node, NOESCAPE const ScopedLambda<std
             loadDouble(BaseIndex(storageReg, propertyReg, TimesEight), resultReg);
             if (!node->arrayMode().isInBoundsSaneChain())
                 speculationCheck(LoadFromHole, JSValueSource(), nullptr, branchIfNaN(resultReg));
+            if (mayFindUnfinishedAppend(m_graph, node)) [[unlikely]] {
+                if (hasWeakMemoryOrder)
+                    moveDoubleTo64(resultReg, scratchRegister());
+                speculationCheck(OutOfBounds, JSValueSource(), nullptr, ElementAssembler::branchIfNotYetAppended(*this, storageReg, propertyReg, scratchRegister()));
+            }
             if (format == DataFormatJS) {
                 boxDouble(resultReg, resultGPR);
                 jsValueResult(resultGPR, node);
@@ -6055,6 +6064,7 @@ void SpeculativeJIT::compile(Node* node)
     case ReleaseHolds:
     case BeginStrip:
     case RetestStructure:
+    case ExpectAccess:
     case CheckReload:
     case StripGoesOn:
         DFG_CRASH(m_graph, node, "Unexpected node"_s);
@@ -6876,9 +6886,11 @@ void SpeculativeJIT::compile(Node* node)
 
         BytecodeIndex bytecodeIndex = node->origin.semantic.bytecodeIndex();
         RefPtr jitCode = this->jitCode();
-        auto triggerIterator = jitCode->tierUpEntryTriggers.find(bytecodeIndex);
-        DFG_ASSERT(m_graph, node, triggerIterator != jitCode->tierUpEntryTriggers.end());
-        JITCode::TriggerReason* forceEntryTrigger = &(jitCode->tierUpEntryTriggers.find(bytecodeIndex)->value);
+        auto triggerIterator = jitCode->m_entryState.tierUpEntryTriggers.find(bytecodeIndex);
+        DFG_ASSERT(m_graph, node, triggerIterator != jitCode->m_entryState.tierUpEntryTriggers.end());
+        JITCode::TriggerReason* forceEntryTrigger = &(jitCode->m_entryState.tierUpEntryTriggers.find(bytecodeIndex)->value);
+        if (SharedCode* shared = m_graph.m_plan.sharedCode())
+            shared->addTrigger(forceEntryTrigger);
         static_assert(!static_cast<uint8_t>(JITCode::TriggerReason::DontTrigger), "the JIT code assumes non-zero means 'enter'");
         static_assert(sizeof(JITCode::TriggerReason) == 1, "branchTest8 assumes this size");
 

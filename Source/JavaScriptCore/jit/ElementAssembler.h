@@ -11,6 +11,7 @@
 #include "IndexingType.h"
 #include "MacroAssembler.h"
 #include "StructureID.h"
+#include "ThreadsAccessAssembler.h"
 #include <wtf/ScopedLambda.h>
 
 // Accesses to the elements of an object that other threads may be changing ("Elements" in docs/ThreadsJIT.md). Each stands alone:
@@ -30,9 +31,12 @@ using RegisterID = MacroAssembler::RegisterID;
 // Of any of those shapes, or UndecidedShape. It does not test for an array.
 [[nodiscard]] JumpList loadLength(MacroAssembler&, RegisterID object, RegisterID result, RegisterID scratch);
 
+// Behind the load of an element. An append stores that before the length, so a length from before a pop() can lead to one that is not in the array yet.
+[[nodiscard]] MacroAssembler::Jump branchIfNotYetAppended(MacroAssembler&, RegisterID butterfly, RegisterID index, RegisterID bits);
+
 // Jumps for a hole too, which has to be looked at again under the lock.
 [[nodiscard]] JumpList loadElement(MacroAssembler&, IndexingType shape, RegisterID object, RegisterID index, RegisterID result, RegisterID scratch1, RegisterID scratch2);
-[[nodiscard]] JumpList loadElementOfTestedShape(MacroAssembler&, IndexingType shape, RegisterID object, RegisterID index, RegisterID result);
+[[nodiscard]] JumpList loadElementOfTestedShape(MacroAssembler&, IndexingType shape, RegisterID object, RegisterID index, RegisterID result, RegisterID scratch);
 // The same for either Int32Shape or ContiguousShape.
 [[nodiscard]] JumpList loadBoxedElement(MacroAssembler&, RegisterID object, RegisterID index, RegisterID result, RegisterID scratch1, RegisterID scratch2);
 
@@ -52,8 +56,8 @@ enum class Bound : bool { Length, Vector };
 // Gives the new length.
 [[nodiscard]] JumpList push(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID bits, RegisterID result, RegisterID scratch, IsPrivate = IsPrivate::No);
 
-// `loadBits` is generated once and runs for each index below the count, which is not zero. It loads into `bits`. This one runs the write barrier.
-[[nodiscard]] JumpList pushSeveral(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID count, RegisterID result, RegisterID index, RegisterID bits, RegisterID scratch, const ScopedLambda<void()>& loadBits);
+// `loadBits` is generated once and runs for each index below the count, which is not zero. It loads into `bits`.
+[[nodiscard]] JumpList pushSeveral(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID count, RegisterID result, RegisterID index, RegisterID bits, RegisterID scratch, ThreadsAccess::RunsBarrier, const ScopedLambda<void()>& loadBits);
 
 [[nodiscard]] JumpList pop(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID result, RegisterID scratch1, RegisterID scratch2, IsPrivate = IsPrivate::No);
 
@@ -70,6 +74,7 @@ enum class Bound : bool { Length, Vector };
 [[nodiscard]] MacroAssembler::Jump branchIfOtherVectorIsHeld(MacroAssembler&, unsigned slot, RegisterID vm, RegisterID butterfly);
 [[nodiscard]] MacroAssembler::Jump branchIfIndexIsNotHeld(MacroAssembler&, unsigned slot, RegisterID vm, RegisterID index);
 [[nodiscard]] JumpList holdVector(MacroAssembler&, unsigned slot, IndexingType shape, RegisterID vm, RegisterID array, RegisterID butterfly, RegisterID scratch);
+[[nodiscard]] JumpList branchIfVectorIsHeld(MacroAssembler&, RegisterID vm, RegisterID cell, RegisterID scratch);
 void releaseVectors(MacroAssembler&, unsigned numberOfSlots, RegisterID vm, RegisterID scratch);
 
 // JSArrayIterator::tryAdvance(), but for the end. The new index is a JSValue.

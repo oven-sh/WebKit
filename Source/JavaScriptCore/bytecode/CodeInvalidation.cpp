@@ -50,19 +50,33 @@ void CodeInvalidation::invalidate(CodeBlock& codeBlock, Profiler::JettisonReason
         codeBlock.jettison(reason, mode, &detail);
         return;
     }
-#if ENABLE(DFG_JIT)
     ASSERT(EngineLocker::isHeld(EngineLock::Watchpoints));
+    requestExit(codeBlock, reason, mode);
+}
+
+void CodeInvalidation::requestExit([[maybe_unused]] CodeBlock& codeBlock, [[maybe_unused]] Profiler::JettisonReason reason, [[maybe_unused]] ReoptimizationMode mode)
+{
+#if ENABLE(DFG_JIT)
+    // Only code from before the first Thread has any, and it tests no flag.
+    for (auto& jumpReplacement : codeBlock.jitCode()->dfgCommon()->m_jumpReplacements | std::views::reverse)
+        jumpReplacement.fire();
     if (!codeBlock.jitCode()->dfgCommon()->tryRequestExit())
         return;
-    VM& vm = codeBlock.vmThatRunsIt();
-    didSetFlagOf(vm);
-    CodeToJettison& posted = vm.groupMember()->codeToJettison;
-    {
-        Locker locker { posted.m_lock };
-        posted.m_entries.append({ &codeBlock, reason, mode });
-        posted.m_isEmpty.store(false, std::memory_order_relaxed);
+    CodeBlock* only = &codeBlock;
+    auto& shared = codeBlock.jitCode()->dfgCommon()->shared;
+    for (CodeBlock* instance : shared ? shared->instances() : std::span<CodeBlock* const> { singleElementSpan(only) }) {
+        if (instance != &codeBlock && instance->isPendingDestruction())
+            continue;
+        VM& vm = instance->vmThatRunsIt();
+        didSetFlagOf(vm);
+        CodeToJettison& posted = vm.groupMember()->codeToJettison;
+        {
+            Locker locker { posted.m_lock };
+            posted.m_entries.append({ instance, reason, mode });
+            posted.m_isEmpty.store(false, std::memory_order_relaxed);
+        }
+        vm.traps().fireTrap(VMTraps::NeedSafepoint);
     }
-    vm.traps().fireTrap(VMTraps::NeedSafepoint);
 #endif
 }
 

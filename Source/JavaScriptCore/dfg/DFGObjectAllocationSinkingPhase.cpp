@@ -1582,6 +1582,7 @@ private:
         case FilterInByStatus:
         case FilterDeleteByStatus:
         case RetestStructure:
+        case ExpectAccess:
         case FilterCheckPrivateBrandStatus:
         case FilterSetPrivateBrandStatus:
             break;
@@ -3182,6 +3183,7 @@ escapeChildren:
                 case FilterInByStatus:
                 case FilterDeleteByStatus:
                 case RetestStructure:
+                case ExpectAccess:
                 case FilterCheckPrivateBrandStatus:
                 case FilterSetPrivateBrandStatus:
                     if (node->child1()->isPhantomAllocation())

@@ -502,7 +502,9 @@ dfg/DFGPutStackSinkingPhase.cpp
 dfg/DFGRegisteredStructureSet.cpp
 dfg/DFGSSAConversionPhase.cpp
 dfg/DFGSSALoweringPhase.cpp
+dfg/DFGSharedAccessValidation.cpp @no-unify
 dfg/DFGSharedBuiltins.cpp
+dfg/DFGSharedCode.cpp
 dfg/DFGSharedElements.cpp
 dfg/DFGSharedHeap.cpp
 dfg/DFGSnippetParams.cpp

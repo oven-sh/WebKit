@@ -6,6 +6,7 @@
 #pragma once
 
 #include <JavaScriptCore/CodeInvalidation.h>
+#include <JavaScriptCore/ExecutableMemoryHandle.h>
 #include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/RecentThreadLocals.h>
 #include <JavaScriptCore/ThreadLocks.h>
@@ -27,6 +28,7 @@ class MarkedBlock;
 class OwnLastIndices;
 class PlainStores;
 class RetiredSlots;
+class WatchpointSet;
 struct AtomicSlots;
 class ThreadCarrier;
 class ThreadMemory;
@@ -71,6 +73,11 @@ public:
     ThreadParker* parker { nullptr };
     // Null while the VM of a carrier is being made.
     ThreadCarrier* carrier { nullptr };
+    // With the JIT: its copies of CodeBlocks that have not been destroyed.
+    std::atomic<unsigned> numberOfCopies { 0 };
+#if ENABLE(DFG_JIT)
+    RefPtr<ExecutableMemoryHandle> rampOfLastExit;
+#endif
     unsigned numberOfMovableCalls { 0 };
     // Null in the root VM.
     std::unique_ptr<ThreadRealmState> realmState;
@@ -222,6 +229,14 @@ public:
 
     // Once true, stays true. Only the root's thread can see it change.
     bool hasThreads() const { return m_hasThreads; }
+
+    // Whether optimized code may still assume that there is one Thread. See "Before the first Thread" in docs/ThreadsJIT.md.
+    bool noThreadsWatchpointIsValid() const { return m_noThreadsWatchpointIsValid.load(std::memory_order_relaxed); }
+    WatchpointSet& noThreadsWatchpointSet() const { return *m_noThreadsWatchpointSet; }
+    // While there is still a VM to take its lock.
+    void destroyNoThreadsWatchpointSet();
+    // On the root's thread, if it has not fired. No such code runs on behind the current call.
+    void fireNoThreadsWatchpoint();
 
     // Only with threadsUseJIT().
     PlainStores& plainStores() const { return *m_plainStores; }
@@ -414,6 +429,8 @@ private:
     Condition m_didAdmitMembers;
 
     std::unique_ptr<PlainStores> m_plainStores;
+    RefPtr<WatchpointSet> m_noThreadsWatchpointSet;
+    std::atomic<bool> m_noThreadsWatchpointIsValid { false };
 
     std::atomic<unsigned> m_numberOfWaitingStoppers { 0 };
     // Held by the thread that stops the others. It guards what follows.

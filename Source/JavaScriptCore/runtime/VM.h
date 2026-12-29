@@ -62,6 +62,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <wtf/BumpPointerAllocator.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/Compiler.h>
+#include <wtf/DoublyLinkedList.h>
 #include <wtf/HashCountedSet.h>
 #include <wtf/LazyRef.h>
 #include <wtf/LazyUniqueRef.h>
@@ -148,6 +149,7 @@ class JSObject;
 struct JSPIContext;
 class JSPromise;
 class JSPropertyNameEnumerator;
+class JITPlan;
 class JITSizeStatistics;
 class JITThunks;
 class MegamorphicCache;
@@ -1050,6 +1052,9 @@ public:
     // - You can only set the ScratchBuffer's activeLength from the main thread.
     // - You can only write to entries in the ScratchBuffer from the main thread.
     ScratchBuffer* scratchBufferForSize(size_t size);
+    void growScratchBufferOfSharedCode(size_t size) { m_scratchBufferOfSharedCode = scratchBufferForSize(std::max(size, sizeOfScratchBufferOfThunks)); }
+    // For one that a compiler has been given.
+    ScratchBuffer* resolveScratchBuffer(ScratchBuffer*);
     void clearScratchBuffers();
     bool isScratchBuffer(void*);
 
@@ -1354,7 +1359,7 @@ public:
     ALWAYS_INLINE bool allowRedeclaringSymbols() const { return m_allowRedeclaringSymbols; }
 
     void setShouldBuildPCToCodeOriginMapping() { m_shouldBuildPCToCodeOriginMapping = true; }
-    bool shouldBuilderPCToCodeOriginMapping() const { return m_shouldBuildPCToCodeOriginMapping; }
+    bool shouldBuilderPCToCodeOriginMapping() { return rootVM().m_shouldBuildPCToCodeOriginMapping; }
 
     BytecodeIntrinsicRegistry& bytecodeIntrinsicRegistry()
     {
@@ -1479,6 +1484,10 @@ public:
     }
 
     int64_t numberOfActiveJITPlans() const { return m_numberOfActiveJITPlans.load(std::memory_order_relaxed); }
+
+    // Its part of the JITWorklist, under the lock of that.
+    DoublyLinkedList<JITPlan> pendingJITPlans;
+    DoublyLinkedList<JITPlan> readyJITPlans;
 
     void changeNumberOfReadyJITPlans(int64_t value)
     {
@@ -1635,7 +1644,7 @@ private:
 #endif
     std::unique_ptr<FuzzerAgent> m_fuzzerAgent;
     LazyUniqueRef<VM, ShadowChicken> m_shadowChicken;
-    static constexpr size_t sizeOfScratchBufferOfSharedCode = 1 * KB;
+    static constexpr size_t sizeOfScratchBufferOfThunks = 1 * KB;
     ScratchBuffer* m_scratchBufferOfSharedCode { nullptr };
     void createBytecodeIntrinsicRegistry();
     std::unique_ptr<BytecodeIntrinsicRegistry> m_bytecodeIntrinsicRegistry;

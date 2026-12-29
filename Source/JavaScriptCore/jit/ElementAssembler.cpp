@@ -11,10 +11,10 @@
 #include "AOTOwnership.h"
 #include "Butterfly.h"
 #include "CellLockAssembler.h"
+#include "CompileForSize.h"
 #include "JSArrayIterator.h"
 #include "JSObject.h"
 #include "LoopHolds.h"
-#include "ThreadsAccessAssembler.h"
 #include "VM.h"
 
 namespace JSC::ElementAssembler {
@@ -33,6 +33,8 @@ static MacroAssembler::BaseIndex slotOf(RegisterID butterfly, RegisterID index) 
 
 static constexpr int32_t elementsMayMoveBit = TypeInfoPerCellBit << 8 * (JSCell::typeInfoFlagsOffset() - JSCell::indexingTypeAndMiscOffset());
 static constexpr int32_t bitsTestedByReaders = IndexingShapeMask | ThreadLocks::heldBit | elementsMayMoveBit;
+
+BEGIN_COMPILE_FOR_SIZE
 
 // A shape only gets greater, unless elementsMayMoveBit is set. So a later one has a bit that this one lacks.
 static Jump branchIfNoLongerReadable(MacroAssembler& jit, IndexingType shape, RegisterID object, RegisterID butterfly)
@@ -132,12 +134,16 @@ JumpList loadLength(MacroAssembler& jit, RegisterID object, RegisterID result, R
     return failed;
 }
 
-// An append stores the element before the length. So a length from before a pop() can lead to one that is not in the array yet.
+Jump branchIfNotYetAppended(MacroAssembler& jit, RegisterID butterfly, RegisterID index, RegisterID bits)
+{
+    return jit.branch32(MacroAssembler::AboveOrEqual, index, Ordering::behind(jit, bits, lengthOf(butterfly)));
+}
+
 static JumpList loadBelowLength(MacroAssembler& jit, RegisterID butterfly, RegisterID index, RegisterID result)
 {
     JumpList failed = jit.branch32(MacroAssembler::AboveOrEqual, index, lengthOf(butterfly));
     jit.load64(slotOf(butterfly, index), result);
-    failed.append(jit.branch32(MacroAssembler::AboveOrEqual, index, Ordering::behind(jit, result, lengthOf(butterfly))));
+    failed.append(branchIfNotYetAppended(jit, butterfly, index, result));
     return failed;
 }
 
@@ -149,11 +155,10 @@ JumpList loadElement(MacroAssembler& jit, IndexingType shape, RegisterID object,
     return failed;
 }
 
-JumpList loadElementOfTestedShape(MacroAssembler& jit, IndexingType shape, RegisterID object, RegisterID index, RegisterID result)
+JumpList loadElementOfTestedShape(MacroAssembler& jit, IndexingType shape, RegisterID object, RegisterID index, RegisterID result, RegisterID butterfly)
 {
-    JumpList failed = loadButterflyOfTestedShape(jit, shape, object, result);
-    failed.append(jit.branch32(MacroAssembler::AboveOrEqual, index, lengthOf(result)));
-    jit.load64(slotOf(result, index), result);
+    JumpList failed = loadButterflyOfTestedShape(jit, shape, object, butterfly);
+    failed.append(loadBelowLength(jit, butterfly, index, result));
     failed.append(boxUnlessHole(jit, shape, result));
     return failed;
 }
@@ -261,7 +266,7 @@ JumpList push(MacroAssembler& jit, IndexingType shape, RegisterID array, Registe
     return failed;
 }
 
-JumpList pushSeveral(MacroAssembler& jit, IndexingType shape, RegisterID array, RegisterID count, RegisterID length, RegisterID index, RegisterID bits, RegisterID butterfly, const ScopedLambda<void()>& loadBits)
+JumpList pushSeveral(MacroAssembler& jit, IndexingType shape, RegisterID array, RegisterID count, RegisterID length, RegisterID index, RegisterID bits, RegisterID butterfly, ThreadsAccess::RunsBarrier runsBarrier, const ScopedLambda<void()>& loadBits)
 {
     JumpList done;
     JumpList failed;
@@ -277,7 +282,7 @@ JumpList pushSeveral(MacroAssembler& jit, IndexingType shape, RegisterID array, 
         jit.add32(TrustedImm32(1), index);
         jit.branch32(MacroAssembler::Below, index, count).linkTo(loop, &jit);
         Ordering::storeRelease32(jit, length, lengthOf(butterfly));
-    }, shape == ContiguousShape ? ThreadsAccess::RunsBarrier::Yes : ThreadsAccess::RunsBarrier::No);
+    }, runsBarrier);
     done.link(&jit);
     return failed;
 }
@@ -387,6 +392,15 @@ JumpList holdVector(MacroAssembler& jit, unsigned slot, IndexingType shape, Regi
     return failed;
 }
 
+JumpList branchIfVectorIsHeld(MacroAssembler& jit, RegisterID vm, RegisterID cell, RegisterID scratch)
+{
+    JumpList isHeld;
+    jit.loadPtr(loopHoldsOf(vm), scratch);
+    for (unsigned slot = 0; slot < HeldVector::count; ++slot)
+        isHeld.append(jit.branchPtr(MacroAssembler::Equal, Address(scratch, LoopHolds::offsetOfSlot(slot)), cell));
+    return isHeld;
+}
+
 void releaseVectors(MacroAssembler& jit, unsigned numberOfSlots, RegisterID vm, RegisterID scratch)
 {
     jit.loadPtr(loopHoldsOf(vm), scratch);
@@ -410,6 +424,8 @@ JumpList advanceIterator(MacroAssembler& jit, RegisterID iterator, RegisterID in
     done.link(&jit);
     return failed;
 }
+
+END_COMPILE_FOR_SIZE
 
 } // namespace JSC::ElementAssembler
 

@@ -113,7 +113,9 @@ public:
     explicit operator bool() const { return isSet(); }
     bool isSimple() const { return m_state == Simple; }
     bool isCustomAccessor() const { return m_state == CustomAccessor; }
-    bool isMegamorphic() const { return m_state == Megamorphic; }
+    // Whether to use a node that reads the MegamorphicCache.
+    bool isMegamorphic() const { return m_state == Megamorphic && !threadsEnabled(); }
+    bool isMegamorphicWithThreads() const { return m_state == Megamorphic && threadsEnabled(); }
     bool isModuleNamespace() const { return m_state == ModuleNamespace; }
     bool isProxyObject() const { return m_state == ProxyObject; }
 

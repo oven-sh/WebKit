@@ -69,6 +69,9 @@ public:
     {
         ASSERT(m_graph.m_fixpointState == FixpointNotConverged);
         
+        auto originOfFold = [this] { return m_node->origin.semantic; };
+        DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
+
         m_changed = false;
         
         for (BlockIndex blockIndex = m_graph.numBlocks(); blockIndex--;) {
@@ -977,7 +980,8 @@ private:
                 for (unsigned otherNodeIndex = m_nodeIndex; otherNodeIndex--;) {
                     Node* otherNode = m_block->at(otherNodeIndex);
                     if (otherNode == regExpObjectNode) {
-                        if (regExpObjectNodeIsConstant)
+                        // With threads a new one may have been published since.
+                        if (regExpObjectNodeIsConstant || m_graph.usesThreads())
                             break;
                         // NewRegExp's child1 is the initial lastIndex. Bytecode emits it as 0, but
                         // ObjectAllocationSinking materializes it with the tracked lastIndex value.
@@ -1035,7 +1039,7 @@ private:
 
             auto foldToConstant = [&] {
                 // RecordRegExpCachedResult writes to the realm.
-                if (m_graph.usesThreads())
+                if (threadsEnabled())
                     return false;
 
                 Node* stringNode = nullptr;
@@ -1362,6 +1366,10 @@ private:
         case StringReplace:
         case StringReplaceAll:
         case StringReplaceRegExp: {
+            // No match is folded with threads.
+            if (threadsEnabled())
+                break;
+
             Node* stringNode = m_node->child1().node();
             String string = stringNode->tryGetString();
             if (!string)
@@ -1759,7 +1767,7 @@ private:
             Edge& baseEdge = m_graph.child(m_node, 0);
             Edge& keyEdge = m_graph.child(m_node, 1);
             if ((baseEdge.useKind() == ObjectUse || (m_node->op() == GetByValMegamorphic && baseEdge.useKind() == CellUse)) && m_node->arrayMode().type() == Array::Generic) {
-                if (keyEdge->op() == MakeRope && !m_graph.usesThreads()) {
+                if (keyEdge->op() == MakeRope && !threadsEnabled()) {
                     keyEdge->setOp(MakeAtomString);
                     m_changed = true;
                 }
@@ -1776,7 +1784,7 @@ private:
             switch (m_node->arrayMode().modeForPut().type()) {
             case Array::Generic: {
                 if (baseEdge.useKind() == CellUse || baseEdge.useKind() == KnownCellUse) {
-                    if (keyEdge->op() == MakeRope && !m_graph.usesThreads()) {
+                    if (keyEdge->op() == MakeRope && !threadsEnabled()) {
                         keyEdge->setOp(MakeAtomString);
                         m_changed = true;
                     }
@@ -1857,7 +1865,7 @@ private:
             Edge& baseEdge = m_graph.child(m_node, 0);
             Edge& keyEdge = m_graph.child(m_node, 1);
             if (baseEdge.useKind() == CellUse) {
-                if (keyEdge->op() == MakeRope && !m_graph.usesThreads()) {
+                if (keyEdge->op() == MakeRope && !threadsEnabled()) {
                     keyEdge->setOp(MakeAtomString);
                     m_changed = true;
                 }
@@ -1867,7 +1875,7 @@ private:
 
         case HasOwnProperty: {
             Edge& keyEdge = m_graph.child(m_node, 1);
-            if (keyEdge->op() == MakeRope && !m_graph.usesThreads()) {
+            if (keyEdge->op() == MakeRope && !threadsEnabled()) {
                 keyEdge->setOp(MakeAtomString);
                 m_changed = true;
             }

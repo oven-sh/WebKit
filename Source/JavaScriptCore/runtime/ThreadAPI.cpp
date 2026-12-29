@@ -217,6 +217,8 @@ DEFINE_THREAD_FUNCTION(threadConstructorFuncRestrict)
     JSObject* object = callFrame->argument(0).getObject();
     if (!object)
         return throwVMTypeError(globalObject, scope, "Thread.restrict requires an object"_s);
+    // Ordinary code takes the type of a cell for constant.
+    globalObject->vm().group()->fireNoThreadsWatchpoint();
     scope.release();
     object->restrictToCurrentThread(globalObject);
     return JSValue::encode(object);
@@ -1095,7 +1097,8 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
     }
 
     const bool locks = stores ? !entry->plainStores || !entry->plainStores->isStillValid() : !isInlineOffset(entry->offset);
-    CellLocker locker { locks ? object : nullptr };
+    CellLocker locker { locks && stores ? object : nullptr };
+    SharedCellLocker sharedLocker { locks && !stores ? object : nullptr };
     if (object->structureID() != structureID)
         return { };
     WTF::loadLoadFence();

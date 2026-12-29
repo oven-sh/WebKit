@@ -9,6 +9,7 @@
 #if ENABLE(DFG_JIT)
 
 #include "CommonSlowPaths.h"
+#include "CompileForSize.h"
 #include "DFGClobberize.h"
 #include "DFGDoesGC.h"
 #include "DFGGraph.h"
@@ -73,6 +74,8 @@ ExitKind SharedElementAccess::exitKind() const
     return miss == Miss::GivesUndefined ? NegativeIndex : LoadFromHole;
 }
 
+BEGIN_COMPILE_FOR_SIZE
+
 void SharedElementAccess::dump(PrintStream& out) const
 {
     out.print(kind, "+"_s, IndexingTypeDump(shape), "+"_s, miss);
@@ -92,7 +95,7 @@ MacroAssembler::JumpList SharedElementAccess::emit(AssemblyHelpers& jit, JSGloba
         jit.or64(MacroAssembler::TrustedImm64(JSValue::NumberTag), result);
         return failed;
     case Kind::Get:
-        failed = ElementAssembler::loadElementOfTestedShape(jit, shape, object, index, result);
+        failed = ElementAssembler::loadElementOfTestedShape(jit, shape, object, index, result, scratch1);
         if (miss == Miss::GivesUndefined) {
             MacroAssembler::JumpList done = jit.jump();
             failed.link(&jit);
@@ -108,7 +111,7 @@ MacroAssembler::JumpList SharedElementAccess::emit(AssemblyHelpers& jit, JSGloba
     case Kind::Pop:
         return ElementAssembler::pop(jit, shape, object, result, scratch1, scratch2, privacy);
     case Kind::Has:
-        failed = ElementAssembler::loadElementOfTestedShape(jit, shape, object, index, result);
+        failed = ElementAssembler::loadElementOfTestedShape(jit, shape, object, index, result, scratch1);
         break;
     case Kind::Put:
     case Kind::PutDirect:
@@ -125,6 +128,8 @@ MacroAssembler::JumpList SharedElementAccess::emit(AssemblyHelpers& jit, JSGloba
     jit.move(MacroAssembler::TrustedImm32(JSValue::ValueTrue), result);
     return failed;
 }
+
+END_COMPILE_FOR_SIZE
 
 static JSValue getSharedElementWithoutEffects(JSGlobalObject* globalObject, JSObject* object, int32_t index, SharedElementAccess access)
 {
@@ -335,10 +340,17 @@ bool initializesNewArray(Node* node)
     return node->op() == PutByValDirectResolved && node->arrayMode().usesButterfly();
 }
 
+bool mayFindUnfinishedAppend(Graph& graph, Node* node)
+{
+    return graph.usesThreads() && !graph.m_sharedHeap.readsOfNewArrays.contains(node);
+}
+
 bool mayFindConvertedElement(Graph& graph, Node* node)
 {
     return graph.usesThreads() && node->arrayMode().type() == Array::Int32;
 }
+
+BEGIN_COMPILE_FOR_SIZE
 
 void SpeculativeJIT::compileGetValidatedButterfly(Node* node)
 {
@@ -399,7 +411,11 @@ void SpeculativeJIT::compileAccessSharedElements(Node* node)
 
     JumpList slowCases = access.emit(*this, m_graph.globalObjectFor(node->origin.semantic), objectGPR, indexGPR, bitsGPR, resultGPR, scratch1.gpr(), scratch2.gpr());
     addSlowPathGenerator(slowPathCall(slowCases, this, operationAccessSharedElements, resultGPR, LinkableConstant::globalObject(*this, node), objectGPR, indexGPR, bitsGPR, TrustedImm32(access.asWord())));
-    speculationCheck(access.exitKind(), JSValueSource(), nullptr, branchIfEmpty(resultGPR));
+    Jump hasDoneNothing = branchIfEmpty(resultGPR);
+    if (access.mayHaveEffect())
+        speculationCheck(access.exitKind(), JSValueSource(), nullptr).fill(*this, hasDoneNothing);
+    else
+        speculationCheck(access.exitKind(), JSValueSource(), nullptr, hasDoneNothing);
 
     if (!node->hasResult())
         noResult(node);
@@ -409,6 +425,8 @@ void SpeculativeJIT::compileAccessSharedElements(Node* node)
     } else
         jsValueResult(resultGPR, node, access.resultType() == SpecInt32Only ? DataFormatJSInt32 : DataFormatJS);
 }
+
+END_COMPILE_FOR_SIZE
 
 static Edge storageOf(Graph& graph, Node* node)
 {
@@ -588,6 +606,8 @@ private:
         case Check:
         case CheckVarargs:
         case CheckStructure:
+        case RetestStructure:
+        case ExpectAccess:
         case CheckArray:
         case ArrayifyToStructure:
         case FilterGetByStatus:
@@ -679,6 +699,7 @@ private:
                     stale.clear(m_numbers.get(butterfly));
                 }
             } else if (overwritesElement(m_graph, node)) {
+                stale = m_all;
                 // The store compares its butterfly itself.
                 if (auto number = m_numbers.getOptional(storageOf(m_graph, node).node()))
                     stale.clear(*number);

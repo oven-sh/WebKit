@@ -1711,6 +1711,9 @@ def supportsJSThreads?
     !$cloop and $aot and ["x86_64", "arm64"].include?($architecture)
 end
 
+# With EAGER_OPTIONS the DFG compiles before the inline caches are filled, so most of its accesses and calls are generic.
+WARM_OPTIONS = ["--thresholdForJITAfterWarmUp=10", "--thresholdForJITSoon=10", "--thresholdForOptimizeSoon=400", "--thresholdForOptimizeAfterWarmUp=400", "--thresholdForFTLOptimizeSoon=400", "--thresholdForFTLOptimizeAfterWarmUp=400", "--repatchBufferingCountdown=0"]
+
 # Each mode has the tier that it has to reach, as $vm.currentTier() numbers it, and its options. See JSTests/threads/resources/tiers.js.
 THREADS_JIT_MODES = {
     "baseline-eager" => [1, "--useDFGJIT=false", *EAGER_OPTIONS],
@@ -1718,14 +1721,16 @@ THREADS_JIT_MODES = {
     "baseline-eager-small-heap" => [1, "--useDFGJIT=false", "--gcMaxHeapSize=2000000", "--scribbleFreeCells=true", *EAGER_OPTIONS],
     "dfg-eager" => [2, *EAGER_OPTIONS],
     "dfg-eager-no-cjit" => [2, *NO_CJIT_OPTIONS, *EAGER_OPTIONS],
+    "dfg-warm-no-cjit" => [2, *NO_CJIT_OPTIONS, *WARM_OPTIONS],
     "ftl-eager" => [3, *FTL_OPTIONS, *EAGER_OPTIONS],
     "ftl-eager-no-cjit" => [3, *FTL_OPTIONS, *NO_CJIT_OPTIONS, *EAGER_OPTIONS],
+    "ftl-warm-no-cjit" => [3, *FTL_OPTIONS, *NO_CJIT_OPTIONS, *WARM_OPTIONS],
 }
 
 def threadsJITModes
     THREADS_JIT_MODES.select { | _, (tier) | $jitTests and (tier < 3 or $isFTLPlatform) }.map {
         | kind, (tier, *options) |
-        [kind, tier, ["--useJSThreadsJIT=true", *options, "-e", "globalThis.requiredTier=#{tier}"]]
+        [kind, tier, ["--useJSThreadsJIT=true", "--fireNoThreadsWatchpointAtStart=true", *options, "-e", "globalThis.requiredTier=#{tier}"]]
     }
 end
 
@@ -1766,6 +1771,11 @@ def runInThreads
             command = vmCommand + BASE_OPTIONS + ["--useJSThreads=true"] + options + ownOptions
             addRunCommand("#{place}-#{kind}", command + ["resources/run-in-threads.js", "--", count.to_s, $benchmark.to_s], silentOutputHandler, simpleErrorHandler)
         }
+    }
+    threadsJITModes.each {
+        | kind, tier, options |
+        next if tier < 2 or $skipModes.any? { | mode | mode.to_s.tr("_", "-") == kind }
+        run("no-thread-#{kind}", "--useJSThreads=true", *options, "--fireNoThreadsWatchpointAtStart=false")
     }
 end
 

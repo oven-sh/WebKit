@@ -62,6 +62,7 @@
 #include "DFGPutStackSinkingPhase.h"
 #include "DFGSSAConversionPhase.h"
 #include "DFGSSALoweringPhase.h"
+#include "DFGSharedAccessValidation.h"
 #include "DFGSharedElements.h"
 #include "DFGSpeculativeJIT.h"
 #include "DFGStackLayoutPhase.h"
@@ -148,6 +149,10 @@ Plan::Plan(CodeBlock* passedCodeBlock, CodeBlock* profiledDFGCodeBlock,
 {
     RELEASE_ASSERT(m_codeBlock->alternative()->jitCode());
     m_inlineCallFrames->disableThreadingChecks();
+    if (m_usesThreads && m_vm->group()->noThreadsWatchpointIsValid()) [[unlikely]] {
+        m_watchpoints.addLazily(m_vm->group()->noThreadsWatchpointSet());
+        m_usesThreads = false;
+    }
 }
 
 Plan::~Plan() = default;
@@ -189,8 +194,32 @@ void Plan::cancel()
     m_callback = nullptr;
 }
 
+void Plan::compileForAllVMs()
+{
+    // Before the first Thread no function has a copy.
+    RELEASE_ASSERT(usesThreads());
+    m_sharedCode = makeUnique<SharedCode>(m_mode, m_osrEntryBytecodeIndex);
+}
+
+void Plan::setCodeWithThreads(JSC::JITCode& code)
+{
+    if (m_sharedCode)
+        m_sharedCode->setOriginal(*m_codeBlock, *code.dfgCommon());
+    code.dfgCommon()->shared = WTF::move(m_sharedCode);
+    m_codeBlock->setJITCode(code);
+    m_codeBlock->setDFGJITData(JITData::createWithThreads(*m_codeBlock));
+}
+
 Plan::CompilationPath Plan::compileInThreadImpl()
 {
+    std::optional<SharedCodeScope> sharedCodeScope;
+    if (m_sharedCode) [[unlikely]]
+        sharedCodeScope.emplace(*m_vm, m_sharedCode.get());
+    auto shortenClaim = makeScopeExit([&] {
+        if (m_sharedCode && stage() != JITPlanStage::Canceled) [[unlikely]]
+            m_sharedCode->didCompile(*m_codeBlock);
+    });
+
     {
         CompilerTimingScope timingScope("DFG"_s, "initialize"_s);
         m_recordedStatuses = makeUnique<RecordedStatuses>();
@@ -265,6 +294,10 @@ Plan::CompilationPath Plan::compileInThreadImpl()
     RUN_PHASE(performPredictionPropagation);
     RUN_PHASE(performFixup);
     RUN_PHASE(performInvalidationPointInjection);
+#if ASSERT_ENABLED
+    if (usesThreads() && Options::validateSharedAccesses())
+        RUN_PHASE(performSharedAccessMarking);
+#endif
     RUN_PHASE(performTypeCheckHoisting);
 
     dfg.m_fixpointState = FixpointNotConverged;
@@ -334,10 +367,14 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         if (usesThreads()) [[unlikely]]
             RUN_PHASE(performButterflyCheckInsertion);
-        if (usesThreads() && !tryLowerSharedAccesses(dfg)) {
+        if (usesThreads() ? !tryLowerSharedAccesses(dfg) : threadsEnabled() && isRefusedForThreads(dfg)) {
             m_finalizer = makeUnique<FailedFinalizer>(*this);
             return FailPath;
         }
+#if ASSERT_ENABLED
+        if (usesThreads() && Options::validateSharedAccesses())
+            RUN_PHASE(performSharedAccessValidation);
+#endif
         RUN_PHASE(performFastStoreBarrierInsertion);
         RUN_PHASE(performStoreBarrierClustering);
         RUN_PHASE(performCleanUp);
@@ -442,7 +479,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
             RUN_PHASE(performValueRepReduction);
             RUN_PHASE(performStrengthReduction);
         }
-        if (usesThreads()) [[unlikely]]
+        if (usesThreads() && (Options::compareReloadsWithThreads() || Options::keepBoundsWithThreads())) [[unlikely]]
             RUN_PHASE(performGlobalCSEWithReloads);
         if (changed) {
             // State-at-tail and state-at-head will be invalid if we did strength reduction since
@@ -485,10 +522,14 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         RUN_PHASE(performGraphPackingAndLivenessAnalysis);
         RUN_PHASE(performCFA);
-        if (usesThreads() && !tryLowerSharedAccesses(dfg)) {
+        if (usesThreads() ? !tryLowerSharedAccesses(dfg) : threadsEnabled() && isRefusedForThreads(dfg)) {
             m_finalizer = makeUnique<FailedFinalizer>(*this);
             return FailPath;
         }
+#if ASSERT_ENABLED
+        if (usesThreads() && Options::validateSharedAccesses())
+            RUN_PHASE(performSharedAccessValidation);
+#endif
         RUN_PHASE(performGlobalStoreBarrierInsertion);
         RUN_PHASE(performStoreBarrierClustering);
 
@@ -626,6 +667,7 @@ CompilationResult Plan::finalize()
     // GC is deferred when this function is called.
     ASSERT(m_vm->heap.isDeferred());
 
+    SharedCode* sharedCode = m_sharedCode.get();
     ReoptimizationMode reoptimizationMode = CountReoptimization;
     CompilationResult result = [&] {
         if (m_finalizer->isFailed()) {
@@ -646,7 +688,7 @@ CompilationResult Plan::finalize()
 
         if (!reallyAdd(m_codeBlock->jitCode()->dfgCommon())) {
             CODEBLOCK_LOG_EVENT(m_codeBlock, "dfgFinalize", ("invalidated"));
-            if (m_watchpoints.hasInvalidatedSingleton())
+            if (m_watchpoints.hasInvalidatedSingleton() || (threadsEnabled() && !usesThreads() && !m_vm->group()->noThreadsWatchpointIsValid()))
                 reoptimizationMode = DontCountReoptimization;
             return CompilationResult::CompilationInvalidated;
         }
@@ -700,6 +742,9 @@ CompilationResult Plan::finalize()
 
     // We will establish new references from the code block to things. So, we need a barrier.
     m_vm->writeBarrier(m_codeBlock);
+
+    if (sharedCode) [[unlikely]]
+        sharedCode->didFinalize(*m_codeBlock, result);
 
     m_callback->compilationDidComplete(m_codeBlock, m_profiledDFGCodeBlock, result, reoptimizationMode);
 

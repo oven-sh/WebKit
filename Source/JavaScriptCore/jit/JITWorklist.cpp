@@ -33,7 +33,9 @@
 #include "CodeInvalidation.h"
 #include "DeferGCInlines.h"
 #include "HeapInlines.h"
+#include "JITWorklistInlines.h"
 #include "SlotVisitorInlines.h"
+#include "ThreadCarrier.h"
 #include "VMGroup.h"
 #include "VMInlines.h"
 #include <wtf/TZoneMallocInlines.h>
@@ -146,7 +148,7 @@ unsigned JITWorklist::numberOfRunnablePlans(const AbstractLocker&) const
 {
     unsigned plans = 0;
     for (unsigned tier = 0; tier < static_cast<unsigned>(JITPlan::Tier::Count); tier++)
-        plans += std::min<unsigned>(m_ongoingCompilationsPerTier[tier] + m_queues[tier].size(), m_maximumNumberOfConcurrentCompilationsPerTier[tier]);
+        plans += std::min<unsigned>(m_ongoingCompilationsPerTier[tier] + m_queues[tier].size(), limitOfTier(tier));
     return plans;
 }
 
@@ -177,7 +179,7 @@ void JITWorklist::wakeThreads(const AbstractLocker& locker, unsigned enqueuedTie
     unsigned targetNumThreads;
 
     if (m_numberOfActiveThreads < Options::minNumberOfWorklistThreads()
-        && m_ongoingCompilationsPerTier[enqueuedTier] < m_maximumNumberOfConcurrentCompilationsPerTier[enqueuedTier]) {
+        && m_ongoingCompilationsPerTier[enqueuedTier] < limitOfTier(enqueuedTier)) {
         targetNumThreads = m_numberOfActiveThreads + 1;
     } else {
         unsigned maxThreads = std::min<unsigned>(numberOfRunnablePlans(locker), m_slots.size());
@@ -213,8 +215,12 @@ CompilationResult JITWorklist::enqueue(Ref<JITPlan> plan)
 
     auto tier = static_cast<unsigned>(plan->tier());
 
+    if (auto* member = threadsEnabled() ? plan->vm()->groupMember() : nullptr; member && member->carrier) [[unlikely]]
+        m_numberOfOtherBusyCarriers = member->carrier->numberOfOtherBusyCarriers();
+
     ASSERT(m_plans.find(plan->key()) == m_plans.end());
     m_plans.add(plan->key(), plan.copyRef());
+    plan->vm()->pendingJITPlans.append(plan.ptr());
     m_totalLoad += planLoad(plan);
     m_queues[tier].append(WTF::move(plan));
     wakeThreads(locker, tier);
@@ -234,7 +240,7 @@ void JITWorklist::publishDemand(const AbstractLocker& locker)
 
 bool JITWorklist::canDequeueFromTier(unsigned tier) const
 {
-    return !m_queues[tier].isEmpty() && m_ongoingCompilationsPerTier[tier] < m_maximumNumberOfConcurrentCompilationsPerTier[tier];
+    return !m_queues[tier].isEmpty() && m_ongoingCompilationsPerTier[tier] < limitOfTier(tier);
 }
 
 bool JITWorklist::hasDequeueablePlan() const
@@ -305,7 +311,9 @@ void JITWorklist::compileOnSlot(JITWorkerSlot& slot)
             dataLog(": Compiled ", slot.m_plan->key(), " asynchronously\n");
         }
 
-        m_readyPlans.append(slot.m_plan.releaseNonNull());
+        Ref plan = slot.m_plan.releaseNonNull();
+        plan->vm()->pendingJITPlans.remove(plan.ptr());
+        plan->vm()->readyJITPlans.append(plan.ptr());
         m_planCompiledOrCancelled.notifyAll();
     }
 }
@@ -492,22 +500,8 @@ void JITWorklist::waitUntilAllPlansForVMAreReady(VM& vm)
         dataLog(": Waiting for all in VM to complete.\n");
     }
 
-    for (;;) {
-        bool allAreCompiled = true;
-        for (const auto& entry : m_plans) {
-            if (entry.value->vm() != &vm)
-                continue;
-            if (entry.value->stage() != JITPlanStage::Ready) {
-                allAreCompiled = false;
-                break;
-            }
-        }
-
-        if (allAreCompiled)
-            break;
-
+    while (!vm.pendingJITPlans.isEmpty())
         m_planCompiledOrCancelled.wait(m_lock);
-    }
 }
 
 NEVER_INLINE void JITWorklist::completeAllPlansForVM(VM& vm)
@@ -540,6 +534,21 @@ void JITWorklist::cancelAllPlansForVM(VM& vm)
         ASSERT(plan->stage() == JITPlanStage::Ready);
         plan->endSignpost(JITPlan::SignpostDetail::Canceled);
     }
+}
+
+NEVER_INLINE void JITWorklist::cancelOptimizingPlans(VM& vm)
+{
+    JSC_REMOVABLE_DEFINITION(JIT, &JITWorklist::cancelOptimizingPlans);
+    suspendAllThreads();
+    removeMatchingPlansForVM(vm, [](JITPlan& plan) {
+        return plan.tier() != JITPlan::Tier::Baseline && !plan.safepointKeepsDependenciesLive();
+    });
+    for (CheckedRef slot : m_slots) {
+        slot->m_rightToRun.assertIsOwner();
+        if (Safepoint* safepoint = slot->m_safepoint; safepoint && safepoint->vm() == &vm && safepoint->plan().stage() == JITPlanStage::Canceled)
+            safepoint->cancel();
+    }
+    resumeAllThreads();
 }
 
 void JITWorklist::removeDeadPlans(VM& vm)
@@ -593,11 +602,9 @@ void JITWorklist::visitWeakReferences(VM& vm, Visitor& visitor)
         return;
     {
         Locker locker { m_lock };
-        for (auto& entry : m_plans) {
-            if (entry.value->vm() != &vm)
-                continue;
-            entry.value->checkLivenessAndVisitChildren(visitor);
-        }
+        forEachPlanOf(locker, vm, [&](JITPlan& plan) {
+            plan.checkLivenessAndVisitChildren(visitor);
+        });
     }
     // This loop doesn't need locking because:
     // (1) m_slots has a fixed size, so it is immutable and needs no locks.
@@ -623,7 +630,7 @@ void JITWorklist::dump(const AbstractLocker& locker, PrintStream& out) const
 {
     out.print(
         "JITWorklist(", RawPointer(this), ")[Queue Length = ", queueLength(locker),
-        ", Map Size = ", m_plans.size(), ", Num Ready = ", m_readyPlans.size(),
+        ", Map Size = ", m_plans.size(), ", Num Ready = ", std::ranges::count_if(m_plans, [](auto& entry) { return entry.value->stage() == JITPlanStage::Ready; }),
         ", Num Active Threads = ", m_numberOfActiveThreads, "/", m_slots.size(), "]");
 }
 
@@ -634,17 +641,11 @@ JITWorklist::State JITWorklist::removeAllReadyPlansForVM(VM& vm, Vector<Ref<JITP
 
     bool isCompiled = false;
     if (vm.numberOfReadyJITPlans()) {
-        m_readyPlans.removeAllMatching([&](Ref<JITPlan> plan) {
-            if (plan->vm() != &vm)
-                return false;
-            if (plan->stage() != JITPlanStage::Ready)
-                return false;
+        while (JITPlan* plan = vm.readyJITPlans.removeHead()) {
             if (plan->key() == requestedKey)
                 isCompiled = true;
-            m_plans.remove(plan->key());
-            myReadyPlans.append(WTF::move(plan));
-            return true;
-        });
+            myReadyPlans.append(m_plans.take(plan->key()).releaseNonNull());
+        }
         if (!myReadyPlans.isEmpty())
             vm.changeNumberOfReadyJITPlans(-static_cast<int64_t>(myReadyPlans.size()));
         ASSERT(!vm.numberOfReadyJITPlans());
@@ -673,16 +674,17 @@ void JITWorklist::removeMatchingPlansForVM(VM& vm, NOESCAPE const MatchFunction&
 {
     Locker locker { m_lock };
     HashSet<JITCompilationKey> deadPlanKeys;
-    for (auto& entry : m_plans) {
-        JITPlan* plan = entry.value.get();
-        if (plan->vm() != &vm)
-            continue;
-        if (!matches(*plan))
-            continue;
-        RELEASE_ASSERT(plan->stage() != JITPlanStage::Canceled);
-        deadPlanKeys.add(plan->key());
-    }
+    bool isAnyQueued = false;
+    forEachPlanOf(locker, vm, [&](JITPlan& plan) {
+        if (!matches(plan))
+            return;
+        RELEASE_ASSERT(plan.stage() != JITPlanStage::Canceled);
+        deadPlanKeys.add(plan.key());
+        isAnyQueued |= plan.stage() == JITPlanStage::Preparing;
+    });
     for (auto& queue : m_queues) {
+        if (!isAnyQueued)
+            break;
         Deque<RefPtr<JITPlan>> newQueue;
         while (!queue.isEmpty()) {
             RefPtr<JITPlan> plan = queue.takeFirst();
@@ -702,15 +704,15 @@ void JITWorklist::removeMatchingPlansForVM(VM& vm, NOESCAPE const MatchFunction&
     int64_t removedReadyPlans = 0;
     for (JITCompilationKey key : deadPlanKeys) {
         RefPtr plan = m_plans.take(key);
-        if (plan->stage() == JITPlanStage::Ready)
+        if (plan->stage() == JITPlanStage::Ready) {
+            vm.readyJITPlans.remove(plan.get());
             ++removedReadyPlans;
+        } else
+            vm.pendingJITPlans.remove(plan.get());
         plan->cancel();
     }
     if (removedReadyPlans)
         vm.changeNumberOfReadyJITPlans(-removedReadyPlans);
-    m_readyPlans.removeAllMatching([](auto& plan) {
-        return plan->stage() == JITPlanStage::Canceled;
-    });
     if (didCancelPlans)
         m_planCompiledOrCancelled.notifyAll();
 }

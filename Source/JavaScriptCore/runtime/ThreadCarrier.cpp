@@ -741,6 +741,13 @@ ALWAYS_INLINE bool ThreadCarrier::hasNativeFrames() const
     return numberOfEntriesIntoVM() != m_member->numberOfMovableCalls;
 }
 
+unsigned ThreadCarrier::numberOfOtherBusyCarriers() const
+{
+    return std::ranges::count_if(m_pool.carriersInUse(*this), [&](ThreadCarrier* carrier) {
+        return carrier != this && !(carrier->m_inbox.load(std::memory_order_relaxed) & (isIdleBit | isInEventLoopBit));
+    });
+}
+
 ALWAYS_INLINE bool ThreadCarrier::hasRegExpStatics() const
 {
     RegExpGlobalData& data = *m_member->realmState->lastRegExpGlobalData;

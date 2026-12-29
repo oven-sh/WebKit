@@ -58,6 +58,9 @@ public:
         ASSERT(m_graph.m_fixpointState == BeforeFixpoint);
         ASSERT(m_graph.m_form == ThreadedCPS);
         
+        auto originOfFold = [this] { return m_currentNode->origin.semantic; };
+        DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
+
         m_profitabilityChanged = false;
         for (BlockIndex blockIndex = 0; blockIndex < m_graph.numBlocks(); ++blockIndex)
             fixupBlock(m_graph.block(blockIndex));
@@ -1571,7 +1574,7 @@ private:
             Edge& base = m_graph.child(node, 0);
             Edge& index = m_graph.child(node, 1);
 
-            if (m_graph.usesThreads() && base->shouldSpeculateFinalObject() && index->shouldSpeculateString()) {
+            if (threadsEnabled() && base->shouldSpeculateFinalObject() && index->shouldSpeculateString()) {
                 node->setArrayMode(ArrayMode(Array::Generic, node->arrayMode().action()));
                 fixEdge<FinalObjectUse>(base);
                 fixEdge<StringUse>(index);
@@ -3950,6 +3953,7 @@ private:
         case FilterInByStatus:
         case FilterDeleteByStatus:
         case RetestStructure:
+        case ExpectAccess:
         case CheckReload:
         case FilterCheckPrivateBrandStatus:
         case FilterSetPrivateBrandStatus:
@@ -4797,7 +4801,7 @@ private:
                 if (!structures.isEmpty()) {
                     m_insertionSet.insertNode(
                         m_indexInBlock, SpecNone, CheckStructure, origin,
-                        OpInfo(m_graph.addStructureSet(structures)), Edge(array, CellUse))->mergeFlags(NodeNeedsNoRetest);
+                        OpInfo(m_graph.addStructureSet(structures)), Edge(array, CellUse))->mergeFlags(SharedHeap::flagsOfTestForElements());
                 } else {
                     m_insertionSet.insertNode(
                         m_indexInBlock, SpecNone, CheckArray, origin,

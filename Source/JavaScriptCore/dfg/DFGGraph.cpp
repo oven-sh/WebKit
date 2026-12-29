@@ -1108,9 +1108,6 @@ bool Graph::watchCondition(const ObjectPropertyCondition& key)
     if (!key.isWatchable(PropertyCondition::MakeNoChanges))
         return false;
 
-    if (key.kind() != PropertyCondition::AbsenceOfSetEffect && !tryFoldMutableValue())
-        return false;
-
     DesiredWeakReferences& weakReferences = m_plan.weakReferences();
     weakReferences.addLazily(key.object());
     if (key.hasPrototype())
@@ -1477,6 +1474,7 @@ JSValue Graph::tryGetConstantClosureVar(JSValue base, ScopeOffset offset)
 
     JSValue value;
     InlineWatchpointSet* set;
+    bool isReadOnly;
     {
         ConcurrentJSLocker locker(symbolTable->m_lock);
         
@@ -1497,11 +1495,10 @@ JSValue Graph::tryGetConstantClosureVar(JSValue base, ScopeOffset offset)
         if (!value)
             return JSValue();
 
-        if (!entry->isReadOnly() && !tryFoldMutableValue())
-            return JSValue();
+        isReadOnly = entry->isReadOnly();
     }
     
-    watchpoints().addLazily(*set);
+    watchpoints().addLazily(*set, isReadOnly ? NeedsPoint::No : NeedsPoint::Yes);
     
     return value;
 }
@@ -1534,7 +1531,7 @@ JSArrayBufferView* Graph::tryGetFoldableView(JSValue value)
         return nullptr;
     WTF::loadLoadFence();
     freeze(view);
-    if (usesThreads()) [[unlikely]] {
+    if (threadsEnabled()) [[unlikely]] {
         // The set of a view without a buffer belongs to one VM, and making a buffer takes the view's lock.
         auto& noneIsDetached = view->realm()->arrayBufferDetachWatchpointSet();
         return isWatchingGlobalObjectWatchpoint(view->realm(), noneIsDetached, LinkerIR::Type::ArrayBufferDetachWatchpointSet) ? view : nullptr;
@@ -1637,7 +1634,7 @@ const WTF::BitSet<256>* Graph::tryGetConstantRegExpFirstCharacterBitmap(Node* no
 {
     JSGlobalObject* globalObject = nullptr;
     RegExp* regExp = constantRegExpFor(*this, node, globalObject);
-    if (!regExp)
+    if (!regExp || watchpoints().isTooLateToFold(nullptr))
         return nullptr;
 
     // The filter reads one fixed position, so the flags must guarantee a match can only begin there.
@@ -1671,7 +1668,7 @@ std::optional<unsigned> Graph::tryGetConstantRegExpTestMinimumSize(Node* node)
 {
     JSGlobalObject* globalObject = nullptr;
     RegExp* regExp = constantRegExpFor(*this, node, globalObject);
-    if (!regExp || globalObject->isRegExpRecompiled())
+    if (!regExp || globalObject->isRegExpRecompiled() || watchpoints().isTooLateToFold(nullptr))
         return std::nullopt;
 
     unsigned minimumSize = 0;
@@ -1850,7 +1847,8 @@ void Graph::watch(Structure* structure)
     }
     m_plan.weakReferences().addLazily(structure);
     m_plan.watchpoints().takeRegisteredNotWatched(structure);
-    m_plan.watchpoints().addLazily(structure->transitionWatchpointSet());
+    // Later it is for a proof, whose use leaves a RetestStructure.
+    m_plan.watchpoints().addLazily(structure->transitionWatchpointSet(), m_planStage == PlanStage::Initial ? NeedsPoint::Yes : NeedsPoint::No);
 }
 
 bool Graph::isWatched(Structure* structure)

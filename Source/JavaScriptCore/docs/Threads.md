@@ -127,6 +127,10 @@ Threads, started or not, none is left where only one carrier can run it, unless 
 A private carrier is replaced at once, unless its last wait was in `Lock.prototype.hold()` and another carrier of the pool is running. The next Thread would probably join that queue, so then the pool
 only grows for overdue Threads, and for stranded ones until there is a carrier per core behind a `Lock`. The time for which that keeps Threads from starting is added up, and forgotten at a tenth of the speed while no carrier is behind a `Lock`. At 200 ms the pool grows freely until all is forgotten.
 
+With the JIT a VM also has to warm up, which is put at 50 µs for each function that the fullest one has copied, up to 100 ms. If that is over 5 time slices and no core is free, the pool grows by one carrier in that time,
+or in ten times as long while Threads keep ending (`tryTakeTurnToGrow()`). It grows freely once no Thread has been made or has ended for the longer time, while most busy carriers have run one Thread for that long,
+and behind a new carrier whose Thread waits. So in a large program a new Thread can wait longer behind busy ones.
+
 A carrier costs about 0.4 MB and 0.6 ms, and never ends. Once the last of the list has had no Thread for 50 ms, the empty extra ones at its end are left out of surveys (`carriersInUse()`).
 Threads that came to share one while there were more go on doing so. An heir shares the VM of the Thread that it stands for.
 The default is lower where memory, descriptors or native threads are scarce (`numberOfAffordableCarriers()`). It is off under a limit on memory, and for good
@@ -410,7 +414,7 @@ changes only under its lock. A compiled match that does not use the value only t
 that the word in the object is a number, so in a race it may skip a `valueOf()`. While the table has entries `awaitMustSuspend` is set, so the next job starts in C++.
 
 A store of the value that the object has does not write to it, so `replace()` scales. Any other store does, and threads that step one RegExp would pass its cache line around.
-So in a compiled program, a thread that keeps finding another's store in place of its own *stripes* the property (`StripedLastIndices`). The options of striped tables apply. With a clock that is slow, or as coarse as that of Windows, it stays contended.
+So in a compiled program, and with the DFG, a thread that keeps finding another's store in place of its own *stripes* the property (`StripedLastIndices`). The options of striped tables apply. With a clock that is slow, or as coarse as that of Windows, it stays contended.
 
 - Each VM then stores to a stripe of its own, with the monotonic clock as a stamp and a sequence lock. A thread without an entry reads all stripes and takes the newest, so it still sees the last store, on x86 even one
   that only a plain flag has told it of. The word in the object is one more stripe, for values that are not numbers and for VMs that have none.

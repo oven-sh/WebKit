@@ -54,11 +54,11 @@ public:
         return instance;
     }
 
-    static FunctionCodeBlock* create(VM& vm, FunctionExecutable* ownerExecutable, UnlinkedFunctionCodeBlock* unlinkedCodeBlock, JSScope* scope)
+    static FunctionCodeBlock* create(VM& vm, FunctionExecutable* ownerExecutable, UnlinkedFunctionCodeBlock* unlinkedCodeBlock, JSScope* scope, CodeBlock* model = nullptr)
     {
         FunctionCodeBlock* instance = new (NotNull, allocateCell<FunctionCodeBlock>(vm))
             FunctionCodeBlock(vm, vm.functionCodeBlockStructure.get(), ownerExecutable, unlinkedCodeBlock, scope);
-        if (!instance->finishCreation(vm, ownerExecutable, unlinkedCodeBlock, scope))
+        if (!instance->finishCreation(vm, ownerExecutable, unlinkedCodeBlock, scope, model))
             return nullptr;
         return instance;
     }

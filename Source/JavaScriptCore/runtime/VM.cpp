@@ -50,6 +50,7 @@
 #include "ControlFlowProfiler.h"
 #include "CrossTaskToken.h"
 #include "CustomGetterSetterInlines.h"
+#include "DFGSharedCode.h"
 #include "DOMAttributeGetterSetterInlines.h"
 #include "DateInstance.h"
 #include "Debugger.h"
@@ -861,6 +862,7 @@ VM::~VM()
             m_group->scheduler().destroyThreads();
             if (m_groupMember->retiredSlots)
                 m_group->plainStores().willDestroyAllVMs();
+            m_group->destroyNoThreadsWatchpointSet();
         }
         m_group->beginDestruction();
     }
@@ -1478,7 +1480,7 @@ void VM::prepareForJITWithThreads()
     if (m_scratchBufferOfSharedCode)
         return;
     emptyPropertyNameEnumerator();
-    m_scratchBufferOfSharedCode = scratchBufferForSize(sizeOfScratchBufferOfSharedCode);
+    growScratchBufferOfSharedCode(sizeOfScratchBufferOfThunks);
 }
 #endif
 
@@ -2451,14 +2453,24 @@ void VM::clearNativeStackTraceOfLastThrow()
 }
 #endif
 
+ScratchBuffer* VM::resolveScratchBuffer(ScratchBuffer* buffer)
+{
+    return std::bit_cast<uintptr_t>(buffer) == VMRelativeAddress::scratchBuffer ? m_scratchBufferOfSharedCode : buffer;
+}
+
 ScratchBuffer* VM::scratchBufferForSize(size_t size)
 {
     if (!size)
         return nullptr;
 
     if (threadsEnabled() && SharedCodeScope::vm()) [[unlikely]] {
-        RELEASE_ASSERT(m_scratchBufferOfSharedCode && size <= sizeOfScratchBufferOfSharedCode);
-        return m_scratchBufferOfSharedCode;
+#if ENABLE(DFG_JIT)
+        if (auto* code = SharedCodeScope::optimizedCode())
+            code->needScratchBuffer(size);
+        else
+#endif
+            RELEASE_ASSERT(size <= sizeOfScratchBufferOfThunks);
+        return std::bit_cast<ScratchBuffer*>(VMRelativeAddress::scratchBuffer);
     }
 
     Locker locker { m_scratchBufferLock };

@@ -69,19 +69,19 @@ void ToFTLForOSREntryDeferredCompilationCallback::compilationDidComplete(
     case CompilationResult::CompilationSuccessful: {
         jitCode->setOSREntryBlock(codeBlock->vm(), profiledDFGCodeBlock, codeBlock);
         BytecodeIndex osrEntryBytecode = codeBlock->jitCode()->ftlForOSREntry()->bytecodeIndex();
-        jitCode->tierUpEntryTriggers.set(osrEntryBytecode, JITCode::TriggerReason::CompilationDone);
+        jitCode->entryStateOf(profiledDFGCodeBlock).tierUpEntryTriggers.set(osrEntryBytecode, JITCode::TriggerReason::CompilationDone);
         break;
     }
     case CompilationResult::CompilationFailed:
-        jitCode->osrEntryRetry = 0;
-        jitCode->abandonOSREntry = true;
+        jitCode->entryStateOf(profiledDFGCodeBlock).osrEntryRetry = 0;
+        jitCode->entryStateOf(profiledDFGCodeBlock).abandonOSREntry = true;
         profiledDFGCodeBlock->jitCode()->dfg()->setOptimizationThresholdBasedOnCompilationResult(
             profiledDFGCodeBlock, result);
         break;
     case CompilationResult::CompilationDeferred:
         RELEASE_ASSERT_NOT_REACHED();
     case CompilationResult::CompilationInvalidated:
-        jitCode->osrEntryRetry = 0;
+        jitCode->entryStateOf(profiledDFGCodeBlock).osrEntryRetry = 0;
         break;
     }
     

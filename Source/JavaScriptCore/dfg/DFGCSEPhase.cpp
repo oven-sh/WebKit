@@ -661,7 +661,6 @@ private:
             if (value.isNode() && value.asNode() == m_node) {
                 match.ensureIsNode(m_insertionSet, m_block, 0)->owner = m_block;
                 ASSERT(match.isNode());
-                match->mergeFlags(m_node->flags() & NodeGuardsFold);
                 m_node->replaceWith(m_graph, match.asNode());
                 m_changed = true;
             }

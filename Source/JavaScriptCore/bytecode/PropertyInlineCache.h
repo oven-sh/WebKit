@@ -267,6 +267,7 @@ public:
     };
 
     Registers registers() const;
+    static Registers registersOfHandlers(AccessType);
 
     GPRReg baseGPR() const { return registers().baseGPR; }
     GPRReg valueGPR() const { return registers().valueGPR; }
@@ -337,6 +338,7 @@ public:
     // Without threads, the slow operation says these.
     bool isFullWithThreads : 1 { false };
     bool isMegamorphicWithThreads : 1 { false };
+    bool hasMegamorphicGetterWithThreads : 1 { false };
     const PropertyInlineCacheType m_icType : 1;
 };
 

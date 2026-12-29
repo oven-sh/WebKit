@@ -40,6 +40,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "CommonSlowPathsInlines.h"
 #include "DFGDriver.h"
 #include "DFGOSREntry.h"
+#include "DFGSharedCode.h"
 #include "DFGThunks.h"
 #include "Debugger.h"
 #include "EnsureStillAliveHere.h"
@@ -3120,7 +3121,7 @@ JSC_DEFINE_JIT_OPERATION(operationHandleTraps, UnusedPtr, (JSGlobalObject* globa
 }
 
 // Returns where to begin the call again, or null to throw.
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationPollInPrologue, void*, (CodeBlock* codeBlock))
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationPollInPrologue, UGPRPair, (CodeBlock* codeBlock))
 {
     VM& vm = codeBlock->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
@@ -3133,13 +3134,18 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationPollInPrologue, void*, (CodeBlock* co
     vm.traps().handleTrapsIfNeeded(VMTraps::AsyncEvents);
     if (scope.exception()) {
         callFrame->convertToZombieFrame(vm, baseline);
-        return nullptr;
+        return encodeResult(nullptr, nullptr);
     }
 
-    // Traps can be deferred. Only Baseline code gets past those.
-    codeBlock = vm.traps().stackLimitRequestsStop() ? baseline : baseline->replacement();
-    callFrame->setCodeBlock(codeBlock);
-    return codeBlock->jitCode()->addressForCall(ArityCheckMode::ArityCheckNotRequired).taggedPtr();
+    CodeInvalidation::finish(vm);
+    CodeBlock* replacement = baseline->replacement();
+    callFrame->setCodeBlock(replacement);
+#if ENABLE(DFG_JIT)
+    // A trap that is deferred would stop the same code again.
+    if (replacement == codeBlock)
+        return encodeResult(codeBlock->jitCode()->dfgCommon()->behindPollInPrologue.taggedPtr(), callFrame);
+#endif
+    return encodeResult(replacement->jitCode()->addressForCall(ArityCheckMode::ArityCheckNotRequired).taggedPtr(), nullptr);
 }
 
 JSC_DEFINE_JIT_OPERATION(operationDebug, void, (VM* vmPointer, int32_t debugHookType, EncodedJSValue encodedData))
@@ -3260,6 +3266,9 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
         OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
     }
 
+    // Another Thread can install code during the poll at the entry. That says nothing against the code.
+    bool mayComeFromPoll = threadsEnabled() && !bytecodeIndex.offset();
+
     if (worklistState == JITWorklist::Compiled) {
         // If we don't have an optimized replacement but we did just get compiled, then
         // the compilation failed or was invalidated, in which case the execution count
@@ -3288,7 +3297,7 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
         // attempt OSR entry. Hence it might even be correct for
         // shouldReoptimizeFromLoopNow() to always return true. But we make it do some
         // additional checking anyway, to reduce the amount of recompilation thrashing.
-        if (replacement->shouldReoptimizeFromLoopNow() && (bytecodeIndex.offset() || !threadsEnabled())) {
+        if (replacement->shouldReoptimizeFromLoopNow() && !mayComeFromPoll) {
             CODEBLOCK_LOG_EVENT(codeBlock, "delayOptimizeToDFG", ("should reoptimize from loop now"));
             dataLogLnIf(Options::verboseOSR(),
                 "Triggering reoptimization of ", codeBlock,
@@ -3305,12 +3314,13 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
             OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
         }
 
-        if (!DFG::hasRoomToOptimize(vm)) [[unlikely]] {
-            codeBlock->optimizeAfterLongWarmUp();
+        auto advice = DFG::SharedCode::adviceFor(*codeBlock, JITCompilationMode::DFG, bytecodeIndex);
+        if (advice == DFG::SharedCode::Advice::Wait) [[unlikely]] {
+            codeBlock->optimizeAfterWarmUp();
             OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
         }
 
-        if (!codeBlock->shouldOptimizeNowFromBaseline(bytecodeIndex)) {
+        if (advice != DFG::SharedCode::Advice::Take && !codeBlock->shouldOptimizeNowFromBaseline(bytecodeIndex)) {
             dataLogLnIf(Options::verboseOSR(),
                 "Delaying optimization for ", *codeBlock,
                 " because of insufficient profiling.");
@@ -3349,8 +3359,7 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
     CodeBlock* optimizedCodeBlock = codeBlock->replacement();
     ASSERT(optimizedCodeBlock && JSC::JITCode::isOptimizingJIT(optimizedCodeBlock->jitType()));
     
-    // A deferred trap has sent this call here. That says nothing against the code.
-    if (threadsEnabled() && !bytecodeIndex.offset() && optimizedCodeBlock->jitType() == JITType::FTLJIT) [[unlikely]] {
+    if (mayComeFromPoll && optimizedCodeBlock->jitType() == JITType::FTLJIT) [[unlikely]] {
         codeBlock->optimizeAfterWarmUpIgnoreQuickTierUp();
         OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
     }

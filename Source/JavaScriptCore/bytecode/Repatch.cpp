@@ -63,7 +63,6 @@
 #include "PropertyInlineCache.h"
 #include "PropertyInlineCacheClearingWatchpoint.h"
 #include "RegExpObject.h"
-#include "RepatchWithThreads.h"
 #include "ScopedArguments.h"
 #include "ScratchRegisterAllocator.h"
 #include "StackAlignment.h"
@@ -334,11 +333,13 @@ void ftlThunkAwareRepatchCall(CodeBlock* codeBlock, CodeLocationCall<JSInternalP
 #if ENABLE(FTL_JIT)
     if (codeBlock->jitType() == JITType::FTLJIT) {
         VM& vm = codeBlock->vm();
-        FTL::Thunks& thunks = *vm.ftlThunks;
+        FTL::Thunks& thunks = *vm.rootVM().ftlThunks;
         CodePtr<JITThunkPtrTag> slowPathThunk = MacroAssembler::readCallTarget<JITThunkPtrTag>(call);
         FTL::SlowPathCallKey key = thunks.keyForSlowPathCallThunk(slowPathThunk);
         key = key.withCallTarget(newCalleeFunction);
         MacroAssembler::repatchCall(call, thunks.getSlowPathCallThunk(vm, key).code());
+        if (threadsEnabled()) [[unlikely]]
+            SharedCodeScope::willRunSharedCode();
         return;
     }
 #else // ENABLE(FTL_JIT)
@@ -349,9 +350,9 @@ void ftlThunkAwareRepatchCall(CodeBlock* codeBlock, CodeLocationCall<JSInternalP
 
 static void repatchSlowPathCall(CodeBlock* codeBlock, PropertyInlineCache& propertyCache, CodePtr<CFunctionPtrTag> newCalleeFunction)
 {
-    // See slowOperationWithThreads(). The caller either starts over or gives up.
+    // See slowOperationWithThreads(). The caller gives up.
     if (threadsEnabled()) [[unlikely]] {
-        propertyCache.tookSlowPath |= replaceSlowOperationWithThreads(newCalleeFunction) == newCalleeFunction;
+        propertyCache.tookSlowPath = true;
         return;
     }
 

@@ -2077,7 +2077,7 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
         init.set(JSFunction::create(init.vm, init.owner, 1, "tryClaimDisposableStack"_s, disposableStackPrivateFuncTryClaim, ImplementationVisibility::Private));
     });
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::arrayIteratorNextUnderLock)].initLater([](const Initializer<JSCell>& init) {
-        init.set(JSFunction::create(init.vm, init.owner, 0, "next"_s, arrayIteratorProtoFuncNextWithThreads, ImplementationVisibility::Private));
+        init.set(JSFunction::create(init.vm, init.owner, 1, "next"_s, arrayIteratorPrivateFuncNextUnderLock, ImplementationVisibility::Private));
     });
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::tryAdvanceArrayIterator)].initLater([](const Initializer<JSCell>& init) {
         init.set(JSFunction::create(init.vm, init.owner, 3, "tryAdvanceArrayIterator"_s, arrayIteratorPrivateFuncTryAdvance, ImplementationVisibility::Private));

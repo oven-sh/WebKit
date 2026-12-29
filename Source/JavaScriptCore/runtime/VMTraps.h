@@ -280,7 +280,6 @@ public:
 
     ALWAYS_INLINE void** addressOfSoftStackLimit() { return m_stack.addressOfSoftStackLimit(); }
     void* addressOfTrapAwareSoftStackLimit() { return m_stack.addressOfTrapAwareSoftStackLimit(); }
-    bool stackLimitRequestsStop() { return m_stack.hasStopRequest(); }
 
     static constexpr ptrdiff_t offsetOfStackManager() { return OBJECT_OFFSETOF(VMTraps, m_stack); }
     static constexpr ptrdiff_t offsetOfSoftStackLimit()
@@ -318,6 +317,7 @@ private:
 
     CONCURRENT_SAFE void cancelThreadStopIfNeeded() WTF_REQUIRES_LOCK(m_trapSignalingLock);
     CONCURRENT_SAFE void requestThreadStopIfNeeded(Locker<Lock>&) WTF_REQUIRES_LOCK(m_trapSignalingLock);
+    CONCURRENT_SAFE void sendSignalIfNeeded(Locker<Lock>&) WTF_REQUIRES_LOCK(m_trapSignalingLock);
     JS_EXPORT_PRIVATE CONCURRENT_SAFE void updateThreadStopRequestIfNeeded();
     JS_EXPORT_PRIVATE CONCURRENT_SAFE void notifySyncWaiterForTermination();
 
