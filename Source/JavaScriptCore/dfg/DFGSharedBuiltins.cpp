@@ -588,6 +588,11 @@ static Jump branchIfNoRecentLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg ob
     return jit.branchPtr(CCallHelpers::NotEqual, Address(entry, OwnLastIndices::offsetOfRecent() + OBJECT_OFFSETOF(OwnLastIndices::Recent, key)), object);
 }
 
+static Jump branchIfMayBeStriped(CCallHelpers& jit, GPRReg object)
+{
+    return jit.branchTest8(CCallHelpers::NonZero, Address(object, JSCell::typeInfoFlagsOffset()), TrustedImm32(TypeInfoPerCellBit));
+}
+
 static Address recentLastIndex(GPRReg entry)
 {
     return Address(entry, OwnLastIndices::offsetOfRecent() + OBJECT_OFFSETOF(OwnLastIndices::Recent, value));
@@ -601,11 +606,12 @@ static JumpList loadLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg object, GP
     Jump done = jit.jump();
 
     isNotRecent.link(&jit);
-    Jump mayBeInMap = jit.branchTest8(CCallHelpers::NonZero, Address(scratch, OwnLastIndices::offsetOfMayHaveOthers()));
+    JumpList slowCases = jit.branchTest8(CCallHelpers::NonZero, Address(scratch, OwnLastIndices::offsetOfMayHaveOthers()));
+    slowCases.append(branchIfMayBeStriped(jit, object));
     isNotShared.link(&jit);
     jit.load64(Ordering::behind(jit, scratch, Address(object, RegExpObject::offsetOfLastIndex())), result);
     done.link(&jit);
-    return mayBeInMap;
+    return slowCases;
 }
 
 JumpList loadLastIndexForSearch(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg isGlobalOrSticky, GPRReg result, GPRReg scratch)
@@ -613,6 +619,7 @@ JumpList loadLastIndexForSearch(CCallHelpers& jit, RunningVM vm, GPRReg object, 
     jit.load64(Address(object, RegExpObject::offsetOfLastIndex()), result);
     Jump done = jit.branchTest32(CCallHelpers::Zero, isGlobalOrSticky);
     JumpList slowCases = branchIfNotSharedByThreads(jit, object, scratch);
+    slowCases.append(branchIfMayBeStriped(jit, object));
     slowCases.append(branchIfNoRecentLastIndex(jit, vm, object, scratch, result));
     jit.load64(recentLastIndex(result), result);
     done.link(&jit);
@@ -625,7 +632,11 @@ JumpList storeLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg v
     JumpList slowCases = jit.branchIfNotInt32(value, DoNotHaveTagRegisters);
     slowCases.append(branchIfNotSharedByThreads(jit, object, scratch));
     slowCases.append(branchIfNoRecentLastIndex(jit, vm, object, scratch, entry));
-    Jump isSame = jit.branch64(CCallHelpers::Equal, word, value);
+    slowCases.append(branchIfMayBeStriped(jit, object));
+    jit.load64(word, scratch);
+    Jump isSame = jit.branch64(CCallHelpers::Equal, scratch, value);
+    // The operation notes that another thread has stored.
+    slowCases.append(jit.branch64(CCallHelpers::NotEqual, recentLastIndex(entry), scratch));
     // Any other is made read-only without a stop.
     jit.loadPtr(Address(object, RegExpObject::offsetOfRegExpAndFlags()), scratch);
     jit.andPtr(TrustedImm32(static_cast<int32_t>(RegExpObject::regExpMask)), scratch);
