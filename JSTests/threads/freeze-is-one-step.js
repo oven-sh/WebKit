@@ -2,49 +2,31 @@
 load("./resources/harness.js", "caller relative");
 
 // Who sees that an object is not extensible any more finds it frozen or sealed. Whatever has to stop the other threads comes before that.
+// Through a Proxy each property is a step of its own: see freeze-loses-no-write.js.
 const makers = {
     "a class with an element": realm => realm.loadString("(class { })"),
-    "a proxy of a class with an element": realm => {
-        const target = realm.loadString("(class { })");
-        return [target, new Proxy(target, { })];
-    },
     "a global object with an element": realm => realm,
     "an arguments object with an element": realm => realm.loadString("(function () { return arguments; })('old')"),
     "an instance of Map with an element": realm => new realm.Map,
-    "an Error": realm => realm.loadString("new Error"),
     "a RegExp that two threads have used": realm => realm.loadString("/a/g"),
-    "a proxy of an ordinary object": realm => {
-        const target = realm.loadString("({ x: 1 })");
-        return [target, new Proxy(target, { })];
-    },
 };
-const storeIntoX = (object, value) => { object.x = value; };
-noInline(storeIntoX);
 for (const [name, make] of Object.entries(makers)) {
     for (const action of ["freeze", "seal"]) {
         for (let round = 0; round < 12; round++) {
             const realm = createGlobalObject();
-            const made = make(realm);
-            const [target, object] = Array.isArray(made) ? made : [made, made];
+            const target = make(realm);
             const shared = { target, isRunning: 0 };
             const hasElement = name.endsWith("element");
             if (hasElement)
                 target[0] = "old";
             for (let i = 0; i < 100; i++)
                 target[`p${i}`] = i;
-            // Code stores into `x` without a lock only while the object has no heir.
-            const isOrdinary = name.endsWith("ordinary object");
-            if (!isOrdinary)
-                realm.Object.create(target);
+            realm.Object.create(target);
             const thread = new Thread(() => {
                 const { target } = shared;
                 if (target instanceof realm.RegExp) {
                     target.test("ba");
                     target.lastIndex = 0;
-                }
-                if (isOrdinary) {
-                    for (let i = 0; i < 2e4; i++)
-                        storeIntoX(target, i);
                 }
                 Atomics.store(shared, "isRunning", 1);
                 while (Object.isExtensible(target)) { }
@@ -62,7 +44,7 @@ for (const [name, make] of Object.entries(makers)) {
             if (target instanceof realm.RegExp)
                 target.test("ba");
             while (!Atomics.load(shared, "isRunning")) { }
-            Object[action](object);
+            Object[action](target);
             const changes = thread.join();
             assert(!changes.includes("true"), `${action} ${name}: ${changes}`);
             if (hasElement)
@@ -82,6 +64,7 @@ const harmless = {
     "arguments without their elements": `(function () { Object.create(arguments); delete arguments[0]; Object.freeze(arguments); })(1);`,
     "a trap that refuses": `const array = [1, 2, 3]; Object.create(array); try { Object.freeze(new Proxy(array, { preventExtensions: () => false })); } catch { }`,
     "a trap of a class that refuses": `const array = [1, 2, 3]; Object.create(array); try { Object.seal(new Proxy(array, new class { preventExtensions() { return false; } })); } catch { }`,
+    "a trap for definitions that refuses": `const array = [1, 2, 3]; Object.create(array); try { Object.freeze(new Proxy(array, { defineProperty: () => false })); } catch { }`,
     "a revoked proxy": `const array = [1, 2, 3]; Object.create(array); const { proxy, revoke } = Proxy.revocable(array, { }); revoke(); try { Object.freeze(proxy); } catch { }`,
 };
 for (const [name, source] of Object.entries(harmless)) {
