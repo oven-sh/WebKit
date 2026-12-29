@@ -1054,7 +1054,7 @@ static NEVER_INLINE void considerAdopting(VM& vm, JSCell* cell)
     if (tagIn(found) == static_cast<int>(CellState::DefinitelyWhite) && !(found & lockBits) && tagIn(owned) >= FirstOwner && !cell->isPreciseAllocation() && &cell->owningVM() == &vm)
         header.compare_exchange_strong(found, (found & ~tagMask) | (owned & tagMask));
     else if (--words.locksUntilReview < 0)
-        reviewWrite(vm, cell);
+        reviewWrite(vm, cell, false);
 }
 #endif
 
