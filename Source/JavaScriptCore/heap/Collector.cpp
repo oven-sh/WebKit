@@ -416,7 +416,10 @@ bool Collector::requestCollectionToConduct()
 
 void Collector::collectInStoppedThread(Heap& conductor)
 {
-    if (m_group->tryStopForPauseQuickly()) {
+    holdCompilerThreads();
+    if (!m_group->tryStopForPauseQuickly())
+        letGoOfCompilerThreads();
+    else {
         ActAsCollectorScope scope(*this, GCThreadType::Main);
         checkIsConductor(GCConductor::Collector);
         m_helpingThreads->setHeapOfConductor(&conductor);
@@ -682,7 +685,9 @@ void Collector::beginCollectionInEachHeap(GCConductor conn, CollectionScope scop
         // Accumulated across collections, so a mutator that works steadily but is collected often (each cycle small) still
         // reads as active; only a genuinely quiet stretch leaves the stamp to age.
         heap.m_bytesAllocatedSinceLastActiveCollection += heap.totalBytesAllocatedThisCycle();
-        if (heap.m_bytesAllocatedSinceLastActiveCollection > Options::optimizedCodeAgingQuietAllocationMB() * MB) {
+        // That the embedder is idle says nothing of a Thread, which may compute for long without allocating.
+        bool isBusyThread = heap.vm().isThreadVM() && VMGroup::carrierHasRunThreadSinceLastCall(heap.vm());
+        if (isBusyThread || heap.m_bytesAllocatedSinceLastActiveCollection > Options::optimizedCodeAgingQuietAllocationMB() * MB) {
             heap.m_bytesAllocatedSinceLastActiveCollection = 0;
             heap.m_lastActiveCollectionTime.store(heap.m_currentGCStartApproximateTime, std::memory_order_relaxed);
         }
@@ -805,6 +810,8 @@ bool Collector::waitsForMutatorToPoll() const
 
 void Collector::willWaitForStragglers()
 {
+    // One may be waiting for its code.
+    letGoOfCompilerThreads();
     Locker locker { m_markingMutex };
     m_markingConditionVariable.notifyAll();
 }
@@ -1094,6 +1101,28 @@ static void finalizeCachesOfThread(Heap& heap)
 }
 #endif
 
+// With the JIT each VM has profiles and inline caches for the whole program. The markers take a heap at a time.
+NEVER_INLINE bool Collector::tryReconcileCodeBlocksOfThreadsInParallel()
+{
+    constexpr size_t copiesWorthWakingMarkers = 2000;
+    if (!threadsUseJIT())
+        return false;
+    size_t copies = 0;
+    for (Heap* heap : m_heaps)
+        copies += heap->vm().groupMember()->numberOfCopies.load(std::memory_order_relaxed);
+    if (copies < copiesWorthWakingMarkers || m_heaps.size() < 3)
+        return false;
+
+    std::atomic<size_t> next { 0 };
+    runFunctionInParallel([&](SlotVisitor&) WTF_IGNORES_THREAD_SAFETY_ANALYSIS {
+        for (size_t index; (index = next.fetch_add(1, std::memory_order_relaxed)) < m_heaps.size();) {
+            if (Heap& heap = *m_heaps[index]; heap.vm().isThreadVM() && !heap.canSkipMarking())
+                heap.reconcileCodeBlockOwnDataInParallel();
+        }
+    });
+    return true;
+}
+
 void Collector::endCollectionInEachHeap(GCConductor conn)
 {
     // Marking has converged with the world stopped, so no mark bit changes from here on. The marking helpers
@@ -1146,6 +1175,8 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
         heap.verifyHeapAfterMarking();
     });
 
+    bool didCodeBlocksOfThreads = m_group && tryReconcileCodeBlocksOfThreadsInParallel();
+
     // Waiting helpers pick this up through runTaskInParallel(), so it must run before they exit. Their concurrent
     // isMarked() reads are safe because mark bits are final.
     actAsEachHeap([&](Heap& heap) {
@@ -1154,7 +1185,8 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
         // marking no stack was scanned, so the strings that a stack still refers to are not known.
         if (heap.canSkipMarking())
             return;
-        heap.reconcileCodeBlockOwnDataInParallel();
+        if (!didCodeBlocksOfThreads || !heap.vm().isThreadVM())
+            heap.reconcileCodeBlockOwnDataInParallel();
         heap.reconcileWeakReferencesInParallel();
         heap.destroyRetainedStringsInParallel();
         heap.sweepArrayBuffersInParallel();
@@ -1245,6 +1277,7 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
             GCThreadTypeScope gcThreadTypeScope(GCThreadType::None);
             m_group->resumeAfterPause(m_nextPhase == CollectorPhase::NotRunning);
         } else {
+            holdCompilerThreads();
             MonotonicTime before = m_group->stopForPause();
             {
                 Vector<Heap*, 8> changedHeaps;
@@ -1362,9 +1395,30 @@ NEVER_INLINE void Collector::resumeThePeriphery(GCConductor conn)
         resumeCompilerThreads();
 }
 
+void Collector::holdCompilerThreads()
+{
+#if ENABLE(JIT)
+    if (m_holdsCompilerThreads || !Options::useJIT() || std::ranges::none_of(m_heaps, [](Heap* heap) { return heap->vm().numberOfActiveJITPlans(); }))
+        return;
+    m_holdsCompilerThreads = JITWorklist::ensureGlobalWorklist().trySuspendThreadsWithin(20_ms);
+#endif
+}
+
+void Collector::letGoOfCompilerThreads()
+{
+#if ENABLE(JIT)
+    if (std::exchange(m_holdsCompilerThreads, false))
+        JITWorklist::ensureGlobalWorklist().resumeAllThreads();
+#endif
+}
+
 bool Collector::suspendCompilerThreads()
 {
 #if ENABLE(JIT)
+    if (std::exchange(m_holdsCompilerThreads, false)) {
+        JITWorklist::ensureGlobalWorklist().suspendRemainingThreads();
+        return true;
+    }
     if (!Options::useJIT())
         return false;
     // The worklist is process-wide, so one heap's active plans are enough to need every compiler thread suspended.

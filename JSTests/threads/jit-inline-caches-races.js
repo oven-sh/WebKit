@@ -62,3 +62,11 @@ for (const others of [0, 1, 20]) {
         }
     }
 }
+
+// This custom setter defines the property on its receiver, and relies on the lock.
+for (const others of [0, 20]) {
+    race({
+        others, make: "Object.setPrototypeOf(o, Iterator.prototype)", change: `Object.defineProperty(o, "constructor", { value: 1, writable: false, configurable: true })`,
+        use: "o.constructor = 2", check: `assert(o.constructor === 1, "stored to a read-only property")`,
+    });
+}

@@ -2989,6 +2989,9 @@ void Heap::adoptStateOfRootHeap() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     if (!m_collectionScope)
         return;
     m_currentGCStartTime = root.m_currentGCStartTime;
+#if USE(BUN_JSC_ADDITIONS)
+    m_currentGCStartApproximateTime = root.m_currentGCStartApproximateTime;
+#endif
     if (m_verifier) [[unlikely]]
         m_verifier->startGC();
     setMutatorShouldBeFenced(true);

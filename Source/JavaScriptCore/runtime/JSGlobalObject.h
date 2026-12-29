@@ -1343,7 +1343,7 @@ public:
     WatchpointSet& varInjectionWatchpointSet() LIFETIME_BOUND { return m_varInjectionWatchpointSet.get(); }
     WatchpointSet& varReadOnlyWatchpointSet() LIFETIME_BOUND { return m_varReadOnlyWatchpointSet.get(); }
     // With threads, every tier stores into the variables of scripts without a lock, until the first one becomes read-only.
-    bool storesToVariablesWithoutLock() const;
+    bool storesToVariablesWithoutLock() const { return threadsEnabled() && !m_varReadOnlyWatchpointSet->hasBeenInvalidated(); }
     bool hasWritableVariable() const;
     // Whoever holds a lock while it makes variables read-only calls this first: it stops the other threads, and so lets go of all locks.
     JS_EXPORT_PRIVATE void endStoresToVariablesWithoutLock();

@@ -34,6 +34,7 @@
 #include "PropertyDescriptor.h"
 #include "PropertyNameArray.h"
 #include "ProxyObject.h"
+#include "TopExceptionScope.h"
 #include "ReflectObject.h"
 #include "Symbol.h"
 
@@ -548,9 +549,8 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorAssign, (JSGlobalObject* globalObject,
 
 NEVER_INLINE unsigned recountElementsWithThreads(JSObject* object, unsigned count)
 {
-    // JIT code stores to a SharedRead cell whoever has the lock. No locked cell gets that tag, but a collection during a pass drops it.
-    bool isBehindPass = count != object->butterfly()->publicLength();
-    bool mayHaveSections = threadsUseJIT() && (isBehindPass || AOT::Ownership::tagOf(object) == AOT::Ownership::SharedRead);
+    // JIT code stores to a SharedRead cell whoever has the lock. No locked cell gets that tag. A collection drops it, but cannot start during a pass.
+    bool mayHaveSections = threadsUseJIT() && AOT::Ownership::tagOf(object) == AOT::Ownership::SharedRead;
     // Without that bit the caller is the only holder of the lock.
     if (!mayHaveSections && !(ThreadLocks::wordOf(object).load() & ThreadLocks::sharedBit))
         return count;
@@ -562,6 +562,25 @@ NEVER_INLINE unsigned recountElementsWithThreads(JSObject* object, unsigned coun
     if (hasInt32(type) || hasContiguous(type))
         return std::ranges::count_if(unsafeMakeSpan(butterfly->indexingPayload<EncodedJSValue>(), butterfly->publicLength()), [](EncodedJSValue bits) { return !!bits; });
     return count;
+}
+
+NEVER_INLINE bool tryAssignElementsWithThreads(JSGlobalObject* globalObject, JSObject* target, JSObject* source)
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    Vector<unsigned, 8> indices;
+    MarkedArgumentBuffer values;
+    source->forEachOwnElement<>([&](unsigned index, JSValue value) {
+        indices.append(index);
+        values.append(value);
+        return IterationStatus::Continue;
+    });
+    if (values.hasOverflowed() || mayHaveMissedElements(source, values.size()))
+        return false;
+    for (size_t i = 0; i < indices.size(); ++i) {
+        target->putDirectIndex(globalObject, indices[i], values.at(i));
+        RETURN_IF_EXCEPTION(scope, false);
+    }
+    return true;
 }
 
 // False if another thread has reshaped the object meanwhile. A caller that asks for no indices has to check `values` for overflow.
@@ -1473,15 +1492,38 @@ static NEVER_INLINE bool isFoundFrozen(VM& vm, JSObject* object)
     return object->hasFrozenElementsInPlace() || (!object->structure()->hasImmutableProperties() && object->isFrozen(vm));
 }
 
+// The global object, if any, whose properties Object.freeze() of this object defines without running JavaScript.
+static NEVER_INLINE JSGlobalObject* globalObjectToFreeze(JSGlobalObject* globalObject, JSObject* object)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    while (object->type() == ProxyObjectType) {
+        auto* proxy = uncheckedDowncast<ProxyObject>(object);
+        auto* handler = dynamicDowncast<JSFinalObject>(proxy->handler());
+        if (!handler)
+            return nullptr;
+        for (const Identifier* trap : { &Identifiers::preventExtensionsAtom(), &Identifiers::ownKeysAtom(), &Identifiers::getOwnPropertyDescriptorAtom(), &Identifiers::definePropertyAtom() }) {
+            PropertySlot slot(handler, PropertySlot::InternalMethodType::VMInquiry, &vm);
+            bool hasTrap = handler->getPropertySlot(globalObject, *trap, slot);
+            scope.assertNoException();
+            if (hasTrap || slot.isTaintedByOpaqueObject())
+                return nullptr;
+        }
+        object = proxy->target();
+    }
+    if (object->type() == GlobalProxyType)
+        object = uncheckedDowncast<JSGlobalProxy>(object)->target();
+    return dynamicDowncast<JSGlobalObject>(object);
+}
+
 JSObject* objectConstructorFreeze(JSGlobalObject* globalObject, JSObject* object)
 {
     if (threadsEnabled() && isFoundFrozen(globalObject->vm(), object)) [[unlikely]]
         return object;
     CellLocker threadLocker { targetToLock(object) };
-    if (threadsEnabled()) [[unlikely]] {
-        JSObject* target = object->type() == GlobalProxyType ? uncheckedDowncast<JSGlobalProxy>(object)->target() : object;
+    if (threadsEnabled() && (object->isGlobalObject() || object->type() == GlobalProxyType || object->type() == ProxyObjectType)) [[unlikely]] {
         // That lets go of the lock.
-        if (auto* global = dynamicDowncast<JSGlobalObject>(target); global && global->storesToVariablesWithoutLock() && global->hasWritableVariable()) {
+        if (auto* global = globalObjectToFreeze(globalObject, object); global && global->storesToVariablesWithoutLock() && global->hasWritableVariable()) {
             global->endStoresToVariablesWithoutLock();
             return objectConstructorFreeze(globalObject, object);
         }

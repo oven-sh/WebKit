@@ -69,6 +69,7 @@
 #include "StructureInlines.h"
 #include "SuperSampler.h"
 #include "ThunkGenerators.h"
+#include "VMGroup.h"
 #include "WebAssemblyModuleRecord.h"
 #include <wtf/CommaPrinter.h>
 #include <wtf/ListDump.h>
@@ -8889,7 +8890,6 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
     if (shapeWithThreads) [[unlikely]] {
         if (auto code = vm.rootVM().m_sharedJITStubs->getCodeWithThreads(shapeWithThreads))
             return finishPreCompiledCodeGeneration(WTF::move(code), { }, { }, cacheTypeWithThreads(accessCase));
-        sharedCode.emplace(vm);
     } else if (isStateless(accessCase.m_type)) {
         if (auto thunkID = commonJITThunkIDForStatelessHandler(m_propertyCache.accessType, accessCase.m_type)) {
             ASSERT(accessCase.conditionSet().isEmpty());
@@ -9593,6 +9593,16 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
             }
             vm.m_sharedJITStubs->remove(stub.get());
         }
+    }
+
+    if (threadsEnabled()) [[unlikely]] {
+        if (unsigned& count = vm.groupMember()->handlersNotToCompile) {
+            --count;
+            m_propertyCache.tookSlowPath = true;
+            return AccessGenerationResult::MadeNoChanges;
+        }
+        if (shapeWithThreads)
+            sharedCode.emplace(vm);
     }
 
     auto allocator = makeDefaultScratchAllocator();

@@ -277,7 +277,7 @@ private:
 
             case AccessSharedElements: {
                 auto access = SharedElementAccess::of(m_node);
-                if (access.hasValue() && access.shape == ContiguousShape)
+                if (access.hasValue() && (access.shape == ContiguousShape || access.isOfArrayStorage))
                     considerBarrier(m_node->child1(), access.hasIndex() ? m_node->child3() : m_node->child2());
                 break;
             }

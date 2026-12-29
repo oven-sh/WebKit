@@ -1151,6 +1151,13 @@ void CodeBlock::installForThread()
     CodeBlock* baseline = baselineAlternative();
     CodeBlock* previous = baseline->replacement();
     m_isJettisoned = false;
+    auto& recent = m_vm->groupMember()->recentVersions;
+    if (recent) {
+        recent->forget(baseline->firstCopy());
+        recent->forget(baseline);
+    } else if (JITCode::isJIT(jitType()))
+        recent = makeUnique<RecentVersions>();
+
     RareData& data = *baseline->m_rareData;
     data.m_entry = m_jitCode->addressForCall(ArityCheckMode::ArityCheckNotRequired);
     if (codeType() == FunctionCode)
@@ -1869,12 +1876,17 @@ NEVER_INLINE bool CodeBlock::tryProveOptimizedCodeLive(Visitor& visitor)
         for (auto& offer : m_rareData->m_offersOfOptimizedCode)
             codeBlocks.append(offer.code.get());
     }
+    auto offers = codeBlocks.subspan(1);
+    bool hasLiveOffer = std::ranges::any_of(offers, [&](CodeBlock* offer) { return offer && visitor.isMarked(offer); });
     bool allAreLive = true;
     for (CodeBlock* codeBlock : codeBlocks) {
         if (!codeBlock || codeBlock == this || visitor.isMarked(codeBlock))
             continue;
         {
             ConcurrentJSLocker locker(codeBlock->m_lock);
+            // The verifier goes by what the collector has decided.
+            if (std::is_same_v<Visitor, SlotVisitor>)
+                codeBlock->m_visitChildrenSkippedDueToOldAge = codeBlock->shouldJettisonDueToOldAge(locker, visitor) && !(hasLiveOffer && std::ranges::contains(offers, codeBlock));
             codeBlock->propagateTransitions(locker, visitor);
             codeBlock->determineLiveness(locker, visitor);
         }
@@ -1964,7 +1976,7 @@ ALWAYS_INLINE bool CodeBlock::shouldJettisonDueToOldAge(const ConcurrentJSLocker
     JITType type = jitType();
     Seconds ttl = timeToLive(type);
     // One clock read per collection (Heap), not one per block visited.
-    ApproximateTime now = vm().heap.currentGCStartApproximateTime();
+    ApproximateTime now = m_vm->heap.currentGCStartApproximateTime();
 
     // Optimizing tiers: a DFG block ages like a baseline one, using the tier-up counter its code already decrements at
     // returns and loop back-edges as the sign of life. FTL code, and DFG code compiled without tier-up checks, has no
@@ -1977,7 +1989,7 @@ ALWAYS_INLINE bool CodeBlock::shouldJettisonDueToOldAge(const ConcurrentJSLocker
     if (agesByMutatorQuietness()) {
         if (!Options::optimizedCodeAgingQuietAllocationMB())
             return false;
-        Heap& heap = vm().heap;
+        Heap& heap = m_vm->heap;
         if (!heap.isIdleCollection())
             return false;
         Seconds quietFor = Seconds(Options::optimizedCodeAgingQuietSeconds());
@@ -3355,7 +3367,6 @@ NEVER_INLINE void CodeBlock::jettison(Profiler::JettisonReason reason, Reoptimiz
         shared->willJettison(*this, reason, mode);
     else if (JSC::JITCode::isOptimizingJIT(jitType())) {
         jitCode()->dfgCommon()->clearWatchpoints();
-        // There is nothing to replace in its code.
         if (threadsEnabled())
             jitCode()->dfgCommon()->tryRequestExit();
     }

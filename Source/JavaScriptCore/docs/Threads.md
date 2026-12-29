@@ -129,6 +129,10 @@ Threads, started or not, none is left where only one carrier can run it, unless 
 A private carrier is replaced at once, unless its last wait was in `Lock.prototype.hold()` and another carrier of the pool is running. The next Thread would probably join that queue, so then the pool
 only grows for overdue Threads, and for stranded ones until there is a carrier per core behind a `Lock`. The time for which that keeps Threads from starting is added up, and forgotten at a tenth of the speed while no carrier is behind a `Lock`. At 200 ms the pool grows freely until all is forgotten.
 
+With the JIT a VM also has to warm up, which is put at 50 µs for each function that the fullest one has copied, up to 50 time slices (100 ms). If that is over 5 and no core is free, an overdue Thread gets a new carrier only when the head of a queue has not moved for that long, and one in that time (`tryTakeTurnToGrow()`).
+That is the rate at which the pool grows anyway while Threads keep ending. Not paced are all other reasons to grow, Threads on offer, the first carrier after ten times as long, the next after one whose Thread waits,
+and all once no Thread has ended for five times as long. So in a large program, a new Thread behind busy ones can wait about 100 ms for itself and for each that is ahead of it.
+
 A carrier costs about 0.4 MB and 0.6 ms, and never ends. Once the last of the list has had no Thread for 50 ms, the empty extra ones at its end are left out of surveys (`carriersInUse()`).
 Threads that came to share one while there were more go on doing so. An heir shares the VM of the Thread that it stands for.
 The default is lower where memory, descriptors or native threads are scarce (`numberOfAffordableCarriers()`). It is off under a limit on memory, and for good
@@ -324,7 +328,7 @@ deletions, which set the held bit, so it does not test the owner. An order word 
 cached only after each object has been listed again under its own lock.
 
 Other holders of the shared lock can add integer keys, by filling holes, and so can JIT code if the object is `SharedRead`. So a reader that has passed a hole counts the elements again (`recountElementsWithThreads()`),
-and starts over if there are more. `assign()` cannot take back its stores, so it looks for such holes first, and lists the keys if there are any.
+and starts over if there are more. `assign()` cannot take back its stores, so it looks for such holes first, and collects the elements or lists the keys if there are any.
 
 The stubs of compiled code that copy an object hold it likewise, or are in a section. A filled slot can be overwritten meanwhile, so they and the
 plans of `AOTObjectAssign.cpp` load each once. A stub that gives up lets go of its source, so it first puts back the fields of the copy that it has overwritten.
@@ -645,8 +649,8 @@ An object, an array, a collection, an iterator over one, a promise or a coroutin
   A section has no poll, waits for nothing, and ends where an operation is called. `concat()` and `push(...list)` use two cells, and name each before they test it.
 - **Readers** that take no lock change no tag, and test it only to list keys. They do not see a section, so it stores a value before the length, the order word or the
   structure that tells of it, and moves nothing. Conversions to and from doubles, `shift()`, `splice()` and deletions of properties still set the held bit.
-- **Lockers** first take the tag off, fence the other threads, and wait until they have seen each of them once outside a section that names the cell. So code that holds a lock needs to know
-  nothing of tags. A lock bit is set only by a compare-and-swap of the four bytes that include the tag, or by the owner in a section.
+- **Lockers** first take the tag off, fence the other threads, and wait until they have seen each of them once outside a section that names the cell. So code that holds the exclusive lock needs to know
+  nothing of tags. A shared locker leaves `SharedRead` on, and others then overwrite elements and holes even while it is the only holder. A lock bit is set only by a compare-and-swap of the four bytes that include the tag, or by the owner in a section.
   A waiter that is handed the lock takes an owner's tag off then. A shared tag is gone before its last section is, and until then only the held bit tells.
 - **Watchpoints** are data, since nothing can be compiled again: the words that headers are compared with. Each VM has one for its own cells, and
   one is for the two shared tags. When the fences have used up their share of the time, the words are changed so that no cell matches. The threads

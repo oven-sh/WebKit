@@ -39,6 +39,7 @@
 #include "CachedCall.h"
 #include "CharacterPropertyDataGenerator.h"
 #include "CodeBlock.h"
+#include "CodeInvalidation.h"
 #include "Completion.h"
 #include "ControlFlowProfiler.h"
 #include "DOMAttributeGetterSetter.h"
@@ -2222,6 +2223,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionBaselineJITTrue);
 static JSC_DECLARE_HOST_FUNCTION(functionCurrentTier);
 static JSC_DECLARE_HOST_FUNCTION(functionMissesOfInlineCaches);
 static JSC_DECLARE_HOST_FUNCTION(functionRunsTakenCode);
+static JSC_DECLARE_HOST_FUNCTION(functionPatchesInvalidationPoints);
 static JSC_DECLARE_HOST_FUNCTION(functionFillExecutablePool);
 static JSC_DECLARE_HOST_FUNCTION(functionNoInline);
 static JSC_DECLARE_HOST_FUNCTION(functionSetStartupJITDeferralScale);
@@ -2916,6 +2918,13 @@ JSC_DEFINE_HOST_FUNCTION(functionRunsTakenCode, ([[maybe_unused]] JSGlobalObject
     }
 #endif
     return JSValue::encode(jsBoolean(false));
+}
+
+// Usage: $vm.patchesInvalidationPoints()
+JSC_DEFINE_HOST_FUNCTION(functionPatchesInvalidationPoints, (JSGlobalObject*, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsBoolean(CodeInvalidation::patchesCode()));
 }
 
 // Returns the tier of the machine code that calls it: 0 for the LLInt, 1 for the baseline JIT, 2 for the DFG and 3 for the FTL.
@@ -6922,6 +6931,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "currentTier"_s, functionCurrentTier, 0);
     addFunction(vm, allowIfNotFuzz, "missesOfInlineCaches"_s, functionMissesOfInlineCaches, 0);
     addFunction(vm, alwaysAllow, "runsTakenCode"_s, functionRunsTakenCode, 1);
+    addFunction(vm, alwaysAllow, "patchesInvalidationPoints"_s, functionPatchesInvalidationPoints, 0);
     addFunction(vm, allowIfNotFuzz, "fillExecutablePool"_s, functionFillExecutablePool, 0);
 
     addFunction(vm, alwaysAllow, "noInline"_s, functionNoInline, 1);

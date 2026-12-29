@@ -147,6 +147,8 @@ public:
     JSArray* fastToSpliced(JSGlobalObject*, CallFrame*, uint64_t length, uint64_t newLength, uint64_t start, uint64_t deleteCount, uint64_t insertCount);
 
     bool fastSplice(JSGlobalObject*, uint64_t length, uint64_t start, uint64_t deleteCount, std::span<const EncodedJSValue> items);
+    // The same, after a change to the shape that the items need. A put for each would show a reader without the lock each length on the way.
+    bool trySpliceWithThreads(JSGlobalObject*, uint64_t length, uint64_t start, uint64_t deleteCount, const ArgList& items);
 
     JSString* fastToString(JSGlobalObject*);
 
