@@ -9380,7 +9380,9 @@ IGNORE_CLANG_WARNINGS_END
     COMPILE_FOR_SIZE void compileCheckButterfly()
     {
         LValue object = lowCell(m_node->child1());
-        if (m_node->waitsForChange()) {
+        if (m_node->ifHeld() == Node::IfHeld::Exit)
+            speculate(LockedElements, noValue(), nullptr, m_out.testNonZero32(m_out.load8ZeroExt32(object, m_heaps.JSCell_indexingTypeAndMisc), m_out.constInt32(ThreadLocks::heldBit)));
+        else if (m_node->ifHeld() == Node::IfHeld::Wait) {
             PatchpointValue* patchpoint = m_out.patchpoint(Void);
             patchpoint->appendSomeRegister(object);
             patchpoint->clobber(RegisterSet::macroClobberedGPRs());

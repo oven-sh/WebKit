@@ -536,7 +536,9 @@ void SpeculativeJIT::compileCheckButterfly(Node* node)
     GPRReg objectGPR = object.gpr();
     GPRReg butterflyGPR = butterfly.gpr();
 
-    if (node->waitsForChange())
+    if (node->ifHeld() == Node::IfHeld::Exit)
+        speculationCheck(LockedElements, JSValueSource(), nullptr, ElementAssembler::branchIfHeld(*this, objectGPR));
+    else if (node->ifHeld() == Node::IfHeld::Wait)
         addSlowPathGenerator(slowPathCall(ElementAssembler::branchIfHeld(*this, objectGPR), this, operationWaitForChangeOfElements, NeedToSpill, ExceptionCheckRequirement::CheckNotNeeded, NoResult, objectGPR));
     speculationCheck(UnstableButterfly, JSValueSource(), nullptr, branchPtr(NotEqual, Address(objectGPR, JSObject::butterflyOffset()), butterflyGPR));
     noResult(node);
