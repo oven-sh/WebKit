@@ -345,7 +345,7 @@ public:
     // API user fetched m_contents directly from a TypedArray object, the buffer is backed by a
     // WebAssembly.Memory, or is a SharedArrayBuffer.
     inline void pinAndLock();
-    // A pin that the root VM does not see. Only its thread uses these, and only while it has heap access.
+    // A pin that the root VM does not see. Only its thread uses these, while it has heap access. Any thread may clear it in a collection's pause.
     bool isPinnedForThreads() const { return m_isPinnedForThreads; }
     void setPinnedForThreads(bool value) { m_isPinnedForThreads = value; }
 
@@ -364,6 +364,8 @@ public:
     static void whileNoThreadAccessesData(VM&, const ScopedLambda<void()>&);
 
     JS_EXPORT_PRIVATE bool transferTo(VM&, ArrayBufferContents&);
+    // For a caller that will not resize the result, so that the copy of a pinned buffer reserves no room to grow.
+    JS_EXPORT_PRIVATE bool transferBytesTo(VM&, ArrayBufferContents&);
     JS_EXPORT_PRIVATE bool shareWith(ArrayBufferContents&);
 
     void detach(VM&);
@@ -405,6 +407,7 @@ private:
     void notifyDetaching(VM&);
     template<typename Function> auto changeData(VM&, NOESCAPE const Function&);
     bool transferToImpl(VM&, ArrayBufferContents&);
+    bool transferResizableWithThreads(VM&, ArrayBufferContents&);
     std::expected<int64_t, GrowFailReason> resizeImpl(VM&, size_t newByteLength);
     bool isPinned() const { return m_pinCount.value() & ~s_lockedFlag; }
 

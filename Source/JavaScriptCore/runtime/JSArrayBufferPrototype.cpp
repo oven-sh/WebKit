@@ -398,11 +398,23 @@ static JSArrayBuffer* arrayBufferCopyAndDetach(JSGlobalObject* globalObject, JSA
     }
     // Other threads can store to it until it is detached.
     ArrayBufferContents contents;
-    if (!arrayBuffer->impl()->transferTo(vm, contents)) [[unlikely]]
+    if (!arrayBuffer->impl()->transferBytesTo(vm, contents)) [[unlikely]]
         return throwTransferFailed();
     memcpy(newBuffer->data(), contents.data(), std::min(newByteLength, contents.sizeInBytes()));
 
     return JSArrayBuffer::create(vm, globalObject->arrayBufferStructure(ArrayBufferSharingMode::Default), WTF::move(newBuffer));
+}
+
+static NEVER_INLINE void transferWithOtherThreadsStopped(VM& vm, JSArrayBuffer* buffer, const ScopedLambda<void()>& transfer)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    vm.group()->runWithOtherThreadsStopped(vm, transfer);
+    if (!scope.exception() || buffer->impl()->isDetached() || !scope.tryClearException())
+        return;
+    // There was no room for a copy, and nothing is collected during a stop.
+    vm.heap.collectSync(CollectionScope::Full);
+    scope.release();
+    vm.group()->runWithOtherThreadsStopped(vm, transfer);
 }
 
 static JSArrayBuffer* arrayBufferProtoFuncTransferImpl(JSGlobalObject* globalObject, JSValue arrayBufferValue, JSValue newLengthValue, CopyAndDetachMode mode)
@@ -428,7 +440,7 @@ static JSArrayBuffer* arrayBufferProtoFuncTransferImpl(JSGlobalObject* globalObj
         if (threadsEnabled() && thisObject->isResizableOrGrowableShared() && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers()) [[unlikely]] {
             JSArrayBuffer* result = nullptr;
             scope.release();
-            vm.group()->runWithOtherThreadsStopped(vm, [&] {
+            transferWithOtherThreadsStopped(vm, thisObject, [&] {
                 result = arrayBufferProtoFuncTransferImpl(globalObject, thisObject, newLengthValue, mode);
             });
             return result;

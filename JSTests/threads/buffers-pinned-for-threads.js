@@ -60,7 +60,13 @@ function testPages() {
 function testPinOfNativeCall() {
     const callThenWait = $vm.ffiFunction({ args: ["function", "ptr"], returns: "u32" }, $vm.ffiFixture("ffi_call_cb_then_wait"), "callThenWait");
     const flag = new Uint32Array(makeResizable().buffer);
-    const thread = new Thread(() => callThenWait($vm.ffiCallback({ args: [], returns: "ptr" }, () => flag), flag));
+    const thread = new Thread(() => {
+        try {
+            callThenWait($vm.ffiCallback({ args: [], returns: "ptr" }, () => flag), flag);
+        } finally {
+            Atomics.store(flag, 0, 2);
+        }
+    });
     while (!Atomics.load(flag, 0)) { }
     try {
         shouldBe(flag.buffer.transfer().maxByteLength, 2 * size);
