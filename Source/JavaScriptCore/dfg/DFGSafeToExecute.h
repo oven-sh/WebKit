@@ -435,6 +435,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case GetArrayLength:
     case GetUndetachedTypeArrayLength:
     case GetTypedArrayLengthAsInt52:
+    case GetValidatedButterfly:
     case GetVectorLength:
     case ArrayPop:
     case ArrayShift:
@@ -707,6 +708,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case PutCellButterflySlot:
     case ArraySortCompact:
     case ArraySortCommit:
+    case CheckButterfly:
     case AccessSharedElements:
     case NewArrayWithSpecies:
     case NewArrayWithSizeAndStructure:

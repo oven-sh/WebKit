@@ -241,6 +241,7 @@ BasicBlock* CloneHelper::cloneBlock(BasicBlock* const block, NOESCAPE const Cust
     CLONE_STATUS(GetByIdWithThis, Common) \
     CLONE_STATUS(GetByIdWithThisMegamorphic, Common) \
     CLONE_STATUS(GetByOffset, Common) \
+    CLONE_STATUS(GetValidatedButterfly, Common) \
     CLONE_STATUS(GetByVal, Common) \
     CLONE_STATUS(GetByValMegamorphic, Common) \
     CLONE_STATUS(GetByValWithThis, Common) \

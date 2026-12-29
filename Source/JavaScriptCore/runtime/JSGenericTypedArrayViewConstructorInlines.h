@@ -350,6 +350,29 @@ NEVER_INLINE JSObject* fillGenericTypedArrayViewFromArrayWithThreads(JSGlobalObj
 }
 
 template<typename ViewClass>
+NEVER_INLINE JSObject* tryConstructGenericTypedArrayViewFromArrayWithThreads(JSGlobalObject* globalObject, Structure* structure, JSArray* array)
+{
+    assumeThreadsEnabledIs<true>();
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    // A thread cannot collect while it has a lock, so the view is allocated first.
+    IndexingType type = array->indexingType();
+    bool isReadByIndex = array->isIteratorProtocolFastAndNonObservable();
+    if (!isReadByIndex) [[unlikely]] {
+        isReadByIndex = !hasAnyArrayStorage(type) && hasBuiltinArrayIteratorWithThreads(vm, globalObject, array);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+    } else if (hasContiguous(type) || hasAnyArrayStorage(type))
+        RELEASE_AND_RETURN(scope, constructGenericTypedArrayViewFromFastArray<ViewClass>(globalObject, structure, array));
+    ViewClass* uninitialized = nullptr;
+    if (isReadByIndex) [[likely]] {
+        uninitialized = ViewClass::createUninitialized(globalObject, structure, array->length());
+        RETURN_IF_EXCEPTION(scope, nullptr);
+    }
+    RELEASE_AND_RETURN(scope, fillGenericTypedArrayViewFromArrayWithThreads<ViewClass>(globalObject, structure, array, type, uninitialized));
+}
+
+template<typename ViewClass>
 NEVER_INLINE std::optional<EncodedJSValue> tryConstructGenericTypedArrayViewFromArrayWithThreads(JSGlobalObject* globalObject, CallFrame* callFrame)
 {
     if (!isJSArray(callFrame->argument(0)))
@@ -363,21 +386,7 @@ NEVER_INLINE std::optional<EncodedJSValue> tryConstructGenericTypedArrayViewFrom
     Structure* structure = JSC_GET_DERIVED_STRUCTURE(vm, typedArrayStructureWithTypedArrayType<ViewClass::TypedArrayStorageType>, newTarget, callFrame->jsCallee());
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
-    // A thread cannot collect while it has a lock, so the view is allocated first.
-    JSArray* array = asArray(callFrame->uncheckedArgument(0));
-    IndexingType type = array->indexingType();
-    bool isReadByIndex = array->isIteratorProtocolFastAndNonObservable();
-    if (!isReadByIndex) [[unlikely]] {
-        isReadByIndex = !hasAnyArrayStorage(type) && hasBuiltinArrayIteratorWithThreads(vm, globalObject, array);
-        RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    } else if (hasContiguous(type) || hasAnyArrayStorage(type))
-        RELEASE_AND_RETURN(scope, JSValue::encode(constructGenericTypedArrayViewFromFastArray<ViewClass>(globalObject, structure, array)));
-    ViewClass* uninitialized = nullptr;
-    if (isReadByIndex) [[likely]] {
-        uninitialized = ViewClass::createUninitialized(globalObject, structure, array->length());
-        RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    }
-    RELEASE_AND_RETURN(scope, JSValue::encode(fillGenericTypedArrayViewFromArrayWithThreads<ViewClass>(globalObject, structure, array, type, uninitialized)));
+    RELEASE_AND_RETURN(scope, JSValue::encode(tryConstructGenericTypedArrayViewFromArrayWithThreads<ViewClass>(globalObject, structure, asArray(callFrame->uncheckedArgument(0)))));
 }
 
 // This is equivalent to https://tc39.es/ecma262/#sec-typedarray

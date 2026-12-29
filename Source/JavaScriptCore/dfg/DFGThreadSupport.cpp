@@ -24,7 +24,7 @@ static ThreadSupport safeIfNoChildIsCell(Graph& graph, Node* node)
     return mayHaveCell ? ThreadSupport::Refused : ThreadSupport::Safe;
 }
 
-// The accesses to a butterfly have become AccessSharedElements.
+// See performSharedElementsLowering().
 static ThreadSupport byArrayMode(Node* node, ThreadSupport ifGeneric)
 {
     switch (node->arrayMode().type()) {
@@ -33,6 +33,11 @@ static ThreadSupport byArrayMode(Node* node, ThreadSupport ifGeneric)
         return ThreadSupport::Safe;
     case Array::Generic:
         return ifGeneric;
+    case Array::Undecided:
+    case Array::Int32:
+    case Array::Double:
+    case Array::Contiguous:
+        return node->op() == GetArrayLength || (node->op() == GetByVal && node->arrayMode().speculation() == Array::InBounds) ? ThreadSupport::HasForm : ThreadSupport::Refused;
     default:
         return node->arrayMode().isSomeTypedArrayView() ? ThreadSupport::Safe : ThreadSupport::Refused;
     }
@@ -328,6 +333,8 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
 
     // Arrays
     ENTRY(AccessSharedElements, HasForm)
+    ENTRY(GetValidatedButterfly, HasForm)
+    ENTRY(CheckButterfly, HasForm)
     ENTRY(GetByVal, byArrayMode(node, Generic))
     ENTRY(MultiGetByVal, node->arrayModes() & ~ALL_TYPED_ARRAY_MODES ? Refused : Safe)
     ENTRY(PutByVal, byArrayMode(node, Generic))
@@ -421,15 +428,15 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(VarargsLengthWithSpread, Safe)
     ENTRY(LoadVarargsWithSpread, Safe)
     ENTRY(ForwardVarargs, Safe)
-    ENTRY(CallVarargs, Refused)
-    ENTRY(CallVarargsWithSpread, Refused)
-    ENTRY(CallForwardVarargs, Refused)
-    ENTRY(ConstructVarargs, Refused)
-    ENTRY(ConstructForwardVarargs, Refused)
-    ENTRY(TailCallVarargs, Refused)
-    ENTRY(TailCallForwardVarargs, Refused)
-    ENTRY(TailCallVarargsInlinedCaller, Refused)
-    ENTRY(TailCallForwardVarargsInlinedCaller, Refused)
+    ENTRY(CallVarargs, HasForm)
+    ENTRY(CallVarargsWithSpread, HasForm)
+    ENTRY(CallForwardVarargs, HasForm)
+    ENTRY(ConstructVarargs, HasForm)
+    ENTRY(ConstructForwardVarargs, HasForm)
+    ENTRY(TailCallVarargs, HasForm)
+    ENTRY(TailCallForwardVarargs, HasForm)
+    ENTRY(TailCallVarargsInlinedCaller, HasForm)
+    ENTRY(TailCallForwardVarargsInlinedCaller, HasForm)
 
     // Regular expressions
     ENTRY(GetRegExpObjectLastIndex, HasForm)

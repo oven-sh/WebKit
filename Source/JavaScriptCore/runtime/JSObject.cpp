@@ -1650,6 +1650,10 @@ ContiguousJSValues JSObject::convertDoubleToContiguous(VM& vm)
     Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred);
 
     auto* butterfly = this->butterfly();
+    // Optimized code of another thread may go on reading the old butterfly as doubles. An array that is not locked is still being made.
+    bool convertsCopy = threadsUseJIT() && ThreadLocks::holds(ThreadLocks::wordOf(this)) && !oldStructure->hasElementsStartOffset();
+    if (convertsCopy) [[unlikely]]
+        butterfly = butterfly->resizeArray(vm, this, oldStructure, 0, butterfly->vectorLength() * sizeof(double));
     for (unsigned i = butterfly->vectorLength(); i--;) {
         double* current = &butterfly->contiguousDouble().atUnsafe(i);
         WriteBarrier<Unknown>* currentAsValue = std::bit_cast<WriteBarrier<Unknown>*>(current);
@@ -1663,6 +1667,8 @@ ContiguousJSValues JSObject::convertDoubleToContiguous(VM& vm)
     }
     
     WTF::storeStoreFence();
+    if (convertsCopy) [[unlikely]]
+        nukeStructureAndSetButterfly(vm, oldStructure->id(), butterfly);
     setStructure(vm, newStructure);
     return this->butterfly()->contiguous();
 }
@@ -4836,6 +4842,9 @@ bool JSObject::ensureLengthSlow(VM& vm, unsigned length)
     unsigned availableOldLength = isStorageInOwnCell(this, butterfly->base(0, propertyCapacity))
         ? oldVectorLength
         : Butterfly::availableContiguousVectorLength(propertyCapacity, oldVectorLength);
+    // Optimized code does not order the load of an element behind that of the length, so it could find the new slots uninitialized.
+    if (hasWeakMemoryOrder && threadsUseJIT()) [[unlikely]]
+        availableOldLength = oldVectorLength;
     Butterfly* newButterfly = nullptr;
     if (availableOldLength >= length) {
         // This is the case where someone else selected a vector length that caused internal
