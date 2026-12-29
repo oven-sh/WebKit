@@ -34,6 +34,7 @@
 #include "PropertyDescriptor.h"
 #include "PropertyNameArray.h"
 #include "ProxyObject.h"
+#include "TopExceptionScope.h"
 #include "ReflectObject.h"
 #include "Symbol.h"
 
