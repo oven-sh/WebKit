@@ -36,7 +36,7 @@ const others = [
     () => ({ 0: 1, 1: 2, length: 2 }),
     shifted,
 ];
-const expressions = ["a[i]", "a[i] * 2", "i in a", "a.length", "a[i] = v", "a[a.length] = v", "a.push(v)", "a.pop()", "[...a]", "Math.max.apply(null, a)", "([v, i] = a, [v, i])", "([v, i] = Array.prototype.entries.call(a), [v, i])"];
+const expressions = ["a[i]", "a[i] * 2", "i in a", "a.length", "a[i] = v", "a[a.length] = v", "a.push(v)", "a.pop()", "a.shift()", "a.sort((x, y) => (String(x) < String(y)) - (String(x) > String(y)))", "[...a]", "Math.max.apply(null, a)", "([v, i] = a, [v, i])", "([v, i] = Array.prototype.entries.call(a), [v, i])"];
 
 const show = value => Object.is(value, -0) ? "-0" : Object(value) === value ? `${value.length}:${[-1, 0, 1, 2, 3, 9].map(i => show(Object.getOwnPropertyDescriptor(value, i)?.value))}` : `${typeof value} ${value}`;
 function outcome(func, array, index, value) {

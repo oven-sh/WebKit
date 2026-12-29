@@ -416,7 +416,10 @@ bool Collector::requestCollectionToConduct()
 
 void Collector::collectInStoppedThread(Heap& conductor)
 {
-    if (m_group->tryStopForPauseQuickly()) {
+    holdCompilerThreads();
+    if (!m_group->tryStopForPauseQuickly())
+        letGoOfCompilerThreads();
+    else {
         ActAsCollectorScope scope(*this, GCThreadType::Main);
         checkIsConductor(GCConductor::Collector);
         m_helpingThreads->setHeapOfConductor(&conductor);
@@ -682,7 +685,9 @@ void Collector::beginCollectionInEachHeap(GCConductor conn, CollectionScope scop
         // Accumulated across collections, so a mutator that works steadily but is collected often (each cycle small) still
         // reads as active; only a genuinely quiet stretch leaves the stamp to age.
         heap.m_bytesAllocatedSinceLastActiveCollection += heap.totalBytesAllocatedThisCycle();
-        if (heap.m_bytesAllocatedSinceLastActiveCollection > Options::optimizedCodeAgingQuietAllocationMB() * MB) {
+        // That the embedder is idle says nothing of a Thread, which may compute for long without allocating.
+        bool isBusyThread = heap.vm().isThreadVM() && VMGroup::carrierHasRunThreadSinceLastCall(heap.vm());
+        if (isBusyThread || heap.m_bytesAllocatedSinceLastActiveCollection > Options::optimizedCodeAgingQuietAllocationMB() * MB) {
             heap.m_bytesAllocatedSinceLastActiveCollection = 0;
             heap.m_lastActiveCollectionTime.store(heap.m_currentGCStartApproximateTime, std::memory_order_relaxed);
         }
@@ -805,6 +810,8 @@ bool Collector::waitsForMutatorToPoll() const
 
 void Collector::willWaitForStragglers()
 {
+    // One may be waiting for its code.
+    letGoOfCompilerThreads();
     Locker locker { m_markingMutex };
     m_markingConditionVariable.notifyAll();
 }
@@ -1245,6 +1252,7 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
             GCThreadTypeScope gcThreadTypeScope(GCThreadType::None);
             m_group->resumeAfterPause(m_nextPhase == CollectorPhase::NotRunning);
         } else {
+            holdCompilerThreads();
             MonotonicTime before = m_group->stopForPause();
             {
                 Vector<Heap*, 8> changedHeaps;
@@ -1362,9 +1370,30 @@ NEVER_INLINE void Collector::resumeThePeriphery(GCConductor conn)
         resumeCompilerThreads();
 }
 
+void Collector::holdCompilerThreads()
+{
+#if ENABLE(JIT)
+    if (m_holdsCompilerThreads || !Options::useJIT() || std::ranges::none_of(m_heaps, [](Heap* heap) { return heap->vm().numberOfActiveJITPlans(); }))
+        return;
+    m_holdsCompilerThreads = JITWorklist::ensureGlobalWorklist().trySuspendThreadsWithin(20_ms);
+#endif
+}
+
+void Collector::letGoOfCompilerThreads()
+{
+#if ENABLE(JIT)
+    if (std::exchange(m_holdsCompilerThreads, false))
+        JITWorklist::ensureGlobalWorklist().resumeAllThreads();
+#endif
+}
+
 bool Collector::suspendCompilerThreads()
 {
 #if ENABLE(JIT)
+    if (std::exchange(m_holdsCompilerThreads, false)) {
+        JITWorklist::ensureGlobalWorklist().suspendRemainingThreads();
+        return true;
+    }
     if (!Options::useJIT())
         return false;
     // The worklist is process-wide, so one heap's active plans are enough to need every compiler thread suspended.

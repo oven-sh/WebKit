@@ -170,6 +170,9 @@ bool tryFenceAllThreads();
 void fenceAllThreads();
 // Whether the system has such a call. This does not prepare for it.
 bool mayFenceAllThreads();
+// The same for their instructions: each thread executes what this one has patched before. False if the system has no such call.
+bool tryPrepareToFenceInstructions();
+void fenceInstructionsOfAllThreads();
 
 #if OS(DARWIN)
 constexpr bool fencesThreadsOneByOne = true;

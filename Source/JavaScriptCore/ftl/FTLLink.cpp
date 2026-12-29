@@ -68,7 +68,7 @@ void link(State& state)
                 "FTL B3 code for %s", toUTF8CString(CodeBlockWithJITType(codeBlock, JITType::FTLJIT)));
 
         state.jitCode->initializeB3Code(b3CodeRef);
-        state.jitCode->common.m_jumpReplacements = WTF::move(state.jumpReplacements);
+        (graph.usesThreads() ? state.jitCode->common.m_nopsForJumps : state.jitCode->common.m_jumpReplacements) = WTF::move(state.jumpReplacements);
         state.jitCode->m_osrExits = OSRExitStream(state.osrExits, state.osrExitValueReps.span());
     }
 

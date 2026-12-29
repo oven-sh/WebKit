@@ -648,10 +648,9 @@ JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncPush, (JSGlobalObje
     if (length + argCount > maxSafeIntegerAsUInt64()) [[unlikely]]
         return throwVMTypeError(globalObject, scope, "push cannot produce an array of length larger than (2 ** 53) - 1"_s);
 
-    // With threads, the loop below takes the lock again for each element.
     if (arrayToLock(thisObj)) [[unlikely]] {
-        bool appended = asArray(thisObj)->fastSplice(globalObject, length, length, 0, { ArgList(callFrame).data(), argCount });
-        RETURN_IF_EXCEPTION(scope, { });
+        bool appended = asArray(thisObj)->trySpliceWithThreads(globalObject, length, length, 0, ArgList(callFrame));
+        RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
         if (appended)
             return JSValue::encode(jsNumber(length + argCount));
     }
@@ -1343,6 +1342,10 @@ JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncSplice, (JSGlobalOb
         ArgList items = itemCount ? ArgList(callFrame, 2) : ArgList();
         bool spliced = asArray(thisObj)->fastSplice(globalObject, length, actualStart, actualDeleteCount, std::span<const EncodedJSValue> { items.data(), items.size() });
         RETURN_IF_EXCEPTION(scope, { });
+        if (!spliced && threadsEnabled()) [[unlikely]] {
+            spliced = asArray(thisObj)->trySpliceWithThreads(globalObject, length, actualStart, actualDeleteCount, items);
+            RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
+        }
         if (spliced)
             return JSValue::encode(result);
     }
@@ -1389,6 +1392,12 @@ JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncUnShift, (JSGlobalO
     if (nrArgs) {
         if (length + nrArgs > maxSafeIntegerAsUInt64()) [[unlikely]]
             return throwVMTypeError(globalObject, scope, unshiftArrayLengthExceeded);
+        if (arrayToLock(thisObj)) [[unlikely]] {
+            bool inserted = asArray(thisObj)->trySpliceWithThreads(globalObject, length, 0, 0, ArgList(callFrame));
+            RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
+            if (inserted)
+                return JSValue::encode(jsNumber(length + nrArgs));
+        }
         unshift(globalObject, thisObj, 0, 0, nrArgs, length);
         RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, encodedJSValue());
     }
