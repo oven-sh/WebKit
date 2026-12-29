@@ -348,6 +348,7 @@ Views have their ordinary code. A poll counts as changing every view's vector, l
 ## Built-in objects
 
 `dfg/DFGSharedBuiltins.cpp` has the forms for both tiers, and `mayInline()`, the list of the intrinsics that have been looked at. Any other stays a call. The forms reach what belongs to a thread from `loadVM()`.
+A hot operation gets no test for threads. Its caller picks a thin one of that file, with `OR_WITH_THREADS()`. **The slow path of a node without effects must not repeat a lookup** that a test in front of it has answered.
 
 - **Strings.** A rope can be resolved between two loads of its first word. So code tests the word that it goes on to use, and does not take the per-cell bit as proof that a `StringImpl` which it has loaded before is an atom.
   A flat string stays flat and keeps its width, and the other words of a rope never change, so all else is as without threads.
@@ -357,6 +358,7 @@ Views have their ordinary code. A poll counts as changing every view's vector, l
 - **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, and no match is folded.
   `lastIndex` is read and stored among the recent `OwnLastIndices`, without the lock, so that of a `/g` or `/y` RegExp is made read-only with the other threads stopped.
   Another thread can store an object there at any time. So each node whose operation reads it counts as running JavaScript.
+  A literal that is only the argument of `replace()` or `match()` has an ordinary `lastIndex`.
 - **`for`-`in`** validates the read of an own property as the interpreter does. A store is an ordinary `PutByVal`, and the operation finds the next element.
 - **Generators.** With the DFG, `next()` is a function of `ThreadOperations.js`, so the body can be inlined. It takes the same claim as the native `return()` and `throw()`. `for await` awaits a promise (`AsyncIteratorNext`).
 - **`Lock.prototype.hold()`** is such a function too. It takes and releases the lock [as compiled code does](Threads.md#lock-in-compiled-code). Its `CompiledHold` comes from a list of the VM, and names the entry into the VM
