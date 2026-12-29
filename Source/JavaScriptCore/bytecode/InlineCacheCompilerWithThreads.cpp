@@ -77,6 +77,8 @@ AccessCaseWithThreads accessCaseWithThreads(AccessCase::AccessType type)
     case AccessCase::IntrinsicGetter:
     case AccessCase::CustomValueGetter:
     case AccessCase::CustomAccessorGetter:
+    case AccessCase::CustomValueSetter:
+    case AccessCase::CustomAccessorSetter:
     case AccessCase::InHit:
     case AccessCase::InMiss:
     case AccessCase::DeleteMiss:
@@ -105,8 +107,6 @@ AccessCaseWithThreads accessCaseWithThreads(AccessCase::AccessType type)
         return AccessCaseWithThreads::HasOwnForm;
 
     // These are made under the lock of the receiver.
-    case AccessCase::CustomValueSetter:
-    case AccessCase::CustomAccessorSetter:
     case AccessCase::Delete:
     case CASES_OF_SHAPES(Delete):
     case AccessCase::IndexedArrayStorageStore:
@@ -204,7 +204,7 @@ uint64_t InlineCacheCompiler::shapeOfHandlerWithThreads(const AccessCase& access
 {
     auto type = accessCase.type();
     ASSERT(useHandlerIC());
-    if (accessCase.usesPolyProto() || type == AccessCase::IntrinsicGetter || type == AccessCase::CustomValueGetter || type == AccessCase::CustomAccessorGetter)
+    if (accessCase.usesPolyProto() || type == AccessCase::IntrinsicGetter || (accessCase.isCustom() && type != AccessCase::CustomAccessorSetter))
         return 0;
 
     GrowthOfStorage growth(accessCase);
@@ -351,7 +351,7 @@ private:
     GPRReg findHolder(GPRReg holder, GPRReg temporary);
     void withSlot(GPRReg object, GPRReg temporary, NOESCAPE const auto& access);
     GPRReg loadProperty();
-    void callCustomGetter();
+    void callCustomFunction();
     void change();
     void allocateStorage(const GrowthOfStorage&, GPRReg storage, GPRReg temporary);
     void moveToStorage(const GrowthOfStorage&, GPRReg storage);
@@ -536,7 +536,7 @@ GPRReg InlineCacheCompiler::CaseWithThreads::loadProperty()
     return result;
 }
 
-void InlineCacheCompiler::CaseWithThreads::callCustomGetter()
+void InlineCacheCompiler::CaseWithThreads::callCustomFunction()
 {
     auto registers = takeRegisters(2);
     GPRReg value = registers[0];
@@ -885,7 +885,14 @@ void InlineCacheCompiler::CaseWithThreads::generate()
 
     case AccessCase::CustomValueGetter:
     case AccessCase::CustomAccessorGetter:
-        callCustomGetter();
+    case AccessCase::CustomValueSetter:
+        callCustomFunction();
+        break;
+
+    // See AccessWithThreads::tryPutByCase().
+    case AccessCase::CustomAccessorSetter:
+        checkPrototypes(m_scratch, takeRegisters(1)[0]);
+        m_busy.append(m_jit.jump());
         break;
 
     case AccessCase::Miss:

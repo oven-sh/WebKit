@@ -13,6 +13,7 @@
 #include "CommonSlowPathsInlines.h"
 #include "CustomGetterSetter.h"
 #include "DirectArguments.h"
+#include "ErrorConstructor.h"
 #include "FrameTracers.h"
 #include "GetterSetter.h"
 #include "GetterSetterAccessCase.h"
@@ -95,7 +96,7 @@ private:
     bool shouldLearnElement(JSValue base, JSValue key, ArrayProfile*);
     bool mayAddCase();
     size_t numberOfCasesToKeep();
-    bool hasTransitionFor(JSValue base, CacheableIdentifier);
+    bool tryPutByCase(JSObject*, CacheableIdentifier, JSValue, PutPropertySlot&);
     std::optional<AccessCase::AccessType> megamorphicCase() const;
     bool tryBecomeMegamorphic(bool callsGetter = false);
     bool tryUseEntries(bool callsGetter = false);
@@ -103,7 +104,7 @@ private:
     void flattenOrGiveUp(JSCell* obstacle);
     size_t cacheableDepth(const PrototypeChainSnapshot&, JSCell* holder);
     std::optional<Prototypes> describe(Structure* base, Links prototypes, NOESCAPE const Invocable<ObjectPropertyCondition(JSObject*, Structure*)> auto&);
-    std::optional<Prototypes> describeLookup(Structure* base, Links prototypes, UniquedStringImpl*, JSObject* holder, const PropertySlot* customSlot = nullptr);
+    std::optional<Prototypes> describeLookup(Structure* base, Links prototypes, UniquedStringImpl*, JSObject* holder, const void* customFunction = nullptr);
     void addCase(RefPtr<AccessCase>&&, RefPtr<PolyProtoAccessChain>&& = nullptr);
     void addEntry(bool isStore, Structure* base, Links prototypes, CacheableIdentifier, PropertyOffset, Entry&& = { });
 
@@ -114,7 +115,7 @@ private:
     void learnAbsentElement(JSCell*, int32_t index);
     void learnProxy(CacheableIdentifier);
     void learnStore(const PrototypeChainSnapshot&, Structure* newStructure, CacheableIdentifier, const PutPropertySlot&);
-    void learnSetter(const PrototypeChainSnapshot&, CacheableIdentifier, JSObject* holder);
+    void learnSetter(const PrototypeChainSnapshot&, CacheableIdentifier, const PutPropertySlot&);
     void learnInstanceOf(JSCell*, JSObject* prototype);
 
     VM& m_vm;
@@ -308,7 +309,7 @@ auto AccessWithThreads::describe(Structure* base, Links prototypes, NOESCAPE con
     return result;
 }
 
-auto AccessWithThreads::describeLookup(Structure* base, Links prototypes, UniquedStringImpl* uid, JSObject* holder, const PropertySlot* customSlot) -> std::optional<Prototypes>
+auto AccessWithThreads::describeLookup(Structure* base, Links prototypes, UniquedStringImpl* uid, JSObject* holder, const void* customFunction) -> std::optional<Prototypes>
 {
     return describe(base, prototypes, [&](JSObject* object, Structure* structure) -> ObjectPropertyCondition {
         if (object != holder)
@@ -316,11 +317,14 @@ auto AccessWithThreads::describeLookup(Structure* base, Links prototypes, Unique
         unsigned attributes;
         PropertyOffset offset = structure->get(m_vm, uid, attributes);
         if (!isValidOffset(offset))
-            return customSlot && structure->findPropertyHashEntry(uid) ? ObjectPropertyCondition::hasStaticProperty(m_vm, m_codeBlock, object, uid) : ObjectPropertyCondition();
-        if (!customSlot)
+            return customFunction && structure->findPropertyHashEntry(uid) ? ObjectPropertyCondition::hasStaticProperty(m_vm, m_codeBlock, object, uid) : ObjectPropertyCondition();
+        if (!customFunction)
             return ObjectPropertyCondition::presence(m_vm, m_codeBlock, object, uid, offset, attributes);
         JSValue value = object->getDirect(m_vm, uid);
-        if (!value || !value.isCustomGetterSetter() || uncheckedDowncast<CustomGetterSetter>(value.asCell())->getter() != customSlot->customGetter())
+        if (!value || !value.isCustomGetterSetter())
+            return { };
+        auto* custom = uncheckedDowncast<CustomGetterSetter>(value.asCell());
+        if (custom->getter().untaggedPtr() != customFunction && custom->setter().untaggedPtr() != customFunction)
             return { };
         return ObjectPropertyCondition::equivalence(m_vm, m_codeBlock, object, uid, value);
     });
@@ -463,7 +467,7 @@ void AccessWithThreads::learnLookup(const PrototypeChainSnapshot& chain, JSCell*
     if (found && !isQuery() && isValidOffset(slot.cachedOffset()))
         chain[depth].structure->startWatchingPropertyForReplacements(m_vm, slot.cachedOffset());
 
-    auto description = describeLookup(structure, prototypes, name.uid(), holder, isCustom && !isQuery() ? &slot : nullptr);
+    auto description = describeLookup(structure, prototypes, name.uid(), holder, isCustom && !isQuery() ? slot.customGetter().untaggedPtr() : nullptr);
     if (!description)
         return;
     auto& conditions = description->conditions;
@@ -669,9 +673,18 @@ static bool mayInterceptPut(Structure* structure, UniquedStringImpl* uid)
     return structure->typeInfo().overridesPut() && JSObject::mightBeSpecialProperty(structure->typeInfo().type(), uid);
 }
 
-// The setter has run, and may have changed the receiver. That was locked until the call.
-void AccessWithThreads::learnSetter(const PrototypeChainSnapshot& chain, CacheableIdentifier name, JSObject* holder)
+// The case of a custom value calls its setter without a lock, which only the ErrorSettings are known to allow.
+static bool hasCacheableSetter(const PutPropertySlot& slot)
 {
+    if (!slot.isCacheableCustom())
+        return slot.isCacheableSetter();
+    return slot.isCustomAccessor() || (slot.base() == slot.thisValue() && slot.base()->classInfo() == ErrorConstructor::info());
+}
+
+// The setter has run, and may have changed the receiver. That was locked until the call.
+void AccessWithThreads::learnSetter(const PrototypeChainSnapshot& chain, CacheableIdentifier name, const PutPropertySlot& slot)
+{
+    JSObject* holder = slot.base();
     size_t depth = cacheableDepth(chain, holder);
     if (depth == notFound || !chain.isUnchanged(1, depth))
         return;
@@ -684,12 +697,30 @@ void AccessWithThreads::learnSetter(const PrototypeChainSnapshot& chain, Cacheab
     }
     unsigned attributes = 0;
     PropertyOffset offset = chain[depth].structure->get(m_vm, uid, attributes);
-    if (!isValidOffset(offset) || !(attributes & PropertyAttribute::Accessor))
+    Links prototypes = chain.links().subspan(1, depth);
+    bool isCustom = slot.isCacheableCustom();
+    if (isCustom && leadsThroughPolyProto(chain[0].structure, prototypes))
+        return cannotCache();
+    if (slot.isCustomAccessor() && std::ranges::any_of(chain.links().first(depth + 1), [](auto& link) { return link.structure->typeInfo().overridesPut(); }))
+        return cannotCache();
+    // Its case saves little, and leaves most places to others.
+    if (slot.isCustomAccessor() && numberOfCasesToKeep() >= Options::maxAccessVariantListSize() / 4)
+        return cannotCache();
+    if (isValidOffset(offset)) {
+        auto kind = !isCustom ? PropertyAttribute::Accessor : slot.isCustomAccessor() ? PropertyAttribute::CustomAccessor : PropertyAttribute::CustomValue;
+        if (!(attributes & kind) || (attributes & PropertyAttribute::ReadOnly))
+            return cannotCache();
+        chain[depth].structure->startWatchingPropertyForReplacements(m_vm, offset);
+    } else if (!isCustom || chain[depth].structure->isDictionary() || !chain[depth].structure->hasNonReifiedStaticProperty(uid))
         return cannotCache();
 
-    chain[depth].structure->startWatchingPropertyForReplacements(m_vm, offset);
-    if (auto description = describeLookup(chain[0].structure, chain.links().subspan(1, depth), uid, holder))
-        addCase(GetterSetterAccessCase::create(m_vm, m_codeBlock, AccessCase::Setter, chain[0].structure, name, offset, description->conditions, nullptr, false), WTF::move(description->chain));
+    auto description = describeLookup(chain[0].structure, prototypes, uid, holder, isCustom ? slot.customSetter().untaggedPtr() : nullptr);
+    if (!description)
+        return;
+    if (!isCustom)
+        return addCase(GetterSetterAccessCase::create(m_vm, m_codeBlock, AccessCase::Setter, chain[0].structure, name, offset, description->conditions, nullptr, false), WTF::move(description->chain));
+    auto type = slot.isCustomAccessor() ? AccessCase::CustomAccessorSetter : AccessCase::CustomValueSetter;
+    addCase(GetterSetterAccessCase::create(m_vm, m_codeBlock, type, chain[0].structure, name, offset, description->conditions, nullptr, false, slot.customSetter(), depth ? holder : nullptr), WTF::move(description->chain));
 }
 
 void AccessWithThreads::learnStore(const PrototypeChainSnapshot& chain, Structure* newStructure, CacheableIdentifier name, const PutPropertySlot& slot)
@@ -699,8 +730,8 @@ void AccessWithThreads::learnStore(const PrototypeChainSnapshot& chain, Structur
     Structure* structure = chain[0].structure;
     if (structure->mayHaveImmutableProperties() || newStructure->mayHaveImmutableProperties() || isCopyOnWrite(structure->indexingMode()))
         return cannotCache();
-    if (slot.isCacheableSetter() && mayAddCase())
-        return learnSetter(chain, name, slot.base());
+    if (hasCacheableSetter(slot) && mayAddCase())
+        return learnSetter(chain, name, slot);
     if (!slot.isCacheablePut() || slot.base() != chain[0].object)
         return cannotCache();
 
@@ -750,17 +781,40 @@ void AccessWithThreads::learnStore(const PrototypeChainSnapshot& chain, Structur
         addCase(AccessCase::createTransition(m_vm, m_codeBlock, name, offset, structure, newStructure, description->conditions, nullptr, m_cache), WTF::move(description->chain));
 }
 
-// The code of a case does not grow the storage of an array, but the case still saves the lookup. The base is locked.
-ALWAYS_INLINE bool AccessWithThreads::hasTransitionFor(JSValue base, CacheableIdentifier name)
+// The code of a case neither grows the storage of an array nor calls the setter of a custom accessor, which may rely on the lock
+// that the caller has. The case still saves the lookup.
+ALWAYS_INLINE bool AccessWithThreads::tryPutByCase(JSObject* base, CacheableIdentifier name, JSValue value, PutPropertySlot& slot)
 {
-    if (!isJSArray(base))
+    auto type = isJSArray(base) ? AccessCase::Transition : AccessCase::CustomAccessorSetter;
+    auto matches = [&](AccessCase* accessCase) {
+        return accessCase && accessCase->type() == type && accessCase->structureID() == base->structureID() && accessCase->uid() == name.uid();
+    };
+    auto* handler = m_cache.firstHandler();
+    while (handler && !matches(handler->accessCase()))
+        handler = handler->next();
+    if (!handler)
         return false;
-    for (auto* handler = m_cache.firstHandler(); handler; handler = handler->next()) {
-        AccessCase* accessCase = handler->accessCase();
-        if (accessCase && accessCase->type() == AccessCase::Transition && accessCase->structureID() == base.asCell()->structureID() && accessCase->uid() == name.uid())
-            return !accessCase->usesPolyProto() && accessCase->couldStillSucceed();
+    AccessCase& accessCase = *handler->accessCase();
+    if (accessCase.usesPolyProto() || !accessCase.couldStillSucceed())
+        return false;
+    if (type == AccessCase::Transition) {
+        base->putDirect(m_vm, name, value, slot);
+        return true;
     }
-    return false;
+
+    auto* chain = accessCase.polyProtoAccessChain();
+    JSObject* holder = chain ? asObject(chain->knownPrototypes().last().object) : base;
+    PutValueFunc setter = accessCase.as<GetterSetterAccessCase>().customAccessor().retaggedPtr<CFunctionPtrTag, PutValueFunc::Ptr>();
+    if (PropertyOffset offset = accessCase.offset(); isValidOffset(offset)) {
+        WTF::loadLoadFence();
+        JSValue custom = chain ? tryLoadPropertyOfStructure(holder, chain->knownPrototypes().last().structureID, offset) : base->getDirect(offset);
+        if (!custom || uncheckedDowncast<CustomGetterSetter>(custom.asCell())->setter() != setter)
+            return false;
+    }
+    // To a test this is a hit.
+    --m_vm.groupMember()->missesOfInlineCaches;
+    setter(holder->realm(), JSValue::encode(base), JSValue::encode(value), PropertyName(name));
+    return true;
 }
 
 void AccessWithThreads::put(JSValue base, CacheableIdentifier name, JSValue value)
@@ -787,9 +841,7 @@ void AccessWithThreads::put(JSValue base, CacheableIdentifier name, JSValue valu
         asObject(base)->setPrivateField(m_globalObject, name, value, slot);
     else if (isDirectPut())
         CommonSlowPaths::putDirectWithReify(m_vm, m_globalObject, asObject(base), name, value, slot);
-    else if (hasTransitionFor(base, name))
-        asObject(base)->putDirect(m_vm, name, value, slot);
-    else
+    else if (learns || !base.isObject() || !tryPutByCase(asObject(base), name, value, slot))
         base.putInline(m_globalObject, name, value, slot);
     RETURN_IF_EXCEPTION(scope, void());
     if (!learns)
