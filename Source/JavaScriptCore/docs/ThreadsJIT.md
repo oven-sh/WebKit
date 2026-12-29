@@ -91,7 +91,7 @@ What is generated in a `SharedCodeScope` can run on any VM of the group. That is
   Nothing finds such a constant for you, except for an allocator or a part of the `VMGroupMember`. The reverse holds too: shared code cannot name a field of the root VM.
 - `loadCurrentVM()` reads a thread-local word (`CurrentVMSlot`): a variable of the initial-exec model with ELF, a key of pthreads on Darwin and Android, and one of the first 64 slots on Windows.
   A mark is read back through the thread register at the start. If that fails the JIT stays off, as it does with `useExceptionFuzz`.
-- **It is never patched.** An arithmetic operation gets its whole snippet at once. An addition that has run without seeing a number gets only the call.
+- **It is never patched.** An arithmetic operation gets its whole snippet at once, in Baseline code behind the usual fast path. An addition that has run without seeing a number gets only the call.
 - **The compiler thread publishes Baseline code,** because the thread that asked for it may be waiting by then. Other plans for the function take that code.
 - **A thread has an instruction barrier** between getting hold of shared code and running it (`willRunSharedCode()`). The thunks of executables are older than any Thread.
 - A host function has its intrinsic and its DOMJIT signature, but a thunk of its own only if that is in `intrinsicsWithThunkForThreads`.

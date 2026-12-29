@@ -96,8 +96,8 @@ public:
                 return false;
         }
 
-        // Code that other threads run cannot be patched.
-        JITMathICInlineResult result = jit.emitsSharedCode() ? JITMathICInlineResult::GenerateFullSnippet : m_generator.generateInline(jit, state, m_arithProfile);
+        // Code that other threads run cannot be patched. In Baseline code a binary operation has its whole snippet on the slow path.
+        JITMathICInlineResult result = jit.emitsSharedCode() && !generateSnippetBeforeFirstExecution ? JITMathICInlineResult::GenerateFullSnippet : m_generator.generateInline(jit, state, m_arithProfile);
 
         switch (result) {
         case JITMathICInlineResult::GeneratedFastPath: {

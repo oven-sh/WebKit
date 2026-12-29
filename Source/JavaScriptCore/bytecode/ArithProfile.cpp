@@ -158,6 +158,8 @@ template<typename BitfieldType>
 void ArithProfile<BitfieldType>::emitUnconditionalSet(CCallHelpers& jit, BitfieldType mask) const
 {
     static_assert(std::same_as<BitfieldType, uint16_t>);
+    if (threadsEnabled() && (m_bits & mask) == mask)
+        return;
     emitSetBitsOfArithProfile(jit, addressOfBits(), CCallHelpers::TrustedImm32(mask));
 }
 
