@@ -846,6 +846,17 @@ void AssemblyHelpers::emitLoadStructure(RegisterID source, RegisterID dest)
     emitNonNullDecodeZeroExtendedStructureID(dest, dest);
 }
 
+auto AssemblyHelpers::emitLoadStructureOrBranchIfLocked(RegisterID cell, RegisterID dest, RegisterID scratch) -> Jump
+{
+    static_assert(!JSCell::structureIDOffset() && ThreadLocks::offsetOfWordInCell == sizeof(StructureID));
+    load64(Address(cell), dest);
+    urshift64(dest, TrustedImm32(32), scratch);
+    Jump isLocked = branchTest32(NonZero, scratch, TrustedImm32(ThreadLocks::heldBit));
+    zeroExtend32ToWord(dest, dest);
+    emitNonNullDecodeZeroExtendedStructureID(dest, dest);
+    return isLocked;
+}
+
 void AssemblyHelpers::emitLoadPrototype(GPRReg objectGPR, GPRReg resultGPR, JumpList& slowPath)
 {
     ASSERT(resultGPR != objectGPR);
