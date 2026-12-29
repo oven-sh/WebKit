@@ -40,6 +40,25 @@ JSC_DEFINE_HOST_FUNCTION(arrayIteratorPrivateFuncTryAdvance, (JSGlobalObject*, C
     return JSValue::encode(jsBoolean(iterator->tryAdvance(callFrame->uncheckedArgument(1).asAnyInt(), callFrame->uncheckedArgument(2).asAnyInt())));
 }
 
+// For a step that has read the length and has not got its index. If that read runs JavaScript it must not be made again, and the step goes on.
+JSC_DEFINE_HOST_FUNCTION(arrayIteratorPrivateFuncAdvanceBehindGetter, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    auto* iterator = uncheckedDowncast<JSArrayIterator>(callFrame->uncheckedArgument(0));
+    PropertySlot slot(iterator->iteratedObject(), PropertySlot::InternalMethodType::VMInquiry, &vm);
+    bool hasLength = iterator->iteratedObject()->getPropertySlot(globalObject, Identifiers::lengthAtom(), slot);
+    RETURN_IF_EXCEPTION(scope, { });
+    if (hasLength && !slot.isTaintedByOpaqueObject() && (slot.isCustom() || (slot.isValue() && !slot.getPureResult().isObject())))
+        return JSValue::encode(jsBoolean(false));
+
+    CellLocker threadLocker { iterator };
+    if (iterator->index() != JSArrayIterator::doneIndex)
+        iterator->setIndex(callFrame->uncheckedArgument(1).asAnyInt());
+    return JSValue::encode(jsBoolean(true));
+}
+
 JSC_DEFINE_HOST_FUNCTION(arrayIteratorPrivateFuncNextUnderLock, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());

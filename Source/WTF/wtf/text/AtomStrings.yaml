@@ -522,7 +522,8 @@
 - private
 - protected
 - public
-- return
+- string: return
+  aliases: [returnOverriddenName]
 - static
 - super
 - switch
@@ -815,6 +816,7 @@
 - useJSThreads
 - arrayIteratorNextUnderLock
 - tryAdvanceArrayIterator
+- advanceArrayIteratorBehindGetter
 - claimGenerator
 - releaseGenerator
 - beginHold
@@ -884,6 +886,7 @@
 - zip
 - zipKeyed
 - generatorNextWithThreads
+- generatorReturnWithThreads
 - generatorStepWithThreads
 - hold
 - iteratorHelperNextWithThreads

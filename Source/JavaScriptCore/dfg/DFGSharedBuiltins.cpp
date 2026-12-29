@@ -58,8 +58,6 @@ using TrustedImmPtr = CCallHelpers::TrustedImmPtr;
 bool mayInline(Graph& graph, Intrinsic intrinsic)
 {
     switch (intrinsic) {
-    case JSMapIteratorNextIntrinsic:
-    case JSSetIteratorNextIntrinsic:
     case JSStringIteratorNextIntrinsic:
         return !graph.usesThreads();
 
@@ -205,6 +203,8 @@ bool mayInline(Graph& graph, Intrinsic intrinsic)
     case RegExpUnicodeSetsIntrinsic:
     case RegExpStickyIntrinsic:
     // Collections
+    case JSMapIteratorNextIntrinsic:
+    case JSSetIteratorNextIntrinsic:
     case JSMapGetIntrinsic:
     case JSMapHasIntrinsic:
     case JSMapSetIntrinsic:
@@ -430,6 +430,7 @@ static Jump findNextEntry(CCallHelpers& jit, VM& vm, bool isMap, GPRReg storage,
     return isAtEnd;
 }
 
+// `key` gets the value too if that is what the iterator gives.
 static JumpList stepIterator(CCallHelpers& jit, VM& vm, bool isMap, GPRReg iterator, GPRReg iterable, GPRReg key, GPRReg value, std::array<GPRReg, 3> scratch)
 {
     using enum JSMapIterator::Field;
@@ -469,6 +470,11 @@ static JumpList stepIterator(CCallHelpers& jit, VM& vm, bool isMap, GPRReg itera
     jit.load32(field(Entry), entry);
     JumpList isAtEnd = findNextEntry(jit, vm, isMap, storage, entry, key, value, index, slowCasesWithLock);
     jit.store32(entry, field(Entry));
+    if (isMap) {
+        Jump isOtherKind = jit.branch32(CCallHelpers::NotEqual, field(Kind), TrustedImm32(std::to_underlying(IterationKind::Values)));
+        jit.move(value, key);
+        isOtherKind.link(&jit);
+    }
     Jump found = jit.jump();
 
     hasNoStorage.link(&jit);
@@ -604,7 +610,7 @@ static Address recentLastIndex(GPRReg entry)
     return Address(entry, OwnLastIndices::offsetOfRecent() + OBJECT_OFFSETOF(OwnLastIndices::Recent, value));
 }
 
-static JumpList loadLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg result, GPRReg scratch)
+JumpList loadLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg result, GPRReg scratch)
 {
     Jump isNotShared = branchIfNotSharedByThreads(jit, object, scratch);
     Jump isNotRecent = branchIfNoRecentLastIndex(jit, vm, object, scratch, result);
@@ -1293,7 +1299,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationMapIteratorStep, UGPRPair, (JSCell* i
         return makeUGPRPair(key, key);
     }
     auto [key, value] = uncheckedDowncast<JSMapIterator>(iterator)->nextWithAdvance(vm);
-    return makeUGPRPair(JSValue::encode(key), JSValue::encode(value));
+    return makeUGPRPair(JSValue::encode(key && uncheckedDowncast<JSMapIterator>(iterator)->kind() == IterationKind::Values ? value : key), JSValue::encode(value));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAsyncIteratorNext, EncodedJSValue, (JSGlobalObject* globalObject, JSObject* iterator, EncodedJSValue resumeValue))

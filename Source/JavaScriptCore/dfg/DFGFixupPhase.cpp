@@ -5170,6 +5170,10 @@ private:
         if (m_graph.hasExitSite(m_currentNode->origin.semantic, BadType))
             return;
 
+        // The check would go in front of the step.
+        if (value->op() == ExtractFromTuple && value->child1()->op() == MapIteratorStep && !m_currentNode->origin.exitOK) [[unlikely]]
+            return;
+
         if (value->shouldSpeculateInt32()) {
             insertCheck<Int32Use>(value.node());
             return;

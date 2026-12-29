@@ -21486,6 +21486,36 @@ IGNORE_CLANG_WARNINGS_END
         setJSValue(result);
     }
 
+    bool searchUsesOwnLastIndex() { return m_graph.usesThreads() && !m_node->child2()->isRegExpForOneSearch(); }
+
+    LValue loadLastIndexForSearch(LValue base, LValue globalOrSticky, LBasicBlock operationCase)
+    {
+        if (!searchUsesOwnLastIndex())
+            return m_out.load64(base, m_heaps.RegExpObject_lastIndex);
+        return emitSharedCode(Int64, { base, globalOrSticky }, operationCase, { 1, /* writes */ false, [](CCallHelpers& jit, const SharedBuiltins::Context& r) {
+            return SharedBuiltins::loadLastIndexForSearch(jit, r.runningVM, r[1], r[2], r[0], r[3]);
+        } });
+    }
+
+    // It is the first effect, so the operation can still start over.
+    void storeLastIndexOfSearch(LValue globalObject, LValue base, LValue value, LBasicBlock operationCase)
+    {
+        if (!searchUsesOwnLastIndex()) {
+            m_out.store64(value, base, m_heaps.RegExpObject_lastIndex);
+            return;
+        }
+        LBasicBlock slowStore = m_out.newBlock();
+        LBasicBlock isStored = m_out.newBlock();
+        emitSharedCode(Void, { base, value }, slowStore, { 2, /* writes */ true, [](CCallHelpers& jit, const SharedBuiltins::Context& r) {
+            return SharedBuiltins::storeLastIndex(jit, r.runningVM, r[0], r[1], r[2], r[3]);
+        } });
+        m_out.jump(isStored);
+        m_out.appendTo(slowStore);
+        LValue didStore = vmCall(Int64, operationBuiltinWithThreads, globalObject, base, value, m_out.int64Zero, m_out.int64Zero, m_out.constInt32(SetRegExpObjectLastIndex));
+        m_out.branch(m_out.notZero64(didStore), usually(isStored), rarely(operationCase));
+        m_out.appendTo(isStored);
+    }
+
     void emitStickyFirstCharacterGuardChain(LValue base, LValue argument, Edge argumentEdge, const uint8_t* bitmap, LBasicBlock operationCase, LBasicBlock noMatchCase)
     {
         bool knownString = argumentEdge.useKind() == StringUse || argumentEdge.useKind() == KnownStringUse;
@@ -21512,13 +21542,10 @@ IGNORE_CLANG_WARNINGS_END
 
         // lastIndex must be writable so the no-match path can reset it to 0.
         m_out.appendTo(checkWritable, checkInt32);
-        LValue regExpAndFlags = m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags);
-        m_out.branch(
-            m_graph.usesThreads() ? m_out.testNonZeroPtr(regExpAndFlags, m_out.constIntPtr(RegExpObject::lastIndexIsNotWritableFlag)) : lastIndexIsReadOnly(regExpAndFlags),
-            rarely(operationCase), usually(checkInt32));
+        m_out.branch(lastIndexIsReadOnly(m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags)), rarely(operationCase), usually(checkInt32));
 
         m_out.appendTo(checkInt32, checkInBounds);
-        LValue lastIndexJSValue = m_out.load64(base, m_heaps.RegExpObject_lastIndex);
+        LValue lastIndexJSValue = loadLastIndexForSearch(base, m_out.int32One, operationCase);
         m_out.branch(isNotInt32(lastIndexJSValue), rarely(operationCase), usually(checkInBounds));
 
         // Unsigned compare also rejects negative lastIndex; lastIndex == length is left to the operation.
@@ -21552,7 +21579,7 @@ IGNORE_CLANG_WARNINGS_END
         emitStickyFirstCharacterGuardChain(base, argument, m_node->child3(), bitmap, operationCase, noMatchCase);
 
         m_out.appendTo(noMatchCase, operationCase);
-        m_out.store64(m_out.constInt64(JSValue::encode(jsNumber(0))), base, m_heaps.RegExpObject_lastIndex);
+        storeLastIndexOfSearch(globalObject, base, m_out.constInt64(JSValue::encode(jsNumber(0))), operationCase);
         ValueFromBlock nullResult = m_out.anchor(m_out.constInt64(JSValue::encode(jsNull())));
         m_out.jump(continuation);
 
@@ -21812,27 +21839,9 @@ IGNORE_CLANG_WARNINGS_END
             emitFirstCharacterGuardStringCheck(argument, argumentEdge, isCellCase, isStringCase, checkMinimumSize, operationCase);
         LValue regExp = loadRegExpForMatching(base, operationCase);
         LValue globalOrSticky = m_out.testNonZero32(m_out.load16ZeroExt32(regExp, m_heaps.RegExp_flags), m_out.constInt32(RegExp::globalOrStickyFlagsMask));
-        LValue lastIndexValue = !m_graph.usesThreads() ? m_out.load64(base, m_heaps.RegExpObject_lastIndex)
-            : emitSharedCode(Int64, { base, globalOrSticky }, operationCase, { 1, /* writes */ false, [](CCallHelpers& jit, const SharedBuiltins::Context& r) {
-                return SharedBuiltins::loadLastIndexForSearch(jit, r.runningVM, r[1], r[2], r[0], r[3]);
-            } });
+        LValue lastIndexValue = loadLastIndexForSearch(base, globalOrSticky, operationCase);
         auto loadIsNotWritable = [&] {
             return m_graph.usesThreads() ? m_out.booleanFalse : lastIndexIsReadOnly(m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags));
-        };
-        // It is the first effect, so the operation can still start over.
-        auto storeLastIndex = [&](LValue value) {
-            if (!m_graph.usesThreads())
-                return m_out.store64(value, base, m_heaps.RegExpObject_lastIndex);
-            LBasicBlock slowStore = m_out.newBlock();
-            LBasicBlock isStored = m_out.newBlock();
-            emitSharedCode(Void, { base, value }, slowStore, { 2, /* writes */ true, [](CCallHelpers& jit, const SharedBuiltins::Context& r) {
-                return SharedBuiltins::storeLastIndex(jit, r.runningVM, r[0], r[1], r[2], r[3]);
-            } });
-            m_out.jump(isStored);
-            m_out.appendTo(slowStore);
-            LValue didStore = vmCall(Int64, operationBuiltinWithThreads, globalObject, base, value, m_out.int64Zero, m_out.int64Zero, m_out.constInt32(SetRegExpObjectLastIndex));
-            m_out.branch(m_out.notZero64(didStore), usually(isStored), rarely(operationCase));
-            m_out.appendTo(isStored);
         };
         m_out.branch(isNotInt32(lastIndexValue), rarely(operationCase), usually(checkMinimumSize));
 
@@ -21878,7 +21887,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(globalOrSticky, unsure(updateLastIndexOnMatch), unsure(recordMatch));
 
         m_out.appendTo(updateLastIndexOnMatch, recordMatch);
-        storeLastIndex(boxInt32(m_out.castToInt32(matchEnd)));
+        storeLastIndexOfSearch(globalObject, base, boxInt32(m_out.castToInt32(matchEnd)), operationCase);
         m_out.jump(recordMatch);
 
         m_out.appendTo(recordMatch, checkNoMatch);
@@ -21898,7 +21907,7 @@ IGNORE_CLANG_WARNINGS_END
             m_out.branch(loadIsNotWritable(), rarely(operationCase), usually(storeZeroLastIndex));
             m_out.appendTo(storeZeroLastIndex, unsupportedCase);
         }
-        storeLastIndex(m_out.constInt64(JSValue::encode(jsNumber(0))));
+        storeLastIndexOfSearch(globalObject, base, m_out.constInt64(JSValue::encode(jsNumber(0))), operationCase);
         ValueFromBlock falseResultWithLastIndex = m_out.anchor(m_out.int32Zero);
         m_out.jump(continuation);
 
@@ -21986,7 +21995,7 @@ IGNORE_CLANG_WARNINGS_END
         emitStickyFirstCharacterGuardChain(base, argument, argumentEdge, bitmap, operationCase, falseCase);
 
         m_out.appendTo(falseCase, operationCase);
-        m_out.store64(m_out.constInt64(JSValue::encode(jsNumber(0))), base, m_heaps.RegExpObject_lastIndex);
+        storeLastIndexOfSearch(globalObject, base, m_out.constInt64(JSValue::encode(jsNumber(0))), operationCase);
         ValueFromBlock falseResult = m_out.anchor(m_out.int32Zero);
         m_out.jump(continuation);
 
