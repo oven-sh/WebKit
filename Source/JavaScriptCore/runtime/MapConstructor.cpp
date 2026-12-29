@@ -118,8 +118,7 @@ static ALWAYS_INLINE EncodedJSValue constructMapImpl(JSGlobalObject* globalObjec
             return throwVMTypeError(globalObject, scope, "'set' property of a Map should be callable."_s);
     }
 
-    scope.release();
-    forEachInIterable(globalObject, iterable, [&](VM& vm, JSGlobalObject* globalObject, JSValue nextItem) {
+    auto addItem = [&](VM& vm, JSGlobalObject* globalObject, JSValue nextItem) {
         auto scope = DECLARE_THROW_SCOPE(vm);
         if (!nextItem.isObject()) {
             throwTypeError(globalObject, scope);
@@ -145,8 +144,20 @@ static ALWAYS_INLINE EncodedJSValue constructMapImpl(JSGlobalObject* globalObjec
             JSValue::encode(value),
         });
         call(globalObject, adderFunction, adderFunctionCallData, map, ArgList { arguments.data(), arguments.size() });
-    });
+    };
 
+    if (canPerformFastSet && getIterationMode(iterable) == IterationMode::FastArray) {
+        auto* array = uncheckedDowncast<JSArray>(iterable);
+        unsigned nextIndex = array->length() ? map->addLeadingElements(mapStructure->realm(), array) : 0;
+        // No iterator to close: a FastArray's has no "return", and no JavaScript has run since the check.
+        RETURN_IF_EXCEPTION(scope, { });
+        scope.release();
+        forEachInFastArray(globalObject, iterable, array, addItem, nextIndex);
+        return JSValue::encode(map);
+    }
+
+    scope.release();
+    forEachInIterable(globalObject, iterable, addItem);
     return JSValue::encode(map);
 }
 

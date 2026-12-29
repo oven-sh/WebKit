@@ -127,6 +127,7 @@ public:
 
     static constexpr uint8_t InitialCapacity = 8;
     static constexpr TableSize LargeCapacity = 2 << 15;
+    static constexpr TableSize SmallExpansionFactor = 4;
     static constexpr TableSize MemcpyCopyMinimumCapacity = 1024;
 
     static_assert(EntrySize == MapTraits::EntrySize || EntrySize == SetTraits::EntrySize);
@@ -424,7 +425,7 @@ public:
             return nullptr;
 
         bool isSmallCapacity = capacity < LargeCapacity;
-        TableSize expansionFactor = isSmallCapacity ? 4 : 2;
+        TableSize expansionFactor = isSmallCapacity ? SmallExpansionFactor : 2;
         TableSize newCapacity = Checked<TableSize>(capacity) * expansionFactor;
         if (deletedEntryCount >= (dataCapacity / 2)) {
             // No need to expand. Just clear the deleted entries.

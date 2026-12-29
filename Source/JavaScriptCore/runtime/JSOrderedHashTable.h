@@ -137,6 +137,9 @@ public:
         RELEASE_AND_RETURN(scope, Helper::addNormalized(globalObject, this, storageRef(), key, value, hash));
     }
 
+    // Fills a new table from the array, up to the first element that might take JavaScript to read. Returns that element's index.
+    unsigned addLeadingElements(JSGlobalObject*, JSArray*);
+
     ALWAYS_INLINE bool remove(JSGlobalObject* globalObject, JSValue key)
     {
         if (m_storage) {
