@@ -48,6 +48,8 @@ struct State {
     HashSet<Node*> readsThatMayBeRepeated;
     HashSet<Node*> readsOfNewArrays;
     HashMap<Node*, Hold> holdsOfStores;
+    // For validation: the object and structures of each retest that a point stands for.
+    HashMap<Node*, std::pair<Node*, const RegisteredStructureSet*>> watchedRetests;
 };
 
 // A node that is executed finds the heap as it is. So the abstract interpreter concludes nothing about it from what may be stale.

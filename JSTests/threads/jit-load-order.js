@@ -238,3 +238,11 @@ for (const names of [["a"], ["a", "b"]]) {
         check: (_, o) => !Object.hasOwn(o, "x"),
     });
 }
+
+atEachNode("a method of an object whose structure is watched, behind a flag", {
+    prepare(place) { inherited = Object.assign(Object.create({ }), { ["unique" + place]: 0, method: () => "old" }); },
+    make: () => [Object.assign(Object.create(inherited), { own: 1 }), { isUp: false }],
+    use(o, flag) { return [o.own, flag.isUp, o.method()]; },
+    change(o, flag) { o.method = () => "new"; flag.isUp = true; },
+    check: isNot("1,true,old"),
+});

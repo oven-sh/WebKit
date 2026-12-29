@@ -346,6 +346,7 @@ private:
         // The end of a write is as good as a test.
         Node* objectOfWrite = nullptr;
         bool isInWrite = false;
+        Node* watchedObject = nullptr;
         bool hasPointInWrite = false;
         for (Node* node : *block) {
             if (node->op() == ForceOSRExit || node->op() == Unreachable)
@@ -355,8 +356,15 @@ private:
                     DFG_CRASH(m_graph, culprit, message);
             };
             auto hasTest = [&](Node* object) {
-                return isAllocation(object) || isSame(object, objectOfWrite) || (m_state.lastAccess && !clobbersHeap(m_graph, m_state.lastAccess) && accesses(m_state.lastAccess, object, JSCell_structureID));
+                return isAllocation(object) || isSame(object, objectOfWrite) || (m_state.hasPoint && isSame(object, watchedObject)) || (m_state.lastAccess && !clobbersHeap(m_graph, m_state.lastAccess) && accesses(m_state.lastAccess, object, JSCell_structureID));
             };
+
+            if (auto [object, structures] = m_graph.m_sharedHeap.watchedRetests.get(node); object) {
+                for (RegisteredStructure structure : *structures)
+                    require(m_state.hasPoint && m_graph.isWatched(structure.get()), node, "A structure is neither tested nor watched"_s);
+                watchedObject = object;
+                marks.removeAllMatching([&](Node* mark) { return !!heapsOf(mark).first && isSame(mark->child1().node(), object); });
+            }
 
             bool isEffect = node->isTerminal() || clobbersExitState(m_graph, node);
             marks.removeAllMatching([&](Node* mark) {
