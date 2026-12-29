@@ -29,6 +29,7 @@
 #include "IteratorOperations.h"
 #include "JSCBuiltins.h"
 #include "JSCInlines.h"
+#include "ProxyObject.h"
 
 namespace JSC {
 
@@ -40,6 +41,28 @@ JSC_DEFINE_HOST_FUNCTION(arrayIteratorPrivateFuncTryAdvance, (JSGlobalObject*, C
     return JSValue::encode(jsBoolean(iterator->tryAdvance(callFrame->uncheckedArgument(1).asAnyInt(), callFrame->uncheckedArgument(2).asAnyInt())));
 }
 
+static bool lengthRunsJavaScript(JSGlobalObject* globalObject, JSObject* object)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    for (unsigned depth = 0; object; ++depth) {
+        auto* proxy = dynamicDowncast<ProxyObject>(object);
+        JSObject* base = proxy ? proxy->handler().getObject() : object;
+        if (!base || depth > JSObject::maximumPrototypeChainDepth)
+            return true;
+        PropertySlot slot(base, PropertySlot::InternalMethodType::VMInquiry, &vm);
+        bool isFound = proxy ? base->getPropertySlot(globalObject, Identifiers::getAtom(), slot) : base->methodTable()->getOwnPropertySlot(base, globalObject, Identifiers::lengthAtom(), slot);
+        RETURN_IF_EXCEPTION(scope, true);
+        if (slot.isTaintedByOpaqueObject() || (isFound && (slot.isAccessor() || (slot.isValue() && slot.getPureResult().isObject()))))
+            return true;
+        if (isFound && !proxy)
+            break;
+        object = proxy ? proxy->target() : object->getPrototypeDirect().getObject();
+    }
+    return false;
+}
+
 // For a step that has read the length and has not got its index. If that read runs JavaScript it must not be made again, and the step goes on.
 JSC_DEFINE_HOST_FUNCTION(arrayIteratorPrivateFuncAdvanceBehindGetter, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
@@ -47,10 +70,9 @@ JSC_DEFINE_HOST_FUNCTION(arrayIteratorPrivateFuncAdvanceBehindGetter, (JSGlobalO
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     auto* iterator = uncheckedDowncast<JSArrayIterator>(callFrame->uncheckedArgument(0));
-    PropertySlot slot(iterator->iteratedObject(), PropertySlot::InternalMethodType::VMInquiry, &vm);
-    bool hasLength = iterator->iteratedObject()->getPropertySlot(globalObject, Identifiers::lengthAtom(), slot);
+    bool runsJavaScript = lengthRunsJavaScript(globalObject, iterator->iteratedObject());
     RETURN_IF_EXCEPTION(scope, { });
-    if (hasLength && !slot.isTaintedByOpaqueObject() && (slot.isCustom() || (slot.isValue() && !slot.getPureResult().isObject())))
+    if (!runsJavaScript)
         return JSValue::encode(jsBoolean(false));
 
     CellLocker threadLocker { iterator };
