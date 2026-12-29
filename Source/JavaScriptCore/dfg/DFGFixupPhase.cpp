@@ -3199,13 +3199,6 @@ private:
             else
                 fixEdge<UntypedUse>(node->child2());
 
-            // MapHash would resolve a rope, which a striped table has no need for.
-            if (m_graph.usesThreads() && m_graph.m_plan.isFTL() && node->child2().useKind() == StringUse && (node->child2()->prediction() & SpecStringUnresolvedVar)) [[unlikely]] {
-                DFG_ASSERT(m_graph, node, node->child3()->op() == MapHash);
-                std::exchange(node->child3(), Edge())->remove(m_graph);
-                break;
-            }
-
             fixEdge<Int32Use>(node->child3());
             break;
 

@@ -1555,12 +1555,6 @@ JSC_DEFINE_JIT_OPERATION(operationFindInSharedTable, JSValue*, (JSGlobalObject* 
     OPERATION_RETURN(scope, std::bit_cast<JSValue*>(JSValue::encode(found)));
 }
 
-JSC_DEFINE_JIT_OPERATION(operationFindRopeInSharedTable, EncodedJSValue, (JSGlobalObject* globalObject, JSCell* table, JSString* key))
-{
-    BEGIN_OPERATION();
-    OPERATION_RETURN(scope, JSValue::encode(table->type() == JSMapType ? uncheckedDowncast<JSMap>(table)->findWithThreads(globalObject, key) : uncheckedDowncast<JSSet>(table)->findWithThreads(globalObject, key)));
-}
-
 JSC_DEFINE_JIT_OPERATION(operationMapGetWithThreads, JSValue*, (JSGlobalObject* globalObject, JSCell* table, EncodedJSValue key, int32_t hash))
 {
     BEGIN_OPERATION();

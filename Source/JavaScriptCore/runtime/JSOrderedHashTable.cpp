@@ -143,13 +143,6 @@ NEVER_INLINE JSValue JSOrderedHashTable<Traits>::findWithThreads(JSGlobalObject*
             return AOT::CompactStorage::has(globalObject, storage(), key) ? key : JSValue();
         });
     }
-    // Stripes have a hash of their own, and take a substring as it is.
-    if (AOT::StripedTable* stripes = AOT::StripedTable::of(this)) {
-        std::optional<JSValue> found = stripes->tryFind(globalObject, key);
-        RETURN_IF_EXCEPTION(scope, { });
-        if (found)
-            return *found;
-    }
 #endif
 
     key = normalizeMapKey(key);
