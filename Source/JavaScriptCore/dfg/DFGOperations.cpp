@@ -6862,15 +6862,19 @@ static void triggerFTLReplacementCompile(VM& vm, CodeBlock* codeBlock, JITCode* 
     }
 
     if (SharedCode::adviceFor(*codeBlock->alternative(), JITCompilationMode::FTL, { }) == SharedCode::Advice::Wait) [[unlikely]] {
+        jitCode->entryStateOf(codeBlock).waitsForSharedReplacement = true;
         jitCode->optimizeAfterWarmUp(codeBlock);
         return;
     }
 
     CODEBLOCK_LOG_EVENT(codeBlock, "triggerFTLReplacement", ());
     // We need to compile the code.
-    compile(
+    CompilationResult result = compile(
         vm, codeBlock->newReplacement(), codeBlock, JITCompilationMode::FTL, BytecodeIndex(),
         Operands<std::optional<JSValue>>(), ToFTLDeferredCompilationCallback::create());
+    // Without a plan, another thread has just claimed the compilation.
+    if (threadsEnabled() && result == CompilationResult::CompilationDeferred) [[unlikely]]
+        jitCode->entryStateOf(codeBlock).waitsForSharedReplacement = JITWorklist::ensureGlobalWorklist().compilationState(vm, JITCompilationKey(vm, codeBlock->baselineVersion(), JITCompilationMode::FTL)) == JITWorklist::NotKnown;
 
     // If we reached here, the counter has not be reset. Do that now.
     jitCode->setOptimizationThresholdBasedOnCompilationResult(
@@ -6984,6 +6988,13 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
         jitCode->clearOSREntryBlockAndResetThresholds(codeBlock);
         return nullptr;
     };
+
+    // A call that enters the FTL in its loop comes by no other place that would ask again.
+    if (entryState.waitsForSharedReplacement && entryState.osrEntryBlock) [[unlikely]] {
+        entryState.waitsForSharedReplacement = false;
+        if (!codeBlock->baselineVersion()->m_didFailFTLCompilation)
+            triggerFTLReplacementCompile(vm, codeBlock, jitCode);
+    }
 
     // If we can OSR Enter, do it right away.
     if (canOSREnterHere) {
