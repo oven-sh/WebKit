@@ -1774,6 +1774,10 @@ NEVER_INLINE Exception* VM::throwException(JSGlobalObject* globalObject, Excepti
 {
     LoopHolds::willThrow();
 
+    // A host function may have cleared the termination while it made its error.
+    if (m_groupMember && m_groupMember->isTerminated.load() && !isTerminationException(exceptionToThrow)) [[unlikely]]
+        BlockingScope::didCall(*this);
+
     // The TerminationException should never be overridden.
     if (hasPendingTerminationException())
         return m_exception;

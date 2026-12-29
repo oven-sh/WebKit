@@ -193,6 +193,15 @@ public:
     // See FFI::runCallbackOfBlockedCall().
     RefPtr<ExecutableMemoryHandle> thunkOfLastCallbackOutsideFFICall;
 #endif
+    // ArrayBuffer::destructorOfData() of the arguments of its FFI calls, and of their callbacks' results. Only to be compared.
+    static constexpr char anyData { };
+    Lock dataInCallsLock;
+    Vector<const void*> dataInCalls WTF_GUARDED_BY_LOCK(dataInCallsLock);
+    // Around a wait of the engine's own, which ends by itself and after which nothing may be thrown.
+    bool waitsInOperation { false };
+    unsigned numberOfThreadsAsideInOperations { 0 };
+    // Of its latest stop: it comes to BlockingScope::didCall(), which can throw, before any script goes on.
+    std::atomic<bool> canEndScriptAfterStop { true };
 };
 
 // The VMs whose threads share objects: one made by the embedder, the root, and one for each thread that it has started.
@@ -274,6 +283,13 @@ public:
     // If the function can change machine code, each thread fences before it runs on.
     enum class MayPatchCode : bool { No, Yes };
     JS_EXPORT_PRIVATE void actAsEachVM(const ScopedLambda<void(VM&)>&, MayPatchCode = MayPatchCode::Yes);
+
+    // For a root that has terminated its threads for good and is about to free the bytes of buffers. Script otherwise goes on from a blocking call to its next poll.
+    // Sequentially consistent, like a member's state: a thread sees this when it wakes, or mayThreadUseData() sees it running.
+    void endScriptAfterCalls() { m_endsScriptAfterCalls.store(true); }
+    bool endsScriptAfterCalls() const { return m_endsScriptAfterCalls.load(); }
+    // After that. One that is running, or cannot be terminated where it has stopped, may get to any buffer. The function is given an ArrayBuffer::destructorOfData().
+    JS_EXPORT_PRIVATE bool mayThreadUseData(const ScopedLambda<bool(const void*)>&);
 
     // Whether the VM's thread, which must be the caller, has access to the heap.
     JS_EXPORT_PRIVATE bool isRunning(const VM&) const;
@@ -502,6 +518,7 @@ private:
     SampleOfEden m_sampleOfEden;
     double m_recentSurvivors { 1 };
     double m_recentLongLivedSurvivors { 0 };
+    std::atomic<bool> m_endsScriptAfterCalls { false };
 };
 
 // VMGroup::runWithOtherThreadsStopped() as a scope, in which collections are not deferred. Does nothing without useJSThreads.
@@ -538,6 +555,10 @@ public:
 
     // Cheaper than the scope, which has to copy the stack. Neither runs a destructor of a cell.
     JS_EXPORT_PRIVATE static void run(WhileBlocked, const ScopedLambda<void()>&);
+    // The same for the call of a host function, followed by didCall(). The scope does that too.
+    JS_EXPORT_PRIVATE static void runCall(const ScopedLambda<void()>&);
+    // Leaves the termination pending, after VMGroup::endScriptAfterCalls(). The caller need not check.
+    JS_EXPORT_PRIVATE static void didCall(VM&);
     // For a callback from the code that blocks. The function may use the heap.
     JS_EXPORT_PRIVATE static void interrupt(const ScopedLambda<void()>&);
 
@@ -545,6 +566,8 @@ public:
     JS_EXPORT_PRIVATE static void leave(VM&);
 
 private:
+    static void resume(VM&);
+
     SuspendLocksScope m_suspendLocks;
     VM* m_vm { nullptr };
 };

@@ -483,6 +483,9 @@ void JITWorklist::waitUntilAllPlansForVMAreReady(VM& vm)
     // destroyed as a result of JSLock::unlock unlocking the last reference to the VM.
     // So we use a Release access scope that checks if we currently have access before releasing and later restoring.
     // With threads a compiler thread may also be waiting for a lock that this one holds.
+    std::optional<SetForScope<bool>> waits;
+    if (VM* current = threadsEnabled() ? VMGroup::currentVM() : nullptr)
+        waits.emplace(current->groupMember()->waitsInOperation, true);
     BlockingScope blockingScope;
     std::optional<ReleaseHeapAccessIfNeededScope> releaseHeapAccessScope;
     if (!threadsEnabled())

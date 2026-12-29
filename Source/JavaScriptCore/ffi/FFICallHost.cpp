@@ -67,6 +67,11 @@ public:
     {
         for (ArrayBuffer* buffer : m_pinnedBuffers)
             buffer->unpin();
+        for (const void* data : m_data) {
+            VMGroupMember& member = *VMGroup::currentVM()->groupMember();
+            Locker locker { member.dataInCallsLock };
+            member.dataInCalls.removeLast(data);
+        }
     }
 
     void willPass(Type type, JSValue value)
@@ -91,6 +96,7 @@ public:
         }
         buffer->pin();
         m_pinnedBuffers.append(buffer);
+        listData(buffer->destructorOfData());
     }
 
     void run(Type returnType, NOESCAPE const auto& invoke)
@@ -142,6 +148,7 @@ public:
             ArrayBuffer* buffer = view ? view->possiblySharedBuffer() : wrapper->impl();
             m_addressOfResult = buffer->data();
             m_capacityOfResult = buffer->maxByteLength().value_or(buffer->byteLength());
+            listData(buffer->destructorOfData());
         }
         if (!m_addressOfResult)
             return;
@@ -156,6 +163,18 @@ public:
     }
 
 private:
+    // Until the call returns, since the function may go on using the result of an earlier callback.
+    void listData(const void* data)
+    {
+        constexpr size_t maximum = 64;
+        if (!data || m_data.size() > maximum || m_data.contains(data))
+            return;
+        m_data.append(m_data.size() < maximum ? data : &VMGroupMember::anyData);
+        VMGroupMember& member = *VMGroup::currentVM()->groupMember();
+        Locker locker { member.dataInCallsLock };
+        member.dataInCalls.append(m_data.last());
+    }
+
     void unlistResult()
     {
         if (std::exchange(m_resultInUse.cell, nullptr))
@@ -173,6 +192,7 @@ private:
     void* m_addressOfResult { nullptr };
     size_t m_capacityOfResult { 0 };
     BufferInUse m_resultInUse;
+    Vector<const void*, 2> m_data;
     RefPtr<ExecutableMemoryHandle> m_thunkOfOtherGroup;
     WhileBlocked m_whileBlocked { WhileBlocked::ChangeAnything };
     bool m_usesHeap { false };
@@ -217,6 +237,7 @@ void callWithThreads(CallFrame* callFrame, const ScopedLambda<void()>& invoke, c
     for (unsigned i = 0; i < callFrame->argumentCount(); ++i)
         call.willPass(Type::Pointer, callFrame->uncheckedArgument(i));
     call.run(Type::Void, invoke);
+    BlockingScope::didCall(*VMGroup::currentVM());
     if (didReturn)
         (*didReturn)();
 }
@@ -287,6 +308,8 @@ static ALWAYS_INLINE EncodedJSValue ffiCall(JSGlobalObject* globalObject, CallFr
         }
     } else
         call.run(signature.returnType(), invoke);
+    if constexpr (std::is_same_v<Call, CallWithThreads>)
+        BlockingScope::didCall(vm);
     RETURN_IF_EXCEPTION(scope, { });
 
     RELEASE_AND_RETURN(scope, JSValue::encode(jsValueFromSlot(globalObject, context, signature.returnType(), slots[argumentCount])));

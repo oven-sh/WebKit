@@ -359,6 +359,8 @@ public:
     // They keep it mapped after this buffer has been detached. A buffer of fixed length has the handle in its destructor.
     using OwnersOfWasmMemory = std::pair<ArrayBufferDestructorFunction, RefPtr<BufferMemoryHandle>>;
     OwnersOfWasmMemory ownersOfWasmMemory() const { return { m_contents.m_destructor, m_contents.m_memoryHandle }; }
+    // It stays with the bytes through a transfer, so an embedder can tell its own by it.
+    const SharedTask<void(void*)>* destructorOfData() const { return m_contents.m_destructor.get(); }
     // When a resizable buffer is associated with a non-shared Wasm memory, this function is called by the memory's growthSuccessCallback.
     void refreshAfterWasmMemoryGrow();
 

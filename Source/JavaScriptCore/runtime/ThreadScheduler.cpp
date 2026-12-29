@@ -107,6 +107,7 @@ void ThreadWaiter::waitWithoutSwitch(MonotonicTime deadline)
     auto isWaiting = [&] { return m_state.load() == State::KeepingCarrier; };
     ThreadPlatform::KeepLastErrorScope keepLastError;
     carrier.waitsWithoutSwitch = true;
+    SetForScope waits { m_vm.groupMember()->waitsInOperation, true };
     BlockingScope::run(WhileBlocked::ChangeAnything, [&] {
         while (isWaiting() && MonotonicTime::now() < deadline)
             ParkingLot::parkConditionally(&m_state, isWaiting, [] { }, deadline);
@@ -559,17 +560,20 @@ bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& functi
             BlockingScope::run(WhileBlocked::ChangeAnything, [&] { sleepUntil(MonotonicTime::now() + patience); });
         if (caller.compareExchangeStrong(Caller::Sleeps, Caller::Parks) == Caller::MayReturn) {
             carrier.endOfLastBriefCall = MonotonicTime::now();
+            BlockingScope::didCall(vm);
             return true;
         }
     }
     ++carrier.numberOfOpenWaits;
     carrier.waitForUnpark();
     --carrier.numberOfOpenWaits;
+    BlockingScope::didCall(vm);
     return true;
 }
 
 void ThreadScheduler::waitWithLocksSetAside(VM& vm, const ScopedLambda<void()>& wait)
 {
+    auto didCall = makeScopeExit([&] { BlockingScope::didCall(vm); });
     SetForScope staysInTurn { static_cast<ThreadFiber&>(ThreadParker::current(vm)).staysInTurn, true };
     // The wait can run another task of the Thread. If each could wait here again, they would fill the stack, so a wait inside of that one runs none.
     uint16_t& numberOfWaits = static_cast<ThreadFiber&>(ThreadParker::current(vm)).numberOfWaitsInsideTasks;

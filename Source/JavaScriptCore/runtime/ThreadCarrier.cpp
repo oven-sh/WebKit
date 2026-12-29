@@ -984,6 +984,9 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
     bool isPinned = hasNativeFrames();
     bool isPreempted = m_isPreempting;
     SetForScope isPreempting { m_isPreempting, false };
+    bool isInOperation = m_member->awaitedLazyProperty || vm.traps().isDeferringTermination();
+    m_member->numberOfThreadsAsideInOperations += isInOperation;
+    auto didComeBack = makeScopeExit([&] { m_member->numberOfThreadsAsideInOperations -= isInOperation; });
     auto keep = [&](JSValue value) {
         words.push(JSValue::encode(value));
     };
@@ -1927,6 +1930,14 @@ static ALWAYS_INLINE ThreadDeliveries* deliveriesIfWaitEndsTurn(VM& vm, JSThread
     return ThreadDeliveries::ofCurrentThread(vm);
 }
 
+// After VMGroup::endScriptAfterCalls() the termination counts as having come first, which leaves this to consumeUnpark().
+static ALWAYS_INLINE bool tryTakeUnpark(ThreadFiber& fiber, VM& vm, VMGroupMember& member)
+{
+    if (member.isTerminated.load() && vm.group()->endsScriptAfterCalls() && !vm.traps().isDeferringTermination()) [[unlikely]]
+        return false;
+    return std::exchange(fiber.isWoken, false);
+}
+
 ALWAYS_INLINE ParkResult ThreadCarrier::park(ThreadFiber& fiber, MonotonicTime deadline)
 {
     ASSERT(&fiber == m_current);
@@ -1941,7 +1952,7 @@ ALWAYS_INLINE ParkResult ThreadCarrier::park(ThreadFiber& fiber, MonotonicTime d
         fiber.isParked = true;
         suspend(fiber);
     }
-    if (std::exchange(fiber.isWoken, false)) [[likely]]
+    if (tryTakeUnpark(fiber, *m_vm, *m_member)) [[likely]]
         return ParkResult::Woken;
     return parkSlow(fiber, deadline);
 }
@@ -1955,7 +1966,7 @@ NEVER_INLINE ParkResult ThreadCarrier::parkSlow(ThreadFiber& fiber, MonotonicTim
         if (isRoot() && !scope.exception())
             m_pool.m_scheduler.lookAtFailuresIfAsked(vm, deadline.isInfinity());
         takeInbox();
-        if (std::exchange(fiber.isWoken, false))
+        if (tryTakeUnpark(fiber, vm, *m_member))
             return ParkResult::Woken;
         RETURN_IF_EXCEPTION(scope, ParkResult::Terminated);
         if (!vm.traps().isDeferringTermination()) {
@@ -2098,7 +2109,7 @@ ALWAYS_INLINE uintptr_t ThreadCarrier::endWait(ThreadFiber& fiber, ThreadWait& w
     }
     if (ThreadDeliveries* deliveries = deliveriesIfWaitEndsTurn(vm, m_member->thread, fiber))
         deliveries->didWait();
-    if (!(wait.wasWoken = std::exchange(fiber.isWoken, false))) [[unlikely]] {
+    if (!(wait.wasWoken = tryTakeUnpark(fiber, vm, *m_member))) [[unlikely]] {
         wait.wasWoken = fiber.park(vm) == ParkResult::Woken;
         didCheckException(vm);
     }

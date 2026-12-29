@@ -337,6 +337,9 @@ void VMGroup::didStop(VMGroupMember& member, uint8_t stopped)
         member.carrier->willStop();
     member.m_isRunning = false;
     member.m_vm.heap.setHasAccessInGroup(false);
+    bool canEndScript = (stopped & (stoppedForAnyChange | waitsToRun)) == stoppedForAnyChange
+        && !member.waitsInOperation && !member.numberOfThreadsAsideInOperations && !member.m_vm.traps().isDeferringTermination();
+    member.canEndScriptAfterStop.store(canEndScript, std::memory_order_release);
     if (member.m_state.exchangeOr(stopped) & stopperIsParked) {
         member.m_state.exchangeAnd(static_cast<uint8_t>(~stopperIsParked));
         ParkingLot::unparkAll(&member);
@@ -886,6 +889,7 @@ void VMGroup::stopOtherThreads(VM& vm, uint8_t wanted) WTF_IGNORES_THREAD_SAFETY
         // Whatever the caller is in the middle of, it has to let those go first that are ahead of it.
         // One that wants both goes on to wait for the collector even if it has deferred collections, so it allows what it asks for.
         uint8_t stopped = wanted == wantedForBoth ? stoppedBits : whatMayBeDoneHere(vm, WhileBlocked::Collect) | stoppedForAnyChange;
+        SetForScope waits { vm.groupMember()->waitsInOperation, true };
         whileStopped(vm, stopped, [&]() WTF_IGNORES_THREAD_SAFETY_ANALYSIS {
             for (;;) {
                 ++m_numberOfWaitingStoppers;
@@ -1631,6 +1635,7 @@ uintptr_t initializeLazyPropertyOnce(VM& vm, const JSCell* owner, uintptr_t& pro
         }
         if (vm.groupMember()->thread)
             ThreadCarrier::of(vm).yieldInNativeCode();
+        SetForScope waits { vm.groupMember()->waitsInOperation, true };
         BlockingScope blocking;
         sleep(100_us);
     }
@@ -1693,7 +1698,7 @@ void BlockingScope::interrupt(const ScopedLambda<void()>& function)
     VMGroupMember& member = *vm->groupMember();
     CurrentThreadState* threadState = member.m_threadState;
     uint8_t stopped = member.m_state.load() & VMGroup::stoppedForAnyChange;
-    leave(*vm);
+    resume(*vm);
     function();
     if (!threadState)
         return vm->group()->releaseAccess(*vm);
@@ -1710,7 +1715,51 @@ VM* BlockingScope::enter()
     return vm;
 }
 
+COLD bool VMGroup::mayThreadUseData(const ScopedLambda<bool(const void*)>& matches)
+{
+    ASSERT(endsScriptAfterCalls());
+    for (VM* vm : vms()) {
+        if (!vm->isThreadVM())
+            continue;
+        // In this order. What comes later may be about a later stop, at whose end the thread sees endsScriptAfterCalls() all the more.
+        VMGroupMember& member = *vm->groupMember();
+        if (!isStoppedForAnyChange(member) || !member.canEndScriptAfterStop.load(std::memory_order_acquire))
+            return true;
+        Locker locker { member.dataInCallsLock };
+        if (member.dataInCalls.contains(&VMGroupMember::anyData) || member.dataInCalls.containsIf(matches))
+            return true;
+    }
+    return false;
+}
+
+void BlockingScope::didCall(VM& vm)
+{
+    if (!vm.group()->endsScriptAfterCalls() || !vm.isThreadVM() || !vm.group()->isRunning(vm) || !vm.topCallFrame || vm.groupMember()->waitsInOperation) [[likely]]
+        return;
+    // It replaces whatever a callback has thrown.
+    std::ignore = vm.exception();
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    vm.notifyNeedTermination();
+    vm.throwTerminationExceptionIfNeeded();
+    (void)scope.exception();
+    // In case the caller clears it.
+    vm.notifyNeedTermination();
+}
+
+void BlockingScope::runCall(const ScopedLambda<void()>& function)
+{
+    run(WhileBlocked::ChangeAnything, function);
+    if (VM* vm = vmThatCanBlock())
+        didCall(*vm);
+}
+
 void BlockingScope::leave(VM& vm)
+{
+    resume(vm);
+    didCall(vm);
+}
+
+void BlockingScope::resume(VM& vm)
 {
     vm.group()->willRun(*vm.groupMember());
     vm.group()->didBlock(vm);
