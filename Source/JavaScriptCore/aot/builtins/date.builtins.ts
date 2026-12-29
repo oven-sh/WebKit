@@ -326,9 +326,11 @@ export default b.declarations(
   }),
   b.same("Date.prototype.toGMTString", "Date.prototype.toUTCString"),
 
+  // A package that lays a Date of its own over the built-in one stores it under `constructor` on the built-in prototype too.
   b.replacedByPackages(
     "Date.now",
     "Date.parse",
+    "Date.prototype.constructor",
     "Date.prototype.toString",
     "Date.prototype.toLocaleString",
     "Date.prototype.toLocaleDateString",
