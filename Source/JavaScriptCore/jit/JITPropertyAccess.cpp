@@ -87,7 +87,7 @@ void JIT::emit_op_get_by_val(const JSInstruction* currentInstruction)
         if (threadsEnabled()) {
             using BaselineJITRegisters::GetByVal::scratch3GPR;
             zeroExtend32ToWord(propertyGPR, scratch3GPR);
-            notInlineAccess.append(ElementAssembler::loadBoxedElement(*this, baseGPR, scratch3GPR, scratch2GPR, scratch1GPR));
+            notInlineAccess.append(ElementAssembler::loadBoxedElement(*this, baseGPR, scratch3GPR, scratch2GPR, scratch1GPR, GPRInfo::handlerGPR));
             move(scratch2GPR, resultGPR);
         } else {
             load8(Address(baseGPR, JSCell::indexingTypeAndMiscOffset()), scratch1GPR);
