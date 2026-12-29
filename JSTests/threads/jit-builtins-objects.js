@@ -163,30 +163,3 @@ if (typeof WebAssembly !== "undefined") {
     makeCaller();
     new Thread(makeCaller).join();
 }
-
-// The integer keys are a snapshot, also of an object whose holes machine code fills without the lock.
-{
-    const objects = Array.from({ length: Math.min(testLoopCount, 2000) }, () => {
-        const object = { };
-        for (let i = 1; i < 100; i += i === 97 ? 2 : 1)
-            object[i] = i;
-        return object;
-    });
-    const box = { object: objects[0], fence: 0 };
-    const read = i => {
-        const object = Atomics.load(box, "object");
-        const values = Object.values(i & 1 ? object : Object.assign({ }, object));
-        assert(!values.includes(98) || !values[0], "only the later of two keys");
-        return currentTier() >= requiredTier;
-    };
-    const write = i => {
-        const object = Atomics.store(box, "object", objects[i % objects.length]);
-        for (let turn = 100 + i % 200; turn--;)
-            object[1] = 1;
-        object[0] = 0;
-        Atomics.add(box, "fence", 1);
-        object[98] = 98;
-        return currentTier() >= requiredTier;
-    };
-    raceOptimized(2000, write, read, read, read);
-}

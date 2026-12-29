@@ -896,31 +896,40 @@ static JumpList performAtomicOnProperty(CCallHelpers& jit, const Context& r)
         return slowCases;
     }
 
-    loadVM(jit, r.runningVM, scratch1);
-    auto begin = ThreadsAccess::beginWrite(jit, scratch1, object, scratch2);
-    JumpList givesUp = jit.branch32(CCallHelpers::NotEqual, Address(object, JSCell::structureIDOffset()), result);
-    CCallHelpers::Label retry = jit.label();
-    givesUp.append(load());
-
-    JumpList done;
-    auto checkAreInt32s = [&] {
-        jit.and64(result, operand, scratch2);
-        givesUp.append(jit.branchIfNotInt32(scratch2, DoNotHaveTagRegisters));
+    auto branchIfStructureHasChanged = [&] {
+        return jit.branch32(CCallHelpers::NotEqual, Address(object, JSCell::structureIDOffset()), result);
     };
+    auto branchUnlessBothAreInt32s = [&] {
+        jit.and64(result, operand, scratch2);
+        return jit.branchIfNotInt32(scratch2, DoNotHaveTagRegisters);
+    };
+    JumpList done;
+    // One that fails is a load. Threads that retry it would keep the lock from the one that can succeed.
     if (op == AtomicsCompareExchange) {
-        Jump isSame = jit.branch64(CCallHelpers::Equal, result, operand);
+        Jump mayMatch = jit.branch64(CCallHelpers::Equal, Address(place), operand);
+        jit.memoryFence();
+        slowCases.append(branchIfStructureHasChanged());
+        slowCases.append(load());
+        slowCases.append(jit.branch64(CCallHelpers::Equal, result, operand));
         Jump isNumber = jit.branchIfNumber(result, DoNotHaveTagRegisters);
         done.append(jit.branchIfNotCell(result, DoNotHaveTagRegisters));
         done.append(jit.branchIfObject(result));
         isNumber.link(&jit);
-        checkAreInt32s();
+        slowCases.append(branchUnlessBothAreInt32s());
         done.append(jit.jump());
-        isSame.link(&jit);
+        mayMatch.link(&jit);
     }
+
+    loadVM(jit, r.runningVM, scratch1);
+    auto begin = ThreadsAccess::beginWrite(jit, scratch1, object, scratch2);
+    JumpList givesUp = branchIfStructureHasChanged();
+    givesUp.append(load());
+    if (op == AtomicsCompareExchange)
+        givesUp.append(jit.branch64(CCallHelpers::NotEqual, result, operand));
     if (op == AtomicsCompareExchange || op == AtomicsExchange || op == AtomicsStore)
         jit.move(r[last], scratch2);
     else {
-        checkAreInt32s();
+        givesUp.append(branchUnlessBothAreInt32s());
         if (op == AtomicsAdd)
             givesUp.append(jit.branchAdd32(CCallHelpers::Overflow, result, operand, scratch2));
         else if (op == AtomicsSub)
@@ -932,13 +941,12 @@ static JumpList performAtomicOnProperty(CCallHelpers& jit, const Context& r)
         jit.or64(TrustedImm64(JSValue::NumberTag), scratch2);
     }
     jit.move(result, scratch1);
-    tryCompareAndSwap(jit, scratch1, scratch2, Address(place)).linkTo(retry, &jit);
+    givesUp.append(tryCompareAndSwap(jit, scratch1, scratch2, Address(place)));
     if (op == AtomicsStore)
         jit.move(operand, result);
-    done.link(&jit);
     loadVM(jit, r.runningVM, scratch1);
     auto end = ThreadsAccess::endWrite(jit, scratch1, ThreadsAccess::RunsBarrier::No);
-    Jump hasEnded = jit.jump();
+    done.append(jit.jump());
 
     givesUp.link(&jit);
     loadVM(jit, r.runningVM, scratch1);
@@ -946,7 +954,7 @@ static JumpList performAtomicOnProperty(CCallHelpers& jit, const Context& r)
     slowCases.append(jit.jump());
     for (auto& slowPath : { begin, end, endWithoutChange })
         slowPath.generate(jit);
-    hasEnded.link(&jit);
+    done.link(&jit);
     return slowCases;
 }
 

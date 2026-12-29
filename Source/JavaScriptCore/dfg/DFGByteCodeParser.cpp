@@ -14177,6 +14177,27 @@ void ByteCodeParser::handleAsyncIteratorOpen(const JSInstruction* currentInstruc
         auto* data = m_graph.m_getByIdData.add(GetByIdData { CacheableIdentifier::createFromImmortalIdentifier(nextImpl), getByStatus.preferredCacheType() });
         NodeType getByIdOp = getByStatus.makesCalls() ? GetByIdFlush : GetById;
         Node* fetched = addToGraph(getByIdOp, OpInfo(data), OpInfo(predict()), get(bytecode.m_iterator));
+        if (threadsEnabled()) [[unlikely]] {
+            // Another thread can invalidate the code at any time, so the bytecode ends here. The next one works without the sentinel too.
+            set(bytecode.m_next, fetched);
+            m_currentIndex = osrExitIndex;
+            m_exitOK = true;
+            processSetLocalQueue();
+
+            BasicBlock* sentinelBlock = allocateUntargetableBlock();
+            BranchData* branchData = m_graph.m_branchData.add();
+            branchData->taken = BranchTarget(sentinelBlock);
+            branchData->notTaken = BranchTarget(continuation);
+            addToGraph(Branch, OpInfo(branchData), addToGraph(CompareEqPtr, OpInfo(m_graph.freeze(primordialNext)), fetched));
+
+            m_currentBlock = sentinelBlock;
+            clearCaches();
+            set(bytecode.m_next, jsConstant(m_vm->fastAsyncGeneratorSentinel()));
+            emitExitOK();
+            processSetLocalQueue();
+            addToGraph(Jump, OpInfo(continuation));
+            return;
+        }
         emitExitOK();
 
         // Stash the transient fetched .next in a flushed private tmp so successors read it via a phi merge,

@@ -212,7 +212,8 @@ Every heap is shared unless `isShared()` lists it. That goes for each node that 
 So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsKeepProgramOrder` a load would only count as a store to its own heap.
 
 - **A bytecode that rests on a watchpoint has an invalidation point** at its start and behind each of its tests. No phase works out where an exit is legal: the parser leaves a place at the start of each bytecode and checkpoint (`NodeIsPlaceOfPoint`),
-  and a test exits itself. `DesiredWatchpoints::addLazily()` notes the bytecode. The last phase leaves out a point with no shared access in front of it, or with no effect before the next.
+  and a test exits itself. A store has one in its write. A few common bytecodes have no place (`hasPlaceOfPoint()`), and a fold in one of them fails the compilation.
+  `DesiredWatchpoints::addLazily()` notes the bytecode. The last phase leaves out a point with no shared access in front of it, or with no effect before the next.
   If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late for a point, so it is told that the watchpoint has fired unless the bytecode has one.
 - There are four exceptions, which are off and only for testing: `keepProofsOfOwnReadsWithThreads` (a deleted property can be read behind a store to its successor), `keepProofsOfElementsWithThreads`,
   `keepBoundsWithThreads` (an element can be read behind a shorter length) and `compareReloadsWithThreads`.
@@ -488,7 +489,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`Lock.prototype.hold()`** is such a function too. It takes and releases the lock [as compiled code does](Threads.md#lock-in-compiled-code). Its `CompiledHold` comes from a list of the VM, and names the entry into the VM
   whose termination ends it. The nodes of a claim and of a hold clobber the world, so no access moves past them.
 - **`Atomics` on a property** look up the structure and the name in `AtomicSlots`, a table of the VM that each collection drops. A slot in the cell is changed in a [write](#writes), by a compare-and-swap.
-  It is read with no lock, behind a fence that keeps the test of the structure from passing earlier stores. A slot of the butterfly takes the lock, and so does everything without `threadsUseJIT()`. A change under the lock ends with a fence.
+  It is read with no lock, also by a `compareExchange()` that fails, behind a fence that keeps the test of the structure from passing earlier stores. A slot of the butterfly takes the lock, and so does everything without `threadsUseJIT()`. A change under the lock ends with a fence.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
