@@ -1,5 +1,6 @@
 //@ slow!
 //@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useFTLJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--thresholdForJITAfterWarmUp=20", "--thresholdForOptimizeAfterWarmUp=60", "--thresholdForOptimizeAfterLongWarmUp=60", "--thresholdForFTLOptimizeAfterWarmUp=200")
+//@ requireOptions("-e", "globalThis.hasWeakMemoryOrder=true") if $architecture != "x86_64"
 load("./resources/harness.js", "caller relative");
 
 // Optimized code folds what a lookup finds, or that it finds nothing. Once a thread has seen that another one has changed that, it has to see it everywhere.
@@ -70,7 +71,7 @@ for (const source of Object.values(kinds)) {
                 call(false);
             const isOptimized = numberOfDFGCompiles(call) > 0;
             Atomics.add(state, "warm", 1);
-            while (!state.go)
+            while (!(hasWeakMemoryOrder ? Atomics.load(state, "go") : state.go))
                 call(false);
             shouldBe(call(true), 2);
             return isOptimized;
@@ -83,7 +84,10 @@ for (const source of Object.values(kinds)) {
                 Atomics.load(state, "warm");
             change();
         }
-        state.go = 1;
+        if (hasWeakMemoryOrder)
+            Atomics.store(state, "go", 1);
+        else
+            state.go = 1;
         optimized += threads.filter(thread => thread.join()).length;
     }
 }
