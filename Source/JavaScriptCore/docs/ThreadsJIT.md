@@ -450,7 +450,7 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
   A late phase adds `CheckButterfly`. If these keep exiting, the site stands alone.
   A store tests the current length. Unless its array has not escaped, it is in a shared write or behind a [hold](#holds), and tests the shape and the butterfly there.
 - Any other becomes an `AccessSharedElements`, which stands alone. It takes from `CheckArray` and its like only that it has an object, or an array, which has had the shape.
-  A miss that gives `undefined` is confirmed in a shared write. An `ArrayStorage` is read and overwritten in one too. A lock that is held, any other miss and elements that may move go to an operation, which locks.
+  A miss that gives `undefined` or `false` is confirmed in a shared write, or by the header if the shape is undecided. An `ArrayStorage` is read and overwritten in such a write too, and elements that may move are read in one. Anything else goes to an operation, which locks.
   It needs no write if its array has not escaped. A store to a negative index exits, since a setter could publish the array.
 - Behind its load, a read compares the index with the length again, [as the interpreter does](Threads.md#elements).
 - On ARM64 a vector does not grow in place, since the load of an element can pass that of the length.
