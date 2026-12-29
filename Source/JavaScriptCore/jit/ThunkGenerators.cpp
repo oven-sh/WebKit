@@ -1905,7 +1905,7 @@ static MacroAssemblerCodeRef<JITThunkPtrTag> arrayPushThunkWithThreads(VM& vm)
             jit.appendFailure(ElementAssembler::convertToDoubleElement(jit, valueGPR, bitsGPR, FPRInfo::fpRegT0));
         if (shape == ContiguousShape) {
             auto isNotCell = jit.branchIfNotCell(valueGPR);
-            jit.appendFailure(ElementAssembler::push(jit, shape, arrayGPR, valueGPR, lengthGPR, scratchGPR, ThreadsAccess::RunsBarrier::Yes));
+            jit.appendFailure(ElementAssembler::push(jit, shape, arrayGPR, valueGPR, lengthGPR, scratchGPR, ElementAssembler::IsPrivate::No, ThreadsAccess::RunsBarrier::Yes));
             jit.returnInt32(lengthGPR);
             isNotCell.link(&jit);
         }
