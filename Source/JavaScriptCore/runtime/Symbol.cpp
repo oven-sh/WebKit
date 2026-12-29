@@ -150,7 +150,7 @@ JSString* Symbol::description(VM& vm)
     if (uid.isNullSymbol())
         return nullptr;
 
-    auto* string = jsString(vm, String(uid).releaseImpl());
+    auto* string = jsString(vm, withoutSymbol(uid).releaseImpl());
     m_description.set(vm, this, string);
     return string;
 }
