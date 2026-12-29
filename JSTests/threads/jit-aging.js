@@ -1,14 +1,21 @@
 //@ skip unless $jitTests and $isFTLPlatform and supportsJSThreads?
-//@ $agingOptions = ["--useJSThreads=1", "--useJSThreadsJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--useDollarVM=1", "--useJSThreadInlineJoin=0", "--useFTLJIT=1", "--useConcurrentJIT=0", "--codeBlockAgingLeaseMultiplier=0.0001", "--optimizedCodeAgingQuietSeconds=0.001", *WARM_OPTIONS]
+//@ $agingOptions = ["--useJSThreads=1", "--useJSThreadsJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--useDollarVM=1", "--useJSThreadInlineJoin=0", "--useFTLJIT=1", "--useConcurrentJIT=0", "--codeBlockAgingLeaseMultiplier=0.0001", "--optimizedCodeAgingQuietSeconds=0.001", "--forceCodeBlockLiveness=1", *WARM_OPTIONS]
 //@ run("ftl", *$agingOptions, "-e", "globalThis.requiredTier=3")
 //@ run("ftl-verify-gc", *$agingOptions, "--verifyGC=1", "-e", "globalThis.requiredTier=3")
 //@ run("ftl-before-threads", *$agingOptions, "--fireNoThreadsWatchpointAtStart=0", "-e", "globalThis.requiredTier=3")
 //@ run("dfg", *$agingOptions, "--thresholdForFTLOptimizeAfterWarmUp=1000000000", "-e", "globalThis.requiredTier=2")
+//@ run("copies", *$agingOptions, "--forceCodeBlockLiveness=0", "--thresholdForJITAfterWarmUp=100", "-e", "globalThis.requiredTier=3")
+//@ run("copies-verify-gc", *$agingOptions, "--forceCodeBlockLiveness=0", "--thresholdForJITAfterWarmUp=100", "--verifyGC=1", "-e", "globalThis.requiredTier=3")
 load("./resources/harness.js", "caller relative");
 load("./resources/tiers.js", "caller relative");
 
+const interpreter = 0;
 const baseline = 1;
+const dfg = 2;
 const ftl = 3;
+
+// Otherwise only optimized code does.
+const copiesAge = !jscOptions().forceCodeBlockLiveness;
 
 // So that no caller refers to the code under test.
 const call = (func, action) => func(action);
@@ -24,6 +31,7 @@ function make() {
 const nothing = () => { };
 const here = job => job();
 const tierOf = (func, action = nothing) => call(func, action);
+const hasCode = func => $vm.profilesFor(func) !== undefined;
 const heat = func => shouldReachTier("the function", () => tierOf(func));
 
 // The first collection notes what has run. Code is old once the heap's coarse clock has moved on, which nothing announces.
@@ -85,7 +93,7 @@ function agesOut(run) {
     eventually("unused code stays", seconds => {
         run(() => heat(func));
         letTimePass(seconds);
-        return run(() => tierOf(func)) === baseline;
+        return copiesAge ? !hasCode(func) : run(() => tierOf(func)) === baseline;
     });
     shouldBe(run(() => reoptimizationRetryCount(func)), 0);
     run(() => heat(func));
@@ -106,7 +114,7 @@ withThread(run => eventually("unused shared code stays", seconds => {
     const func = makeShared(run, here);
     // Long enough for the carrier to wake up and sweep.
     letTimePass(seconds + 0.08);
-    return tierOf(func) === baseline && run(() => tierOf(func)) === baseline;
+    return copiesAge ? !hasCode(func) : tierOf(func) === baseline && run(() => tierOf(func)) === baseline;
 }));
 
 // A VM that leaves shared code takes nothing from one that waits inside of it, and can come back.
@@ -135,6 +143,26 @@ for (const spins of [false, true]) {
         letTimePass(0.01, { between: use });
         use();
     }, { spins });
+}
+
+// A caller that stays has its call unlinked, on each VM.
+for (const tier of copiesAge ? [interpreter, baseline, dfg] : []) {
+    withThread(run => eventually("a linked callee stays", seconds => {
+        const func = make();
+        const caller = new Function("func", `return func && func(nothing); // ${Math.random()}`);
+        noDFG(caller);
+        const onBoth = job => [job(), run(job)];
+        onBoth(() => {
+            while (caller(func) < tier) { }
+            shouldBe(caller(func), tier);
+        });
+        letTimePass(seconds, { between: () => onBoth(() => caller(null)) });
+        if (hasCode(func))
+            return false;
+        assert(hasCode(caller));
+        onBoth(() => assert(caller(func) <= baseline && hasCode(func)));
+        return true;
+    }));
 }
 
 // FTL code has no counter, so it only goes when the embedder is idle.

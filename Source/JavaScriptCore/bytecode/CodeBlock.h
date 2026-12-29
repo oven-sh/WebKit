@@ -377,6 +377,8 @@ public:
     }
 
     RefPtr<JSC::JITCode> jitCode() { return m_jitCode; }
+    // For the thread that runs it. Threads share code, so they would contend for its reference count.
+    JSC::JITCode* borrowJITCode() LIFETIME_BOUND { return m_jitCode.get(); }
     static constexpr ptrdiff_t jitCodeOffset() { return OBJECT_OFFSETOF(CodeBlock, m_jitCode); }
     // The last marking visit found this block past its TTL with no observed execution.
     bool agedOut() const { return m_visitChildrenSkippedDueToOldAge; }
@@ -424,6 +426,10 @@ public:
     bool hasCopies() const { return !!m_rareData->m_copiesOfThreads; }
     CodeBlock* firstCopy() { return originalOfCopy() ? originalOfCopy() : this; }
     JS_EXPORT_PRIVATE CodeBlock* copyOfCurrentVMIfAny();
+    // These are for the first copy, and include it. The copies keep each other alive, so they age out together.
+    void forEachCopy(NOESCAPE const Invocable<void(CodeBlock&)> auto&);
+    void noteWhetherAllCopiesAreOld(SlotVisitor&);
+    void jettisonAllCopiesAtGCEnd();
 
     // See DFG::SharedCode. The first copy has one for the DFG, for the FTL and for each loop at which that is entered.
     struct OfferOfOptimizedCode {

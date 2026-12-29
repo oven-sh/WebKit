@@ -166,6 +166,7 @@ class JSGlobalObject;
     v(tryClaimDisposableStack, nullptr) \
     v(arrayIteratorNextUnderLock, nullptr) \
     v(tryAdvanceArrayIterator, nullptr) \
+    v(advanceArrayIteratorBehindGetter, nullptr) \
     v(claimGenerator, nullptr) \
     v(releaseGenerator, nullptr) \
     v(beginHold, nullptr) \

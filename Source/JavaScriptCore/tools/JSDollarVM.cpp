@@ -30,6 +30,7 @@
 
 #include "JSDollarVM.h"
 
+#include "AOTOwnership.h"
 #include "AccessCase.h"
 #include "ArithProfile.h"
 #include "ArrayPrototype.h"
@@ -2320,6 +2321,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionFlattenDictionaryObject);
 static JSC_DECLARE_HOST_FUNCTION(functionMakeStructureUnwatchable);
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenNodes);
 static JSC_DECLARE_HOST_FUNCTION(functionOwnsNewObjects);
+static JSC_DECLARE_HOST_FUNCTION(functionIsUsedWithoutLock);
 #if OS(LINUX) && CPU(X86_64)
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenInstructions);
 static JSC_DECLARE_HOST_FUNCTION(functionAppendSlowly);
@@ -4580,6 +4582,17 @@ JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenNodes, (JSGlobalObject* globalObject
     if (auto* member = globalObject->vm().groupMember())
         member->wordsOfMeeting = words ? static_cast<std::atomic<int32_t>*>(words->vector()) : nullptr;
     return JSValue::encode(jsUndefined());
+}
+
+// "owned" if this thread writes to the object in sections, "open" if Atomics of any thread do, and otherwise false.
+JSC_DEFINE_HOST_FUNCTION(functionIsUsedWithoutLock, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    const int tag = callFrame->argument(0).isObject() ? AOT::Ownership::tagOf(callFrame->argument(0).asCell()) : 0;
+    if (tag == AOT::Ownership::SharedWrite || (tag >= AOT::Ownership::FirstOwner && tag == AOT::Ownership::tagIn(WTF::atomicLoad<MemoryOrder::Relaxed>(&vm.ownership().owned))))
+        return JSValue::encode(jsNontrivialString(vm, tag == AOT::Ownership::SharedWrite ? "open"_s : "owned"_s));
+    return JSValue::encode(jsBoolean(false));
 }
 
 // Whether JIT code of this thread gives new objects its tag, which it stops doing while it has to lock them.
@@ -7073,6 +7086,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "makeStructureUnwatchable"_s, functionMakeStructureUnwatchable, 1);
     addFunction(vm, allowIfNotFuzz, "meetBetweenNodes"_s, functionMeetBetweenNodes, 1);
     addFunction(vm, allowIfNotFuzz, "ownsNewObjects"_s, functionOwnsNewObjects, 0);
+    addFunction(vm, allowIfNotFuzz, "isUsedWithoutLock"_s, functionIsUsedWithoutLock, 1);
 #if OS(LINUX) && CPU(X86_64)
     addFunction(vm, allowIfNotFuzz, "meetBetweenInstructions"_s, functionMeetBetweenInstructions, 2);
     addFunction(vm, allowIfNotFuzz, "appendSlowly"_s, functionAppendSlowly, 3);

@@ -192,6 +192,8 @@ public:
     inline void add(JSThread*, unsigned indexOfCarrier);
     bool tryTake(JSThread*, bool isOwner);
     JSThread* takeNewest();
+    // The oldest of the last few hundred whose function is not one of these. Unless it is taken, it may be gone by the return.
+    JSThread* findStranger(std::span<const void* const> functions, bool takes);
     // Null once the oldest has been passed over so often.
     JSThread* takeSecondOldest(uint32_t limit);
     // Notes from which end the owner joins, given that it has to wait for this Thread.
@@ -295,6 +297,7 @@ public:
         End = 1 << 7,
         StartRequested = 1 << 8,
         ShareAtPoll = 1 << 9,
+        StartStranger = 1 << 10,
     };
     // From any thread.
     void request(uint32_t);
@@ -672,6 +675,13 @@ private:
     std::atomic<unsigned> m_requestedThreads { 0 };
     std::atomic<MonotonicTime> m_earliestDeadline { MonotonicTime::infinity() };
     Published<JSGlobalObject*> m_realmOfEntryScope;
+    // See "Backlogs" in Threads.md.
+    Published<bool> m_worksOffBacklog;
+    Published<bool> m_runsStranger;
+    // Of the Thread that it has started last, with the JIT.
+    Published<const void*> m_function;
+    // With the JIT. Neither strangers nor those that join() runs.
+    Published<uint32_t> m_numberOfThreadsTakenInTurn;
 
     alignas(64) ReleasedFibers m_released;
 
@@ -711,6 +721,11 @@ private:
     Sighting m_sightingOfSameThread;
     Sighting m_sightingOfOwnWork;
     Sighting m_sightingOfIdle;
+    Sighting m_sightingOfEnds;
+    Sighting m_sightingOfTaken;
+    uint64_t m_startedAtLastLook { 0 };
+    unsigned m_copiesAtLastLook { 0 };
+    MonotonicTime m_endOfCredit;
 
     // Under the pool's lock.
     RefPtr<Thread> m_nativeThread;
@@ -804,6 +819,7 @@ private:
     using Engrossed = ThreadCarrier::Engrossed;
     ThreadCarrier* findStranded(const Survey&, std::span<ThreadCarrier* const>, MonotonicTime);
     bool needsCarrierForStranded(const Survey&) const;
+    unsigned mostOpenCarriers() const { return std::max(m_targetSize + std::min(m_targetSize, Options::jsThreadSpareCarriers()), m_keepsThreadsApart ? m_mostThreadsKeptApart.get() : 0); }
     unsigned width() const { return std::min(m_targetSize, m_numberOfCores); }
     bool canHost(const Survey&) const;
     bool hasFreeCore(const Survey&, unsigned otherSpinners = 0, unsigned alsoRunning = 0) const;
@@ -835,8 +851,11 @@ private:
     void wakeMonitor();
     void runMonitor();
     bool watch(ThreadCarrier&, MonotonicTime now, MonotonicTime& next);
-    bool tryTakeTurnToGrow(const Survey&, MonotonicTime);
     void startOverdueThreads(const Survey&, MonotonicTime);
+    bool updateBacklog(MonotonicTime now);
+    bool isLeftBehind(const ThreadCarrier& carrier) const { return m_hasBacklog && carrier.m_index != m_indexOfLastStarter && !carrier.m_worksOffBacklog; }
+    JSThread* findStranger(ThreadCarrier* taker);
+    bool tryStartStranger(const Survey&, MonotonicTime now);
     void terminate(ThreadCarrier&);
     void deactivateIfNoThreadIsLeft();
     void letRootEndIfAllAreDormant();
@@ -889,6 +908,8 @@ private:
     std::atomic<ThreadCarrier*> m_watcherOfRetiredPages { nullptr };
 #endif
     Published<bool> m_cannotGrow;
+    Published<bool> m_hasBacklog;
+    Published<unsigned> m_indexOfLastStarter;
 
     // Work that is left for later needs somebody who is going to look for it.
     static constexpr uint32_t workerNapsBit = 1;
@@ -903,10 +924,14 @@ private:
     std::atomic<uint64_t> m_nextThreadID { 1 };
     std::atomic<unsigned> m_numberOfDedicatedCarriers { 0 };
     MonotonicTime m_timeOfLastOverdueStart;
-    MonotonicTime m_timeOfLastGrowthWhileBusy;
     MonotonicTime m_timeToTryGrowing;
     ThreadCarrier::Sighting m_sightingOfFinished;
     unsigned m_numberOfOverdueStarts { 1 };
+    MonotonicTime m_timeOfNewStarter;
+    MonotonicTime m_earliestBacklog;
+    MonotonicTime m_startOfBacklog;
+    MonotonicTime m_timeToAskForStrangerAgain;
+    MonotonicTime m_timeToGrowForStranger;
 
     alignas(64) std::atomic<uint64_t> m_timesDormancyBegan { 0 };
     std::atomic<uint64_t> m_timesDormancyEnded { 0 };
