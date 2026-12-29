@@ -1,7 +1,7 @@
 //@ skip unless $jitTests and $aot and ["x86_64", "arm64"].include?($architecture)
 //@ requireOptions("--useDollarVM=1", "--thresholdForJITAfterWarmUp=100000000", "--useGC=0")
 //@ run("without-threads")
-//@ run("default", "--useJSThreads=1", "--useJSThreadsJIT=1")
+//@ run("default", "--useJSThreads=1", "--useJSThreadsJIT=1", "--fireNoThreadsWatchpointAtStart=1")
 load("./resources/harness.js", "caller relative");
 
 // With threads the interpreter keeps the profiles that it keeps without.

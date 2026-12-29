@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useDollarVM=1", "--useConcurrentJIT=0", "--useAccessInlining=0", "--ignoreDFGRefusalsForThreads=1", "--thresholdForJITAfterWarmUp=10", "--thresholdForJITSoon=10")
+//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--useDollarVM=1", "--useConcurrentJIT=0", "--useAccessInlining=0", "--ignoreDFGRefusalsForThreads=1", "--thresholdForJITAfterWarmUp=10", "--thresholdForJITSoon=10")
 load("./resources/harness.js", "caller relative");
 
 // Each kind of case is cached, and is not used any more once another thread has changed what it rests on.

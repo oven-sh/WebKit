@@ -71,6 +71,19 @@ The interpreter keeps the profiles that it keeps without threads, by the handler
 - **The sites that `PropertyCacheOfThread` refills** change without the lock of the `CodeBlock`. So a compiler takes only the structures from them, and checks that they belong together. The caches of scopes still need that lock.
 - **An exit** into the interpreter returns into the ordinary handlers. Those of `instanceof` and of the iterators go on to read a property, so they test the option there. That one step of an iterator is not profiled.
 
+## Before the first Thread
+
+A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSet()`). A plan that is made while it holds watches it, and has `usesThreads()` false. Its code accesses the heap as without threads.
+
+- **It fires** in `tryPrepareForFirstThread()`, which every way to a second Thread passes on the root's thread, and in `Thread.restrict()`. Plans in flight are cancelled, or dropped later if they are emitting code, and all such code is jettisoned.
+  Neither counts as a reoptimization, and the profiles stay. A frame exits at the invalidation point behind its call.
+- **No flags.** This code is never offered to other VMs. Only one thread runs it, so any watchpoint patches its invalidation points at once. The rest of the jettison is posted as usual.
+- **No polls,** unless `usePollingTraps` is on. A termination or the debugger gets there by a signal. `NeedSafepoint` sends none, so to the collector a loop that neither allocates nor calls is like native code.
+- **The heap is left as threads expect it.** Conversions, deletions, promises, weak tables and the cursor of `forEach()` use what they use with threads. New cells get their tags and marks, and a generator is claimed, by a plain store.
+  No `OwnLastIndices` has an entry yet, so `lastIndex` is the word in the object.
+- **Operations and inline caches are those for threads,** since the first Thread can start inside one. The table of nodes is asked once, and `isSafeBeforeFirstThread()` lists what it then admits as well.
+- `--fireNoThreadsWatchpointAtStart=1` gives a test or a benchmark the forms for threads while it warms up on the main thread. So do `validateCellLocks` and `forceSharedOptimizedCode`.
+
 ## Tiers and calls
 
 - **An executable keeps its first `CodeBlock` and the entry points of the interpreter.** Those find the current VM's copy and jump to its machine code, if it has any (`emitJumpToCodeOfThread()`).
@@ -467,7 +480,7 @@ run-jsc-stress-tests --jsc <jsc> JSTests/threads-stress.yaml --filter 'three-thr
 bun Tools/Scripts/search-interleavings.ts <jsc> --quick --tier ftl
 ```
 
-The first collection is `JSTests/threads` with each tier forced early (`THREADS_JIT_MODES`). The second is `JSTests/stress` inside one Thread and inside three. CI runs the Baseline modes of the first, as part of `JSTests/threads.yaml`.
+The first collection is `JSTests/threads` with each tier forced early (`THREADS_JIT_MODES`). The second is `JSTests/stress` inside one Thread, inside three, and before the first. CI runs the Baseline modes of the first, as part of `JSTests/threads.yaml`.
 
 A test has to show that it reached its tier. A mode sets `requiredTier`, and the `jit-*.js` tests fail for each loop in which `$vm.currentTier()` stays below it. So a refused node shows up
 as "stayed in the Baseline JIT". To run only the races, set a lower `requiredTier`. For any other test it is only shown that the mode gets a Thread to the tier.

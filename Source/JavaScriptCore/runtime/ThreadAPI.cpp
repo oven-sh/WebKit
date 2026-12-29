@@ -217,6 +217,8 @@ DEFINE_THREAD_FUNCTION(threadConstructorFuncRestrict)
     JSObject* object = callFrame->argument(0).getObject();
     if (!object)
         return throwVMTypeError(globalObject, scope, "Thread.restrict requires an object"_s);
+    // Ordinary code takes the type of a cell for constant.
+    globalObject->vm().group()->fireNoThreadsWatchpoint();
     scope.release();
     object->restrictToCurrentThread(globalObject);
     return JSValue::encode(object);

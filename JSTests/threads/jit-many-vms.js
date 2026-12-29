@@ -1,5 +1,5 @@
 //@ skip unless $jitTests and supportsJSThreads?
-//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useDollarVM=1", "--jsThreadTimeSlice=3200")
+//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--useDollarVM=1", "--jsThreadTimeSlice=3200")
 //@ run("default")
 //@ run("code-for-each-vm", "--useSharedOptimizedCode=0")
 load("./resources/harness.js", "caller relative");
