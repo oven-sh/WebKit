@@ -102,6 +102,11 @@ public:
     bool isUnlinked() const { return m_isUnlinked; }
     bool isStillValid() const { return m_isStillValid; }
 
+    // For threads, where no thread writes into code that another may run. Each invalidation point tests this.
+    bool tryRequestExit() { return !m_shouldExit.exchange(true, std::memory_order_release); }
+    bool shouldExit() const { return m_shouldExit.load(std::memory_order_relaxed); }
+    const void* addressOfShouldExit() const LIFETIME_BOUND { return &m_shouldExit; }
+
     CatchEntrypointData* catchOSREntryDataForBytecodeIndex(BytecodeIndex bytecodeIndex)
     {
         return tryBinarySearch<CatchEntrypointData, BytecodeIndex>(
@@ -155,6 +160,7 @@ private:
     bool m_isUnlinked { false };
     bool m_isStillValid { true };
     bool m_hasVMTrapsBreakpointsInstalled { false };
+    std::atomic<bool> m_shouldExit { false };
 };
 
 CodeBlock* codeBlockForVMTrapPC(void* pc);

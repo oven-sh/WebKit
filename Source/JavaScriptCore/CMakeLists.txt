@@ -742,6 +742,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     bytecode/CodeBlockHash.h
     bytecode/CodeBlockInlines.h
     bytecode/CodeBlockJettisoningWatchpoint.h
+    bytecode/CodeInvalidation.h
     bytecode/CodeBlockWithJITType.h
     bytecode/CodeOrigin.h
     bytecode/CodeType.h
