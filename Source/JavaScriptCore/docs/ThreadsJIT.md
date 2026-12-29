@@ -498,7 +498,8 @@ run-jsc-stress-tests --jsc <jsc> JSTests/threads-stress.yaml --filter 'three-thr
 bun Tools/Scripts/search-interleavings.ts <jsc> --quick --tier ftl
 ```
 
-The first collection is `JSTests/threads` with each tier forced early (`THREADS_JIT_MODES`). The second is `JSTests/stress` inside one Thread, inside three, and before the first. CI runs the Baseline modes of the first, as part of `JSTests/threads.yaml`.
+The first collection is `JSTests/threads` with each tier forced early (`THREADS_JIT_MODES`). The second is `JSTests/stress` inside one Thread, inside three, and before the first. CI runs the first, as part of `JSTests/threads.yaml`.
+Run the search on a release build. With assertions, `validateDoesGC` keeps B3 from moving loads, which hides its mistakes. Only `ftl-warm-no-does-gc` turns that off.
 
 A test has to show that it reached its tier. A mode sets `requiredTier`, and the `jit-*.js` tests fail for each loop in which `$vm.currentTier()` stays below it. So a refused node shows up
 as "stayed in the Baseline JIT". To run only the races, set a lower `requiredTier`. For any other test it is only shown that the mode gets a Thread to the tier.
@@ -510,7 +511,7 @@ as "stayed in the Baseline JIT". To run only the races, set a lower `requiredTie
 | `jit-properties.js`, `jit-assumptions.js`, `jit-elements.js`, `jit-library.js` | Compile a loop around one access, and have another thread change what it rests on. See `resources/hot-races.js` |
 | `jit-one-carrier.js` | The same, with the change made on the reader's VM |
 | `jit-between-instructions.js` | Makes the change behind each instruction of an access in turn, by single-stepping. `hotRaceOptions = { places: 500 }` does that for the other tables. Linux on x86-64 only |
-| `jit-interleavings.js` | A sample of `resources/interleavings.js`, which enumerates short functions, makes each change between each two nodes, and compares the outcome with every interleaving |
+| `jit-interleavings.js` | A sample of `resources/interleavings.js`, which enumerates short functions, makes each change between each two nodes, and compares the outcome with every interleaving. `resources/random-interleavings.js` draws the objects, the warm-up and the changes at random |
 | `jit-memory-order.js` | Stop flags, older values, publication, `Lock` and `Atomics`, for each kind of place |
 | `jit-fuzz-races.js` | The race fuzzer with compiled operations |
 

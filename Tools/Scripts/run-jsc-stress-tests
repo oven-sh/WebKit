@@ -1725,6 +1725,8 @@ THREADS_JIT_MODES = {
     "ftl-eager" => [3, *FTL_OPTIONS, *EAGER_OPTIONS],
     "ftl-eager-no-cjit" => [3, *FTL_OPTIONS, *NO_CJIT_OPTIONS, *EAGER_OPTIONS],
     "ftl-warm-no-cjit" => [3, *FTL_OPTIONS, *NO_CJIT_OPTIONS, *WARM_OPTIONS],
+    # With assertions validateDoesGC is on, and its stores between nodes keep B3 from hoisting and fusing loads.
+    "ftl-warm-no-does-gc" => [3, *FTL_OPTIONS, *WARM_OPTIONS, "--validateDoesGC=false"],
 }
 
 def threadsJITModes
@@ -1792,7 +1794,7 @@ def defaultRunThreads
     run("no-jit-destroy-vm", "--useJIT=false", "--destroy-vm")
     run("small-heap", "--gcMaxHeapSize=2000000", "--scribbleFreeCells=true")
     run("collect-continuously", *COLLECT_CONTINUOUSLY_OPTIONS) if shouldCollectContinuously?
-    threadsJITModes.each { | kind, tier, options | run(kind, *options) if tier == 1 }
+    runThreadsWithJIT
 end
 
 def defaultSpotCheckNoMaximalFlush

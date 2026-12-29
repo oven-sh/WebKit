@@ -5,12 +5,15 @@ load("./resources/rounds.js", "caller relative");
 
 // A thread whose objects are taken in batches does not go on locking its own in between.
 const write = optimized("array, count", "for (let i = 0; i < count; ++i) { array.push(i); array.pop(); } return array;", func => func(filled(1, 1), 10));
-assert($vm.ownsNewObjects(), "it owns nothing to begin with");
+if (!$vm.ownsNewObjects()) {
+    print("There are no owners where membarrier() is refused.");
+    quit();
+}
 
 const box = { array: null };
 const consumer = new Thread(() => {
     for (let array; (array = Atomics.load(box, "array")) !== "done";) {
-        array?.pop();
+        array?.forEach(each => each.pop());
         Atomics.compareExchange(box, "array", array, null);
     }
 });
@@ -25,7 +28,7 @@ try {
         let beforeLastTake = 0;
         while ($vm.ownsNewObjects()) {
             beforeLastTake = preciseTime();
-            Atomics.store(box, "array", write(filled(1, 1), 1));
+            Atomics.store(box, "array", Array.from({ length: 200 }, () => write([0].slice(), 1)));
             do
                 checkDeadline("the consumer does not make it lock");
             while (Atomics.load(box, "array"));
