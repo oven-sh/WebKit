@@ -27717,6 +27717,11 @@ IGNORE_CLANG_WARNINGS_END
     template<typename Functor>
     PatchpointValue* lazySlowPath(const Functor& functor, std::span<const LValue> userArguments)
     {
+        return addLazySlowPath(createSharedTask<RefPtr<LazySlowPath::Generator>(const Vector<Location>&)>(functor), userArguments);
+    }
+
+    NEVER_INLINE PatchpointValue* addLazySlowPath(Ref<SharedTask<RefPtr<LazySlowPath::Generator>(const Vector<Location>&)>> makeGenerator, std::span<const LValue> userArguments)
+    {
         CodeOrigin origin = m_origin.semantic;
 
         PatchpointValue* result = m_out.patchpoint(B3::Int64);
@@ -27735,7 +27740,7 @@ IGNORE_CLANG_WARNINGS_END
                 for (const B3::ValueRep& rep : params)
                     locations.append(Location::forValueRep(rep));
 
-                RefPtr<LazySlowPath::Generator> generator = functor(locations);
+                RefPtr<LazySlowPath::Generator> generator = makeGenerator->run(locations);
 
                 CCallHelpers::PatchableJump patchableJump = jit.patchableJump();
                 CCallHelpers::Label done = jit.label();
