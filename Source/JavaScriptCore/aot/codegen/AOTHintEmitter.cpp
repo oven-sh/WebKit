@@ -135,8 +135,23 @@ void HintEmitter::generatePrefetchElements(const ValueContext& value)
     m_out.appendTo(holdsBoxed);
     branch(aboveOrEqual(elements.arrayLength(array), integer(value->minLength())), { rareEdge(isLong), normalEdge(continuation) });
     m_out.appendTo(isLong);
+    uint32_t placeOfTrial = intHash(value->origin().position) % PrefetchWords::numberOfTrials;
+    ptrdiff_t offsetOfPause = AOT_INSTANCE_OFFSET(prefetch.pauses) + placeOfTrial * sizeof(PrefetchWords::Pause);
+    TypedPointer addressOfTurnsLeft = mutableInstanceField(offsetOfPause + OBJECT_OFFSETOF(PrefetchWords::Pause, turnsLeft));
+    LBasicBlock hasPause = newBlock();
+    LBasicBlock isPaused = newBlock();
+    LBasicBlock calls = newBlock();
+    Word32 turnsLeft(m_out.load32(addressOfTurnsLeft));
+    branch(isNotZero(turnsLeft), { normalEdge(hasPause), rareEdge(calls) });
+    m_out.appendTo(hasPause);
+    Word32 arrayOfPause(m_out.load32(mutableInstanceField(offsetOfPause + OBJECT_OFFSETOF(PrefetchWords::Pause, lowHalfOfArray))));
+    branch(equal(arrayOfPause, low32(Integer(array.value()))), { normalEdge(isPaused), rareEdge(calls) });
+    m_out.appendTo(isPaused);
+    m_out.store32(sub(turnsLeft, word32(1)).value(), addressOfTurnsLeft);
+    m_out.jump(continuation);
+    m_out.appendTo(calls);
     Integer position = emitter<ConversionEmitter>().inRepresentation(value, get(value->positionOperand()), typeOf(value->positionOperand()), Representation::Int64).as<Integer>();
-    callLeaf<Integer>(RuntimeOperation::PrefetchElements, { array, position, numberOf(m_mentions.request(RequestKind::Prefetch, value->steps())), Pointer(m_instance) });
+    callLeaf<Integer>(RuntimeOperation::PrefetchElements, { array, position, numberOf(m_mentions.request(RequestKind::Prefetch, value->steps())), word32(placeOfTrial), Pointer(m_instance) });
     m_out.jump(continuation);
     m_out.appendTo(continuation);
 }

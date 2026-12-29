@@ -20,6 +20,7 @@
 #include <wtf/FastMalloc.h>
 #include <wtf/HashSet.h>
 #include <wtf/MathExtras.h>
+#include <wtf/MonotonicTime.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/OSAllocator.h>
 #include <wtf/PageBlock.h>
@@ -233,9 +234,22 @@ struct State {
         uint32_t request;
         uint64_t nextPosition;
     };
+    struct PrefetchTrial {
+        enum class Phase : uint8_t { Paused, TimingWithout, TimingWith, Prefetching };
+        static constexpr uint16_t turnsOfShortestPause = 128;
+        MonotonicTime startOfLap;
+        Seconds allLaps;
+        Seconds slowestLap;
+        Seconds timeWithout;
+        uint16_t turnsOfNextPause { turnsOfShortestPause };
+        uint16_t callsLeft { 0 };
+        uint8_t numberOfLaps { 0 };
+        Phase phase { Phase::Paused };
+    };
     using PrefetchedRows = std::array<std::array<const JSCell*, PrefetchStep::maxSlots>, PrefetchStep::maxRows>;
     std::array<PrefetchingLoop, maxPrefetchingLoops> prefetchingLoops { };
     std::unique_ptr<std::array<PrefetchedRows, maxPrefetchingLoops>> prefetchedRows;
+    std::unique_ptr<std::array<PrefetchTrial, PrefetchWords::numberOfTrials>> prefetchTrials;
     WideCharacterStrings wideCharacterStrings { };
     std::array<JSString*, 64> textsOfFewStrings { };
     std::array<std::array<const StringImpl*, 2>, 64> namesSplitLast { };
