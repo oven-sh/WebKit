@@ -50,7 +50,7 @@ struct SharedElementAccess {
     // What it does unless there is an element, or a place for one, of the expected shape.
     enum class Miss : uint8_t {
         Exits,
-        // Of an array with an original structure. Otherwise it exits.
+        // Of an array with an original structure. Otherwise it exits. Has gives false.
         GivesUndefined,
         DoesAnything,
     };
@@ -84,7 +84,11 @@ struct SharedElementAccess {
     bool isPrivate : 1 { false };
     // Of either kind. It has no shape then, and its code is a shared write that finds only elements of the vector.
     bool isOfArrayStorage : 1 { false };
-    uint8_t unused : 3 { 0 };
+    // Of a Get that gives undefined.
+    bool isOfUndecided : 1 { false };
+    // Of a read with a shape. It tries again in a shared write, which elementsMayMove() does not stop.
+    bool expectsMovingElements : 1 { false };
+    uint8_t unused : 1 { 0 };
 };
 
 // Gives the empty value if it has done nothing and the node has to exit.
