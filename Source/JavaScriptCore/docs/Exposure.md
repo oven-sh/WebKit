@@ -50,16 +50,37 @@ If a site gives up once a quarter of its objects are published, and makes the re
 - A cell has a bit in its flags (`IsExposed`). `new Thread` publishes the realm and the Thread. `WriteBarrier::set()` and each tier publish a value before they store it into an exposed cell.
 - Baseline code notes the sites that have seen an exposed object. At the others the DFG and the FTL test the bit (`CheckLocal`), keep their facts, and store with no write.
 - `--verifyExposure=1` prints a barrier that came behind its store (`late`), a local object that an exposed one refers to when a Thread ends (`edge`), and one that Baseline code of another VM uses (`use`).
-- **Missing:** C++ that stores without `set()`, saved locals of generators, lazy properties, reactions, handles, `WeakRef`, WebAssembly and the embedder. No site gives up.
 
-These times are with plain stores off, and with flags at invalidation points. The exceptions are the five options that relax the order of accesses.
+These times are with plain stores off, and with flags at invalidation points but in the last column. The exceptions are the five options that relax the order of accesses.
 
 | | No exception | Five exceptions | Prototype | 887 |
 | --- | --- | --- | --- | --- |
 | JetStream, loaded by the main thread | 1.83 | 1.61 | 1.61 | 1.12 |
+| The same with patched points | 1.69 | 1.48 | 1.53 | 1.12 |
 | JetStream, loaded by its Thread | 1.87 | 1.61 | 1.46 | 1.11 |
 | Prettier, loaded by the main thread | 1.19 | 1.18 | 1.21 | 1.08 |
 | tsc, likewise | 1.25 | 1.23 | 1.28 | 1.10 |
+| Prettier, loaded by its Thread | 1.18 | 1.18 | 1.16 | 1.04 |
+| tsc, likewise | 1.24 | 1.24 | 1.23 | 1.10 |
 | 24 of `bench/threads` on 4 Threads, over the first column | 1 | 0.95 | 0.98 | |
 
 It adds 35 KB of code to the shell, without LTO. Without threads, eight of nine programs ran within 0.06% of their instructions. The ninth ran 3.6% more, in `operationMapSet()` and `operationSetAdd()`.
+
+**It was not finished, since real programs gain nothing from it.**
+
+### Open holes
+
+Each missed or late store can corrupt memory. The prototype has only run benchmarks, in a release build of the shell on Linux x86-64.
+
+- **Late, by the verifier:** lazy properties and classes of a realm, the reactions of a promise, lazy function declarations of a module, and the waiters of a `Lock`.
+- **Missed, by the verifier:** a promise that the realm refers to, and an object in a `JSCellButterfly`, probably the storage of a `Map`.
+- **Not looked at:** C++ that stores without `set()` or copies in bulk, the saved locals of generators, template objects, other realms, handles, tickets and mailboxes, `WeakRef`,
+  `FinalizationRegistry`, the forms of `DFGSharedBuiltins.cpp` that store in line, WebAssembly and the embedder.
+
+### Open costs
+
+- What a module variable holds is exposed. So Box2D, gbemu and navier-stokes gain nothing. By the counts, it would help gbemu and tsc to expose a variable only once a second VM uses it.
+- No site gives up. So publishing makes splay 26% slower than the first column, earley-boyer 34% and `exchange.mjs` 56%.
+- An exposed `WeakMap` publishes the values of its local keys.
+- Each `WriteBarrier::set()` of a cell takes its slow path. C++ and inline caches still lock local objects.
+- Local sites keep the forms for threads of elements, polls and the functions of arrays, and the fences on ARM64.
