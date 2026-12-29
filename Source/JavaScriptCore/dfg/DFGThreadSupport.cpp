@@ -334,7 +334,7 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(PutByValMegamorphic, Refused) // Not made.
     ENTRY(InByIdMegamorphic, Refused) // Not made.
     ENTRY(InByValMegamorphic, Refused) // Not made.
-    ENTRY(InstanceOfMegamorphic, Refused) // Not made.
+    ENTRY(InstanceOfMegamorphic, Safe)
 
     // Arrays
     ENTRY(AccessSharedElements, HasForm)
