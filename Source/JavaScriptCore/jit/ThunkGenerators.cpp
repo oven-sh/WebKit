@@ -341,13 +341,6 @@ static MacroAssemblerCodeRef<JITThunkPtrTag> virtualThunkFor(VM& vm, CallMode mo
         CCallHelpers::Address(GPRInfo::regT0, FunctionExecutable::offsetOfCodeBlockFor(kind)),
         GPRInfo::regT5);
     jit.storePtr(GPRInfo::regT5, CCallHelpers::calleeFrameCodeBlockBeforeTailCall());
-    // The executable's entry would do the same, behind one more indirect jump.
-    if (threadsUseJIT()) {
-        auto hasNoCodeBlock = jit.branchTestPtr(CCallHelpers::Zero, GPRInfo::regT5);
-        jit.move(GPRInfo::regT5, GPRInfo::regT0);
-        LLInt::emitJumpToCodeOfThread(jit, ArityCheckMode::MustCheckArity);
-        hasNoCodeBlock.link(&jit);
-    }
 
     // Make a tail call. This will return back to JIT code.
     auto dispatchLabel = jit.label();

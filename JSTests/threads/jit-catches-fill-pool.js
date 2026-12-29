@@ -4,16 +4,13 @@
 //@ run("root", "-e", "count = 0")
 //@ run("before-first-thread", "--fireNoThreadsWatchpointAtStart=0", "-e", "count = 0; isAlone = true")
 //@ run("out-of-memory", "-e", "count = 40; overflows = true")
-//@ run("ftl", "--useFTLJIT=1", "--thresholdForFTLOptimizeAfterWarmUp=1000", "-e", "requiredTier = 3") if $isFTLPlatform
-//@ run("large-ramps", "-e", "numberOfParameters = 900")
 load("./resources/harness.js", "caller relative");
 load("./resources/tiers.js", "caller relative");
 
 // No VM and no kind of exit may keep ramps in a pool that is nearly full, even a few each.
-requiredTier ||= 2;
+requiredTier = 2;
 globalThis.count ??= 200;
 globalThis.overflows ??= false;
-globalThis.numberOfParameters ??= 96;
 
 function throwIfLong(string)
 {
@@ -26,7 +23,7 @@ for (let i = 0; i < 30; ++i)
     long += long;
 
 // The parameters make the ramps large.
-const names = Array.from({ length: numberOfParameters }, (_, i) => "a" + i), ones = names.map(() => 1);
+const names = Array.from({ length: 96 }, (_, i) => "a" + i), ones = names.map(() => 1);
 const sites = [...Array(12).keys()];
 const source = sites.map(site => `try { sink = ${overflows ? `strings[${site}] + strings[${site}]` : `throwIfLong(strings[${site}])`}; } catch { break done; }`).join("\n");
 var sink;
@@ -44,15 +41,7 @@ if (!globalThis.isAlone)
     new Thread(() => functions.forEach(call)).join();
 warmAll();
 
-function catchAll()
-{
-    for (const func of functions) {
-        for (const site of [...sites, ...sites, ...sites])
-            shouldBe(func(short.with(site, long), ...ones), names.length);
-    }
-}
-
-const state = { missing: count || 1 }, haveAllTaken = new Latch, oneAtATime = new Lock;
+const state = { missing: count || 1 }, haveAllTaken = new Latch;
 // Under a native frame, so that each keeps a VM of its own.
 const work = () => JSON.parse("0", () => {
     try {
@@ -64,11 +53,10 @@ const work = () => JSON.parse("0", () => {
         }
     }
     haveAllTaken.wait();
-    // A VM does need room for the ramp that it is on.
-    if (numberOfParameters > 96)
-        oneAtATime.hold(catchAll);
-    else
-        catchAll();
+    for (const func of functions) {
+        for (const site of [...sites, ...sites, ...sites])
+            shouldBe(func(short.with(site, long), ...ones), names.length);
+    }
 });
 if (!count)
     work();

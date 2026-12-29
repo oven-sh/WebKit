@@ -574,9 +574,6 @@ bool VMGroup::stopAtPoll(VM& vm)
 {
     LoopHolds::checkMayStop();
     VMGroupMember& member = *vm.groupMember();
-#if ENABLE(DFG_JIT)
-    member.rampOfLastExit = nullptr;
-#endif
     uint8_t stopped = whatMayBeDoneHere(vm, WhileBlocked::ChangeAnything);
     if (isHeld(member.m_state.load() | stopped))
         stopWhileWanted(vm, stopped);
@@ -1517,8 +1514,6 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
         member->m_shouldCollect = false;
         member->m_needsEpilogue = true;
         member->m_hasRunSinceLastCollection = false;
-        if (member->recentVersions)
-            member->recentVersions->clear();
         member->m_codeMayHaveBeenPatched = Options::useJIT(); // WebAssembly relies on it too.
         if (mayHaveGarbage && !member->m_hasGarbage.exchange(true))
             withNewGarbage.append(member);
