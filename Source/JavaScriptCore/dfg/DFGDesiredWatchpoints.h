@@ -285,6 +285,7 @@ public:
     void didFold(const CodeOrigin* = nullptr);
     bool hasFoldAnywhere() const { return m_hasFoldAnywhere; }
     bool hasFoldAt(const CodeOrigin&) const;
+    const HashSet<CodeOrigin>& originsOfFolds() const LIFETIME_BOUND { return m_originsOfFolds; }
     void didInsertPoints() { m_hasPoints = true; }
     bool isTooLateToFold(const CodeOrigin* origin) const { return m_hasPoints && !(origin ? hasFoldAt(*origin) : m_hasFoldAnywhere); }
 

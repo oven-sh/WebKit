@@ -60,6 +60,11 @@ JumpList loadButterflyOfTestedShape(MacroAssembler& jit, IndexingType shape, Reg
     return branchIfNoLongerReadable(jit, shape, object, butterfly);
 }
 
+Jump branchIfHeld(MacroAssembler& jit, RegisterID object)
+{
+    return jit.branchTest8(MacroAssembler::NonZero, headerOf(object), TrustedImm32(ThreadLocks::heldBit));
+}
+
 static Jump boxUnlessHole(MacroAssembler& jit, IndexingType shape, RegisterID bits)
 {
     // The butterfly may have been converted since.

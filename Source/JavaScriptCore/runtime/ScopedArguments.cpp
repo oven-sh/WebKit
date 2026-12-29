@@ -140,7 +140,7 @@ void ScopedArguments::overrideThings(JSGlobalObject* globalObject)
 
     RELEASE_ASSERT(!m_overrodeThings);
     
-    putDirect(vm, Identifiers::lengthAtom(), jsNumber(m_table->length()), static_cast<unsigned>(PropertyAttribute::DontEnum));
+    putDirect(vm, Identifiers::lengthAtom(), jsNumber(threadsEnabled() ? m_totalLength : m_table->length()), static_cast<unsigned>(PropertyAttribute::DontEnum));
     putDirect(vm, Identifiers::calleeAtom(), m_callee.get(), static_cast<unsigned>(PropertyAttribute::DontEnum));
     putDirect(vm, Identifiers::iteratorSymbol(), globalObject->arrayProtoValuesFunction(), static_cast<unsigned>(PropertyAttribute::DontEnum));
     

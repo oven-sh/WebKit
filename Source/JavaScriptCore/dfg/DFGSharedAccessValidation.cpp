@@ -99,7 +99,20 @@ private:
         case CompareGreaterEq:
         case CompareLess:
         case CompareLessEq:
+        case CallObjectConstructor:
+        case CallStringConstructor:
+        case ToNumber:
+        case ToNumeric:
+        case ToObject:
+        case ToPrimitive:
+        case ToPropertyKey:
+        case ToPropertyKeyOrNumber:
+        case ToString:
         case UnwrapGlobalProxy:
+        // These read the copy that a Spread has made.
+        case LoadVarargsWithSpread:
+        case NewArrayWithSpread:
+        case VarargsLengthWithSpread:
         // The access has a butterfly of that shape, which is checked.
         case CheckArray:
         case CheckArrayOrEmpty:
@@ -190,9 +203,10 @@ private:
         {
             if (other.lastAccess != lastAccess)
                 other.lastAccess = nullptr;
+            if (!hasPoint && other.loadsBehindPoint != loadsBehindPoint)
+                other.loadsBehindPoint = other.hasPoint ? loadsBehindPoint : CodeOrigin();
             other.hasPoint &= hasPoint;
-            for (auto& origin : begun)
-                other.begun.appendIfNotContains(origin);
+            other.begun.removeAllMatching([&](auto& origin) { return !begun.contains(origin); });
             for (auto& origin : withEffect)
                 other.withEffect.appendIfNotContains(origin);
             other.butterflies.removeAllMatching([&](Node* butterfly) { return !butterflies.contains(butterfly); });
@@ -202,6 +216,8 @@ private:
 
         Node* lastAccess { nullptr };
         bool hasPoint { true };
+        // The bytecode whose plain loads are all that lies behind the point. They select no fold.
+        CodeOrigin loadsBehindPoint;
         Vector<Node*> butterflies;
         // The current bytecode and the calls that it is inlined into, if they have changed anything, or something that the program can see.
         Vector<CodeOrigin> begun;
@@ -213,7 +229,7 @@ private:
     {
         if (!node || node->op() == GetLazyClosureVar || node->op() == ToThis)
             return false;
-        return node->op() == CreateThis || node->op() == ObjectCreate || (writesOverlap(m_graph, node, HeapObjectCount) && !clobbersHeap(m_graph, node));
+        return node->op() == CreateThis || node->op() == ObjectCreate || node->op() == Spread || (writesOverlap(m_graph, node, HeapObjectCount) && !clobbersHeap(m_graph, node));
     }
 
     static bool isSame(Node* a, Node* b) { return a == b || (a && b && a->hasConstant() && b->hasConstant() && a->constant() == b->constant()); }
@@ -230,11 +246,13 @@ private:
         return result;
     }
 
+    bool hasPointFor(Node* node) { return m_state.hasPoint || m_state.loadsBehindPoint == node->origin.semantic; }
+
     bool changesSomething(Node* node)
     {
-        if (node->op() == MovHint)
-            return !node->unlinkedOperand().isTmp() && (node->origin.exitOK || node->child1()->op() != Phi);
-        if (node->op() == PutByOffset && node->storageAccessData().initializes)
+        if (node->op() == (m_graph.m_form == SSA ? KillStack : MovHint))
+            return !node->unlinkedOperand().isTmp();
+        if (node->origin.semantic != node->origin.forExit && !clobbersHeap(m_graph, node) && isAllocation(Access(m_graph, node).object))
             return false;
         return writesOverlap(m_graph, node, Heap) && clobbersExitState(m_graph, node);
     }
@@ -262,10 +280,12 @@ private:
                 m_state.withEffect = m_state.begun;
         }
         if (Access access(m_graph, node); access.isShared && (access.isGeneric() || !isAllocation(access.object))) {
+            bool isPlainLoad = !access.header && (!node->hasArrayMode() || node->op() == GetArrayLength) && !clobbersExitState(m_graph, node);
+            m_state.loadsBehindPoint = isPlainLoad && hasPointFor(node) ? node->origin.semantic : CodeOrigin();
             m_state.lastAccess = node;
             m_state.hasPoint = false;
             m_state.butterflies.clear();
-            if (Node* butterfly = butterflyOf(node))
+            if (Node* butterfly = butterflyOf(node); butterfly && node->op() != GetByVal && node->op() != GetArrayLength)
                 m_state.butterflies.append(butterfly);
         }
         if (node->op() == InvalidationPoint)
@@ -303,9 +323,10 @@ private:
             if (!entry || entry->isReadOnly())
                 return true;
         }
-        if (!!header && mark->child1()->hasConstant() && !mark->child1()->asJSValue().isObject())
+        SpeculatedType type = mark->child1()->hasConstant() ? speculationFromValue(mark->child1()->asJSValue()) : mark->child1()->prediction();
+        if (!!header && type && !(type & SpecObject))
             return true;
-        return m_state.hasPoint && header != JSCell_structureID && (mark->child1()->hasConstant() || m_graph.watchpoints().hasFoldAt(mark->origin.semantic));
+        return hasPointFor(mark) && header != JSCell_structureID && (mark->child1()->hasConstant() || m_graph.watchpoints().hasFoldAt(mark->origin.semantic));
     }
 
     void validateBlock(BasicBlock* block)
@@ -339,7 +360,7 @@ private:
             bool beginsStore = node->op() == FilterPutByStatus && !node->putByStatus()->makesCalls();
             bool usesFold = beginsStore || ((changesSomething(node) || node->op() == Branch) && node->origin.semantic != originOfStore);
             if (usesFold && !m_state.begun.contains(node->origin.semantic) && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
-                require(m_state.hasPoint, node, "A fold has no invalidation point behind the last shared access"_s);
+                require(hasPointFor(node), node, "A fold has no invalidation point behind the last shared access"_s);
             if (beginsStore)
                 originOfStore = node->origin.semantic;
 
@@ -362,6 +383,12 @@ private:
             case EndWrite:
                 isInWrite = false;
                 break;
+            case CheckButterfly:
+                if (node->waitsForChange())
+                    require(!isInWrite, node, "A write waits for another"_s);
+                else
+                    require(isAllocation(node->child1().node()) || (isInWrite && objectOfWrite == node->child1().node()), node, "A read does not wait for a change that is under way"_s);
+                break;
             case GetByOffset:
             case GetGetterSetterByOffset:
             case PutByOffset:
@@ -370,9 +397,11 @@ private:
             case GetByVal:
             case GetArrayLength:
                 if (Node* butterfly = butterflyOf(node); butterfly && !isAllocation(m_graph.child(node, 0).node())) {
-                    require(m_state.butterflies.contains(butterfly), node, "A butterfly is used behind another shared access"_s);
+                    Node* last = m_state.lastAccess;
+                    bool isBehindLength = node->op() == GetByVal && last && last->op() == GetArrayLength && butterflyOf(last) == butterfly;
+                    require(m_state.butterflies.contains(butterfly) || (isBehindLength && last->origin.semantic == node->origin.semantic), node, "A butterfly is used behind another shared access"_s);
                     if (node->op() == GetByVal && m_graph.m_form == SSA && node->arrayMode().permitsBoundsCheckLowering())
-                        require(m_state.lastAccess && m_state.lastAccess->op() == GetArrayLength && butterflyOf(m_state.lastAccess) == butterfly, node, "A length is used behind another shared access"_s);
+                        require(isBehindLength, node, "A length is used behind another shared access"_s);
                 }
                 break;
             default:
