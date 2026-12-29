@@ -359,6 +359,9 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 3. Invalidation across threads, and the optimizations that rest on it and on ownership.
 4. No node that real programs use is refused. Warm-up and memory: optimized code is shared too.
 5. On by default with threads.
+   With it, `InspectorDebuggerAgent::didCreateNativeExecutable()` has to return unless `mayCompileJavaScript()`. Where thunks are not shared, a symbolic
+   breakpoint on a native function installs one that looks for exceptions in the first VM, so other threads run past what the function throws.
+   The test, in Bun: after `Debugger.addSymbolicBreakpoint` for `parse`, a Thread catches what `JSON.parse("{")` throws, with and without the JIT.
 
 ## Testing
 
