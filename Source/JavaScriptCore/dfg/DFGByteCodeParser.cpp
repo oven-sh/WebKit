@@ -14990,6 +14990,7 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         m_currentBlock = innerShift;
         clearCaches();
         emitExitOK();
+        m_currentBlock->last()->mergeFlags(NodeEndsOneOfFewTurns);
         keepUsesOfCurrentInstructionAlive(m_currentInstruction, m_currentIndex.checkpoint());
         Node* j = get(tmpJ);
         Node* current = addToGraph(GetCellButterflySlot, OpInfo(arrayMode.asWord()), get(tmpScratch), j);
@@ -15007,6 +15008,7 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         m_currentBlock = innerExit;
         clearCaches();
         emitExitOK();
+        m_currentBlock->last()->mergeFlags(NodeEndsOneOfFewTurns);
         keepUsesOfCurrentInstructionAlive(m_currentInstruction, m_currentIndex.checkpoint());
         Node* j = get(tmpJ);
         Node* insertionPoint = addToGraph(ArithAdd, OpInfo(Arith::Unchecked), OpInfo(SpecInt32Only), Edge(j, Int32Use), Edge(jsConstant(jsNumber(1)), Int32Use));

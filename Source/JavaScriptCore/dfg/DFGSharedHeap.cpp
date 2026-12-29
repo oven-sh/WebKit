@@ -1368,11 +1368,11 @@ private:
 
 } // namespace SharedHeap
 
-static BitVector blocksWith(Graph& graph, NodeType op)
+static BitVector blocksWith(Graph& graph, NodeType op, NodeFlags orFlags = 0)
 {
     BitVector blocks;
     for (BasicBlock* block : graph.blocksInNaturalOrder())
-        blocks.set(block->index(), std::ranges::any_of(*block, [&](Node* node) { return node->op() == op; }));
+        blocks.set(block->index(), std::ranges::any_of(*block, [&](Node* node) { return node->op() == op || node->flags() & orFlags; }));
     return blocks;
 }
 
@@ -1406,7 +1406,7 @@ bool pollsOnEveryPath(Graph& graph)
     }
 
     // Takes away each block that no edge leads to any more. What stays lies in or behind a cycle.
-    endsPath.merge(blocksWith(graph, StripGoesOn));
+    endsPath.merge(blocksWith(graph, StripGoesOn, NodeEndsOneOfFewTurns));
     Vector<unsigned> edgesTo(FillWith { }, graph.numBlocks(), 0);
     for (BasicBlock* block : graph.blocksInNaturalOrder()) {
         for (BasicBlock* successor : block->successors())

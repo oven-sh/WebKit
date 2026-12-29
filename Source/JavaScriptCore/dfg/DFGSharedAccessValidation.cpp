@@ -272,7 +272,7 @@ private:
         Vector<BasicBlock*> blocks;
         BitVector isLeft;
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
-            if (std::ranges::none_of(*block, [](Node* node) { return node->op() == CheckTraps || node->op() == StripGoesOn; })) {
+            if (std::ranges::none_of(*block, [](Node* node) { return node->op() == CheckTraps || node->op() == StripGoesOn || node->flags() & NodeEndsOneOfFewTurns; })) {
                 blocks.append(block);
                 isLeft.set(block->index());
             }
