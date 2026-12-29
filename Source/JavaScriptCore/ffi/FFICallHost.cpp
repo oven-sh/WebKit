@@ -43,7 +43,6 @@
 #include "JSFFICallback.h"
 #include "JSFFIFunction.h"
 #include "JSGlobalObject.h"
-#include "JSWebAssemblyMemory.h"
 #include "TopExceptionScope.h"
 #include "VMGroup.h"
 #include <wtf/SetForScope.h>
@@ -59,28 +58,27 @@ struct CallWithoutThreads {
     ALWAYS_INLINE void run(Type, NOESCAPE const auto& invoke) { invoke(); }
 };
 
-class Pins {
-    WTF_MAKE_NONCOPYABLE(Pins);
+// A native function can take any time, so other threads do not wait for it.
+class CallWithThreads {
 public:
-    Pins() = default;
-    ~Pins() { unpin(); }
+    static inline constinit thread_local CallWithThreads* s_blocked;
 
-    // WebAssembly memories stay mapped.
-    void unpin()
+    ~CallWithThreads()
     {
-        while (!m_pinnedBuffers.isEmpty())
-            m_pinnedBuffers.takeLast()->unpin();
+        for (ArrayBuffer* buffer : m_pinnedBuffers)
+            buffer->unpin();
     }
 
-    // The caller keeps the value alive, and the vector of a FastTypedArray too, by having its address on the stack.
-    void add(JSValue value)
+    void willPass(Type type, JSValue value)
     {
+        m_usesHeap |= type == Type::JSValue;
         ArrayBuffer* buffer = nullptr;
+        // The pointer in the slot keeps the vector of a FastTypedArray alive.
         if (auto* view = dynamicDowncast<JSArrayBufferView>(value); view && view->mode() != FastTypedArray)
             buffer = view->possiblySharedBuffer();
         else if (auto* wrapper = dynamicDowncast<JSArrayBuffer>(value))
             buffer = wrapper->impl();
-        if (!buffer || buffer->isShared())
+        if (!buffer || buffer->isShared() || type == Type::JSValue || type == Type::BufferLength)
             return;
         // Any but a fast memory moves when it grows, pinned or not.
         if (buffer->isWasmMemory()) {
@@ -95,39 +93,6 @@ public:
         m_pinnedBuffers.append(buffer);
     }
 
-    WhileBlocked whileBlocked() const { return m_whileBlocked; }
-
-private:
-    Vector<ArrayBuffer*, 4> m_pinnedBuffers;
-    Vector<ArrayBuffer::OwnersOfWasmMemory, 1> m_wasmMemories;
-    WhileBlocked m_whileBlocked { WhileBlocked::ChangeAnything };
-};
-
-bool canAnotherThreadMove([[maybe_unused]] ArrayBuffer& buffer)
-{
-#if ENABLE(WEBASSEMBLY)
-    SharedStateReadLocker locker { buffer.threadLock() };
-    JSArrayBuffer* wrapper = buffer.m_wrapper.get();
-    auto* memory = wrapper ? wrapper->associatedWasmMemoryWrapper() : nullptr;
-    return memory && buffer.byteLength() && memory->ownerThread() != VMGroup::currentVM()->synchronizationState().lockHolder;
-#else
-    return false;
-#endif
-}
-
-// A native function can take any time, so other threads do not wait for it.
-class CallWithThreads {
-public:
-    static inline constinit thread_local CallWithThreads* s_blocked;
-
-    void willPass(Type type, JSValue value)
-    {
-        if (type == Type::JSValue)
-            m_usesHeap = true;
-        else if (type != Type::BufferLength)
-            m_pinsOfArguments.add(value);
-    }
-
     void run(Type returnType, NOESCAPE const auto& invoke)
     {
         if (m_usesHeap || returnType == Type::JSValue)
@@ -136,57 +101,60 @@ public:
             SetForScope blocked { s_blocked, this };
             invoke();
         };
-        m_whileBlocked = m_pinsOfArguments.whileBlocked();
         auto* calls = CallsOfThread::current();
         if (!calls || !calls->tryCallOnHelper(m_whileBlocked, call))
             BlockingScope::run(m_whileBlocked, call);
+        unlistResult();
     }
 
     // The collector may be scanning this frame.
     void willRunCallback(JSFFICallback& cell) { m_latestCallback.store(&cell, std::memory_order_relaxed); }
 
-    void runCallback(const ScopedLambda<CallbackResult()>& callback)
+    void runCallback(const ScopedLambda<JSValue()>& callback)
     {
-        // The callback may transfer what the last one has returned, or have another thread do so.
-        if (m_pinsOfResult)
-            m_pinsOfResult->unpin();
-        auto [value, type, slot] = callback();
+        unlistResult();
+        // There is no poll between the conversion of the result, with which this ends, and listing it.
+        m_result = callback();
         m_callbackOfResult = m_latestCallback.load(std::memory_order_relaxed);
-        m_result = value;
         m_addressOfResult = nullptr;
-        m_pinsOfResult.reset();
-        m_whileBlocked = m_pinsOfArguments.whileBlocked();
-
-        auto* view = dynamicDowncast<JSArrayBufferView>(value);
-        auto* wrapper = dynamicDowncast<JSArrayBuffer>(value);
-        if (!(view || wrapper) || !(type == Type::Pointer || type == Type::CString || type == Type::Function))
+        // Not earlier, since an argument of this callback can point into the last result.
+        m_resultInUse.owners = { };
+        if (Type type = m_callbackOfResult->signature().returnType(); type != Type::Pointer && type != Type::CString && type != Type::Function)
             return;
-        m_pinsOfResult.emplace().add(value);
-        // Taken again, so that nothing rests on there being no poll since the conversion.
-        m_addressOfResult = view ? view->vector() : wrapper->impl()->data();
-        slot = std::bit_cast<uintptr_t>(m_addressOfResult);
-        if (m_pinsOfResult->whileBlocked() == WhileBlocked::Collect && canAnotherThreadMove(view ? *view->possiblySharedBuffer() : *wrapper->impl()))
-            m_whileBlocked = WhileBlocked::Collect;
+        if (auto* view = dynamicDowncast<JSArrayBufferView>(m_result))
+            m_addressOfResult = view->vector();
+        else if (auto* wrapper = dynamicDowncast<JSArrayBuffer>(m_result))
+            m_addressOfResult = wrapper->impl()->data();
+        if (!m_addressOfResult)
+            return;
+        m_resultInUse.cell = m_result.asCell();
+        VMGroup::currentVM()->groupMember()->buffersInUse.append(&m_resultInUse);
     }
 
-    const WhileBlocked& whileBlocked() const LIFETIME_BOUND { return m_whileBlocked; }
-
 private:
-    Pins m_pinsOfArguments;
+    void unlistResult()
+    {
+        if (std::exchange(m_resultInUse.cell, nullptr))
+            VMGroup::currentVM()->groupMember()->buffersInUse.removeLast(&m_resultInUse);
+    }
+
+    Vector<ArrayBuffer*, 4> m_pinnedBuffers;
+    Vector<ArrayBuffer::OwnersOfWasmMemory, 1> m_wasmMemories;
     // The collector sees these, but not the frames of the native function or of a callback's thunk.
     std::atomic<JSFFICallback*> m_latestCallback { nullptr };
     // It can own the string that it has returned.
     JSFFICallback* m_callbackOfResult { nullptr };
     JSValue m_result;
+    // For bytes in the collected heap, which a detached view lets go of.
     void* m_addressOfResult { nullptr };
-    std::optional<Pins> m_pinsOfResult;
+    BufferInUse m_resultInUse;
     WhileBlocked m_whileBlocked { WhileBlocked::ChangeAnything };
     bool m_usesHeap { false };
 };
 
 } // namespace
 
-void runCallbackOfBlockedCall(JSFFICallback& cell, const ScopedLambda<CallbackResult()>& callback)
+void runCallbackOfBlockedCall(JSFFICallback& cell, const ScopedLambda<JSValue()>& callback)
 {
     // Other Threads of the VM can make calls meanwhile, which need not return in order.
     CallWithThreads* call = std::exchange(CallWithThreads::s_blocked, nullptr);
@@ -206,7 +174,7 @@ void runCallbackOfBlockedCall(JSFFICallback& cell, const ScopedLambda<CallbackRe
     if (isOnHelper)
         CallsOfThread::callBackOnThread(run);
     else
-        BlockingScope::interrupt(run, call ? &call->whileBlocked() : nullptr);
+        BlockingScope::interrupt(run);
     CallWithThreads::s_blocked = call;
 }
 

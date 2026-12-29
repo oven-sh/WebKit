@@ -93,7 +93,6 @@ Outside of this section and the one above, "thread" means a carrier.
   gets a helper for the rest of its life, which makes its calls and hands the callbacks back (`FFI::CallsOfThread`). A call that takes or returns a `JSValue` needs the VM,
   so the carrier makes it, with its own `errno` and thread-local variables. While a Thread that is alone on its carrier is in a native call, `requestThread()` waits for that to return.
   A call keeps the carrier if it is given WebAssembly memory that moves when it grows, which is any that is neither shared nor a fast memory.
-  A callback's result counts too ("Buffers"), unless the memory is the caller's own. Only in the shell can another Thread of the carrier grow that, which is not prevented.
 - **The monitor** is a thread without a VM. It makes carriers, also in place of those that are in their event loop or in a `BlockingScope`, and ends timed waits.
   It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
   waited long although every core is busy, first on spare carriers.
@@ -534,10 +533,16 @@ throws gives its frame a callee of any thread, which is sound because WebAssembl
 The buffer of an unshared memory points to that memory, so the embedder can finish a read into it on any thread after it has grown (`willBeUsedByAnotherThread()`).
 
 An FFI call pins its arguments and counts as blocked. A callback runs on the thread that the native code calls it on.
-A buffer that a callback returns as a pointer is treated as an argument **until the next callback of that call begins**, or the call returns. That is as long as nothing
-can happen to it without threads. A longer pin would show: the next callback may transfer the buffer, or hand it to a thread that does. So a call holds one result at a time,
-and if native code uses earlier ones, the program has to keep them alive and leave them in place. The same goes for the result of a callback outside any FFI call, where nothing
-would end the pin, and for one in a call that has hooks or takes or returns a `JSValue`. Such a call is not blocked, so the result is good until the next poll.
+A buffer that a callback returns as a pointer is not pinned, because native code can say in any way that it is done with it. It detaches and resizes as ever, but **its bytes stay mapped
+until the next callback of that call begins**, or the call returns. That is as long as nothing can happen to them without threads. The call only lists the buffer (`BufferInUse`).
+A thread that detaches or resizes a listed buffer makes the call a joint owner of the bytes, wherever they go from there. The program has to see to the rest:
+
+- Bytes that an embedder's destructor frees when it is run. That is not put off, because native code may be waiting for it. One that frees them with its last reference is covered.
+- What an embedder reads after `callWithThreads()` has returned, such as a string that the native function has passed on as its own result.
+- Earlier results, and the result of a callback outside any FFI call.
+- A result in a call that has hooks or takes or returns a `JSValue`. Such a call is not blocked, so the result is good until the next poll.
+- WebAssembly memory that moves when it grows. To hold up the other threads, as for an argument, would deadlock native code that waits for one.
+- Bytes that were gone before. A buffer that has shrunk, even to nothing, still has an address, as a result and as an argument.
 
 A callback can be closed while it runs, and its thunk goes on after the thread counts as blocked again. So the call keeps the cell alive, from before it waits for the heap until
 its next callback has returned. A VM that is blocked outside any FFI call keeps the code of its last one. Nothing covers the instructions ahead of `runCallbackOfBlockedCall()`: to close a callback

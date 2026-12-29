@@ -36,6 +36,7 @@ class ThreadParker;
 class ThreadScheduler;
 class VM;
 class VMGroup;
+struct BufferInUse;
 struct CurrentThreadState;
 struct HelpingThread;
 struct ThreadRealmState;
@@ -104,10 +105,6 @@ public:
 
     // While it runs no JSThread.
     JSCell* errorSettingsOfTurn { nullptr };
-#if ENABLE(FFI)
-    // See FFI::runCallbackOfBlockedCall().
-    RefPtr<ExecutableMemoryHandle> thunkOfLastCallbackOutsideFFICall;
-#endif
 
     // What this thread has got out of the WeakRefs of other threads. It stays alive until this thread's job ends.
     class KeptWeakRefTargets {
@@ -188,6 +185,14 @@ private:
     ThreadSafeWeakPtr<Thread> m_nativeThread;
     uint32_t m_nativeThreadUID { 0 };
     Vector<std::pair<ThreadSafeWeakPtr<Thread>, Vector<uintptr_t>>> m_stacksOfOtherNativeThreads;
+
+public:
+    // Changed by the thread while it runs, and read by one that has stopped it.
+    Vector<BufferInUse*> buffersInUse;
+#if ENABLE(FFI)
+    // See FFI::runCallbackOfBlockedCall().
+    RefPtr<ExecutableMemoryHandle> thunkOfLastCallbackOutsideFFICall;
+#endif
 };
 
 // The VMs whose threads share objects: one made by the embedder, the root, and one for each thread that it has started.
@@ -534,8 +539,7 @@ public:
     // Cheaper than the scope, which has to copy the stack. Neither runs a destructor of a cell.
     JS_EXPORT_PRIVATE static void run(WhileBlocked, const ScopedLambda<void()>&);
     // For a callback from the code that blocks. The function may use the heap.
-    // `afterwards` is read when it has returned, and replaces what run() was given.
-    JS_EXPORT_PRIVATE static void interrupt(const ScopedLambda<void()>&, const WhileBlocked* afterwards = nullptr);
+    JS_EXPORT_PRIVATE static void interrupt(const ScopedLambda<void()>&);
 
     JS_EXPORT_PRIVATE static VM* enter();
     JS_EXPORT_PRIVATE static void leave(VM&);

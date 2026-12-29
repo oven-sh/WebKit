@@ -32,8 +32,7 @@ public:
     const char* keepReturnedCString(const void* callback, Vector<char>&& characters) { return m_returnedCStrings.set(callback, WTF::move(characters)).iterator->value.begin(); }
 
     // False if the caller is to make the call. The other Threads of the carrier only run meanwhile if they may change anything.
-    // That is read again after each callback.
-    bool tryCallOnHelper(const WhileBlocked&, const ScopedLambda<void()>&);
+    bool tryCallOnHelper(WhileBlocked, const ScopedLambda<void()>&);
     static bool isOnHelper();
     static void callBackOnThread(const ScopedLambda<void()>&);
 

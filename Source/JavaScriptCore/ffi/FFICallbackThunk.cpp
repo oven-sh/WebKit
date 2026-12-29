@@ -464,10 +464,8 @@ JSC_DEFINE_JIT_OPERATION(ffiCallbackDispatch, EncodedJSValue, (JSFFICallback* ca
             FFI::runCallbackOfBlockedCall(*callback, [&] {
                 if (overflows)
                     throwStackOverflowOfFFIHelper(callback->globalObject());
-                FFI::Type returnType = callback->signature().returnType();
-                uint64_t& returnSlot = slots[callback->signature().argumentCount()];
                 result = ffiCallbackDispatch(callback, slots);
-                return FFI::CallbackResult { JSValue::decode(result.value), returnType, returnSlot };
+                return JSValue::decode(result.value);
             });
             return result;
         }

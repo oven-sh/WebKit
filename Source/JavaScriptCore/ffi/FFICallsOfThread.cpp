@@ -39,7 +39,7 @@ public:
 
     ~Helper() { --s_count; }
 
-    void call(Side side, const ScopedLambda<void()>& function, const WhileBlocked& whileBlocked = WhileBlocked::ChangeAnything)
+    void call(Side side, const ScopedLambda<void()>& function, WhileBlocked whileBlocked = WhileBlocked::ChangeAnything)
     {
         endTurn(side, &function);
         serve(side, whileBlocked);
@@ -54,7 +54,7 @@ private:
         ++s_count;
     }
 
-    void serve(Side side, const WhileBlocked& whileBlocked = WhileBlocked::ChangeAnything)
+    void serve(Side side, WhileBlocked whileBlocked = WhileBlocked::ChangeAnything)
     {
         for (waitForTurn(side, whileBlocked); m_request; waitForTurn(side, whileBlocked)) {
             (*m_request)();
@@ -133,7 +133,7 @@ CallsOfThread::~CallsOfThread()
         ThreadCarrier::of(m_vm).endReservation();
 }
 
-bool CallsOfThread::tryCallOnHelper(const WhileBlocked& whileBlocked, const ScopedLambda<void()>& function)
+bool CallsOfThread::tryCallOnHelper(WhileBlocked whileBlocked, const ScopedLambda<void()>& function)
 {
     if (!m_helper && (m_hasReservedCarrier || !(m_helper = Helper::tryCreate(m_vm))))
         return false;

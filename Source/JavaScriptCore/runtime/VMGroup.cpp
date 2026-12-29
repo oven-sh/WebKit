@@ -1685,7 +1685,7 @@ void BlockingScope::run(WhileBlocked whileBlocked, const ScopedLambda<void()>& f
         ThreadLocks::resume(suspendedLocks);
 }
 
-void BlockingScope::interrupt(const ScopedLambda<void()>& function, const WhileBlocked* afterwards)
+void BlockingScope::interrupt(const ScopedLambda<void()>& function)
 {
     VM* vm = s_currentVM;
     if (!vm || vm->group()->isRunning(*vm))
@@ -1698,8 +1698,6 @@ void BlockingScope::interrupt(const ScopedLambda<void()>& function, const WhileB
     if (!threadState)
         return vm->group()->releaseAccess(*vm);
     member.m_threadState = threadState;
-    if (afterwards)
-        return vm->group()->didStop(member, vm->group()->whatMayBeDoneHere(*vm, *afterwards));
     // The function may have let another Thread begin or end a deferral.
     vm->group()->didStop(member, stopped | vm->group()->whatMayBeDoneHere(*vm, WhileBlocked::Collect));
 }
