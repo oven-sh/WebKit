@@ -23190,7 +23190,8 @@ IGNORE_CLANG_WARNINGS_END
 
     NEVER_INLINE LValue getByIdWithThreads(const HandlerCacheAccess& access)
     {
-        if (!m_node->hasGetByIdData() || m_node->getByIdData().m_cacheType != CacheType::MegamorphicWithThreads)
+        bool isLength = access.identifier == Identifiers::lengthAtom();
+        if (!isLength && (!m_node->hasGetByIdData() || m_node->getByIdData().m_cacheType != CacheType::MegamorphicWithThreads))
             return callHandlerCache(access);
 
         LBasicBlock slowPath = m_out.newBlock();
@@ -23199,13 +23200,21 @@ IGNORE_CLANG_WARNINGS_END
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(access.base);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-        patchpoint->numGPScratchRegisters = 3;
+        patchpoint->numGPScratchRegisters = isLength ? 1 : 3;
         patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister };
-        patchpoint->setGenerator([uid = access.identifier.uid()](CCallHelpers& jit, const StackmapGenerationParams& params) {
+        patchpoint->setGenerator([isLength, uid = access.identifier.uid()](CCallHelpers& jit, const StackmapGenerationParams& params) {
             AllowMacroScratchRegisterUsage allowScratch(jit);
             GPRReg result = params[0].gpr();
-            jit.move(CCallHelpers::TrustedImmPtr(uid), params.gpScratch(0));
-            auto failed = loadMegamorphicPropertyWithThreads(jit, params[1].gpr(), params.gpScratch(0), result, params.gpScratch(1), params.gpScratch(2));
+            GPRReg base = params[1].gpr();
+            CCallHelpers::JumpList failed;
+            if (isLength) {
+                failed.append(jit.branchTest8(CCallHelpers::Zero, CCallHelpers::Address(base, JSCell::indexingTypeAndMiscOffset()), CCallHelpers::TrustedImm32(IsArray)));
+                failed.append(ElementAssembler::loadLength(jit, base, result, params.gpScratch(0)));
+                jit.boxInt32(result, result, DoNotHaveTagRegisters);
+            } else {
+                jit.move(CCallHelpers::TrustedImmPtr(uid), params.gpScratch(0));
+                failed.append(loadMegamorphicPropertyWithThreads(jit, base, params.gpScratch(0), result, params.gpScratch(1), params.gpScratch(2)));
+            }
             params.addLatePath([=, done = jit.label()](CCallHelpers& jit) {
                 failed.link(&jit);
                 jit.moveTrustedValue(JSValue(), result);

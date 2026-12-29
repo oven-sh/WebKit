@@ -33,7 +33,7 @@ void MegamorphicCacheWithThreads::forEachPlaces(NOESCAPE const Invocable<void(Pl
     }
 }
 
-void MegamorphicCacheWithThreads::add(Table& table, Entry&& entry, std::span<const Prototype> prototypes)
+bool MegamorphicCacheWithThreads::add(Table& table, Entry&& entry, std::span<const Prototype> prototypes)
 {
     if (!prototypes.empty()) {
         if (m_prototypes.size() + prototypes.size() >= m_prototypes.capacity()) {
@@ -52,11 +52,16 @@ void MegamorphicCacheWithThreads::add(Table& table, Entry&& entry, std::span<con
     }
 
     Places& places = table[((entry.structureID.bits() + static_cast<uint32_t>(std::bit_cast<uintptr_t>(entry.uid.get()))) * hashMultiplier >> (32 - hashBits)) ^ (entry.kind == Kind::PassesStore)];
-    if (places[0].structureID && (places[0].structureID != entry.structureID || places[0].uid.get() != entry.uid.get()))
+    auto isForOtherKey = [&](const Entry& old) {
+        return old.structureID && (old.structureID != entry.structureID || old.uid.get() != entry.uid.get());
+    };
+    bool hasRoom = !std::ranges::all_of(places, isForOtherKey);
+    if (isForOtherKey(places[0]))
         places[1] = WTF::move(places[0]);
     places[0] = WTF::move(entry);
     if (m_recentPlaces.size() < m_recentPlaces.capacity())
         m_recentPlaces.append(&places);
+    return hasRoom;
 }
 
 void MegamorphicCacheWithThreads::releaseMemory()

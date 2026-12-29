@@ -370,14 +370,15 @@ void AccessWithThreads::addCase(RefPtr<AccessCase>&& accessCase, RefPtr<PolyProt
 void AccessWithThreads::addEntry(bool isStore, Structure* base, Links prototypes, CacheableIdentifier name, PropertyOffset offset, Entry&& entry)
 {
     ASSERT(!leadsThroughPolyProto(base, prototypes));
-    // This pays for two attempts. A key that is no atom may never come again.
-    if (!m_keyOfOtherWidth)
-        m_cache.repatchCount -= std::min<uint8_t>(m_cache.repatchCount, 2);
+    bool leadsOn = entry.kind == Kind::PolyProto;
     entry.uid = m_keyOfOtherWidth ? m_keyOfOtherWidth : name.uid();
     entry.structureID = base->id();
     entry.encodedOffset = isValidOffset(offset) ? indexRelativeToBase(offset) : 0;
     auto& cache = MegamorphicCacheWithThreads::of(m_vm);
-    cache.add(isStore ? cache.stores() : cache.loads(), WTF::move(entry), prototypesToCompare(base, prototypes).span());
+    bool hadRoom = cache.add(isStore ? cache.stores() : cache.loads(), WTF::move(entry), prototypesToCompare(base, prototypes).span());
+    // This pays for two attempts. A key that is no atom may never come again, and the entry of a poly proto object is added for each of its prototypes.
+    if (hadRoom && !m_keyOfOtherWidth && !leadsOn)
+        m_cache.repatchCount -= std::min<uint8_t>(m_cache.repatchCount, 2);
 }
 
 void AccessWithThreads::addEntriesOfLookup(Links links, CacheableIdentifier name, PropertyOffset offset, Kind kind)
