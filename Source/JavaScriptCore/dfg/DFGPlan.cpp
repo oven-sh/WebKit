@@ -210,6 +210,13 @@ void Plan::setCodeWithThreads(JSC::JITCode& code)
     m_codeBlock->setDFGJITData(JITData::createWithThreads(*m_codeBlock));
 }
 
+// tryLowerSharedAccesses() looks once more.
+static consteval bool mayMakeRefusedNode(std::string_view phase)
+{
+    return phase == "performFixup" || phase == "performStrengthReduction" || phase == "performConstantFolding"
+        || phase == "performVarargsForwarding" || phase == "performArgumentsElimination" || phase == "performObjectAllocationSinking";
+}
+
 Plan::CompilationPath Plan::compileInThreadImpl()
 {
     std::optional<SharedCodeScope> sharedCodeScope;
@@ -252,7 +259,9 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         }                                                        \
         dfg.nextPhase();                                         \
         changed |= phase(dfg);                                   \
-        if (usesThreads() && isRefusedForThreads(dfg)) {         \
+        if ((ASSERT_ENABLED || mayMakeRefusedNode(#phase))       \
+            && usesThreads() && isRefusedForThreads(dfg)) {      \
+            ASSERT(mayMakeRefusedNode(#phase));                  \
             m_finalizer = makeUnique<FailedFinalizer>(*this);    \
             return FailPath;                                     \
         }                                                        \

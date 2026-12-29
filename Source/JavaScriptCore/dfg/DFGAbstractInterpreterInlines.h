@@ -177,6 +177,8 @@ void AbstractInterpreter<AbstractStateType>::startExecuting()
 template<typename AbstractStateType>
 NEVER_INLINE void AbstractInterpreter<AbstractStateType>::forgetStructuresThatAreReadAgain(Node* node)
 {
+    if (SharedHeap::concludesNothingFromHeader(node->op()))
+        return;
     m_graph.doToChildren(node, [&](Edge edge) {
         if (!edge->isTuple() && (forNode(edge).m_type & SpecObject))
             SharedHeap::forgetStructureIfReadAgain(m_graph, node, edge, forNode(edge));
