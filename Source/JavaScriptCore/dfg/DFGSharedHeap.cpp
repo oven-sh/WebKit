@@ -542,6 +542,7 @@ private:
         case CheckArrayOrEmpty:
         case CheckDetached:
         case CheckIdent:
+        case ConstantStoragePointer:
         case CreateActivation:
         case DataViewGetFloat:
         case DataViewGetInt:
@@ -557,6 +558,7 @@ private:
         case GetInternalField:
         case GetUndetachedTypeArrayLength:
         case GetValidatedButterfly:
+        case IsBoolean:
         case IsCellWithType:
         case IsNumber:
         case IsObject:
@@ -566,6 +568,8 @@ private:
         case NewFunction:
         case NewObject:
         case NukeStructureAndSetButterfly:
+        case NumberIsInteger:
+        case NumberIsNaN:
         case PutByOffset:
         case PutByVal:
         case PutByValDirectResolved:
@@ -576,6 +580,8 @@ private:
         case ResolveRope:
         case StringCharAt:
         case StringCharCodeAt:
+        case ToBoolean:
+        case TypeOfIsObject:
         case TypeOfIsUndefined:
             return true;
         case AccessSharedElements: {

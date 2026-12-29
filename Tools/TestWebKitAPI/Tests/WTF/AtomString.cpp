@@ -748,6 +748,76 @@ TEST(WTF, AtomStringOfSubstringOwnsItsCharacters)
     });
 }
 
+// Each way to the atom of a 16-bit text that has none yet. The texts differ from call to call and end in the character.
+static void forEachAtomOf16BitText(char16_t lastCharacter, NOESCAPE const Function<void(AtomStringImpl&, std::span<const char16_t>)>& check)
+{
+    // Some of the atoms are immortal. They need their characters, and LeakSanitizer finds them by this.
+    static NeverDestroyed<Vector<RefPtr<StringImpl>>> held;
+    auto checkAtom = [&](const auto& add) {
+        auto text = makeString("AtomOf16BitText"_s, held->size());
+        Vector<char16_t> characters { text.span8() };
+        characters.append(lastCharacter);
+        Ref string = StringImpl::create(characters.span());
+        EXPECT_FALSE(string->is8Bit());
+        EXPECT_FALSE(AtomStringImpl::lookUp(string.ptr()));
+
+        RefPtr<AtomStringImpl> atom = add(string.get());
+        EXPECT_TRUE(equal(atom.get(), string.ptr()));
+        EXPECT_EQ(AtomStringImpl::lookUp(string.ptr()).get(), atom.get());
+        EXPECT_EQ(AtomStringImpl::add(string.ptr()).get(), atom.get());
+        check(*atom, string->span16());
+        held->append(WTF::move(string));
+        held->append(WTF::move(atom));
+    };
+
+    checkAtom([](StringImpl& string) {
+        return AtomStringImpl::add(&string);
+    });
+    checkAtom([](StringImpl& string) {
+        return AtomStringImpl::add(RefPtr { &string });
+    });
+    checkAtom([](StringImpl& string) {
+        return AtomStringImpl::add(&string, 0, string.length());
+    });
+    checkAtom([](StringImpl& string) {
+        WTF::HashTranslatorCharBuffer<char16_t> buffer { string.span16() };
+        return AtomStringImpl::addWithoutCopying(buffer);
+    });
+    checkAtom([](StringImpl& string) {
+        WTF::HashTranslatorCharBuffer<char16_t> buffer { string.span16() };
+        Ref atom = AtomStringImpl::addImmortalWithoutCopying(buffer);
+        EXPECT_TRUE(atom->isStatic());
+        return atom;
+    });
+}
+
+TEST(WTF, AtomStringIs8BitIfItsTextIsLatin1)
+{
+    auto checkWidths = [] {
+        for (char16_t lastCharacter : { u'z', u'\u00FF' }) {
+            forEachAtomOf16BitText(lastCharacter, [](AtomStringImpl& atom, std::span<const char16_t>) {
+                EXPECT_TRUE(atom.is8Bit());
+            });
+        }
+        forEachAtomOf16BitText(u'\u0100', [](AtomStringImpl& atom, std::span<const char16_t> characters) {
+            EXPECT_FALSE(atom.is8Bit());
+            EXPECT_TRUE(hasCharactersIn(atom, characters));
+        });
+    };
+    checkWidths();
+
+    // With several threads that have a VM, the table is asked through a cache.
+    for (unsigned i = 0; i < 2; ++i)
+        Thread::create("CreateVM"_s, [] { StringImpl::didCreateVMOnThisThread(); })->waitForCompletion();
+    checkWidths();
+
+    static constexpr StringImpl::StaticStringImpl staticString { u"AtomOf16BitStaticString" };
+    RefPtr atom = AtomStringImpl::add(staticString);
+    EXPECT_TRUE(atom->is8Bit());
+    EXPECT_TRUE(atom->isStatic());
+    EXPECT_EQ(AtomStringImpl::lookUp("AtomOf16BitStaticString"_span8).get(), atom.get());
+}
+
 TEST(WTF, AtomStringOfExternalStringOwnsItsCharacters)
 {
     static constexpr auto text = "AtomStringOfExternalStringOwnsItsCharacters"_s;
@@ -1020,6 +1090,10 @@ TEST(WTF_AtomStringDeathTest, SharedAtomDoesNotBorrowCharacters)
         AtomStringImpl::willBeShared();
         TextOfAtom text { makeString("borrowed"_s, 1).span8() };
         auto becomesAtom = [](const String& string) { return AtomString { string }.impl() == string.impl(); };
+        // The atom of a Latin-1 text is 8-bit.
+        if (becomesAtom(StringImpl::create(text.characters16.span())))
+            return false;
+        text.characters16[0] = 0x3042;
         if (becomesAtom(StringImpl::createWithoutCopying(text.characters.span())) || becomesAtom(StringImpl::createWithoutCopying(text.characters16.span())))
             return false;
         if (!becomesAtom(StringImpl::create(text.characters.span())))

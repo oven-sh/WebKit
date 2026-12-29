@@ -273,6 +273,7 @@ inline void JSCell::setStructureIDAndType(StructureID structureID, JSType type)
 ALWAYS_INLINE void JSCell::setStructure(VM& vm, Structure* structure)
 {
     ASSERT(!threadsUseJIT() || !isObject() || structure == this->structure() || this->structure()->transitionWatchpointSet().state() == IsInvalidated);
+    ASSERT(!threadsUseJIT() || !isObject() || asObject(this)->structureKeepsSlots(vm, structure));
     if (ASSERT_ENABLED && isObject())
         CellLockValidation::willWrite(this);
     publicationFence();

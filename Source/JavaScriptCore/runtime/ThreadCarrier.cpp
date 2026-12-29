@@ -32,6 +32,7 @@
 #include "MicrotaskQueue.h"
 #include "MicrotaskRealmScope.h"
 #include "OwnLastIndices.h"
+#include "StableSlots.h"
 #include "ThreadCarrierInlines.h"
 #include "ThreadMemory.h"
 #include "ThreadWait.h"
@@ -1246,6 +1247,7 @@ inline void ThreadCarrier::assertIsAtRest() const
     ASSERT(!VMGroup::innermostLazyInitialization());
     ASSERT(!m_pool.m_group.currentThreadHasStoppedOthers());
     ASSERT(!ThreadLocks::holdsAny());
+    ASSERT(!threadsUseJIT() || !PropertyMoveScope::isActive(vm));
     // It stays in force like the deferral, without which a Thread must not wait under it.
     ASSERT(!AssertNoGC::isInEffectOnCurrentThread() || areCollectionsDeferredByOthers());
 #if ENABLE(AOT)

@@ -26,6 +26,7 @@
 #include "config.h"
 #include "ArrayBuffer.h"
 
+#include "JSArrayBuffer.h"
 #include "JSArrayBufferView.h"
 #include "JSArrayBufferViewInlines.h"
 #include "JSCellInlines.h"
@@ -596,6 +597,33 @@ void ArrayBuffer::whileNoThreadAccessesData(VM& vm, const ScopedLambda<void()>& 
     });
 }
 
+ArrayBuffer::Owners ArrayBuffer::shareBytes()
+{
+    // From now on they go with the last reference to the destructor. An embedder's is not put off, since a program can count on when it runs.
+    if (std::exchange(m_contents.m_usesPrimitiveGigacageDestructor, false) || m_contents.m_destructor == primitiveGigacageDestructor().ptr()) {
+        ArrayBufferContents bytes(data(), byteLength(), ArrayBufferContents::PrimitiveGigacageTag::Tag);
+        m_contents.m_destructor = createSharedTask<void(void*)>([bytes = WTF::move(bytes)](void*) { });
+    }
+    return { m_contents.m_destructor, m_contents.m_memoryHandle };
+}
+
+NEVER_INLINE void ArrayBuffer::shareBytesWithUsers(VM& vm)
+{
+    if (isDetached() || vm.heap.isShuttingDown())
+        return;
+    auto refersToThis = [&](JSCell* cell) {
+        if (auto* view = dynamicDowncast<JSArrayBufferView>(cell))
+            return view->hasArrayBuffer() && view->possiblySharedBuffer() == this;
+        return uncheckedDowncast<JSArrayBuffer>(cell)->impl() == this;
+    };
+    vm.group()->forEachVMWithOthersStopped([&](VM& each) {
+        for (BufferInUse* use : each.groupMember()->buffersInUse) {
+            if (refersToThis(use->cell))
+                use->owners = shareBytes();
+        }
+    });
+}
+
 template<typename Function>
 ALWAYS_INLINE auto ArrayBuffer::changeData(VM& vm, NOESCAPE const Function& function)
 {
@@ -605,6 +633,7 @@ ALWAYS_INLINE auto ArrayBuffer::changeData(VM& vm, NOESCAPE const Function& func
     Ref protectedThis { *this };
     std::optional<decltype(function())> result;
     whileNoThreadAccessesData(vm, [&] {
+        shareBytesWithUsers(vm);
         result.emplace(function());
     });
     return WTF::move(*result);
@@ -706,6 +735,8 @@ std::expected<int64_t, GrowFailReason> ArrayBuffer::resizeImpl(VM& vm, size_t ne
     RELEASE_ASSERT(!isWasmMemory());
 
     auto memoryHandle = m_contents.m_memoryHandle;
+    // That of the contents and this one. Any other is from shareBytes(), and only keeps the pages.
+    constexpr unsigned ownReferencesToHandle = 2;
     if (!memoryHandle || m_contents.m_shared) [[unlikely]]
         return makeUnexpected(GrowFailReason::GrowSharedUnavailable);
 
@@ -774,7 +805,7 @@ std::expected<int64_t, GrowFailReason> ArrayBuffer::resizeImpl(VM& vm, size_t ne
             constexpr bool readable = false;
             constexpr bool writable = false;
             // A thread that has pinned the buffer counts as stopped while it uses the data.
-            if (!threadsEnabled() || !isPinned())
+            if (!threadsEnabled() || !(isPinned() || memoryHandle->refCount() > ownReferencesToHandle))
                 OSAllocator::protect(startAddress, bytesToSubtract, readable, writable);
         }
         memoryHandle->updateSize(desiredSize);

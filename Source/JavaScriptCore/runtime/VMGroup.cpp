@@ -271,6 +271,15 @@ Vector<VM*, 8> VMGroup::vms()
     return result;
 }
 
+void VMGroup::forEachVMWithOthersStopped(const ScopedLambda<void(VM&)>& function)
+{
+    RELEASE_ASSERT(!m_hasThreads || currentThreadHasStoppedOthers());
+    for (VMGroupMember* member : m_members) {
+        if (member->m_isConstructed.load())
+            function(member->m_vm);
+    }
+}
+
 size_t VMGroup::sumOverHeaps(size_t (*function)(JSC::Heap&))
 {
     Locker locker { m_lock };

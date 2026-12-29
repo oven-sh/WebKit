@@ -568,12 +568,22 @@ public:
     void putDirectOffset(VM& vm, PropertyOffset offset, JSValue value)
     {
         CellLockValidation::willWrite(this);
+        ASSERT(!threadsUseJIT() || storeKeepsKindOfSlot(offset, value));
         publicationFence();
         locationForOffset(offset)->set(vm, this, value);
     }
     // The slot is in the cell and never holds anything but a prototype, so it needs no lock.
     JSValue polyProtoDirect() const { return inlineStorageUnsafe()[knownPolyProtoOffset].get(); }
-    void putDirectWithoutBarrier(PropertyOffset offset, JSValue value) { locationForOffset(offset)->setWithoutWriteBarrier(value); }
+    void putDirectWithoutBarrier(PropertyOffset offset, JSValue value)
+    {
+        ASSERT(!threadsUseJIT() || storeKeepsKindOfSlot(offset, value));
+        locationForOffset(offset)->setWithoutWriteBarrier(value);
+    }
+#if ASSERT_ENABLED
+    // See "Slots" in docs/ThreadsJIT.md. Defined in StableSlots.cpp.
+    JS_EXPORT_PRIVATE bool storeKeepsKindOfSlot(PropertyOffset, JSValue);
+    JS_EXPORT_PRIVATE bool structureKeepsSlots(VM&, Structure* next);
+#endif
 
     JS_EXPORT_PRIVATE bool putDirectNativeIntrinsicGetter(VM&, JSGlobalObject*, Identifier, NativeFunction, Intrinsic, unsigned attributes);
     JS_EXPORT_PRIVATE void putDirectNativeIntrinsicGetterWithoutTransition(VM&, JSGlobalObject*, Identifier, NativeFunction, Intrinsic, unsigned attributes);

@@ -265,6 +265,14 @@ private:
     bool m_usesPrimitiveGigacageDestructor { false };
 };
 
+// A buffer whose bytes the native code of a blocked thread uses (VMGroupMember::buffersInUse). Unlike a pin, that does not keep it attached.
+struct BufferInUse {
+    // Its wrapper or a view, which the user keeps alive.
+    JSCell* cell { nullptr };
+    // Set by a thread that detaches or resizes it. They keep the bytes mapped, whichever buffer those go to.
+    std::pair<ArrayBufferDestructorFunction, RefPtr<BufferMemoryHandle>> owners;
+};
+
 class ArrayBuffer final : public GCIncomingRefCounted<ArrayBuffer> {
 #if BUSE(HARDENED_MALLOC)
     // tryCreate asks under the name of this class (WTF_TRY_MALLOC_FOR_CLASS). With the operator new of the base, new would ask under another.
@@ -399,6 +407,10 @@ private:
     NODELETE inline size_t clampIndex(double index) const;
     NODELETE static inline size_t clampValue(double x, size_t left, size_t right);
 
+    // Makes the caller a joint owner of the bytes, unless dataIsInHeap(). Only while the other threads are stopped. See "Buffers" in docs/Threads.md.
+    using Owners = decltype(BufferInUse::owners);
+    Owners shareBytes();
+    void shareBytesWithUsers(VM&);
     void notifyDetaching(VM&);
     template<typename Function> auto changeData(VM&, NOESCAPE const Function&);
     bool transferToImpl(VM&, ArrayBufferContents&);

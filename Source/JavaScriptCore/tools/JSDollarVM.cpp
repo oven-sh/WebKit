@@ -60,6 +60,7 @@
 #include "InterpreterInlines.h"
 #include "JITSizeStatistics.h"
 #include "JSArray.h"
+#include "JSArrayBuffer.h"
 #include "JSAsyncGenerator.h"
 #include "JSCInlines.h"
 #include "JSGenerator.h"
@@ -2262,6 +2263,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionDumpHeapSnapshot);
 static JSC_DECLARE_HOST_FUNCTION(functionIndexingMode);
 static JSC_DECLARE_HOST_FUNCTION(functionInlineCapacity);
 static JSC_DECLARE_HOST_FUNCTION(functionUnusedInlineStorageIsEmpty);
+static JSC_DECLARE_HOST_FUNCTION(functionImitateByHand);
 static JSC_DECLARE_HOST_FUNCTION(functionTryMarkPristine);
 static JSC_DECLARE_HOST_FUNCTION(functionIsPristine);
 static JSC_DECLARE_HOST_FUNCTION(functionHasPristineNames);
@@ -2315,6 +2317,8 @@ static JSC_DECLARE_HOST_FUNCTION(functionGetHiddenValue);
 static JSC_DECLARE_HOST_FUNCTION(functionSetHiddenValue);
 static JSC_DECLARE_HOST_FUNCTION(functionShadowChickenFunctionsOnStack);
 static JSC_DECLARE_HOST_FUNCTION(functionSetGlobalConstRedeclarationShouldNotThrow);
+static JSC_DECLARE_HOST_FUNCTION(functionCreateCountedBuffer);
+static JSC_DECLARE_HOST_FUNCTION(functionNumberOfCountedBuffers);
 static JSC_DECLARE_HOST_FUNCTION(functionFindTypeForExpression);
 static JSC_DECLARE_HOST_FUNCTION(functionReturnTypeFor);
 static JSC_DECLARE_HOST_FUNCTION(functionFlattenDictionaryObject);
@@ -3825,6 +3829,47 @@ JSC_DEFINE_HOST_FUNCTION(functionMakePropertiesImmutable, (JSGlobalObject* globa
     return JSValue::encode(object);
 }
 
+// Takes one step towards making an object like a model. Only "replace" has regard for "Slots" in docs/ThreadsJIT.md.
+// Usage: $vm.imitateByHand("store" | "storeWithoutBarrier" | "clear" | "replace" | "transition" | "structure", object, model, name)
+JSC_DEFINE_HOST_FUNCTION(functionImitateByHand, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    String step = callFrame->argument(0).toWTFString(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    Identifier name = callFrame->argument(3).toPropertyKey(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    JSObject* object = callFrame->argument(1).getObject();
+    JSObject* model = callFrame->argument(2).getObject();
+    CellLocker threadLocker { object };
+    SharedCellLocker modelLocker { model };
+    unsigned attributes = 0;
+    PropertyOffset offset = model ? model->getDirectOffset(vm, name, attributes) : invalidOffset;
+    if (!object || !isValidOffset(offset))
+        return throwVMTypeError(globalObject, scope, "imitateByHand: expects an object, and a model that has the property"_s);
+
+    Structure* structure = object->structure();
+    bool hasSameStorage = structure->inlineCapacity() == model->structure()->inlineCapacity() && structure->outOfLineCapacity() == model->structure()->outOfLineCapacity();
+    bool hasRoom = isInlineOffset(offset) ? static_cast<unsigned>(offset) < structure->inlineCapacity() : Structure::outOfLineSize(offset) <= structure->outOfLineCapacity();
+    if (step == "store"_s && hasRoom)
+        object->putDirectOffset(vm, offset, model->getDirect(offset));
+    else if (step == "storeWithoutBarrier"_s && hasRoom) {
+        object->putDirectWithoutBarrier(offset, model->getDirect(offset));
+        vm.writeBarrier(object);
+    } else if (step == "clear"_s && hasRoom)
+        object->putDirectOffset(vm, offset, JSValue());
+    else if (step == "replace"_s && threadsEnabled() && object->getDirect(vm, name))
+        object->replaceValueAndAttributesAtomically(vm, name, object->getDirectOffset(vm, name), model->getDirect(offset), attributes);
+    else if (step == "transition"_s && object->getDirect(vm, name))
+        Structure::attributeChangeTransition(vm, structure, name, attributes);
+    else if (step == "structure"_s && hasSameStorage)
+        object->changeStructure(vm, model->structure());
+    else
+        return throwVMTypeError(globalObject, scope, "imitateByHand: the object cannot take that step"_s);
+    return JSValue::encode(jsUndefined());
+}
+
 JSC_DEFINE_HOST_FUNCTION(functionTryMarkPristine, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
@@ -4503,6 +4548,42 @@ JSC_DEFINE_HOST_FUNCTION(functionSetGlobalConstRedeclarationShouldNotThrow, (JSG
     VM& vm = globalObject->vm();
     vm.setGlobalConstRedeclarationShouldThrow(false);
     return JSValue::encode(jsUndefined());
+}
+
+static std::atomic<unsigned> s_numberOfCountedBuffers;
+
+// An embedder's buffer of 16 bytes, which are freed with the last reference to its destructor.
+// Usage: $vm.createCountedBuffer()
+JSC_DEFINE_HOST_FUNCTION(functionCreateCountedBuffer, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    struct Destructor final : SharedTask<void(void*)> {
+        Destructor()
+        {
+            DollarVMAssertScope assertScope;
+            ++s_numberOfCountedBuffers;
+        }
+
+        ~Destructor() final
+        {
+            DollarVMAssertScope assertScope;
+            --s_numberOfCountedBuffers;
+        }
+
+        void run(void*) final { }
+        const Ref<ArrayBuffer> bytes { ArrayBuffer::create(16, 1) };
+    };
+    Ref destructor = adoptRef(*new Destructor);
+    Ref buffer = ArrayBuffer::createFromBytesInPlace(destructor->bytes->span(), destructor.copyRef());
+    return JSValue::encode(JSArrayBuffer::create(globalObject->vm(), globalObject->arrayBufferStructure(ArrayBufferSharingMode::Default), WTF::move(buffer)));
+}
+
+// Those whose bytes have not been freed.
+// Usage: $vm.numberOfCountedBuffers()
+JSC_DEFINE_HOST_FUNCTION(functionNumberOfCountedBuffers, (JSGlobalObject*, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsNumber(s_numberOfCountedBuffers.load()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionFindTypeForExpression, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -5535,8 +5616,8 @@ JSC_DEFINE_HOST_FUNCTION(functionGetConcurrently, (JSGlobalObject* globalObject,
         return JSValue::encode(jsNull());
     String property = callFrame->argument(1).toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
-    auto name = PropertyName(Identifier::fromString(vm, property));
-    auto offset = obj->structure()->getConcurrently(name.uid());
+    auto name = Identifier::fromString(vm, property);
+    auto offset = obj->structure()->getConcurrently(name.impl());
     if (offset != invalidOffset)
         ASSERT(JSValue::encode(obj->getDirect(offset)));
     JSValue result = JSValue(offset != invalidOffset);
@@ -7078,6 +7159,8 @@ void JSDollarVM::finishCreation(VM& vm)
 
     addFunction(vm, allowIfNotFuzz, "shadowChickenFunctionsOnStack"_s, functionShadowChickenFunctionsOnStack, 0);
     addFunction(vm, allowIfNotFuzz, "setGlobalConstRedeclarationShouldNotThrow"_s, functionSetGlobalConstRedeclarationShouldNotThrow, 0);
+    addFunction(vm, allowIfNotFuzz, "createCountedBuffer"_s, functionCreateCountedBuffer, 0);
+    addFunction(vm, allowIfNotFuzz, "numberOfCountedBuffers"_s, functionNumberOfCountedBuffers, 0);
 
     addFunction(vm, allowIfNotFuzz, "findTypeForExpression"_s, functionFindTypeForExpression, 2);
     addFunction(vm, allowIfNotFuzz, "returnTypeFor"_s, functionReturnTypeFor, 1);
@@ -7241,6 +7324,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "ffiArenaDepth"_s, functionFFIArenaDepth, 0);
     addFunction(vm, allowIfNotFuzz, "ffiCompileCounts"_s, functionFFICompileCounts, 0);
 #endif
+    addFunction(vm, allowIfNotFuzz, "imitateByHand"_s, functionImitateByHand, 4);
 
     if (allowIfNotFuzz) {
         m_objectDoingSideEffectPutWithoutCorrectSlotStatusStructureID.set(vm, this, ObjectDoingSideEffectPutWithoutCorrectSlotStatus::createStructure(vm, globalObject, jsNull()));

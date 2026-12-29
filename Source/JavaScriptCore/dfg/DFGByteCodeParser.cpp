@@ -10900,7 +10900,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 processSetLocalQueue();
                 handleCheckTraps();
                 emitExitOK();
-                addToGraph(InvalidationPoint);
+                addToGraph(InvalidationPoint)->mergeFlags(NodeIsExitOfThreads);
             }
 
             NEXT_OPCODE(op_catch);

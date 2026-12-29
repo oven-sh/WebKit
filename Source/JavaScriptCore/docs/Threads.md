@@ -27,10 +27,11 @@ right by default, and so that the places which do have to know can be found by a
   A thread that keeps colliding with others stays away for longer each time, up to 16 microseconds (`backOff()`).
 - **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
   the slots of compiled objects), the store is a compare-and-swap. A filled slot in the cell of a compiled object needs no lock at all.
-  No operation's read passes the thread's earlier stores: it has a fence in front of it, unless it is part of a swap or under a lock that every store takes. A compiled `load()` of a typed array has one too.
+  No read of a property by `Atomics` passes the thread's earlier stores: it has a fence in front of it, unless it is part of a swap or under a lock that every store takes. A compiled `load()` of a typed array has one too.
+  As the language allows, a `wait()` on a typed array that finds another value can pass an earlier plain store, and on ARM64 so can a `compareExchange()` that fails there. A later plain load can pass any change.
   A `load()`, and a `compareExchange()` that fails, read a writable property or a dense element of a plain object or an array with no lock, unless that stays held. For a dictionary or a sparse element they share the lock, and spin long at it (`setSpinsLong()`).
   That `compareExchange()` locks exclusively for any other object, such as `globalThis` or a function. For a compiled object it does if it finds a string or a BigInt, if the slots move under the lock, or if no code stores to it as a shared one.
-  Compiled code uses such a slot in line if the name is a constant (`SynchronizationEmitter`), and backs off when it loses a compare-and-swap
+  Compiled code uses a slot that needs no lock in line if the name is a constant (`SynchronizationEmitter`), and backs off when it loses a compare-and-swap
   to a race. Otherwise a stub finds the slot in a table of the thread (`OwnershipWords::atomicFields`).
   They refuse a proxy. On a global object that has a `contextifiedObject()` they lock both, in that order, and use the property and the waiters
   of the second, or of its target if it is a proxy without a trap that they would call. The global object has a copy, which they update under those locks.
@@ -392,7 +393,7 @@ thread stays right because of these rules:
 
 - The other words of a rope never change. `JSRopeString::fibers()` answers the rope itself if it has been resolved meanwhile.
 - No string has a `SymbolImpl` as its value (`withoutSymbol()`), so that pointer tells a key that is a string from one that is a symbol.
-- An 8-bit string stays 8-bit, and a flat string keeps its width. So a string whose atom has the other width does not get it as
+- An 8-bit string stays 8-bit, and a flat string keeps its width. The atom of a Latin-1 text is 8-bit, so a flat 16-bit string of one does not get it as
   its `StringImpl`: use what `toAtomString()` returns.
 - `RetainedStrings` keeps a replaced `StringImpl`, and an atom of the other width, for as long as the `JSString` lives. Each thread
   finds such an atom again by the address of the `JSString` (`AtomsOfOtherWidth`).
@@ -568,11 +569,30 @@ throws gives its frame a callee of any thread, which is sound because WebAssembl
 The buffer of an unshared memory points to that memory, so the embedder can finish a read into it on any thread after it has grown (`willBeUsedByAnotherThread()`).
 
 An FFI call pins its arguments and counts as blocked. A callback runs on the thread that the native code calls it on.
+A buffer that a callback returns as a pointer is not pinned, because native code can say in any way that it is done with it. It detaches and resizes as ever, but **its bytes stay mapped
+until the next callback of that call begins**, or the call returns. That is as long as nothing can happen to them without threads.
+If an argument of that callback points into the result's buffer or at its end, they stay until it has returned. The call only lists the buffer (`BufferInUse`).
+A thread that detaches or resizes a listed buffer makes the call a joint owner of the bytes, wherever they go from there.
+The program has to see to the rest:
+
+- Bytes that an embedder's destructor frees when it is run. That is not put off, because native code may be waiting for it. One that frees them with its last reference is covered.
+  If the call has that reference, the thread that made the call drops it, with access to the heap.
+- What an embedder reads after `callWithThreads()` has returned. It can copy a string that the native function has passed on as its own result in `didReturn`.
+- A result that the next callback gets through a structure, and not as an argument.
+- A result that is a number, even if it is the address of the last one.
+- Earlier results, and the result of a callback outside any FFI call or of another `VMGroup`.
+- A result in a call that has hooks or takes or returns a `JSValue`. Such a call is not blocked, so the result is good until the next poll.
+- WebAssembly memory that moves when it grows. To hold up the other threads, as for an argument, would deadlock native code that waits for one.
+- Bytes that were gone before. A buffer that has shrunk, even to nothing, still has an address, as a result and as an argument.
+
+A callback can be closed while it runs, and its thunk goes on after the thread counts as blocked again. So the call keeps the cell alive, from before it waits for the heap until
+its next callback has returned. A VM that is blocked outside any FFI call keeps the code of its last one, and a call keeps no more than that of a callback of another `VMGroup`. Nothing covers the instructions ahead of `runCallbackOfBlockedCall()`: to close a callback
+that native code may be about to call remains the program's error.
 
 ## Array built-ins
 
 The native functions of `Array.prototype` lock an array for the whole call, and so do spread and `Array.from()`. One that changes
-the array is an atomic step. One that reads it sees no such step half done, but can see single elements being overwritten. Both
+the array is an atomic step (but see the known bug in [ThreadsJIT.md](ThreadsJIT.md)). One that reads it sees no such step half done, but can see single elements being overwritten. Both
 end where JavaScript could run: at a callback, an accessor, or the conversion of an object. The functions that take a callback,
 `for`-`of`, and any function on an object that is not an array are the sequences of property accesses that the specification gives.
 Threads that share an array iterator get each index once.

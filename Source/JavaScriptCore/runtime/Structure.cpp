@@ -36,6 +36,7 @@
 #include "PropertyNameArray.h"
 #include "PropertyRun.h"
 #include "PropertyTable.h"
+#include "StableSlots.h"
 #include "VMGroup.h"
 #include "WebAssemblyGCStructure.h"
 #include <wtf/Bag.h>
@@ -1176,12 +1177,20 @@ Structure* Structure::attributeChangeTransitionToExistingStructureImpl(Structure
     return nullptr;
 }
 
+static NEVER_INLINE Structure* takeExistingAttributeChangeWithThreads(Structure* structure, Structure* transition)
+{
+    if (threadsUseJIT() && transition->transitionOffset() > structure->maxOffset())
+        PropertyMoveScope::releaseAssertIsActive(structure->vm());
+    structure->ensureTransitionWatchpointsHaveFired();
+    return transition;
+}
+
 Structure* Structure::attributeChangeTransitionToExistingStructure(Structure* structure, PropertyName propertyName, unsigned attributes, PropertyOffset& offset)
 {
     ASSERT(!isCompilationThread());
     Structure* existingTransition = attributeChangeTransitionToExistingStructureImpl(structure, propertyName, attributes, offset);
-    if (existingTransition)
-        structure->ensureTransitionWatchpointsHaveFired();
+    if (existingTransition && threadsEnabled()) [[unlikely]]
+        return takeExistingAttributeChangeWithThreads(structure, existingTransition);
     return existingTransition;
 }
 
@@ -1948,6 +1957,7 @@ PropertyOffset Structure::willChangeAttributesWithThreads(VM& vm, PropertyTable&
         setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == Identifiers::underscoreProtoAtom());
     if (!table.moveIfKindChanges(vm, propertyName.uid(), attributes, m_inlineCapacity))
         return maxOffset();
+    PropertyMoveScope::releaseAssertIsActive(vm);
     setIsQuickPropertyAccessAllowedForEnumeration(false);
     return std::max(maxOffset(), std::get<0>(table.get(propertyName.uid())));
 }

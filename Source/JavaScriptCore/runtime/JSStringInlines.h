@@ -744,7 +744,12 @@ inline JSString* jsAtomString(JSGlobalObject* globalObject, VM& vm, JSString* st
     unsigned length = string->length();
     if (length > KeyAtomStringCache::maxStringLengthForCache) {
         scope.release();
+#if USE(BUN_JSC_ADDITIONS)
+        // toIdentifier() leaves the cell as it is when its StringImpl is the one that was atomized last.
+        string->toAtomString(globalObject);
+#else
         string->toIdentifier(globalObject);
+#endif
         return string;
     }
 

@@ -268,9 +268,8 @@ NEVER_INLINE AtomStringImpl* ProgramIdentifiers::findAtomOfNativeTextByCharacter
         }
     }
     AtomStringImpl* atom = m_text.atomOfText(StringView(characters), StringHasher::computeHashAndMaskTop8Bits(characters));
-    // The atom of a name can be a 16-bit string that was made before the name was first used, and both caches compare 8-bit characters.
-    if (atom && !atom->is8Bit())
-        atom = nullptr;
+    // Both caches compare 8-bit characters, which the atom of a Latin-1 text has.
+    ASSERT(!atom || atom->is8Bit());
     NativeTextFingerprintSet& set = sets[0]->back().fingerprint && !sets[1]->back().fingerprint ? *sets[1] : *sets[0];
     std::move_backward(set.begin(), set.end() - 1, set.end());
     set.front() = { fingerprint, atom };

@@ -214,7 +214,7 @@ public:
             return std::nullopt;
         uint32_t packed = inlineStringTag | string.length() << 2;
         for (unsigned i = 0; i < string.length(); ++i) {
-            char16_t character = string[i]; // whether the atom happens to be stored 16-bit is not a property of the source
+            char16_t character = string[i]; // whether the string happens to be stored 16-bit is not a property of the source
             if (!isLatin1(character))
                 return std::nullopt;
             packed |= static_cast<uint32_t>(character) << (8 * (i + 1));

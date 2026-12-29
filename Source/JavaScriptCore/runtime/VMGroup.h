@@ -35,6 +35,7 @@ class ThreadParker;
 class ThreadScheduler;
 class VM;
 class VMGroup;
+struct BufferInUse;
 struct CurrentThreadState;
 struct HelpingThread;
 struct ThreadRealmState;
@@ -224,6 +225,14 @@ private:
     ThreadSafeWeakPtr<Thread> m_nativeThread;
     uint32_t m_nativeThreadUID { 0 };
     Vector<std::pair<ThreadSafeWeakPtr<Thread>, Vector<uintptr_t>>> m_stacksOfOtherNativeThreads;
+
+public:
+    // Changed by the thread while it runs, and read by one that has stopped it.
+    Vector<BufferInUse*> buffersInUse;
+#if ENABLE(FFI)
+    // See FFI::runCallbackOfBlockedCall().
+    RefPtr<ExecutableMemoryHandle> thunkOfLastCallbackOutsideFFICall;
+#endif
 };
 
 // The VMs whose threads share objects: one made by the embedder, the root, and one for each thread that it has started.
@@ -286,6 +295,8 @@ public:
 
     // The VMs are running, unless the caller has stopped them.
     JS_EXPORT_PRIVATE Vector<VM*, 8> vms();
+    // Without the lock. The caller has stopped the others.
+    void forEachVMWithOthersStopped(const ScopedLambda<void(VM&)>&);
 
     // Calls the function while every other thread is at a poll or blocked, where it holds no lock and expects nothing of any
     // object. To the caller this is like a call to JavaScript: other threads can do anything before and after the function.
