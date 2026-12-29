@@ -46,6 +46,9 @@ compile("n = x.id; Task.reset(x)", i => tasks[i & 1]);
 // The literal is made in two places, and its length is folded.
 compile("const o = x.o, c = x.c, pair = [o, o]; if (!(c & 2)) { for (let i = 0; i < (c & 5); i++) o.x; globalThis.sink = pair[1]; n = pair.length; }", c => ({ o: { }, c }));
 
+// Two fields are loaded in front of the loop behind one test, and again in it.
+compile("for (let i = 0; i < n + 3; ++i) x.a[i] += x.b[i] * 2", () => ({ a: new Float64Array(4), b: new Float64Array(4) }));
+
 // The element is read at a checkpoint, and the length in front of it.
 Array.prototype[2] = "two";
 compile("const [first] = x; globalThis.sink = first", () => new Array(5));
