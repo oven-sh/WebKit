@@ -30672,6 +30672,8 @@ IGNORE_CLANG_WARNINGS_END
     LValue loadStructureOrBranchIfLocked(LValue cell, LBasicBlock slowCase, LBasicBlock nextBlock)
     {
         LBasicBlock isUnlocked = m_out.newBlock();
+        if constexpr (hasWeakMemoryOrder)
+            m_out.fence(nullptr, &m_heaps.root);
         LValue header = m_out.load64(TypedPointer(m_heaps.root, cell));
         m_out.branch(m_out.testNonZero64(header, m_out.constInt64(static_cast<uint64_t>(ThreadLocks::heldBit) << 32)), rarely(slowCase), usually(isUnlocked));
         m_out.appendTo(isUnlocked, nextBlock);
