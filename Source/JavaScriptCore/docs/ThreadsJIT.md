@@ -93,7 +93,7 @@ A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSet()`
   So the compiler sees no poll there, unless a tail call has made a loop of the function.
 - **The budget.** The VMs of Threads make no more code for themselves alone while over half of the pool is in use, or over an eighth of a region's jump islands. They ask again later.
   What is compiled at its first use cannot fail. So over the budget the ramp of an exit is kept only from its second use, and with two thirds of the pool in use not at all: the second use gets the code thrown away instead.
-  Each VM then has one more ramp, that of its last exit. This goes for all code and for the root, except on a VM with a debugger. Room cannot be reserved up front, because the ramps of a function can be hundreds of times its size.
+  Each VM then has one more ramp, that of its last exit, until it polls. This goes for all code and for the root. Room cannot be reserved up front, because the ramps of a function can be hundreds of times its size.
   The VMs of Threads compile the FTL's lazy slow paths with the rest, which makes code that allocates much about 30% larger.
 - **The compilers.** The limit of each tier grows by one for each further carrier that is busy, up to the slots that the worklist has.
 - **A switch of Threads** sets the side state of checkpoints and the active scratch buffers aside with the fiber. Frames come back to the same address, and a fiber with a `CachedCall` is pinned.

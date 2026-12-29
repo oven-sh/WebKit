@@ -574,6 +574,9 @@ bool VMGroup::stopAtPoll(VM& vm)
 {
     LoopHolds::checkMayStop();
     VMGroupMember& member = *vm.groupMember();
+#if ENABLE(DFG_JIT)
+    member.rampOfLastExit = nullptr;
+#endif
     uint8_t stopped = whatMayBeDoneHere(vm, WhileBlocked::ChangeAnything);
     if (isHeld(member.m_state.load() | stopped))
         stopWhileWanted(vm, stopped);
