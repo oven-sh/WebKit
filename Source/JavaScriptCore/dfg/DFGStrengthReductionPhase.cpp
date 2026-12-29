@@ -980,7 +980,8 @@ private:
                 for (unsigned otherNodeIndex = m_nodeIndex; otherNodeIndex--;) {
                     Node* otherNode = m_block->at(otherNodeIndex);
                     if (otherNode == regExpObjectNode) {
-                        if (regExpObjectNodeIsConstant)
+                        // With threads a new one may have been published since.
+                        if (regExpObjectNodeIsConstant || m_graph.usesThreads())
                             break;
                         // NewRegExp's child1 is the initial lastIndex. Bytecode emits it as 0, but
                         // ObjectAllocationSinking materializes it with the tracked lastIndex value.
