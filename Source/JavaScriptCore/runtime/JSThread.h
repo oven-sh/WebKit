@@ -111,6 +111,8 @@ public:
 
     // The first value is the function.
     inline static JSThread* create(VM&, Structure*, const ArgList& functionAndArguments);
+    // Until it starts. The same for all closures of one function, and only to be compared.
+    inline const void* identityOfFunction() const;
     // Thread.current in a realm that has not started the calling thread. On the main thread that is every realm.
     static JSThread* createStandIn(JSGlobalObject*);
     // The program was compiled for Thread.current to be a stand-in everywhere, and one that takes no properties.

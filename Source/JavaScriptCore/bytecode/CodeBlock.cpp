@@ -1058,6 +1058,8 @@ NEVER_INLINE CodeBlock* CodeBlock::createCopyForThread(VM& vm, JSScope* scope)
     }
     publicationFence();
     copies->setIndex(vm, index, copy);
+    // For noteWhetherAllCopiesAreOld().
+    vm.writeBarrier(ownerExecutable());
     return copy;
 }
 
@@ -1167,6 +1169,7 @@ void CodeBlock::installForThread()
     if (Debugger* debugger = globalObject()->debugger()) [[unlikely]]
         debugger->registerCodeBlock(this);
     previous->unlinkOrUpgradeIncomingCalls(*m_vm, this);
+    vm().writeBarrier(ownerExecutable());
 }
 
 FunctionExecutable* CodeBlock::materializeFunctionDeclSlow(unsigned index)
@@ -1847,6 +1850,10 @@ bool CodeBlock::shouldVisitStrongly(const ConcurrentJSLocker& locker, Visitor& v
     if (Options::forceCodeBlockLiveness())
         return true;
 
+    // See noteWhetherAllCopiesAreOld().
+    if (threadsEnabled()) [[unlikely]]
+        return !m_visitChildrenSkippedDueToOldAge;
+
     // Under verifyGC the verifier's second visit must give the same answer as the real one.
     if (m_visitChildrenSkippedDueToOldAge && Options::verifyGC()) [[unlikely]]
         return false;
@@ -1897,6 +1904,56 @@ NEVER_INLINE bool CodeBlock::tryProveOptimizedCodeLive(Visitor& visitor)
 
 template bool CodeBlock::tryProveOptimizedCodeLive(AbstractSlotVisitor&);
 template bool CodeBlock::tryProveOptimizedCodeLive(SlotVisitor&);
+
+void CodeBlock::forEachCopy(NOESCAPE const Invocable<void(CodeBlock&)> auto& functor)
+{
+    ASSERT(!originalOfCopy());
+    functor(*this);
+    JSCellButterfly* copies = m_rareData->m_copiesOfThreads.get();
+    for (unsigned index = 0; copies && index < copies->length(); ++index) {
+        if (CodeBlock* copy = copyForThread(index))
+            functor(*copy);
+    }
+}
+
+NEVER_INLINE void CodeBlock::noteWhetherAllCopiesAreOld(SlotVisitor& visitor)
+{
+    // Without the JIT nothing lists the calls of a function. An eden collection may leave out the heap of a copy.
+    if (!threadsUseJIT() || codeType() != FunctionCode || m_vm->heap.collectionScope() != CollectionScope::Full || visitor.isMarked(this))
+        return;
+    bool areOld = true;
+    forEachCopy([&](CodeBlock& copy) {
+        // Each is asked, since that also notes its counter.
+        CodeBlock* version = copy.replacement();
+        ConcurrentJSLocker locker(version->m_lock);
+        areOld &= version->shouldJettisonDueToOldAge(locker, visitor);
+#if ENABLE(JIT) && USE(BUN_JSC_ADDITIONS)
+        // Such code does not count its calls.
+        if (version->jitType() == JITType::BaselineJIT && version->capabilityLevelState() == DFG::CannotCompile)
+            areOld &= m_vm->heap.isIdleCollection() || Options::forceCodeBlockToJettisonDueToOldAge();
+#endif
+    });
+    ConcurrentJSLocker locker(m_lock);
+    m_visitChildrenSkippedDueToOldAge = areOld && !visitor.isMarked(this);
+}
+
+NEVER_INLINE void CodeBlock::jettisonAllCopiesAtGCEnd()
+{
+    VM& vm = this->vm();
+    forEachCopy([&](CodeBlock& copy) {
+        CodeBlock* version = copy.replacement();
+        RELEASE_ASSERT(!vm.heap.isMarked(&copy) && !vm.heap.isMarked(version));
+        VMGroup::exchangeCurrentVM(copy.m_vm);
+        version->unlinkOrUpgradeIncomingCalls(*copy.m_vm, nullptr);
+        copy.unlinkOrUpgradeIncomingCalls(*copy.m_vm, nullptr);
+#if ENABLE(JIT)
+        if (m_unlinkedCode->m_unlinkedBaselineCode == copy.m_jitCode)
+            m_unlinkedCode->m_unlinkedBaselineCode = nullptr;
+#endif
+    });
+    VMGroup::exchangeCurrentVM(&vm);
+    ownerExecutable()->installCode(vm, nullptr, codeType(), specializationKind(), Profiler::JettisonDueToOldAge);
+}
 
 void CodeBlock::withdrawDeadOffersAtGCEnd(Heap& heap)
 {
@@ -3289,6 +3346,9 @@ NEVER_INLINE void CodeBlock::jettison(Profiler::JettisonReason reason, Reoptimiz
     UNUSED_PARAM(detail);
 #endif
 
+    if (threadsEnabled() && reason == Profiler::JettisonDueToOldAge && !alternative()) [[unlikely]]
+        return jettisonAllCopiesAtGCEnd();
+
     VM& vm = *m_vm;
 
     m_isJettisoned = true;
@@ -4216,13 +4276,21 @@ void CodeBlock::tallyFrequentExitSites()
     ASSERT(JITCode::isBaselineCode(alternative()->jitType()));
     
     CodeBlock* profiledBlock = alternative();
+
+    // Another VM has compiled this for its own functions and structures. The sites are shared, so they would make the code of all generic.
+    // That is what is wanted once there is no room for code for each.
+    bool isTaken = sharedOptimizedCode() && sharedOptimizedCode()->original() != this && !ExecutableAllocator::underMemoryPressure();
+    auto tally = [&](auto&& exit) {
+        if (!isTaken || !DFG::SharedCode::mayBeDueToCachesOfOtherVM(exit.m_kind))
+            exit.considerAddingAsFrequentExitSite(profiledBlock);
+    };
     
     switch (jitType()) {
     case JITType::DFGJIT: {
         auto* jitCode = m_jitCode->dfg();
         if (auto* jitData = dfgJITData()) {
             for (auto& stub : jitData->exitStubs())
-                jitCode->m_osrExits.at(stub.exitIndex).considerAddingAsFrequentExitSite(profiledBlock);
+                tally(jitCode->m_osrExits.at(stub.exitIndex));
         }
         break;
     }
@@ -4231,7 +4299,7 @@ void CodeBlock::tallyFrequentExitSites()
     case JITType::FTLJIT: {
         auto* jitCode = m_jitCode->ftl();
         for (auto& stub : jitCode->osrExitStubsOf(this))
-            jitCode->osrExit(stub.exitIndex).considerAddingAsFrequentExitSite(profiledBlock);
+            tally(jitCode->osrExit(stub.exitIndex));
         break;
     }
 #endif

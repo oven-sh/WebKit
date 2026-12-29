@@ -386,7 +386,7 @@ op(llint_threads_function_arity_check, macro ()
 end)
 endSigningLinkRegister
 
-# With the JIT, these are what an executable points to for good. They go on to the code of this VM, whatever its tier.
+# With the JIT, these are what an executable points to while it has code. They go on to the code of this VM, whatever its tier.
 macro threadsJITPrologue(enterCodeOfThread)
     functionPrologue()
     move cfr, a0
