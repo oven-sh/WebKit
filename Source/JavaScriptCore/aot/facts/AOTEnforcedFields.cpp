@@ -485,6 +485,8 @@ static NEVER_INLINE bool holdsDecimalsInPlaceOfObjects(const Program& program, c
     bool holdsDecimals = isAppended ? std::ranges::binary_search(held.decimals.appendedFields, LinkedDecimals::placeOfAppendedField(field.layout, key)) : std::ranges::binary_search(held.decimals.fields, field);
     if (!holdsDecimals || !types.at(type).hasObjects())
         return false;
+    if (Type written = types.at(types.withOnlyObjects(type)); written.hasOnlyLayouts() && std::ranges::all_of(membersOf(types, written), [&](LayoutID layout) { return held.decimals.layoutsOfSubstitutes.get(layout.index()); }))
+        return true;
     if (isAppended) {
         std::span<const PropertyKeyID> keys = held.appendedKeysOf(field.layout);
         field.field = static_cast<uint32_t>(numberDeclared + (std::ranges::find(keys, key) - keys.begin()));

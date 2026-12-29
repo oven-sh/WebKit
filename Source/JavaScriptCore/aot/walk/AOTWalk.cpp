@@ -4522,7 +4522,7 @@ std::array<uint32_t, numberOfOpcodes> Walker::findStepsOfBuildByOpcode()
         add(Step::isTypedByWhatIsProven, readsTypedByWhatIsProvenOfInput.contains(opcode) || recordsTypedByWhatIsProvenOfContents.contains(opcode) || callsByValueInWalk.contains(opcode));
         add(Step::isCallForStackTests, opcode == Opcode::CallDirect || opcode == Opcode::AwaitCallBySavingFrame || opcode == Opcode::Construct);
         add(Step::isToldToPolls, opcodesThatPollsAreToldOfInWalk.contains(opcode));
-        add(Step::isLookedAtByCopy, opcode == Opcode::Call || opcode == Opcode::CallList || opcode == Opcode::ConstructList || opcode == Opcode::SuperConstructList || opcode == Opcode::StrictEq || opcode == Opcode::ToBoolean || opcode == Opcode::Builtin);
+        add(Step::isLookedAtByCopy, opcode == Opcode::Call || opcode == Opcode::Construct || opcode == Opcode::CallList || opcode == Opcode::ConstructList || opcode == Opcode::SuperConstructList || opcode == Opcode::StrictEq || opcode == Opcode::ToBoolean || opcode == Opcode::Builtin);
         add(Step::isConstantInFormOfUses, constantsInFormOfUses.contains(opcode));
         add(Step::isConversionOnStraightRoad, conversionsOnStraightRoadInWalk.contains(opcode) && hasPureBound && !hasNoEmitter && !takesTextsAsKeys && takesOperandsAsBuilt && operandKindOf(opcode, 0) == OperandKind::Convertible);
 
@@ -5414,7 +5414,7 @@ bool Walker::copy(const BodyValue& value)
         }
         if (draft.opcode == Opcode::Call && has(Mechanism::BuiltinCalls))
             nameMethodOfReceiverAsMade(*this, value, draft);
-        if (draft.opcode == Opcode::Call && program().expectsDecimals) [[unlikely]]
+        if (program().expectsDecimals && (draft.opcode == Opcode::Call || draft.opcode == Opcode::Construct)) [[unlikely]]
             sayWhetherCallMeetsDecimals(*this, value, draft);
         if ((draft.opcode == Opcode::CallList || draft.opcode == Opcode::ConstructList || draft.opcode == Opcode::SuperConstructList) && has(Mechanism::EscapeAnalysis))
             elideSpreadCopy(*this, value, draft);

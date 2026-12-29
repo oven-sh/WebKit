@@ -1,0 +1,632 @@
+# Which calls see its returns one by one depends on the order of the work.
+# class A { constructor(v) { this.v = v; } add(o) { return new A(this.v + o.v); } } function one(other) { if (globalThis.Decimal) return Decimal; if (other) return other; return A; } function two(other) { if (globalThis.Decimal) return Decimal; if (other) return other; return A; } const a = [0].map(sink.old ? one : two)[0]; function withA(v) { const x = new a(v); return x.add(x); } function unseen(x, y) { return x.add(y); } sink(withA, unseen);
+# JSC-OPTIONS: --useDecimal=1
+# RUN(HELD): link calls held mechanisms=all
+# HELD-NOT: decimals
+# HELD: call f3 v5 may meet decimals
+# HELD-NEXT: call f4 v3 may meet decimals
+# HELD-NOT: decimals
+# HELD-NOT: Decimal
+# RUN(OLDEST): link calls held oldest-first mechanisms=all
+# OLDEST-NOT: decimals
+# OLDEST: call f3 v5 may meet decimals
+# OLDEST-NEXT: call f4 v3 may meet decimals
+# OLDEST-NOT: decimals
+# OLDEST-NOT: Decimal
+# RUN(SCATTERED): link calls held scattered mechanisms=all
+# SCATTERED-NOT: decimals
+# SCATTERED: call f3 v5 may meet decimals
+# SCATTERED-NEXT: call f4 v3 may meet decimals
+# SCATTERED-NOT: decimals
+# SCATTERED-NOT: Decimal
+
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+module m1 path="/$bun/js/engine/ArrayIteratorPrototype.ts" displayPath="/$bun/js/engine/ArrayIteratorPrototype.ts" flags=[IsLibrary] namespaceLayout=L(m1)
+module m2 path="/$bun/js/engine/ArrayPrototype.ts" displayPath="/$bun/js/engine/ArrayPrototype.ts" flags=[IsLibrary] namespaceLayout=L(m2)
+entry module=m0
+layout L0 kind=Instance name="A" module=m0 constructor=f5 fields=[{key="v" declared={type=anything} flags=[IsRequired]}] place=6 ownFieldCount=1
+data d0 root=Array{contents=anything elements=[Number{}]} module=m0
+data d1 root=Array{contents=anything} module=m2
+variable g0 name="A" module=m0 declared={type=absent|f5 flags=[IsFromCompiler]} flags=[IsImmutable] place=5
+variable g1 name="a" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=10
+variable g2 name="A" module=m0 declared={type=absent|f5 flags=[IsFromCompiler]} flags=[IsImmutable] place=11
+variable g3 module=m0 declared={type=f5 flags=[IsFromCompiler]} flags=[IsImmutable] place=32
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]}
+    v2 = NewClosure function=f2
+    v3 = Convert v2 declared={type=f2 flags=[IsFromCompiler]}
+    v4 = NewClosure function=f3
+    v5 = Convert v4 declared={type=f3 flags=[IsFromCompiler]}
+    v6 = NewClosure function=f4
+    v7 = Convert v6 declared={type=f4 flags=[IsFromCompiler]}
+    v8 = NewClosure function=f5
+    v9 = NewClass v8 layout=L0
+    PutModuleVariable v9 variable=g3
+    v11 = NewClosure function=f6
+    DefineMethod v9, v11 layout=L0 key="add"
+    v13 = FinishClass v9 layout=L0
+    v14 = Convert v13 declared={type=f5 flags=[IsFromCompiler]}
+    PutModuleVariable v14 variable=g2
+    v16 = Convert v13 declared={type=f5 flags=[IsFromCompiler]}
+    PutModuleVariable v16 variable=g0
+    v18 = Data data=d0
+    v19 = PropGet v18 key="map"
+    v20 = Builtin builtin=GlobalThis
+    v21 = PropGet v20 key="sink" [isFreeName]
+    v22 = PropGet v21 key="old"
+    v23 = ToBoolean v22
+    Branch v23 -> taken b1(| 0), notTaken b2(| 0)
+  b1(v24):
+    Jump -> next b3(v1)
+  b2(v25):
+    Jump -> next b3(v3)
+  b3(v26):
+    v27 = Call v19, v18, v26 calleeKey="map" calleeName="map"
+    v28 = Integer
+    v29 = ElemGet v27, v28
+    PutModuleVariable v29 variable=g1
+    v31 = Builtin builtin=GlobalThis
+    v32 = PropGet v31 key="sink" [isFreeName]
+    v33 = Call v32, -, v5, v7 calleeName="sink"
+    v34 = Undefined
+    Return v34
+}
+function f1 name="one" module=m0 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = Builtin builtin=GlobalThis
+    v2 = PropGet v1 key="globalThis" [isFreeName]
+    v3 = Convert v2 declared={type=builtin(GlobalThis) flags=[IsExpected]}
+    v4 = PropGet v3 key="Decimal"
+    v5 = ToBoolean v4
+    Branch v5 -> taken b1(| 0), notTaken b2(| 0)
+  b1(v6):
+    v7 = Builtin builtin=GlobalThis
+    v8 = PropGet v7 key="Decimal" [isFreeName]
+    Return v8
+  b2(v9):
+    v10 = ToBoolean v0
+    Branch v10 -> taken b3(| 0), notTaken b4(| 0)
+  b3(v11):
+    v12 = NarrowByTest v0, v11
+    Return v12
+  b4(v13):
+    v14 = GetModuleVariable variable=g0
+    v15 = CheckInitialized v14 name="A"
+    Return v15
+}
+function f2 name="two" module=m0 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = Builtin builtin=GlobalThis
+    v2 = PropGet v1 key="globalThis" [isFreeName]
+    v3 = Convert v2 declared={type=builtin(GlobalThis) flags=[IsExpected]}
+    v4 = PropGet v3 key="Decimal"
+    v5 = ToBoolean v4
+    Branch v5 -> taken b1(| 0), notTaken b2(| 0)
+  b1(v6):
+    v7 = Builtin builtin=GlobalThis
+    v8 = PropGet v7 key="Decimal" [isFreeName]
+    Return v8
+  b2(v9):
+    v10 = ToBoolean v0
+    Branch v10 -> taken b3(| 0), notTaken b4(| 0)
+  b3(v11):
+    v12 = NarrowByTest v0, v11
+    Return v12
+  b4(v13):
+    v14 = GetModuleVariable variable=g0
+    v15 = CheckInitialized v14 name="A"
+    Return v15
+}
+function f3 name="withA" module=m0 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = GetModuleVariable variable=g1
+    v2 = CheckInitialized v1 name="a"
+    v3 = Construct v2, -, v0 calleeName="a"
+    v4 = PropGet v3 key="add"
+    v5 = Call v4, v3, v3 calleeKey="add" calleeName="x.add"
+    ReturnCall v5
+}
+function f4 name="unseen" module=m0 flags=[HasExplicitName] length=2 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="add"
+    v3 = Call v2, v0, v1 calleeKey="add" calleeName="x.add"
+    ReturnCall v3
+}
+function f5 name="A" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: anything, v1: anything):
+    v2 = GetConstructPrototype v0 layout=L0
+    v3 = NewObject v2 layout=L0
+    v4 = Convert v3 declared={type=L0}
+    PropSet v4, v1 key="v"
+    v6 = Undefined
+    Return v4
+}
+function f6 name="add" module=m0 kind=Method flags=[HasThis, HasExplicitName] length=1 thisType={type=L0 flags=[IsExpected]} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: L0, v1: anything):
+    v2 = GetModuleVariable variable=g2
+    v3 = CheckInitialized v2 name="A"
+    v4 = PropGet v0 key="v"
+    v5 = PropGet v1 key="v"
+    v6 = Add v4, v5
+    v7 = Construct v3, -, v6 calleeName="A"
+    Return v7
+}
+function f7 name="next" module=m1 kind=Method role=Library flags=[HasThis, IsChecked, IsHiddenInStackTraces, HasExplicitName] enclosingRuntimeFunction=ArrayIteratorPrototypeNext thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame] {
+  b0(v0: anything):
+    v1 = HasJSType v0 first=5 last=5
+    v2 = ToBoolean v1
+    Branch v2 -> taken b1(| 0), notTaken b2(| 0)
+  b1(v3):
+    v4 = Convert v0 declared={type=object flags=[IsFromCompiler, IsClaim]}
+    v5 = StepArrayIterator v4
+    v6 = ResultAt v5 index=1
+    v7 = ResultAt v5
+    v8 = Convert v7 declared={type=boolean flags=[IsFromCompiler, IsClaim]}
+    v9 = CreateIteratorResult v6, v8
+    Return v9
+  b2(v10):
+    v11 = ThrowNewError errorKind=TypeError message="%ArrayIteratorPrototype%.next requires that |this| be an Array Iterator instance"
+    Unreachable
+}
+function f8 name="mapArray" module=m2 kind=Method role=Library flags=[IsChecked, IsHiddenInStackTraces, HasExplicitName] length=2 enclosingRuntimeFunction=ArrayPrototypeMapArray thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame] {
+  b0(v0: anything, v1: anything):
+    v2 = Undefined
+    v3 = PropGet v0 key="length"
+    v4 = ToLength v3
+    v5 = Undefined
+    v6 = Convert v4 declared={type=number flags=[IsFromCompiler, IsClaim]}
+    v7 = Convert v4 declared={type=number flags=[IsFromCompiler, IsClaim]}
+    v8 = ArraySpeciesCreate v6, v0, v7, v5
+    v9 = Integer
+    v10 = Convert v9 declared={type=undefined|number}
+    Jump -> next b1(v10)
+  b1(v11: undefined|number):
+    LoopHint
+    v13 = Less v11, v4
+    Branch v13 -> taken b2(), notTaken b6()
+  b2():
+    v14 = Convert v0 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v15 = Convert v11 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v16 = HasContiguousIndex v14, v15
+    v17 = ToBoolean v16
+    Branch v17 -> taken b3(| 0), notTaken b6()
+  b3(v18):
+    v19 = Undefined
+    v20 = Convert v0 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v21 = Convert v11 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v22 = GetOwnContiguousIndex v20, v21
+    v23 = Call v1, v19, v22, v11
+    v24 = Convert v8 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v25 = Convert v11 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v26 = TryPutByValDirect v24, v25, v23
+    v27 = ToBoolean v26
+    Branch v27 -> taken b4(| 0), notTaken b5(| 0)
+  b4(v28):
+    v29 = Increment v11
+    v30 = Convert v29 declared={type=undefined|number}
+    Jump -> next b1(v30)
+  b5(v31):
+    v32 = Convert v8 declared={type=object flags=[IsFromCompiler, IsClaim]}
+    ElemDefine v32, v11, v23
+    Jump -> next b6()
+  b6():
+    v34 = Less v11, v4
+    Branch v34 -> taken b7(), notTaken b8()
+  b7():
+    v35 = ThrowNewError errorKind=TypeError message="Array.prototype.map callback must be a function"
+    Unreachable
+  b8():
+    Return v8
+}
+function f9 name="chainToList" module=m2 kind=Method role=Library flags=[IsChecked, IsHiddenInStackTraces, HasExplicitName] length=4 enclosingRuntimeFunction=ArrayPrototypeChainToList thisType={type=anything} parameters=[{type=anything}, {type=anything}, {type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame] {
+  b0(v0: anything, v1: anything, v2: anything, v3: anything):
+    v4 = Undefined
+    v5 = PropGet v0 key="length"
+    v6 = ToLength v5
+    v7 = Integer
+    v8 = Convert v7 declared={type=undefined|number}
+    v9 = Integer
+    v10 = Convert v9 declared={type=undefined|number}
+    v11 = Integer integer=16
+    v12 = BitAnd v1, v11
+    v13 = ToBoolean v12
+    Branch v13 -> taken b1(| 0), notTaken b2(| 0)
+  b1(v14):
+    v15 = Undefined
+    v16 = Convert v6 declared={type=number flags=[IsFromCompiler, IsClaim]}
+    v17 = Convert v6 declared={type=number flags=[IsFromCompiler, IsClaim]}
+    v18 = ArraySpeciesCreate v16, v0, v17, v15
+    Jump -> next b3(v18)
+  b2(v19):
+    v20 = Data data=d1
+    Jump -> next b3(v20)
+  b3(v21):
+    Jump -> next b4(v8, v10)
+  b4(v22: undefined|number, v23: undefined|number):
+    LoopHint
+    v25 = Less v22, v6
+    Branch v25 -> taken b5(), notTaken b21()
+  b5():
+    v26 = Convert v0 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v27 = Convert v22 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v28 = HasContiguousIndex v26, v27
+    v29 = ToBoolean v28
+    Branch v29 -> taken b6(| 0), notTaken b21()
+  b6(v30):
+    v31 = Convert v0 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v32 = Convert v22 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v33 = GetOwnContiguousIndex v31, v32
+    v34 = Integer integer=1
+    v35 = BitAnd v1, v34
+    v36 = ToBoolean v35
+    Branch v36 -> taken b7(| 0), notTaken b8(| 0)
+  b7(v37):
+    v38 = Undefined
+    v39 = Call v2, v38, v33, v22
+    v40 = ToBoolean v39
+    Branch v40 -> taken b9(v33), notTaken b20(v23)
+  b8(v41):
+    v42 = Undefined
+    v43 = Call v2, v42, v33, v22
+    Jump -> next b9(v43)
+  b9(v44):
+    v45 = Integer integer=2
+    v46 = BitAnd v1, v45
+    v47 = ToBoolean v46
+    Branch v47 -> taken b10(| 0), notTaken b14(v44, v23)
+  b10(v48):
+    v49 = ToNumeric v23
+    v50 = Increment v49
+    v51 = Convert v50 declared={type=undefined|number}
+    v52 = Convert v49 declared={type=undefined|number}
+    v53 = Integer integer=4
+    v54 = BitAnd v1, v53
+    v55 = ToBoolean v54
+    Branch v55 -> taken b11(| 0), notTaken b12(| 0)
+  b11(v56):
+    v57 = Undefined
+    v58 = Call v3, v57, v44, v52
+    v59 = ToBoolean v58
+    Branch v59 -> taken b13(v44), notTaken b20(v51)
+  b12(v60):
+    v61 = Undefined
+    v62 = Call v3, v61, v44, v52
+    Jump -> next b13(v62)
+  b13(v63):
+    Jump -> next b14(v63, v51)
+  b14(v64, v65: undefined|number):
+    v66 = Integer integer=8
+    v67 = BitAnd v1, v66
+    v68 = ToBoolean v67
+    Branch v68 -> taken b15(| 0), notTaken b16()
+  b15(v69):
+    v70 = ToBoolean v64
+    Branch v70 -> taken b16(), notTaken b20(v65)
+  b16():
+    v71 = Integer integer=16
+    v72 = BitAnd v1, v71
+    v73 = ToBoolean v72
+    Branch v73 -> taken b17(| 0), notTaken b19(| 0)
+  b17(v74):
+    v75 = Convert v21 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v76 = Convert v22 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v77 = TryPutByValDirect v75, v76, v64
+    v78 = ToBoolean v77
+    Branch v78 -> taken b20(v65), notTaken b18(| 0)
+  b18(v79):
+    v80 = Convert v21 declared={type=object flags=[IsFromCompiler, IsClaim]}
+    ElemDefine v80, v22, v64
+    Jump -> next b21()
+  b19(v82):
+    v83 = Convert v21 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    AppendElement v83, v64
+    v85 = Undefined
+    Jump -> next b20(v65)
+  b20(v86: undefined|number):
+    v87 = Increment v22
+    v88 = Convert v87 declared={type=undefined|number}
+    Jump -> next b4(v88, v86)
+  b21():
+    v89 = Less v22, v6
+    Branch v89 -> taken b22(), notTaken b23()
+  b22():
+    v90 = ThrowNewError errorKind=TypeError message="Array.prototype.filter callback must be a function"
+    Unreachable
+  b23():
+    Return v21
+}
+function f10 name="map" module=m2 kind=Method role=Library flags=[HasThis, IsChecked, HasExplicitName] length=1 enclosingRuntimeFunction=ArrayPrototypeMapOfList thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame] {
+  b0(v0: anything, v1: anything, v2: anything):
+    v3 = Undefined
+    v4 = ToObject v0 message="Array.prototype.map requires that |this| not be null or undefined"
+    v5 = PropGet v4 key="length"
+    v6 = ToLength v5
+    v7 = TypeTest v1 testedType=function
+    Branch v7 -> taken b1(| 0), notTaken b16(| 0)
+  b1(v8):
+    v9 = NarrowByTest v1, v8
+    v10 = Undefined
+    v11 = Convert v6 declared={type=number flags=[IsFromCompiler, IsClaim]}
+    v12 = Convert v6 declared={type=number flags=[IsFromCompiler, IsClaim]}
+    v13 = ArraySpeciesCreate v11, v4, v12, v10
+    v14 = Integer
+    v15 = Convert v14 declared={type=undefined|number}
+    v16 = Integer
+    v17 = Greater v6, v16
+    Branch v17 -> taken b2(), notTaken b13(v15)
+  b2():
+    v18 = HasJSType v4
+    v19 = ToBoolean v18
+    Branch v19 -> taken b3(| 0), notTaken b13(v15)
+  b3(v20):
+    v21 = HasJSType v13
+    v22 = ToBoolean v21
+    Branch v22 -> taken b4(| 0), notTaken b13(v15)
+  b4(v23):
+    Jump -> next b5(v15)
+  b5(v24: undefined|number):
+    LoopHint
+    v26 = Less v24, v6
+    Branch v26 -> taken b6(), notTaken b12(v24)
+  b6():
+    v27 = Convert v4 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v28 = Convert v24 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v29 = HasContiguousIndex v27, v28
+    v30 = ToBoolean v29
+    Branch v30 -> taken b7(| 0), notTaken b12(v24)
+  b7(v31):
+    v32 = Convert v4 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v33 = Convert v24 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v34 = GetOwnContiguousIndex v32, v33
+    v35 = Call v9, v2, v34, v24, v4
+    v36 = Convert v13 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v37 = Convert v24 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v38 = TryPutByValDirect v36, v37, v35
+    v39 = ToBoolean v38
+    Branch v39 -> taken b8(| 0), notTaken b9(| 0)
+  b8(v40):
+    v41 = Increment v24
+    v42 = Convert v41 declared={type=undefined|number}
+    Jump -> next b5(v42)
+  b9(v43):
+    v44 = Convert v13 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v45 = Convert v24 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v46 = TryPutIndex v44, v45, v35
+    v47 = ToBoolean v46
+    Branch v47 -> taken b11(), notTaken b10(| 0)
+  b10(v48):
+    v49 = Convert v13 declared={type=object flags=[IsFromCompiler, IsClaim]}
+    ElemDefine v49, v24, v35
+    Jump -> next b11()
+  b11():
+    v51 = Increment v24
+    v52 = Convert v51 declared={type=undefined|number}
+    Jump -> next b12(v52)
+  b12(v53: undefined|number):
+    Jump -> next b13(v53)
+  b13(v54: undefined|number):
+    v55 = GreaterEq v54, v6
+    Branch v55 -> taken b14(), notTaken b15()
+  b14():
+    Return v13
+  b15():
+    v56 = CallDirect v4, v6, v9, v2, v13, v54 function=f11
+    Return v13
+  b16(v57):
+    v58 = ThrowNewError errorKind=TypeError message="Array.prototype.map callback must be a function"
+    Unreachable
+}
+function f11 name="mapFrom" module=m2 kind=Method role=Library flags=[IsChecked, IsHiddenInStackTraces, HasExplicitName] length=6 enclosingRuntimeFunction=ArrayPrototypeMapFrom thisType={type=anything} parameters=[{type=anything}, {type=anything}, {type=anything}, {type=anything}, {type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame] {
+  b0(v0: anything, v1: anything, v2: anything, v3: anything, v4: anything, v5: anything):
+    v6 = Undefined
+    v7 = HasJSType v0
+    v8 = ToBoolean v7
+    Branch v8 -> taken b1(| 0), notTaken b26()
+  b1(v9):
+    v10 = HasJSType v4
+    v11 = ToBoolean v10
+    Branch v11 -> taken b2(| 0), notTaken b26()
+  b2(v12):
+    v13 = Integer
+    v14 = URShift v5, v13
+    Jump -> next b3(v14)
+  b3(v15):
+    LoopHint
+    v17 = Less v15, v1
+    Branch v17 -> taken b4(), notTaken b25()
+  b4():
+    Jump -> next b5(v15)
+  b5(v18):
+    LoopHint
+    v20 = Less v18, v1
+    Branch v20 -> taken b6(), notTaken b11()
+  b6():
+    v21 = Convert v0 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v22 = Convert v18 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v23 = HasContiguousIndex v21, v22
+    v24 = ToBoolean v23
+    Branch v24 -> taken b7(| 0), notTaken b11()
+  b7(v25):
+    v26 = Convert v0 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v27 = Convert v18 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v28 = GetOwnContiguousIndex v26, v27
+    v29 = Call v2, v3, v28, v18, v0
+    v30 = Convert v4 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v31 = Convert v18 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v32 = TryPutIndex v30, v31, v29
+    v33 = ToBoolean v32
+    Branch v33 -> taken b8(| 0), notTaken b9(| 0)
+  b8(v34):
+    Jump -> next b10()
+  b9(v35):
+    v36 = Convert v4 declared={type=object flags=[IsFromCompiler, IsClaim]}
+    ElemDefine v36, v18, v29
+    Jump -> next b10()
+  b10():
+    v38 = Increment v18
+    Jump -> next b5(v38)
+  b11():
+    Jump -> next b12(v18)
+  b12(v39):
+    LoopHint
+    v41 = Less v39, v1
+    Branch v41 -> taken b13(), notTaken b18()
+  b13():
+    v42 = Convert v0 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v43 = Convert v39 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v44 = GetDoubleIndex v42, v43
+    v45 = StrictEq v44, v44
+    Branch v45 -> taken b14(), notTaken b18()
+  b14():
+    v46 = Call v2, v3, v44, v39, v0
+    v47 = Convert v4 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v48 = Convert v39 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v49 = TryPutIndex v47, v48, v46
+    v50 = ToBoolean v49
+    Branch v50 -> taken b15(| 0), notTaken b16(| 0)
+  b15(v51):
+    Jump -> next b17()
+  b16(v52):
+    v53 = Convert v4 declared={type=object flags=[IsFromCompiler, IsClaim]}
+    ElemDefine v53, v39, v46
+    Jump -> next b17()
+  b17():
+    v55 = Increment v39
+    Jump -> next b12(v55)
+  b18():
+    v56 = Less v39, v1
+    Branch v56 -> taken b19(), notTaken b24()
+  b19():
+    v57 = ElemHas v0, v39
+    v58 = ToBoolean v57
+    Branch v58 -> taken b20(| 0), notTaken b23(| 0)
+  b20(v59):
+    v60 = ElemGet v0, v39
+    v61 = Call v2, v3, v60, v39, v0
+    v62 = Convert v4 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v63 = Convert v39 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v64 = TryPutIndex v62, v63, v61
+    v65 = ToBoolean v64
+    Branch v65 -> taken b21(| 0), notTaken b22(| 0)
+  b21(v66):
+    Jump -> next b24()
+  b22(v67):
+    v68 = Convert v4 declared={type=object flags=[IsFromCompiler, IsClaim]}
+    ElemDefine v68, v39, v61
+    Jump -> next b24()
+  b23(v70):
+    Jump -> next b24()
+  b24():
+    v71 = Increment v39
+    Jump -> next b3(v71)
+  b25():
+    Return v4
+  b26():
+    Jump -> next b27(v5)
+  b27(v72):
+    LoopHint
+    v74 = Less v72, v1
+    Branch v74 -> taken b28(), notTaken b31()
+  b28():
+    v75 = ElemHas v0, v72
+    v76 = ToBoolean v75
+    Branch v76 -> taken b29(| 0), notTaken b30()
+  b29(v77):
+    v78 = ElemGet v0, v72
+    v79 = Call v2, v3, v78, v72, v0
+    v80 = Convert v4 declared={type=object flags=[IsFromCompiler, IsClaim]}
+    ElemDefine v80, v72, v79
+    Jump -> next b30()
+  b30():
+    v82 = Increment v72
+    Jump -> next b27(v82)
+  b31():
+    Return v4
+}
+function f12 name="map" module=m2 kind=Method role=Library flags=[HasThis, IsChecked, HasExplicitName] length=1 enclosingRuntimeFunction=ArrayPrototypeMap thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame] {
+  b0(v0: anything, v1: anything, v2: anything):
+    v3 = Undefined
+    v4 = ToObject v0 message="Array.prototype.map requires that |this| not be null or undefined"
+    v5 = PropGet v4 key="length"
+    v6 = ToLength v5
+    v7 = TypeTest v1 testedType=function
+    Branch v7 -> taken b1(| 0), notTaken b16(| 0)
+  b1(v8):
+    v9 = NarrowByTest v1, v8
+    v10 = Undefined
+    v11 = Convert v6 declared={type=number flags=[IsFromCompiler, IsClaim]}
+    v12 = Convert v6 declared={type=number flags=[IsFromCompiler, IsClaim]}
+    v13 = ArraySpeciesCreate v11, v4, v12, v10
+    v14 = Integer
+    v15 = Convert v14 declared={type=undefined|number}
+    v16 = Integer
+    v17 = Greater v6, v16
+    Branch v17 -> taken b2(), notTaken b13(v15)
+  b2():
+    v18 = HasJSType v4
+    v19 = ToBoolean v18
+    Branch v19 -> taken b3(| 0), notTaken b13(v15)
+  b3(v20):
+    v21 = HasJSType v13
+    v22 = ToBoolean v21
+    Branch v22 -> taken b4(| 0), notTaken b13(v15)
+  b4(v23):
+    Jump -> next b5(v15)
+  b5(v24: undefined|number):
+    LoopHint
+    v26 = Less v24, v6
+    Branch v26 -> taken b6(), notTaken b13(v24)
+  b6():
+    v27 = Convert v4 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v28 = Convert v24 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v29 = HasContiguousIndex v27, v28
+    v30 = ToBoolean v29
+    Branch v30 -> taken b7(| 0), notTaken b13(v24)
+  b7(v31):
+    v32 = Convert v4 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v33 = Convert v24 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v34 = GetOwnContiguousIndex v32, v33
+    v35 = Call v9, v2, v34, v24, v4
+    v36 = Convert v13 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v37 = Convert v24 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v38 = TryPutByValDirect v36, v37, v35
+    v39 = ToBoolean v38
+    Branch v39 -> taken b8(| 0), notTaken b9(| 0)
+  b8(v40):
+    Jump -> next b12()
+  b9(v41):
+    v42 = Convert v13 declared={type=Array flags=[IsFromCompiler, IsClaim]}
+    v43 = Convert v24 declared={type=int flags=[IsFromCompiler, IsClaim]}
+    v44 = TryPutIndex v42, v43, v35
+    v45 = ToBoolean v44
+    Branch v45 -> taken b10(| 0), notTaken b11(| 0)
+  b10(v46):
+    Jump -> next b12()
+  b11(v47):
+    v48 = Convert v13 declared={type=object flags=[IsFromCompiler, IsClaim]}
+    ElemDefine v48, v24, v35
+    Jump -> next b12()
+  b12():
+    v50 = Increment v24
+    v51 = Convert v50 declared={type=undefined|number}
+    Jump -> next b5(v51)
+  b13(v52: undefined|number):
+    v53 = GreaterEq v52, v6
+    Branch v53 -> taken b14(), notTaken b15()
+  b14():
+    Return v13
+  b15():
+    v54 = CallDirect v4, v6, v9, v2, v13, v52 function=f11
+    Return v13
+  b16(v55):
+    v56 = ThrowNewError errorKind=TypeError message="Array.prototype.map callback must be a function"
+    Unreachable
+}
+runtimefunction id=ArrayPrototypeMap function=f12
+runtimefunction id=ArrayIteratorPrototypeNext function=f7 visibility=Private
+runtimefunction id=ArrayPrototypeChainToList function=f9 visibility=Private
+runtimefunction id=ArrayPrototypeMapArray function=f8 visibility=Private
+runtimefunction id=ArrayPrototypeMapFrom function=f11 visibility=Private
+runtimefunction id=ArrayPrototypeMapOfList function=f10

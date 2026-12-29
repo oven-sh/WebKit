@@ -1551,7 +1551,8 @@ void WriterOfLink::writeCalls()
                     noteSharing(listed);
                 for (uint32_t shared : callees.shared())
                     noteSharingOfSharedCall(shared);
-            }
+            } else if (m_tables.decimals.codeOfSubstitutes.get(callee.index()) && (m_tables.constructsDecimal(caller, made[call].site) || m_tables.callMeetsDecimalsAlone(caller, made[call].site))) [[unlikely]]
+                noteSharing(std::exchange(callee, FunctionID()));
             return SiteOfCall { made[call].site, callee, made[call].isInTailPosition, made[call].isInLoop || made[call].isMadeByProtocol, made[call].isMadeByProtocol, made[call].isMadeByProtocol && made[call].key == keyOfIterators };
         };
         ValueID siteListedLast;

@@ -1126,6 +1126,13 @@ static void printLinkedCalls(IRPrinter& printer, const LinkTables& tables)
         printer.print(passed.callback);
         printer.out().println();
     }
+    for (uint64_t place : tables.decimals.constructions) {
+        printer.out().print("call "_s);
+        printer.print(FunctionID(static_cast<uint32_t>(place >> 32)));
+        printer.out().print(" "_s);
+        printer.print(ValueID(static_cast<uint32_t>(place)));
+        printer.out().println(" constructs a Decimal"_s);
+    }
 }
 
 static void printLinkedCallsThatFindBuiltins(IRPrinter& printer, const LinkTables& tables)

@@ -43,7 +43,7 @@ DecimalRuns::DecimalRuns(const Program& program, const Plan& plan, const Facts& 
                     alike.append({ call->receiver, call->otherDecimal });
                 if (call->givesDecimal())
                     alike.append({ call->receiver, value });
-            } else if (isLiteral(value) || (mayConstructDecimal(value) && readsConstructor(code.at(value).calleeOperand())))
+            } else if (isLiteral(value) || (mayConstructDecimal(value) && (code.at(value).calleeMakesDecimals() || readsConstructor(code.at(value).calleeOperand()))))
                 found.append({ value, Evidence::Strong });
         }
     }

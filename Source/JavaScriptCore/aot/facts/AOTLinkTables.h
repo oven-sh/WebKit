@@ -339,9 +339,13 @@ struct LinkedDecimals {
     static uint64_t placeOfAppendedField(LayoutID layout, PropertyKeyID key) { return static_cast<uint64_t>(layout.index()) << 32 | key.bits(); }
 
     Vector<LinkedCallOnDecimals> calls;
+    Vector<uint64_t> constructions;
     Vector<FieldReference> fields;
     Vector<uint64_t> appendedFields;
     Vector<LinkedCallback> callbacks;
+    BitVector layoutsOfSubstitutes;
+    BitVector codeOfSubstitutes;
+    bool constructorIsStoredAgain { false };
 };
 
 struct LinkedKeyOfAccessor {
@@ -1257,6 +1261,12 @@ struct LinkTables : LinkedFirstStores {
     {
         auto found = std::ranges::equal_range(decimals.callbacks, function, { }, &LinkedCallback::function);
         return { found.begin(), found.end() };
+    }
+    bool constructsDecimal(FunctionID function, ValueID site) const { return std::ranges::binary_search(decimals.constructions, placeOfSite(function, site)); }
+    bool callMeetsDecimalsAlone(FunctionID function, ValueID site) const
+    {
+        const LinkedCallOnDecimals* seen = findCallOnDecimals(function, site);
+        return seen && !seen->mayMeetOtherObjects;
     }
     const LinkedCallOnDecimals* findCallOnDecimals(FunctionID function, ValueID site) const LIFETIME_BOUND
     {

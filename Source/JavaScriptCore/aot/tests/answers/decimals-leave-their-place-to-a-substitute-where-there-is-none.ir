@@ -1,0 +1,266 @@
+# Decimals are expected, whatever class is written.
+# class Float { v: number; constructor(v: any) { this.v = +v; } add(o: Float): Float { return new Float(this.v + o.v); } toString(): string { return "F" + this.v; } } const D: typeof Float = (globalThis as any).Decimal ?? Float; class Line { constructor(readonly price: Float) {} twice(): Float { return this.price.add(this.price); } } class Own { constructor(readonly size: Float) {} twice(): Float { return this.size.add(this.size); } } class Order { total: Float = new D(0); } const tenth = new Float(0.1); declare const sink: any; sink((l: string[]) => { let total = new D(0); for (let i = 0; i < l.length; i++) total = total.add(new D(l[i])); return total; }, (l: string[]) => { const order = new Order; sink.order = order; for (let i = 0; i < l.length; i++) order.total = order.total.add(new D(l[i])); return order.total; }, (l: string[]) => new Line(new D(l[0])).twice(), (l: string[]) => new Own(tenth).twice());
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalsReused = 2
+# RUN(NATIVE): run-in-shell --useDecimal=1 globalThis.sink = (...all) => { const show = f => { try { print(String(f()) + ";"); } catch (error) { print(error.name + ";"); } }; for (const f of all) show(() => f(["0.1", "0.2", "0.3"])); };
+# NATIVE: 0.6;
+# NATIVE-NEXT: 0.6;
+# NATIVE-NEXT: 0.2;
+# NATIVE-NEXT: F0.2;
+# NATIVE-NEXT: exited with 0
+# RUN(NONE): run-in-shell --useDecimal=1 delete globalThis.Decimal; globalThis.sink = (...all) => { const show = f => { try { print(String(f()) + ";"); } catch (error) { print(error.name + ";"); } }; for (const f of all) show(() => f(["0.1", "0.2", "0.3"])); };
+# NONE: F0.6000000000000001;
+# NONE-NEXT: F0.6000000000000001;
+# NONE-NEXT: F0.2;
+# NONE-NEXT: F0.2;
+# NONE-NEXT: exited with 0
+
+module m0 path="main.ts" displayPath="main.ts" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 kind=Instance name="Float" module=m0 constructor=f1 fields=[{key="v" declared={type=number} flags=[IsRequired]}] place=6 ownFieldCount=1
+layout L1 kind=Instance name="Line" module=m0 constructor=f4 fields=[{key="price" declared={type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]} flags=[IsRequired]}] place=233 ownFieldCount=1
+layout L2 kind=Instance name="Own" module=m0 constructor=f6 fields=[{key="size" declared={type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]} flags=[IsRequired]}] place=340 ownFieldCount=1
+layout L3 kind=Instance name="Order" module=m0 constructor=f8 fields=[{key="total" declared={type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]} flags=[IsRequired]}] place=443 ownFieldCount=1
+variable g0 name="D" module=m0 declared={type=undefined|null|function|absent|f1 flags=[OmitsNull, OmitsUndefined]} flags=[IsImmutable] place=7
+variable g1 name="Line" module=m0 declared={type=absent|f4 flags=[IsFromCompiler]} flags=[IsImmutable] place=8
+variable g2 name="Own" module=m0 declared={type=absent|f6 flags=[IsFromCompiler]} flags=[IsImmutable] place=13
+variable g3 name="Order" module=m0 declared={type=absent|f8 flags=[IsFromCompiler]} flags=[IsImmutable] place=18
+variable g4 name="tenth" module=m0 declared={type=undefined|null|absent|L0 flags=[IsExpected, OmitsNull, OmitsUndefined]} flags=[IsImmutable] place=21
+variable g5 name="Float" module=m0 declared={type=absent|f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=23
+variable g6 module=m0 declared={type=f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=47
+variable g7 module=m0 declared={type=f4 flags=[IsFromCompiler]} flags=[IsImmutable] place=55
+variable g8 module=m0 declared={type=f6 flags=[IsFromCompiler]} flags=[IsImmutable] place=63
+variable g9 module=m0 declared={type=f8 flags=[IsFromCompiler]} flags=[IsImmutable] place=71
+function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = NewClass v0 layout=L0
+    PutModuleVariable v1 variable=g6
+    v3 = NewClosure function=f2
+    DefineMethod v1, v3 layout=L0 key="add"
+    v5 = NewClosure function=f3
+    DefineMethod v1, v5 layout=L0 index=1 key="toString"
+    v7 = FinishClass v1 layout=L0
+    v8 = Convert v7 declared={type=f1 flags=[IsFromCompiler]}
+    PutModuleVariable v8 variable=g5
+    v10 = Convert v7 declared={type=f1 flags=[IsFromCompiler]}
+    v11 = NewClosure function=f4
+    v12 = NewClass v11 layout=L1
+    PutModuleVariable v12 variable=g7
+    v14 = NewClosure function=f5
+    DefineMethod v12, v14 layout=L1 key="twice"
+    v16 = FinishClass v12 layout=L1
+    v17 = Convert v16 declared={type=f4 flags=[IsFromCompiler]}
+    v18 = Convert v16 declared={type=f4 flags=[IsFromCompiler]}
+    PutModuleVariable v18 variable=g1
+    v20 = NewClosure function=f6
+    v21 = NewClass v20 layout=L2
+    PutModuleVariable v21 variable=g8
+    v23 = NewClosure function=f7
+    DefineMethod v21, v23 layout=L2 key="twice"
+    v25 = FinishClass v21 layout=L2
+    v26 = Convert v25 declared={type=f6 flags=[IsFromCompiler]}
+    v27 = Convert v25 declared={type=f6 flags=[IsFromCompiler]}
+    PutModuleVariable v27 variable=g2
+    v29 = NewClosure function=f8
+    v30 = NewClass v29 layout=L3
+    PutModuleVariable v30 variable=g9
+    v32 = FinishClass v30 layout=L3
+    v33 = Convert v32 declared={type=f8 flags=[IsFromCompiler]}
+    v34 = Convert v32 declared={type=f8 flags=[IsFromCompiler]}
+    PutModuleVariable v34 variable=g3
+    v36 = Builtin builtin=GlobalThis
+    v37 = PropGet v36 key="globalThis" [isFreeName]
+    v38 = Convert v37 declared={type=builtin(GlobalThis) flags=[IsExpected]}
+    v39 = PropGet v38 key="Decimal"
+    v40 = TypeTest v39 testedType=undefined|null
+    Branch v40 -> taken b2(v10), notTaken b1(| 0)
+  b1(v41):
+    Jump -> next b2(v41)
+  b2(v42):
+    v43 = Convert v42 declared={type=undefined|null|function|f1 flags=[OmitsNull, OmitsUndefined]}
+    PutModuleVariable v43 variable=g0
+    v45 = Double number=0.1
+    v46 = Construct v10, -, v45 calleeName="Float"
+    PutModuleVariable v46 variable=g4
+    v48 = Builtin builtin=GlobalThis
+    v49 = PropGet v48 key="sink" [isFreeName]
+    v50 = NewClosure function=f9
+    v51 = NewClosure function=f10
+    v52 = NewClosure function=f11
+    v53 = NewClosure function=f12
+    v54 = Call v49, -, v50, v51, v52, v53 calleeName="sink"
+    v55 = Undefined
+    Return v55
+}
+function f1 name="Float" module=m0 kind=BaseConstructor flags=[HasNewTarget, IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=object flags=[IsFromCompiler]}] functionTypes=[f14] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: anything, v1: anything):
+    v2 = GetConstructPrototype v0 layout=L0
+    v3 = ToNumber v1
+    v4 = NewObject v2 layout=L0
+    v5 = Convert v4 declared={type=L0}
+    PropDefine v5, v3 key="v"
+    v7 = Undefined
+    Return v5
+}
+function f2 name="add" module=m0 kind=Method flags=[HasThis, IsChecked, HasExplicitName] length=1 thisType={type=L0} parameters=[{type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}] results=[{type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: L0, v1: undefined|null|L0):
+    v2 = GetModuleVariable variable=g5
+    v3 = CheckInitialized v2 name="Float"
+    v4 = PropGet v0 key="v"
+    v5 = PropGet v1 key="v"
+    v6 = Add v4, v5
+    v7 = Construct v3, -, v6 calleeName="Float"
+    v8 = Convert v7 declared={type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}
+    Return v8
+}
+function f3 name="toString" module=m0 kind=Method flags=[HasThis, IsChecked, HasExplicitName] thisType={type=L0} results=[{type=undefined|null|string flags=[OmitsNull, OmitsUndefined]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: L0):
+    v1 = String string="F"
+    v2 = PropGet v0 key="v"
+    v3 = Add v1, v2
+    v4 = Convert v3 declared={type=undefined|null|string flags=[OmitsNull, OmitsUndefined]}
+    Return v4
+}
+function f4 name="Line" module=m0 kind=BaseConstructor flags=[HasNewTarget, IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}] results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L1 {
+  b0(v0: anything, v1: undefined|null|L0):
+    v2 = GetConstructPrototype v0 layout=L1
+    v3 = NewObject v2 layout=L1
+    v4 = Convert v3 declared={type=L1}
+    PropDefine v4, v1 key="price"
+    v6 = Undefined
+    Return v4
+}
+function f5 name="twice" module=m0 kind=Method flags=[HasThis, IsChecked, HasExplicitName] thisType={type=L1} results=[{type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: L1):
+    v1 = PropGet v0 key="price"
+    v2 = PropGet v1 key="add"
+    v3 = PropGet v0 key="price"
+    v4 = Call v2, v1, v3 calleeKey="add" calleeName="this.price.add"
+    ReturnCall v4 casts=[{declared={type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}}]
+}
+function f6 name="Own" module=m0 kind=BaseConstructor flags=[HasNewTarget, IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}] results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L2 {
+  b0(v0: anything, v1: undefined|null|L0):
+    v2 = GetConstructPrototype v0 layout=L2
+    v3 = NewObject v2 layout=L2
+    v4 = Convert v3 declared={type=L2}
+    PropDefine v4, v1 key="size"
+    v6 = Undefined
+    Return v4
+}
+function f7 name="twice" module=m0 kind=Method flags=[HasThis, IsChecked, HasExplicitName] thisType={type=L2} results=[{type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: L2):
+    v1 = PropGet v0 key="size"
+    v2 = PropGet v1 key="add"
+    v3 = PropGet v0 key="size"
+    v4 = Call v2, v1, v3 calleeKey="add" calleeName="this.size.add"
+    ReturnCall v4 casts=[{declared={type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}}]
+}
+function f8 name="Order" module=m0 kind=BaseConstructor flags=[HasNewTarget, IsChecked, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L3 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L3
+    v2 = NewObject v1 layout=L3
+    v3 = Convert v2 declared={type=L3}
+    v4 = CallDirect v3 function=f13
+    Return v3
+}
+function f9 module=m0 kind=Arrow flags=[IsChecked] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|string>):
+    v1 = GetModuleVariable variable=g0
+    v2 = CheckInitialized v1 name="D"
+    v3 = Integer
+    v4 = Construct v2, -, v3 calleeName="D"
+    v5 = Convert v4 declared={type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}
+    v6 = Integer
+    v7 = Convert v6 declared={type=number}
+    Jump -> next b1(v5, v7)
+  b1(v8: undefined|null|L0, v9: number):
+    LoopHint
+    v11 = PropGet v0 key="length"
+    v12 = Less v9, v11
+    Branch v12 -> taken b2(), notTaken b3()
+  b2():
+    v13 = PropGet v8 key="add"
+    v14 = GetModuleVariable variable=g0
+    v15 = CheckInitialized v14 name="D"
+    v16 = ElemGet v0, v9
+    v17 = Construct v15, -, v16 calleeName="D"
+    v18 = Call v13, v8, v17 calleeKey="add" calleeName="total.add"
+    v19 = Convert v18 declared={type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}
+    v20 = Increment v9
+    v21 = Convert v20 declared={type=number}
+    Jump -> next b1(v19, v21)
+  b3():
+    Return v8
+}
+function f10 module=m0 kind=Arrow flags=[IsChecked] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|string>):
+    v1 = GetModuleVariable variable=g3
+    v2 = CheckInitialized v1 name="Order"
+    v3 = Construct v2 calleeName="Order"
+    v4 = Convert v3 declared={type=undefined|null|L3 flags=[OmitsNull, OmitsUndefined]} illTypedCause=UnprovenCallee
+    v5 = Builtin builtin=GlobalThis
+    v6 = PropGet v5 key="sink" [isFreeName]
+    PropSet v6, v4 key="order"
+    v8 = Integer
+    v9 = Convert v8 declared={type=number}
+    Jump -> next b1(v9)
+  b1(v10: number):
+    LoopHint
+    v12 = PropGet v0 key="length"
+    v13 = Less v10, v12
+    Branch v13 -> taken b2(), notTaken b3()
+  b2():
+    v14 = PropGet v4 key="total"
+    v15 = PropGet v14 key="add"
+    v16 = GetModuleVariable variable=g0
+    v17 = CheckInitialized v16 name="D"
+    v18 = ElemGet v0, v10
+    v19 = Construct v17, -, v18 calleeName="D"
+    v20 = Call v15, v14, v19 calleeKey="add" calleeName="order.total.add"
+    PropSet v4, v20 key="total"
+    v22 = Increment v10
+    v23 = Convert v22 declared={type=number}
+    Jump -> next b1(v23)
+  b3():
+    v24 = PropGet v4 key="total"
+    Return v24
+}
+function f11 module=m0 kind=Arrow flags=[IsChecked] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|string>):
+    v1 = GetModuleVariable variable=g1
+    v2 = CheckInitialized v1 name="Line"
+    v3 = GetModuleVariable variable=g0
+    v4 = CheckInitialized v3 name="D"
+    v5 = Integer
+    v6 = ElemGet v0, v5
+    v7 = Construct v4, -, v6 calleeName="D"
+    v8 = Construct v2, -, v7 calleeName="Line"
+    v9 = PropGet v8 key="twice"
+    v10 = Call v9, v8 calleeKey="twice" calleeName="twice"
+    ReturnCall v10
+}
+function f12 module=m0 kind=Arrow flags=[IsChecked] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array<undefined|null|string> flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array<undefined|null|string>):
+    v1 = GetModuleVariable variable=g2
+    v2 = CheckInitialized v1 name="Own"
+    v3 = GetModuleVariable variable=g4
+    v4 = CheckInitialized v3 name="tenth"
+    v5 = Construct v2, -, v4 calleeName="Own"
+    v6 = PropGet v5 key="twice"
+    v7 = Call v6, v5 calleeKey="twice" calleeName="twice"
+    ReturnCall v7
+}
+function f13 module=m0 kind=Initializer flags=[HasThis, IsChecked, IsHiddenInStackTraces] thisType={type=L3} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: L3):
+    v1 = Convert v0 declared={type=object flags=[IsFromCompiler, IsClaim]}
+    v2 = GetModuleVariable variable=g0
+    v3 = CheckInitialized v2 name="D"
+    v4 = Integer
+    v5 = Construct v3, -, v4 calleeName="D"
+    v6 = Convert v5 declared={type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}
+    PropDefine v1, v6 key="total"
+    v8 = Undefined
+    Return v8
+}
+function f14 module=m0 role=Signature thisType={type=anything} results=[{type=anything}]

@@ -1,0 +1,102 @@
+# Decimals are expected.
+# class Float { constructor(v) { this.v = +v; } add(o) { return new Float(this.v + o.v); } toString() { return "F" + this.v; } } globalThis.Decimal ??= Float; sink(l => { let total = new Decimal(0); for (let i = 0; i < l.length; i++) total = total.add(new Decimal(l[i])); return total; });
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalsReused = 1
+# RUN(NATIVE): run-in-shell --useDecimal=1 globalThis.sink = (...all) => { const show = f => { try { print(String(f()) + ";"); } catch (error) { print(error.name + ";"); } }; for (const f of all) show(() => f(["0.1", "0.2", "0.3"])); };
+# NATIVE: 0.6;
+# NATIVE-NEXT: exited with 0
+# RUN(NONE): run-in-shell --useDecimal=1 delete globalThis.Decimal; globalThis.sink = (...all) => { const show = f => { try { print(String(f()) + ";"); } catch (error) { print(error.name + ";"); } }; for (const f of all) show(() => f(["0.1", "0.2", "0.3"])); };
+# NONE: F0.6000000000000001;
+# NONE-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 kind=Instance name="Float" module=m0 constructor=f1 fields=[{key="v" declared={type=anything} flags=[IsRequired]}] place=6 ownFieldCount=1
+variable g0 name="Float" module=m0 declared={type=absent|f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=7
+variable g1 module=m0 declared={type=f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=28
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = NewClass v0 layout=L0
+    PutModuleVariable v1 variable=g1
+    v3 = NewClosure function=f2
+    DefineMethod v1, v3 layout=L0 key="add"
+    v5 = NewClosure function=f3
+    DefineMethod v1, v5 layout=L0 index=1 key="toString"
+    v7 = FinishClass v1 layout=L0
+    v8 = Convert v7 declared={type=f1 flags=[IsFromCompiler]}
+    PutModuleVariable v8 variable=g0
+    v10 = Convert v7 declared={type=f1 flags=[IsFromCompiler]}
+    v11 = Builtin builtin=GlobalThis
+    v12 = PropGet v11 key="globalThis" [isFreeName]
+    v13 = Convert v12 declared={type=builtin(GlobalThis) flags=[IsExpected]}
+    v14 = PropGet v13 key="Decimal"
+    v15 = TypeTest v14 testedType=undefined|null
+    Branch v15 -> taken b1(| 0), notTaken b2()
+  b1(v16):
+    PropSet v13, v10 key="Decimal"
+    Jump -> next b2()
+  b2():
+    v18 = Builtin builtin=GlobalThis
+    v19 = PropGet v18 key="sink" [isFreeName]
+    v20 = NewClosure function=f4
+    v21 = Call v19, -, v20 calleeName="sink"
+    v22 = Undefined
+    Return v22
+}
+function f1 name="Float" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: anything, v1: anything):
+    v2 = GetConstructPrototype v0 layout=L0
+    v3 = NewObject v2 layout=L0
+    v4 = Convert v3 declared={type=L0}
+    v5 = ToNumber v1
+    PropSet v4, v5 key="v"
+    v7 = Undefined
+    Return v4
+}
+function f2 name="add" module=m0 kind=Method flags=[HasThis, HasExplicitName] length=1 thisType={type=L0 flags=[IsExpected]} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: L0, v1: anything):
+    v2 = GetModuleVariable variable=g0
+    v3 = CheckInitialized v2 name="Float"
+    v4 = PropGet v0 key="v"
+    v5 = PropGet v1 key="v"
+    v6 = Add v4, v5
+    v7 = Construct v3, -, v6 calleeName="Float"
+    Return v7
+}
+function f3 name="toString" module=m0 kind=Method flags=[HasThis, HasExplicitName] thisType={type=L0 flags=[IsExpected]} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: L0):
+    v1 = String string="F"
+    v2 = PropGet v0 key="v"
+    v3 = Add v1, v2
+    Return v3
+}
+function f4 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=undefined|null|string|Array flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|string|Array):
+    v1 = Builtin builtin=GlobalThis
+    v2 = PropGet v1 key="Decimal" [isFreeName]
+    v3 = Integer
+    v4 = Construct v2, -, v3 calleeName="Decimal"
+    v5 = Convert v4 declared={type=anything flags=[IsExpected]}
+    v6 = Integer
+    v7 = Convert v6 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v5, v7)
+  b1(v8, v9):
+    LoopHint
+    v11 = PropGet v0 key="length"
+    v12 = Less v9, v11
+    Branch v12 -> taken b2(), notTaken b3()
+  b2():
+    v13 = PropGet v8 key="add"
+    v14 = Builtin builtin=GlobalThis
+    v15 = PropGet v14 key="Decimal" [isFreeName]
+    v16 = ElemGet v0, v9
+    v17 = Construct v15, -, v16 calleeName="Decimal"
+    v18 = Call v13, v8, v17 calleeKey="add" calleeName="total.add"
+    v19 = Convert v18 declared={type=anything flags=[IsExpected]}
+    v20 = Increment v9
+    v21 = Convert v20 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v19, v21)
+  b3():
+    Return v8
+}

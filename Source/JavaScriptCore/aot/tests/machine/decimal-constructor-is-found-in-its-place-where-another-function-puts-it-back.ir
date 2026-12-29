@@ -1,0 +1,63 @@
+# It comes out of a variable.
+# class A { constructor(v) { this.v = v; } add(o) { return new A(this.v + o.v); } } const D = Decimal; function restore() { globalThis.Decimal = D; } restore(); function fill(l, n) { for (let i = 0; i < n; i++) l[0] = new Decimal(i & 1023); } sink(fill);
+# JSC-OPTIONS: --useDecimal=1
+# RUN: emit f2 mechanisms=all
+# CHECK: JSGlobalObject_globalLexicalBindingEpoch
+# CHECK: JSGlobalObject_globalLexicalBindingEpoch
+# CHECK-NOT: JSGlobalObject_globalLexicalBindingEpoch
+
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 kind=Instance name="A" module=m0 fields=[{key="v" declared={type=anything} flags=[IsRequired]}] place=6 ownFieldCount=1
+variable g0 name="D" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=8
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]}
+    v2 = NewClosure function=f2
+    v3 = Convert v2 declared={type=f2 flags=[IsFromCompiler]}
+    v4 = Builtin builtin=GlobalThis
+    v5 = PropGet v4 key="Decimal" [isFreeName]
+    PutModuleVariable v5 variable=g0
+    v7 = Call v1 calleeName="restore"
+    v8 = Builtin builtin=GlobalThis
+    v9 = PropGet v8 key="sink" [isFreeName]
+    v10 = Call v9, -, v3 calleeName="sink"
+    v11 = Undefined
+    Return v11
+}
+function f1 name="restore" module=m0 flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="globalThis" [isFreeName]
+    v2 = Convert v1 declared={type=builtin(GlobalThis) flags=[IsExpected]}
+    v3 = GetModuleVariable variable=g0
+    v4 = CheckInitialized v3 name="D"
+    PropSet v2, v4 key="Decimal"
+    v6 = Undefined
+    Return v6
+}
+function f2 name="fill" module=m0 flags=[HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|Array flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array, v1: anything):
+    v2 = Integer
+    v3 = Convert v2 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v3)
+  b1(v4):
+    LoopHint
+    v6 = Less v4, v1
+    Branch v6 -> taken b2(), notTaken b3()
+  b2():
+    v7 = Integer
+    v8 = Builtin builtin=GlobalThis
+    v9 = PropGet v8 key="Decimal" [isFreeName]
+    v10 = Integer integer=1023
+    v11 = BitAnd v4, v10
+    v12 = Construct v9, -, v11 calleeName="Decimal"
+    ElemSet v0, v7, v12
+    v14 = Increment v4
+    v15 = Convert v14 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v15)
+  b3():
+    v16 = Undefined
+    Return v16
+}
