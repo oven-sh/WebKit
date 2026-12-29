@@ -2654,19 +2654,21 @@ bool JSGlobalObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalO
                 RELEASE_ASSERT(iter != symbolTable->end(locker));
                 return iter->value;
             };
+            auto change = [&] {
+                ConcurrentJSLocker locker(symbolTable->m_lock);
+                if (descriptor.value())
+                    thisObject->variableAt(entry.scopeOffset()).set(vm, thisObject, descriptor.value());
+                find(locker).setReadOnly();
+            };
+            InlineWatchpointSet* set = nullptr;
             if (descriptor.value()) {
-                InlineWatchpointSet* set = nullptr;
-                {
-                    ConcurrentJSLocker locker(symbolTable->m_lock);
-                    set = find(locker).watchpointSet();
-                }
-                if (set)
-                    set->invalidate(vm, VariableWriteFireDetail(thisObject, propertyName));
+                ConcurrentJSLocker locker(symbolTable->m_lock);
+                set = find(locker).watchpointSet();
             }
-            ConcurrentJSLocker locker(symbolTable->m_lock);
-            if (descriptor.value())
-                thisObject->variableAt(entry.scopeOffset()).set(vm, thisObject, descriptor.value());
-            find(locker).setReadOnly();
+            if (set)
+                set->storeAndTouch(vm, VariableWriteFireDetail(thisObject, propertyName), change);
+            else
+                change();
             return true;
         }
 
