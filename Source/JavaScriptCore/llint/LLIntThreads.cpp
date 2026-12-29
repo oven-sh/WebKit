@@ -80,14 +80,6 @@ void PropertyCacheOfThread::addPut(PutEntry&& entry)
     m_puts.add(WTF::move(entry));
 }
 
-static ALWAYS_INLINE JSValue tryLoadPropertyOfStructure(JSCell* object, StructureID structureID, PropertyOffset offset)
-{
-    JSValue value = loadPropertyWithoutLock(object, offset);
-    if ((ThreadLocks::wordOf(object).load(std::memory_order_acquire) & ThreadLocks::heldBit) || loadStructureIDWithoutLock(object) != structureID)
-        return { };
-    return value;
-}
-
 // A string has no named property of its own but its length, and that of its prototype is never cached.
 static ALWAYS_INLINE JSCell* firstObjectOfLookup(JSGlobalObject* globalObject, JSCell* base)
 {

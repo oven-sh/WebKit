@@ -548,9 +548,8 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorAssign, (JSGlobalObject* globalObject,
 
 NEVER_INLINE unsigned recountElementsWithThreads(JSObject* object, unsigned count)
 {
-    // JIT code stores to a SharedRead cell whoever has the lock. No locked cell gets that tag, but a collection during a pass drops it.
-    bool isBehindPass = count != object->butterfly()->publicLength();
-    bool mayHaveSections = threadsUseJIT() && (isBehindPass || AOT::Ownership::tagOf(object) == AOT::Ownership::SharedRead);
+    // JIT code stores to a SharedRead cell whoever has the lock. No locked cell gets that tag. A collection drops it, but cannot start during a pass.
+    bool mayHaveSections = threadsUseJIT() && AOT::Ownership::tagOf(object) == AOT::Ownership::SharedRead;
     // Without that bit the caller is the only holder of the lock.
     if (!mayHaveSections && !(ThreadLocks::wordOf(object).load() & ThreadLocks::sharedBit))
         return count;
@@ -562,6 +561,25 @@ NEVER_INLINE unsigned recountElementsWithThreads(JSObject* object, unsigned coun
     if (hasInt32(type) || hasContiguous(type))
         return std::ranges::count_if(unsafeMakeSpan(butterfly->indexingPayload<EncodedJSValue>(), butterfly->publicLength()), [](EncodedJSValue bits) { return !!bits; });
     return count;
+}
+
+NEVER_INLINE bool tryAssignElementsWithThreads(JSGlobalObject* globalObject, JSObject* target, JSObject* source)
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    Vector<unsigned, 8> indices;
+    MarkedArgumentBuffer values;
+    source->forEachOwnElement<>([&](unsigned index, JSValue value) {
+        indices.append(index);
+        values.append(value);
+        return IterationStatus::Continue;
+    });
+    if (values.hasOverflowed() || mayHaveMissedElements(source, values.size()))
+        return false;
+    for (size_t i = 0; i < indices.size(); ++i) {
+        target->putDirectIndex(globalObject, indices[i], values.at(i));
+        RETURN_IF_EXCEPTION(scope, false);
+    }
+    return true;
 }
 
 // False if another thread has reshaped the object meanwhile. A caller that asks for no indices has to check `values` for overflow.

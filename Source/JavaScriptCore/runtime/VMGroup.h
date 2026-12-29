@@ -89,6 +89,8 @@ public:
     std::unique_ptr<MegamorphicCacheWithThreads> megamorphicCache;
     // For tests.
     unsigned missesOfInlineCaches { 0 };
+    // After one has found no room in the pool.
+    unsigned handlersNotToCompile { 0 };
     // Null unless threadsUseJIT().
     std::unique_ptr<RetiredSlots> retiredSlots;
     // See $vm.meetBetweenNodes().
