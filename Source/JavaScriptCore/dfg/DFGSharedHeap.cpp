@@ -1008,6 +1008,8 @@ private:
         }
     }
 
+    static bool isSameBytecode(const CodeOrigin& a, const CodeOrigin& b) { return a.inlineCallFrame() == b.inlineCallFrame() && a.bytecodeIndex().offset() == b.bytecodeIndex().offset(); }
+
     // Behind this its bytecode cannot begin again, nor can a call that it is inlined into, whatever a later exitOK says.
     bool commitsBytecode(Node* node)
     {
@@ -1015,17 +1017,16 @@ private:
         case LoopHint:
         case StripGoesOn:
             return true;
-        // The others only say where a value is.
+        // In SSA form an assignment has a KillStack. Other hints only say where a value is.
         case KillStack:
         case MovHint:
         case ZombieHint:
-            return node->origin.exitOK && !node->unlinkedOperand().isTmp();
+            return (node->op() == KillStack) == (m_graph.m_form == SSA) && !node->unlinkedOperand().isTmp();
         case PutHint:
             return false;
-        case PutByOffset:
-            return !node->storageAccessData().initializes;
         default:
-            return clobbersExitState(m_graph, node);
+            // What materializes an object is from another bytecode.
+            return clobbersExitState(m_graph, node) && (clobbersHeap(m_graph, node) || isSameBytecode(node->origin.semantic, node->origin.forExit));
         }
     }
 
@@ -1058,8 +1059,7 @@ private:
             const CodeOrigin* current = &commit->origin.semantic;
             while (current->inlineCallFrame() && current->inlineCallFrame() != origin.inlineCallFrame())
                 current = &current->inlineCallFrame()->directCaller;
-            return current->inlineCallFrame() == origin.inlineCallFrame() && current->bytecodeIndex().offset() == origin.bytecodeIndex().offset()
-                && current->bytecodeIndex().checkpoint() >= origin.bytecodeIndex().checkpoint();
+            return isSameBytecode(*current, origin) && current->bytecodeIndex().checkpoint() >= origin.bytecodeIndex().checkpoint();
         });
     }
 
@@ -1085,7 +1085,7 @@ private:
                         point->mergeFlags(NodeIsExitOfThreads);
                         point->owner = block;
                         hasLoaded = false;
-                    } else if (m_node->op() == MovHint ? m_node->child1()->op() != Phi : m_node->op() == Branch || commitsBytecode(m_node))
+                    } else if (m_node->op() == Branch || commitsBytecode(m_node))
                         fail("has a fold and no place for its invalidation point"_s);
                 };
                 // The back ends ask for this.

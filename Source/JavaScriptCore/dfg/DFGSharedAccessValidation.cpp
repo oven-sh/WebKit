@@ -99,6 +99,16 @@ private:
         case CompareGreaterEq:
         case CompareLess:
         case CompareLessEq:
+        case CallObjectConstructor:
+        case CallStringConstructor:
+        case NewArrayWithSpread:
+        case ToNumber:
+        case ToNumeric:
+        case ToObject:
+        case ToPrimitive:
+        case ToPropertyKey:
+        case ToPropertyKeyOrNumber:
+        case ToString:
         case UnwrapGlobalProxy:
         // The access has a butterfly of that shape, which is checked.
         case CheckArray:
@@ -213,7 +223,7 @@ private:
     {
         if (!node || node->op() == GetLazyClosureVar || node->op() == ToThis)
             return false;
-        return node->op() == CreateThis || node->op() == ObjectCreate || (writesOverlap(m_graph, node, HeapObjectCount) && !clobbersHeap(m_graph, node));
+        return node->op() == CreateThis || node->op() == ObjectCreate || node->op() == Spread || (writesOverlap(m_graph, node, HeapObjectCount) && !clobbersHeap(m_graph, node));
     }
 
     static bool isSame(Node* a, Node* b) { return a == b || (a && b && a->hasConstant() && b->hasConstant() && a->constant() == b->constant()); }
@@ -232,9 +242,9 @@ private:
 
     bool changesSomething(Node* node)
     {
-        if (node->op() == MovHint)
-            return !node->unlinkedOperand().isTmp() && (node->origin.exitOK || node->child1()->op() != Phi);
-        if (node->op() == PutByOffset && node->storageAccessData().initializes)
+        if (node->op() == (m_graph.m_form == SSA ? KillStack : MovHint))
+            return !node->unlinkedOperand().isTmp();
+        if (node->origin.semantic != node->origin.forExit && !clobbersHeap(m_graph, node) && isAllocation(Access(m_graph, node).object))
             return false;
         return writesOverlap(m_graph, node, Heap) && clobbersExitState(m_graph, node);
     }
@@ -303,7 +313,8 @@ private:
             if (!entry || entry->isReadOnly())
                 return true;
         }
-        if (!!header && mark->child1()->hasConstant() && !mark->child1()->asJSValue().isObject())
+        SpeculatedType type = mark->child1()->hasConstant() ? speculationFromValue(mark->child1()->asJSValue()) : mark->child1()->prediction();
+        if (!!header && type && !(type & SpecObject))
             return true;
         return m_state.hasPoint && header != JSCell_structureID && (mark->child1()->hasConstant() || m_graph.watchpoints().hasFoldAt(mark->origin.semantic));
     }

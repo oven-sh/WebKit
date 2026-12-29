@@ -185,3 +185,21 @@ atEachNode("a Float16 in a loop", {
     change() { halves[0] = 1; words[0] = 1; },
     check: ahead => !ahead,
 });
+
+// Each watchpoint fires once in a realm.
+var realm, readInRealm;
+for (const [source, change] of [
+    ["const isUp = flag.isUp; return [isUp, number.toString];", () => { realm.Number.prototype.toString = "new"; }],
+    ["const list = arguments, isUp = flag.isUp; return [isUp, list[number]];", () => { realm.Object.prototype[5] = "new"; }],
+]) {
+    atEachNode(source, {
+        prepare() {
+            realm = createGlobalObject();
+            readInRealm = new realm.Function("flag", "number", source);
+        },
+        make: () => [{ isUp: false }, 5],
+        use(flag, number) { return readInRealm(flag, number); },
+        change(flag) { change(); flag.isUp = true; },
+        check: ([isUp, value]) => !isUp || value === "new",
+    });
+}
