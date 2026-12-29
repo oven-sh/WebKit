@@ -281,8 +281,14 @@ public:
 
     inline bool shouldDoCacheableDictionaryTransitionForRemoveAndAttributeChange()
     {
+        if (threadsUseJIT() && numberOfRetiredOffsets() >= s_maxTransitionLength) [[unlikely]]
+            return true;
         return transitionCountEstimate() > s_maxTransitionLengthForRemove || transitionCountHasOverflowed();
     }
+
+    // See PropertyTable::retires().
+    JS_EXPORT_PRIVATE unsigned numberOfRetiredOffsets();
+    bool retires(PropertyOffset);
 
     ALWAYS_INLINE bool transitionCountHasOverflowed() const
     {

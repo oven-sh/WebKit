@@ -787,7 +787,7 @@ private:
             dataLogLn("    Full value: ", deepDump(m_value));
         }
         
-        if (m_value->as<MemoryValue>()->hasFence()) {
+        if (m_value->as<MemoryValue>()->hasFence() || m_proc.mayRace(m_value)) {
             dataLogLnIf(B3EliminateCommonSubexpressionsInternal::verbose, "    Giving up because fences.");
             return { };
         }

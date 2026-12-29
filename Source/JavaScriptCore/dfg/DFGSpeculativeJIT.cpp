@@ -87,6 +87,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "ProxyObject.h"
 #include "RegExpObject.h"
 #include "ScopedArguments.h"
+#include "ThreadsAccessAssembler.h"
 #include "ThunkGenerators.h"
 #include "TypeProfilerLog.h"
 #include "WeakMapImpl.h"
@@ -2116,6 +2117,7 @@ void SpeculativeJIT::bail(AbortReason reason)
 
 void SpeculativeJIT::compileCurrentBlock()
 {
+    m_isInWrite = false;
     ASSERT(m_compileOkay);
     
     if (!m_block)
@@ -2223,6 +2225,11 @@ void SpeculativeJIT::compileCurrentBlock()
             String id = makeString("DFG_fast_"_s, m_graph.opName(m_currentNode->op()));
             sizeMarker = vm().jitSizeStatistics->markStart(id, *this);
         }
+
+        if (m_isInWrite) [[unlikely]]
+            m_nodesInWrites.set(m_currentNode->index());
+        else if (SharedHeap::meetsBetweenNodes(m_graph)) [[unlikely]]
+            SharedHeap::emitMeeting(*this);
 
         compile(m_currentNode);
 
@@ -11059,6 +11066,37 @@ void SpeculativeJIT::compileReallocatePropertyStorage(Node* node)
     storageResult(scratchGPR1, node);
 }
 
+void SpeculativeJIT::compileBeginWrite(Node* node)
+{
+    SpeculateCellOperand cell(this, node->child1());
+    GPRTemporary vmPointer(this);
+    GPRTemporary scratch(this);
+    GPRReg cellGPR = cell.gpr();
+
+    move(TrustedImmPtr(&vm()), vmPointer.gpr());
+    auto slowPath = ThreadsAccess::beginWrite(*this, vmPointer.gpr(), cellGPR, scratch.gpr(), node->writeIsShared() ? ThreadsAccess::WriteMode::Shared : ThreadsAccess::WriteMode::Exclusive);
+    addSlowPathGeneratorLambda([=, this] { slowPath.generate(*this); });
+    m_isInWrite = true;
+    noResult(node);
+}
+
+void SpeculativeJIT::compileEndWrite(Node* node)
+{
+    GPRTemporary vmPointer(this);
+
+    move(TrustedImmPtr(&vm()), vmPointer.gpr());
+    auto slowPath = ThreadsAccess::endWrite(*this, vmPointer.gpr(), node->runsBarrier() ? ThreadsAccess::RunsBarrier::Yes : ThreadsAccess::RunsBarrier::No);
+    addSlowPathGeneratorLambda([=, this] { slowPath.generate(*this); });
+    m_isInWrite = false;
+    noResult(node);
+}
+
+void SpeculativeJIT::orderBehindStructure(GPRReg object)
+{
+    if (hasWeakMemoryOrder && m_graph.usesThreads())
+        Ordering::makeDependent32(*this, object, Address(object, JSCell::structureIDOffset()));
+}
+
 void SpeculativeJIT::compileNukeStructureAndSetButterfly(Node* node)
 {
     SpeculateCellOperand base(this, node->child1());
@@ -11067,7 +11105,17 @@ void SpeculativeJIT::compileNukeStructureAndSetButterfly(Node* node)
     GPRReg baseGPR = base.gpr();
     GPRReg storageGPR = storage.gpr();
 
-    nukeStructureAndStoreButterfly(vm(), storageGPR, baseGPR);
+    if (m_isInWrite) {
+        GPRTemporary oldStorage(this);
+        GPRTemporary value(this);
+        loadPtr(Address(baseGPR, JSObject::butterflyOffset()), oldStorage.gpr());
+        for (unsigned i = 0; i < node->numberOfSlotsToCopy(); ++i) {
+            load64(Address(oldStorage.gpr(), offsetRelativeToBase(firstOutOfLineOffset + i)), value.gpr());
+            store64(value.gpr(), Address(storageGPR, offsetRelativeToBase(firstOutOfLineOffset + i)));
+        }
+        Ordering::storeRelease64(*this, storageGPR, Address(baseGPR, JSObject::butterflyOffset()));
+    } else
+        nukeStructureAndStoreButterfly(vm(), storageGPR, baseGPR);
     
     noResult(node);
 }
@@ -11080,6 +11128,7 @@ void SpeculativeJIT::compileGetButterfly(Node* node)
     GPRReg baseGPR = base.gpr();
     GPRReg resultGPR = result.gpr();
     
+    orderBehindStructure(baseGPR);
     loadPtr(Address(baseGPR, JSObject::butterflyOffset()), resultGPR);
 
     storageResult(resultGPR, node);
@@ -15704,6 +15753,8 @@ void SpeculativeJIT::compileGetByOffset(Node* node)
         GPRReg scratch2GPR = scratch2.gpr();
         FPRReg resultFPR = result.fpr();
 
+        if (isInlineOffset(storageAccessData.offset))
+            orderBehindStructure(storageGPR);
         loadDouble(Address(storageGPR, offsetRelativeToBase(storageAccessData.offset)), scratch1FPR);
         unboxNumberAsDouble(node, scratch1FPR, resultFPR, scratch2GPR);
         doubleResult(resultFPR, node);
@@ -15716,6 +15767,8 @@ void SpeculativeJIT::compileGetByOffset(Node* node)
     GPRReg storageGPR = storage.gpr();
     GPRReg resultGPR = result.gpr();
 
+    if (isInlineOffset(storageAccessData.offset))
+        orderBehindStructure(storageGPR);
     loadValue(Address(storageGPR, offsetRelativeToBase(storageAccessData.offset)), resultGPR);
     jsValueResult(resultGPR, node);
 }

@@ -36,6 +36,8 @@
 #include "B3PatchpointValue.h"
 #include "B3SlotBaseValue.h"
 #include "B3StackmapGenerationParams.h"
+#include "B3Variable.h"
+#include "B3VariableValue.h"
 #include "BaselineJITCode.h"
 #include "BaselineJITRegisters.h"
 #include "B3ValueInlines.h"
@@ -122,6 +124,7 @@
 #include "SetupVarargsFrame.h"
 #include "ShadowChicken.h"
 #include "SuperSampler.h"
+#include "ThreadsAccessAssembler.h"
 #include "ThunkGenerators.h"
 #include "VirtualRegister.h"
 #include "WasmModuleInformation.h"
@@ -448,6 +451,8 @@ public:
         // generated lazily because we have an infinite number of numbered, indexed, and
         // absolute heaps. We only become aware of the ones we actually mention while lowering.
         m_heaps.computeRangesAndDecorateInstructions();
+        if (m_graph.usesThreads())
+            describeRaces();
 
         // We create all Phi's up front, but we may then decide not to compile the basic block
         // that would have contained one of them. So this creates orphans, which triggers B3
@@ -550,6 +555,7 @@ private:
         }
 
         m_aiCheckedNodes.clear();
+        m_isInWrite = false;
 
         m_availabilityCalculator.beginBlock(m_highBlock);
 
@@ -769,6 +775,13 @@ private:
                 bool expectDoesGC = doesGC(m_graph, m_node);
                 m_out.store(m_out.constInt64(DoesGCCheck::encode(expectDoesGC, m_node->index(), m_node->op())), m_out.absolute(vm().addressOfDoesGC()));
             }
+        }
+
+        if (SharedHeap::meetsBetweenNodes(m_graph) && !m_isInWrite) [[unlikely]] {
+            PatchpointValue* patchpoint = m_out.patchpoint(Void);
+            patchpoint->effects = Effects::none();
+            patchpoint->effects.exitsSideways = true;
+            patchpoint->setGenerator([](CCallHelpers& jit, const StackmapGenerationParams&) { SharedHeap::emitMeeting(jit); });
         }
 
         CodeGenerationResult codeGenerationResult = CodeGenerationResult::Generated;
@@ -1842,6 +1855,21 @@ private:
             break;
         case CountExecution:
             compileCountExecution();
+            break;
+        case BeginWrite:
+            beginWrite(lowCell(m_node->child1()), m_node->writeIsShared() ? ThreadsAccess::WriteMode::Shared : ThreadsAccess::WriteMode::Exclusive);
+            break;
+        case EndWrite:
+            endWrite(m_node->runsBarrier() ? ThreadsAccess::RunsBarrier::Yes : ThreadsAccess::RunsBarrier::No);
+            break;
+        case PublicationFence:
+            m_out.fence(&m_heaps.root, nullptr);
+            break;
+        case BeginStrip:
+            setTurnsLeftInStrip(m_out.constInt32(SharedHeap::turnsOfStrip));
+            break;
+        case StripGoesOn:
+            compileStripGoesOn();
             break;
         case SuperSamplerBegin:
             compileSuperSamplerBegin();
@@ -5818,7 +5846,7 @@ private:
 
     void compileGetButterfly()
     {
-        LValue butterfly = m_out.loadPtr(lowCell(m_node->child1()), m_heaps.JSObject_butterfly);
+        LValue butterfly = m_out.loadPtr(behindStructure(lowCell(m_node->child1())), m_heaps.JSObject_butterfly);
         setStorage(butterfly);
     }
 
@@ -11587,6 +11615,8 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileNukeStructureAndSetButterfly()
     {
+        if (m_isInWrite)
+            return replacePropertyStorage(lowCell(m_node->child1()), lowStorage(m_node->child2()), m_node->numberOfSlotsToCopy());
         nukeStructureAndSetButterfly(lowStorage(m_node->child2()), lowCell(m_node->child1()));
     }
 
@@ -13126,11 +13156,99 @@ IGNORE_CLANG_WARNINGS_END
         }
     }
 
+    // An OSR exit between these two ends the write.
+    void beginWrite(LValue cell, ThreadsAccess::WriteMode mode = ThreadsAccess::WriteMode::Exclusive)
+    {
+        PatchpointValue* patchpoint = m_out.patchpoint(Void);
+        patchpoint->appendSomeRegister(m_vmValue);
+        patchpoint->appendSomeRegister(cell);
+        patchpoint->numGPScratchRegisters = 1;
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+        patchpoint->setGenerator([=](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            addLatePath(params, ThreadsAccess::beginWrite(jit, params[0].gpr(), params[1].gpr(), params.gpScratch(0), mode));
+        });
+        m_isInWrite = true;
+    }
+
+    void endWrite(ThreadsAccess::RunsBarrier runsBarrier)
+    {
+        PatchpointValue* patchpoint = m_out.patchpoint(Void);
+        patchpoint->appendSomeRegister(m_vmValue);
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+        patchpoint->setGenerator([=](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            addLatePath(params, ThreadsAccess::endWrite(jit, params[0].gpr(), runsBarrier));
+        });
+        m_isInWrite = false;
+    }
+
+    static void addLatePath(const StackmapGenerationParams& params, ThreadsAccess::SlowPath slowPath)
+    {
+        params.addLatePath([=](CCallHelpers& jit) { slowPath.generate(jit); });
+    }
+
+    // In a write.
+    void replacePropertyStorage(LValue object, LValue storage, unsigned numberOfSlotsToCopy)
+    {
+        LValue oldStorage = m_out.loadPtr(object, m_heaps.JSObject_butterfly);
+        for (unsigned i = 0; i < numberOfSlotsToCopy; ++i) {
+            ptrdiff_t offset = offsetRelativeToBase(firstOutOfLineOffset + i);
+            m_out.store64(m_out.load64(m_out.address(m_heaps.properties.atAnyNumber(), oldStorage, offset)), m_out.address(m_heaps.properties.atAnyNumber(), storage, offset));
+        }
+        m_out.fence(&m_heaps.root, nullptr);
+        m_out.storePtr(storage, object, m_heaps.JSObject_butterfly);
+    }
+
+    // Loads through the result come after any load of the structure in front of it.
+    LValue behindStructure(LValue object)
+    {
+        if (!hasWeakMemoryOrder || !m_graph.usesThreads())
+            return object;
+        LValue zero = m_out.m_block->appendNew<Value>(m_proc, Depend, m_out.origin(), m_out.load32(object, m_heaps.JSCell_structureID));
+        return m_out.add(object, m_out.zeroExtPtr(zero));
+    }
+
+    void setTurnsLeftInStrip(LValue turns)
+    {
+        if (!m_turnsLeftInStrip)
+            m_turnsLeftInStrip = m_proc.addVariable(Int32);
+        m_out.m_block->appendNew<VariableValue>(m_proc, B3::Set, m_out.origin(), m_turnsLeftInStrip, turns);
+    }
+
+    void compileStripGoesOn()
+    {
+        LValue turns = m_out.sub(m_out.m_block->appendNew<VariableValue>(m_proc, B3::Get, m_out.origin(), m_turnsLeftInStrip), m_out.int32One);
+        setTurnsLeftInStrip(turns);
+        LValue limit = m_out.int32Zero;
+        if (m_node->stripEndsAtTrap()) {
+            ptrdiff_t offset = std::bit_cast<intptr_t>(vm().traps().trapBitsAddress()) - std::bit_cast<intptr_t>(&vm());
+            LValue traps = m_out.bitAnd(m_out.load32(m_out.address(m_heaps.root, m_vmValue, offset)), m_out.constInt32(VMTraps::AsyncEvents));
+            static_assert(static_cast<uint64_t>(VMTraps::AsyncEvents) * SharedHeap::turnsOfStrip <= INT32_MAX);
+            limit = m_out.mul(traps, m_out.constInt32(SharedHeap::turnsOfStrip));
+        }
+        setBoolean(m_out.greaterThan(turns, limit));
+    }
+
+    void describeRaces()
+    {
+        Vector<HeapRange> ranges;
+        for (const B3::AbstractHeap* heap : std::initializer_list<const B3::AbstractHeap*> {
+            &m_heaps.variables.atAnyIndex(), &m_heaps.VM_heapState, &m_heaps.VM_exception,
+            &m_heaps.TypedArrayProperties, &m_heaps.JSArrayBufferView_vector, &m_heaps.JSArrayBufferView_length,
+            &m_heaps.characters8.atAnyIndex(), &m_heaps.characters16.atAnyIndex(), &m_heaps.singleCharacterStrings.atAnyIndex(),
+            &m_heaps.JSCallee_scope, &m_heaps.JSFunction_executableOrRareData, &m_heaps.FunctionRareData_executable })
+            ranges.append(heap->range());
+        m_proc.setRacesOutside(WTF::move(ranges));
+    }
+
     void compileGetByOffset()
     {
         StorageAccessData& data = m_node->storageAccessData();
         LValue base = lowCell(m_node->child2());
         LValue storage = lowStorage(m_node->child1());
+        if (isInlineOffset(data.offset))
+            storage = behindStructure(storage);
         if (m_node->hasDoubleResult()) {
             LValue boxed = loadDoubleProperty(storage, data.identifierNumber, data.offset);
             LValue value = unboxNumberAsDouble(boxed, m_node);
@@ -13179,7 +13297,7 @@ IGNORE_CLANG_WARNINGS_END
         }
         bool structuresChecked = m_interpreter.forNode(m_node->child1()).m_structure.isSubsetOf(baseSet);
 
-        bool everyCaseLoadsFromBaseButterfly = data.cases.size() >= 2 && std::ranges::all_of(data.cases, [](const MultiGetByOffsetCase& getCase) {
+        bool everyCaseLoadsFromBaseButterfly = !m_graph.usesThreads() && data.cases.size() >= 2 && std::ranges::all_of(data.cases, [](const MultiGetByOffsetCase& getCase) {
             return getCase.method().kind() == GetByOffsetMethod::Load && !isInlineOffset(getCase.method().offset());
         });
         LValue baseButterfly = everyCaseLoadsFromBaseButterfly ? m_out.loadPtr(base, m_heaps.JSObject_butterfly) : nullptr;
@@ -13213,7 +13331,7 @@ IGNORE_CLANG_WARNINGS_END
             case GetByOffsetMethod::LoadFromPrototype: {
                 LValue propertyBase;
                 if (method.kind() == GetByOffsetMethod::Load)
-                    propertyBase = base;
+                    propertyBase = behindStructure(base);
                 else
                     propertyBase = weakPointer(method.prototype()->value().asCell());
                 if (baseButterfly)
@@ -13337,6 +13455,8 @@ IGNORE_CLANG_WARNINGS_END
                 ASSERT(variant.oldStructureForTransition()->indexingType() == variant.newStructure()->indexingType());
                 ASSERT(variant.oldStructureForTransition()->typeInfo().inlineTypeFlags() == variant.newStructure()->typeInfo().inlineTypeFlags());
                 ASSERT(variant.oldStructureForTransition()->typeInfo().type() == variant.newStructure()->typeInfo().type());
+                if (m_isInWrite)
+                    m_out.fence(&m_heaps.root, nullptr);
                 m_out.store32(
                     weakStructureID(m_graph.registerStructure(variant.newStructure())), base, m_heaps.JSCell_structureID);
             }
@@ -22418,6 +22538,10 @@ IGNORE_CLANG_WARNINGS_END
         if (previousStructure->outOfLineCapacity() == nextStructure->outOfLineCapacity())
             return m_out.loadPtr(object, m_heaps.JSObject_butterfly);
 
+        bool isInWrite = m_isInWrite;
+        if (isInWrite)
+            endWrite(ThreadsAccess::RunsBarrier::No);
+
         LValue result;
         if (!previousStructure->outOfLineCapacity())
             result = allocatePropertyStorage(object, previousStructure);
@@ -22427,7 +22551,12 @@ IGNORE_CLANG_WARNINGS_END
                 previousStructure, nextStructure);
         }
 
-        nukeStructureAndSetButterfly(result, object);
+        if (isInWrite) {
+            beginWrite(object);
+            speculate(BadCache, noValue(), nullptr, m_out.notEqual(m_out.load32(object, m_heaps.JSCell_structureID), weakStructureID(m_graph.registerStructure(previousStructure))));
+            replacePropertyStorage(object, result, previousStructure->outOfLineCapacity());
+        } else
+            nukeStructureAndSetButterfly(result, object);
         return result;
     }
 
@@ -29686,8 +29815,13 @@ IGNORE_CLANG_WARNINGS_END
 
         State* state = &m_ftlState;
         auto nodeIndex = m_nodeIndexInGraph;
+        bool isInWrite = m_isInWrite;
+        if (isInWrite) [[unlikely]]
+            value->clobber(RegisterSet::macroClobberedGPRs());
         value->setGenerator(
             [=] (CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
+                if (isInWrite) [[unlikely]]
+                    ThreadsAccess::endWriteOnRarePath(jit);
                 exitDescriptor->emitOSRExit(
                     *state, kind, origin, jit, params, nodeIndex, 0);
             });
@@ -30276,6 +30410,8 @@ IGNORE_CLANG_WARNINGS_END
 
     LValue m_callFrame;
     LValue m_vmValue;
+    B3::Variable* m_turnsLeftInStrip { nullptr };
+    bool m_isInWrite { false };
     LValue m_captured;
     LValue m_numberTag;
     LValue m_numberTagAsDouble;

@@ -3028,6 +3028,7 @@ escapeChildren:
                 RELEASE_ASSERT(isInlineOffset(firstOffset));
 
                 StorageAccessData* data = m_graph.m_storageAccessData.add();
+                data->initializes = true;
                 data->offset = firstOffset;
                 data->identifierNumber = identifierNumber;
 
@@ -3041,6 +3042,7 @@ escapeChildren:
             }
 
             MultiPutByOffsetData* data = m_graph.m_multiPutByOffsetData.add();
+            data->initializes = true;
             data->identifierNumber = identifierNumber;
 
             {

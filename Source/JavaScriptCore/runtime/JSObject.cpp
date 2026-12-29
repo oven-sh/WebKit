@@ -56,6 +56,7 @@
 #include "ReflectObject.h"
 #include "RegExpObject.h"
 #include "ResourceExhaustion.h"
+#include "StableSlots.h"
 #include "StringObject.h"
 #include "SymbolTable.h"
 #include "TopExceptionScope.h"
@@ -2769,12 +2770,20 @@ NEVER_INLINE bool JSObject::deletePropertyImpl(JSCell* cell, JSGlobalObject* glo
         }
 #endif
 
+        auto vacate = [&](PropertyOffset offset) ALWAYS_INLINE_LAMBDA {
+            if (threadsEnabled() && structure->retires(offset)) [[unlikely]] {
+                RetiredSlots::add(vm, thisObject, offset);
+                slot.disableCaching();
+            } else
+                thisObject->locationForOffset(offset)->clear();
+        };
+
         PropertyOffset offset = invalidOffset;
         if (structure->isUncacheableDictionary()) {
             offset = structure->removePropertyWithoutTransition(vm, propertyName, [] (const GCSafeConcurrentJSLocker&, PropertyOffset, PropertyOffset) { });
             ASSERT(!isValidOffset(structure->get(vm, propertyName, attributes)));
             if (offset != invalidOffset)
-                thisObject->locationForOffset(offset)->clear();
+                vacate(offset);
         } else {
             DeferredStructureTransitionWatchpointFire deferredWatchpointFire(vm, structure);
             structure = Structure::removePropertyTransition(vm, structure, propertyName, offset, &deferredWatchpointFire);
@@ -2783,7 +2792,7 @@ NEVER_INLINE bool JSObject::deletePropertyImpl(JSCell* cell, JSGlobalObject* glo
             thisObject->setStructure(vm, structure);
             ASSERT(!isValidOffset(structure->get(vm, propertyName, attributes)));
             if (offset != invalidOffset)
-                thisObject->locationForOffset(offset)->clear();
+                vacate(offset);
         }
         if (thisObject->mayBePrototype()) [[unlikely]]
             vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Remove, thisObject, propertyName.uid());
@@ -3315,6 +3324,7 @@ void JSObject::seal(VM& vm)
 void JSObject::freeze(VM& vm)
 {
     CellLocker threadLocker { this };
+    PlainStores::ruleOut(vm, this);
     // The attributes do not change. Object.freeze() does not come here for such an object: it takes the generic path, which reports the refusal.
     if (structure()->hasImmutableProperties()) [[unlikely]]
         return;
@@ -3562,6 +3572,7 @@ JSCellButterfly* JSObject::tryCreateCopyOnWriteButterfly(VM& vm, JSObject* objec
 bool JSObject::makePropertiesImmutable(VM& vm)
 {
     CellLocker threadLocker { this };
+    PlainStores::ruleOut(vm, this);
     if (structure()->hasImmutableProperties())
         return true;
     // `globalThis` may be the proxy in front of the global object: act on the object behind it.
@@ -3631,6 +3642,7 @@ bool JSObject::makePropertiesImmutable(VM& vm)
 bool JSObject::makePropertiesImmutable(VM& vm, ImmutablePropertyNames& requestedNames)
 {
     CellLocker threadLocker { this };
+    PlainStores::ruleOut(vm, this);
     Structure* oldStructure = structure();
     if (oldStructure->hasImmutableProperties())
         return true;
@@ -3759,9 +3771,28 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
     Structure* structure = this->structure();
     structure->didReplaceProperty(offset);
     DeferredStructureTransitionWatchpointFire deferred(vm, structure);
-    Structure* newStructure = Structure::attributeChangeTransition(vm, structure, propertyName, attributes, &deferred);
-    putDirectOffset(vm, offset, value);
-    setStructure(vm, newStructure);
+    PropertyOffset newOffset = offset;
+    auto store = [&](PropertyOffset newMaxOffset) {
+        if (unsigned capacity = Structure::outOfLineCapacity(newMaxOffset); capacity != structure->outOfLineCapacity())
+            setButterfly(vm, allocateMoreOutOfLineStorage(vm, structure->outOfLineCapacity(), capacity));
+        putDirectOffset(vm, newOffset, value);
+    };
+    if (structure->isUncacheableDictionary()) {
+        structure->attributeChangeWithoutTransition(vm, propertyName, attributes, [&](const GCSafeConcurrentJSLocker&, PropertyOffset offsetAfterwards, PropertyOffset newMaxOffset) {
+            newOffset = offsetAfterwards;
+            store(newMaxOffset);
+            structure->setMaxOffset(vm, newMaxOffset);
+        });
+        setStructure(vm, structure);
+    } else {
+        Structure* newStructure = Structure::attributeChangeTransition(vm, structure, propertyName, attributes, &deferred);
+        if (newStructure->maxOffset() != structure->maxOffset())
+            newOffset = newStructure->maxOffset();
+        store(newStructure->maxOffset());
+        setStructure(vm, newStructure);
+    }
+    if (newOffset != offset)
+        RetiredSlots::add(vm, this, offset);
     if (mayBePrototype())
         vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
 }
@@ -5174,6 +5205,9 @@ bool JSObject::defineOwnNonIndexProperty(JSGlobalObject* globalObject, PropertyN
     CellLocker threadLocker { this };
     VM& vm  = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
+
+    if (threadsEnabled() && !descriptor.isAccessorDescriptor() && (!descriptor.value() || (descriptor.writablePresent() && !descriptor.writable()))) [[unlikely]]
+        PlainStores::ruleOut(vm, this, propertyName.uid());
 
     PropertyDescriptor current;
     bool isCurrentDefined = getOwnPropertyDescriptor(globalObject, propertyName, current);

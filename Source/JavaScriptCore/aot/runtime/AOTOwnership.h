@@ -67,6 +67,15 @@ void didCreateInstance(Instance&);
 void willDestroyInstance(Instance&);
 void setIsMarking(Instance&, bool);
 
+// The same with threadsUseJIT().
+void didCreateVM(VM&);
+void willDestroyVM(VM&);
+void didChangeBarrier(VM&);
+void useWordsOf(VM&);
+
+// For a sample of the locks that the JIT's code takes, before it takes one.
+void reviewWrite(VM&, JSCell*);
+
 constexpr bool mayHaveOwner(JSType type)
 {
     return type == CompiledObjectType || type == ArrayType || type == FinalObjectType || type == JSMapType || type == JSSetType || type == JSWeakMapType || type == JSWeakSetType
@@ -112,8 +121,7 @@ ALWAYS_INLINE int tagForLocker(JSCell* cell, int tag)
     JSType type = cell->type();
     if (type == JSPromiseType ? WTF::atomicLoad<MemoryOrder::Relaxed>(&words.handsOverPromises) : type != ArrayType && type != FinalObjectType)
         return tag;
-    auto* instance = std::bit_cast<Instance*>(std::bit_cast<uintptr_t>(&words) - AOT_INSTANCE_OFFSET(ownership));
-    return &cell->owningVM() == instance->vm ? own : tag;
+    return &cell->owningVM() == words.vm ? own : tag;
 }
 
 // In place of a SharedCellLocker, for code that takes no lock and allocates no cell.
@@ -163,6 +171,11 @@ uint32_t tryAppendWithoutLock(Instance&, JSArray*, JSValue);
 using OneElementLocker = SharedCellLocker;
 constexpr bool s_lockerLetsOthersAppend = false;
 inline void forgetWordsOfThread() { }
+inline void didCreateVM(VM&) { }
+inline void willDestroyVM(VM&) { }
+inline void didChangeBarrier(VM&) { }
+inline void useWordsOf(VM&) { }
+inline void reviewWrite(VM&, JSCell*) { }
 inline uint32_t takeFromOtherOwner(JSCell* cell) { return headerOf(ThreadLocks::wordOf(cell)).load(); }
 inline void close(JSCell*) { }
 inline void tryCloseForLoop(JSCell*) { }

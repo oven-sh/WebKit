@@ -70,6 +70,8 @@ PropertyTable::PropertyTable(VM& vm, unsigned initialCapacity)
     bool isCompact = tableCapacity() < UINT8_MAX;
     m_indexVector = allocateZeroedIndexVector(isCompact, m_indexSize);
     ASSERT(isCompact == this->isCompact());
+    if (threadsUseJIT()) [[unlikely]]
+        stopReusingOffsets();
 }
 
 PropertyTable::PropertyTable(VM& vm, const PropertyTable& other)
@@ -79,6 +81,8 @@ PropertyTable::PropertyTable(VM& vm, const PropertyTable& other)
     , m_indexVector(allocateIndexVector(other.isCompact(), other.m_indexSize))
     , m_keyCount(other.m_keyCount)
     , m_deletedCount(other.m_deletedCount)
+    , m_firstReusableOffset(other.m_firstReusableOffset)
+    , m_numberOfRetiredOffsets(other.m_numberOfRetiredOffsets)
 {
     ASSERT(isPowerOfTwo(m_indexSize));
     ASSERT(isCompact() == other.isCompact());
@@ -102,6 +106,8 @@ PropertyTable::PropertyTable(VM& vm, unsigned initialCapacity, const PropertyTab
     , m_indexVector()
     , m_keyCount(0)
     , m_deletedCount(0)
+    , m_firstReusableOffset(other.m_firstReusableOffset)
+    , m_numberOfRetiredOffsets(other.m_numberOfRetiredOffsets)
 {
     ASSERT(isPowerOfTwo(m_indexSize));
     ASSERT(initialCapacity >= other.m_keyCount);
@@ -123,6 +129,30 @@ PropertyTable::PropertyTable(VM& vm, unsigned initialCapacity, const PropertyTab
     Vector<PropertyOffset>* otherDeletedOffsets = other.m_deletedOffsets.get();
     if (otherDeletedOffsets)
         m_deletedOffsets = makeUnique<Vector<PropertyOffset>>(*otherDeletedOffsets);
+}
+
+void PropertyTable::stopReusingOffsets()
+{
+    m_firstReusableOffset = std::numeric_limits<PropertyOffset>::max();
+    m_numberOfRetiredOffsets = propertyStorageSize() - size();
+    clearDeletedOffsets();
+}
+
+bool PropertyTable::moveIfKindChanges(VM& vm, const KeyType& key, unsigned attributes, PropertyOffset inlineCapacity)
+{
+    FindResult found = find(key);
+    if (found.offset == invalidOffset || !retires(found.offset) || !((found.attributes ^ attributes) & PropertyAttribute::AccessorOrCustomAccessorOrValue))
+        return false;
+    PropertyOffset offset = nextOffset(inlineCapacity);
+    ++m_numberOfRetiredOffsets;
+    if (isCompact() && !canFitInCompact({ key, offset, attributes })) {
+        rehash(vm, m_keyCount, false);
+        found = find(key);
+    }
+    withIndexVector([&](auto* vector) {
+        tableFromIndexVector(vector)[found.entryIndex - 1].setOffset(offset);
+    });
+    return true;
 }
 
 void PropertyTable::finishCreation(VM& vm)

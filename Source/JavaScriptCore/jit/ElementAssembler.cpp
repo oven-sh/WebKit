@@ -11,6 +11,7 @@
 #include "Butterfly.h"
 #include "CellLockAssembler.h"
 #include "JSObject.h"
+#include "ThreadsAccessAssembler.h"
 #include "VM.h"
 
 namespace JSC::ElementAssembler {
@@ -75,20 +76,26 @@ static Jump branchIfNotWritable(MacroAssembler& jit, IndexingType shape, Registe
     return jit.branch32(MacroAssembler::NotEqual, indexingByte, TrustedImm32(shape));
 }
 
-// Goes on behind its code only if the lock could not be had.
-static void changeUnderLock(MacroAssembler& jit, IndexingType shape, RegisterID object, RegisterID butterfly, RegisterID scratch, JumpList& done, JumpList& failed, NOESCAPE const Invocable<void(JumpList&)> auto& change)
+// Does not go on behind its code. Readers do not see a section, so the change keeps its stores in order.
+static void changeInWrite(MacroAssembler& jit, ThreadsAccess::WriteMode mode, IndexingType shape, RegisterID object, RegisterID butterfly, RegisterID scratch, JumpList& done, JumpList& failed, const ScopedLambda<void(JumpList&)>& change)
 {
-    JumpList notLocked = CellLockAssembler::tryLock(jit, object, scratch, butterfly);
+    jit.loadCurrentVM(butterfly);
+    auto begin = ThreadsAccess::beginWrite(jit, butterfly, object, scratch, mode);
+    jit.load8(headerOf(object), scratch);
     JumpList givesUp = branchIfNotWritable(jit, shape, scratch);
     jit.loadPtr(butterflyOf(object), butterfly);
     change(givesUp);
-    CellLockAssembler::unlockWithoutBits(jit, object, butterfly);
+    jit.loadCurrentVM(butterfly);
+    auto end = ThreadsAccess::endWrite(jit, butterfly, ThreadsAccess::RunsBarrier::No);
     done.append(jit.jump());
 
     givesUp.link(&jit);
-    CellLockAssembler::unlockWithoutBits(jit, object, butterfly);
+    jit.loadCurrentVM(butterfly);
+    auto endWithoutChange = ThreadsAccess::endWrite(jit, butterfly, ThreadsAccess::RunsBarrier::No);
     failed.append(jit.jump());
-    notLocked.link(&jit);
+
+    for (auto& slowPath : { begin, end, endWithoutChange })
+        slowPath.generate(jit);
 }
 
 JumpList loadLength(MacroAssembler& jit, RegisterID object, RegisterID result, RegisterID header)
@@ -130,35 +137,28 @@ JumpList loadBoxedElement(MacroAssembler& jit, RegisterID object, RegisterID ind
     return failed;
 }
 
-JumpList storeElement(MacroAssembler& jit, IndexingType shape, Bound bound, RegisterID object, RegisterID index, RegisterID bits, RegisterID butterfly, RegisterID scratch, const ScopedLambda<void(RegisterID)>& loadVM)
+JumpList storeElement(MacroAssembler& jit, IndexingType shape, Bound bound, RegisterID object, RegisterID index, RegisterID bits, RegisterID butterfly, RegisterID scratch)
 {
     JumpList done;
     JumpList failed;
-    changeUnderLock(jit, shape, object, butterfly, scratch, done, failed, [&](JumpList& givesUp) {
-        givesUp.append(jit.branch32(MacroAssembler::AboveOrEqual, index, bound == Bound::Length ? lengthOf(butterfly) : vectorLengthOf(butterfly)));
-        jit.store64(bits, slotOf(butterfly, index));
-        if (bound == Bound::Length)
-            return;
-        Jump isBelowLength = jit.branch32(MacroAssembler::Below, index, lengthOf(butterfly));
-        jit.add32(TrustedImm32(1), index, scratch);
-        jit.store32(scratch, lengthOf(butterfly));
-        isBelowLength.link(&jit);
-    });
+    if (bound == Bound::Vector) {
+        Jump isUsedByOthers = jit.branchTest8(MacroAssembler::NonZero, headerOf(object), CellLockAssembler::bothBits);
+        changeInWrite(jit, ThreadsAccess::WriteMode::Exclusive, shape, object, butterfly, scratch, done, failed, [&](JumpList& givesUp) {
+            givesUp.append(jit.branch32(MacroAssembler::AboveOrEqual, index, vectorLengthOf(butterfly)));
+            Ordering::storeRelease64(jit, bits, slotOf(butterfly, index));
+            Jump isBelowLength = jit.branch32(MacroAssembler::Below, index, lengthOf(butterfly));
+            jit.add32(TrustedImm32(1), index, scratch);
+            Ordering::storeRelease32(jit, scratch, lengthOf(butterfly));
+            isBelowLength.link(&jit);
+        });
+        isUsedByOthers.link(&jit);
+    }
 
     // JSObject::tryOverwriteElement()
-    loadVM(scratch);
-    jit.loadPtr(Address(scratch, VM::offsetOfSlotOfMachineCode()), scratch);
-    JumpList givesUp = CellLockAssembler::tryLockShared(jit, object, scratch, butterfly);
-    givesUp.append(branchIfNotWritable(jit, shape, butterfly));
-    jit.loadPtr(butterflyOf(object), butterfly);
-    givesUp.append(jit.branch32(MacroAssembler::AboveOrEqual, index, lengthOf(butterfly)));
-    jit.store64(bits, slotOf(butterfly, index));
-    CellLockAssembler::unlockShared(jit, scratch);
-    done.append(jit.jump());
-
-    givesUp.link(&jit);
-    CellLockAssembler::unlockShared(jit, scratch);
-    failed.append(jit.jump());
+    changeInWrite(jit, ThreadsAccess::WriteMode::Shared, shape, object, butterfly, scratch, done, failed, [&](JumpList& givesUp) {
+        givesUp.append(jit.branch32(MacroAssembler::AboveOrEqual, index, lengthOf(butterfly)));
+        Ordering::storeRelease64(jit, bits, slotOf(butterfly, index));
+    });
     done.link(&jit);
     return failed;
 }
@@ -167,14 +167,13 @@ JumpList push(MacroAssembler& jit, IndexingType shape, RegisterID array, Registe
 {
     JumpList done;
     JumpList failed;
-    changeUnderLock(jit, shape, array, butterfly, length, done, failed, [&](JumpList& givesUp) {
+    changeInWrite(jit, ThreadsAccess::WriteMode::Exclusive, shape, array, butterfly, length, done, failed, [&](JumpList& givesUp) {
         jit.load32(lengthOf(butterfly), length);
         givesUp.append(jit.branch32(MacroAssembler::AboveOrEqual, length, vectorLengthOf(butterfly)));
-        jit.store64(bits, slotOf(butterfly, length));
+        Ordering::storeRelease64(jit, bits, slotOf(butterfly, length));
         jit.add32(TrustedImm32(1), length);
-        jit.store32(length, lengthOf(butterfly));
+        Ordering::storeRelease32(jit, length, lengthOf(butterfly));
     });
-    failed.append(jit.jump());
     done.link(&jit);
     return failed;
 }
@@ -183,16 +182,16 @@ JumpList pop(MacroAssembler& jit, IndexingType shape, RegisterID array, Register
 {
     JumpList done;
     JumpList failed;
-    changeUnderLock(jit, shape, array, butterfly, length, done, failed, [&](JumpList& givesUp) {
+    changeInWrite(jit, ThreadsAccess::WriteMode::Exclusive, shape, array, butterfly, length, done, failed, [&](JumpList& givesUp) {
         jit.load32(lengthOf(butterfly), length);
         givesUp.append(jit.branchTest32(MacroAssembler::Zero, length));
         jit.sub32(TrustedImm32(1), length);
         jit.load64(slotOf(butterfly, length), result);
         givesUp.append(boxUnlessHole(jit, shape, result));
         jit.store32(length, lengthOf(butterfly));
+        Ordering::fenceStores(jit);
         jit.store64(TrustedImm64(shape == DoubleShape ? PNaNAsBits : JSValue::encode(JSValue())), slotOf(butterfly, length));
     });
-    failed.append(jit.jump());
     done.link(&jit);
     return failed;
 }
