@@ -92,7 +92,7 @@ MacroAssembler::JumpList SharedElementAccess::emit(AssemblyHelpers& jit, JSGloba
         jit.or64(MacroAssembler::TrustedImm64(JSValue::NumberTag), result);
         return failed;
     case Kind::Get:
-        failed = ElementAssembler::loadElementOfTestedShape(jit, shape, object, index, result);
+        failed = ElementAssembler::loadElementOfTestedShape(jit, shape, object, index, result, scratch1);
         if (miss == Miss::GivesUndefined) {
             MacroAssembler::JumpList done = jit.jump();
             failed.link(&jit);
@@ -108,7 +108,7 @@ MacroAssembler::JumpList SharedElementAccess::emit(AssemblyHelpers& jit, JSGloba
     case Kind::Pop:
         return ElementAssembler::pop(jit, shape, object, result, scratch1, scratch2, privacy);
     case Kind::Has:
-        failed = ElementAssembler::loadElementOfTestedShape(jit, shape, object, index, result);
+        failed = ElementAssembler::loadElementOfTestedShape(jit, shape, object, index, result, scratch1);
         break;
     case Kind::Put:
     case Kind::PutDirect:
@@ -335,6 +335,11 @@ bool initializesNewArray(Node* node)
     return node->op() == PutByValDirectResolved && node->arrayMode().usesButterfly();
 }
 
+bool mayFindUnfinishedAppend(Graph& graph, Node* node)
+{
+    return graph.usesThreads() && !graph.m_sharedHeap.readsOfNewArrays.contains(node);
+}
+
 bool mayFindConvertedElement(Graph& graph, Node* node)
 {
     return graph.mayRace() && node->arrayMode().type() == Array::Int32;
@@ -399,7 +404,11 @@ void SpeculativeJIT::compileAccessSharedElements(Node* node)
 
     JumpList slowCases = access.emit(*this, m_graph.globalObjectFor(node->origin.semantic), objectGPR, indexGPR, bitsGPR, resultGPR, scratch1.gpr(), scratch2.gpr());
     addSlowPathGenerator(slowPathCall(slowCases, this, operationAccessSharedElements, resultGPR, LinkableConstant::globalObject(*this, node), objectGPR, indexGPR, bitsGPR, TrustedImm32(access.asWord())));
-    speculationCheck(access.exitKind(), JSValueSource(), nullptr, branchIfEmpty(resultGPR));
+    Jump hasDoneNothing = branchIfEmpty(resultGPR);
+    if (access.mayHaveEffect())
+        speculationCheck(access.exitKind(), JSValueSource(), nullptr).fill(*this, hasDoneNothing);
+    else
+        speculationCheck(access.exitKind(), JSValueSource(), nullptr, hasDoneNothing);
 
     if (!node->hasResult())
         noResult(node);

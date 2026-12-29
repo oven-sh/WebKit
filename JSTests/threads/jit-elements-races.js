@@ -59,6 +59,8 @@ for (const [iterate, loop] of [
     [() => indices.values(), "for (const index of iterator)"],
     [() => indices.entries(), "for (const [, index] of iterator)"],
     [() => view.values(), "for (const index of iterator)"],
+    [() => Array.prototype.keys.call({ length: indices.length }), "for (const index of iterator)"],
+    [() => Array.prototype.values.call(new Proxy(indices, { })), "for (const index of iterator)"],
     [() => indices.values(), "for (let index; (index = iterator.next().value) !== undefined;)"],
 ]) {
     const drain = optimized("iterator", `let sum = 0; ${loop} sum += index; return sum;`, func => func(iterate()));

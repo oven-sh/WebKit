@@ -113,8 +113,13 @@ function arrayIteratorNextWithThreads()
             value = kind === @iterationKindKey ? index : array[index];
             if (kind === @iterationKindEntries)
                 value = [index, value];
-        } else if (length < 0 || !@tryAdvanceArrayIterator(this, index, -1))
-            ({ value, done } = @arrayIteratorNextUnderLock.@call(this));
+        } else if (length < 0 || !@tryAdvanceArrayIterator(this, index, -1)) {
+            var next = @arrayIteratorNextUnderLock(this);
+            if (next !== @orderedHashTableSentinel) {
+                done = false;
+                value = next;
+            }
+        }
     }
 
     return { value, done };

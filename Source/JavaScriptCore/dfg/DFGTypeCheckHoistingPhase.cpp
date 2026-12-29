@@ -252,6 +252,8 @@ private:
             BasicBlock* block = m_graph.block(blockIndex);
             if (!block)
                 continue;
+            if (m_graph.usesThreads()) [[unlikely]]
+                noticeGenericElementAccesses(block);
             for (unsigned indexInBlock = 0; indexInBlock < block->size(); ++indexInBlock) {
                 Node* node = block->at(indexInBlock);
                 switch (node->op()) {
@@ -378,6 +380,26 @@ private:
         }
     }
         
+    // With threads the DFG has no MultiGetByVal or MultiPutByVal for arrays, which would show that the variable has several structures.
+    void noticeGenericElementAccesses(BasicBlock* block)
+    {
+        auto notice = [&](Node* access) {
+            if (shouldConsiderForHoisting<StructureTypeCheck>(access->variableAccessData()))
+                noticeStructureCheck(access->variableAccessData(), RegisteredStructure());
+        };
+        for (Node* node : *block) {
+            if ((node->op() != GetByVal && node->op() != PutByVal) || node->arrayMode().type() != Array::Generic || !m_graph.child(node, 1)->shouldSpeculateInt32())
+                continue;
+            Node* base = m_graph.child(node, 0).node();
+            if (base->op() == GetLocal)
+                notice(base);
+            for (Node* other : *block) {
+                if (other->op() == SetLocal && other->child1() == base)
+                    notice(other);
+            }
+        }
+    }
+
     void identifyRedundantArrayChecks()
     {
         for (BlockIndex blockIndex = 0; blockIndex < m_graph.numBlocks(); ++blockIndex) {
