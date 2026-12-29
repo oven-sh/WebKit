@@ -134,7 +134,7 @@ private:
 // A case compares the key with an atom, so only a megamorphic site can know this one. It has no atom at its first use.
 CacheableIdentifier AccessWithThreads::nameOfKeyOfOtherWidth(JSString* key)
 {
-    if (!is(GetByVal, PutByValStrict, PutByValSloppy, InByVal) || key->isRope())
+    if (!is(GetByVal, PutByValStrict, PutByValSloppy, PutByValDirectStrict, PutByValDirectSloppy, InByVal) || key->isRope())
         return { };
     AtomStringImpl* atom = m_vm.retainedStrings().atomOfOtherWidth(key);
     if (!atom || parseIndex(*atom))
@@ -397,6 +397,8 @@ void AccessWithThreads::addEntriesOfLookup(Links links, CacheableIdentifier name
 
 NEVER_INLINE void AccessWithThreads::learnProxy(CacheableIdentifier name)
 {
+    // The case of a proxy takes any key.
+    m_keyOfOtherWidth = nullptr;
     const bool isById = is(GetById, GetByIdWithThis, InById, PutByIdStrict, PutByIdSloppy);
     if (name.isPrivateName() || m_primitiveKey || m_cache.throwsIfAbsent || !mayAddCase() || !(isById || is(GetByVal, GetByValWithThis, InByVal, PutByValStrict, PutByValSloppy)))
         return cannotCache();
