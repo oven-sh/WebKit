@@ -12,6 +12,7 @@
 #include "BytecodeStructs.h"
 #include "CCallHelpers.h"
 #include "CodeBlock.h"
+#include "ExposureSimulation.h"
 #include "JSArrayIterator.h"
 #include "JSCInlines.h"
 #include "JSLexicalEnvironment.h"
@@ -57,6 +58,8 @@ static_assert(sizeof(State) == 8);
 struct Counts {
     uint64_t all;
     uint64_t failed[numberOfCandidates];
+    const State* firstObject;
+    bool hasOtherObjects;
     Kind kind;
     bool writes;
 };
@@ -99,6 +102,16 @@ static State& stateOf(const void* pointer)
     return table.load()[(address & (GB - 1)) / 8];
 }
 
+struct AllocationSite {
+    bool hasGivenUp() const { return published >= 1000 && published >= allocated / 4; }
+
+    uint64_t allocated;
+    uint64_t published;
+};
+
+// No variable is in the second word of a cell.
+static AllocationSite*& siteOf(JSCell* cell) { return *std::bit_cast<AllocationSite**>(&stateOf(cell + 1)); }
+
 static unsigned hashOf(const void* shape, const void* name = nullptr)
 {
     return (std::bit_cast<uintptr_t>(shape) * 0x9e3779b97f4a7c15 ^ std::bit_cast<uintptr_t>(name)) * 0xc2b2ae3d27d4eb4f >> 40;
@@ -122,6 +135,8 @@ public:
         while (!m_pending.isEmpty()) {
             JSCell* cell = m_pending.takeLast();
             count += cell->isObject();
+            if (AllocationSite* site = siteOf(cell); site && reach == Eager)
+                site->published++;
             if (cell->type() == StructureType)
                 AbstractSlotVisitor::appendUnbarriered(uncheckedDowncast<Structure>(cell)->hasMonoProto() ? uncheckedDowncast<Structure>(cell)->storedPrototype() : jsNull());
             else if (reach == Eager || !cell->inherits<JSScope>())
@@ -215,6 +230,22 @@ public:
         }
     }
 
+    // What is born exposed cannot tell its first stores from changes.
+    void didAllocate(AllocationSite& site, VirtualRegister result)
+    {
+        JSValue value = get(result);
+        if (!s_hasStarted || !value.isObject())
+            return;
+        if (!site.hasGivenUp()) {
+            site.allocated++;
+            siteOf(value.asCell()) = &site;
+            return;
+        }
+        publish(value, Eager);
+        s_totals[m_me]->events[Published]--;
+        stateOf(value.asCell()).hasChanged[Eager] = true;
+    }
+
 private:
     JSValue get(VirtualRegister operand) { return operand.isConstant() ? m_codeBlock->getConstant(operand) : m_frame->uncheckedR(operand).jsValue(); }
     JSValue argument(auto& op, unsigned index) { return index < op.m_argc ? get(virtualRegisterForArgumentIncludingThis(index, -static_cast<int>(op.m_argv))) : jsUndefined(); }
@@ -291,7 +322,11 @@ private:
         counts.failed[LocalOrUnchangedField] += shape && !writes ? s_changedFields[hashOf(shape, name)] || s_changedFields[hashOf(shape)] : state.hasChanged[Eager];
         counts.failed[WithLazyVariables] += state.hasChanged[Lazy];
         counts.failed[NoForeignWriteToStructure] += shape ? s_structuresWithForeignWrite[hashOf(shape, kind == Variable ? name : nullptr)] : state.hasForeignWrite;
-        counts.failed[OwnWithoutForeignWrite] += owner != m_me || state.hasForeignWrite;
+        if (!counts.firstObject)
+            counts.firstObject = &state;
+        counts.hasOtherObjects |= counts.firstObject != &state;
+        bool mayBeFolded = (kind == Named || kind == Variable) && !counts.hasOtherObjects && !state.hasChanged[Eager];
+        counts.failed[OwnWithoutForeignWrite] += !mayBeFolded && (owner != m_me || state.hasForeignWrite);
         counts.failed[LastUser] += state.lastUser == State::contended;
     }
 
@@ -425,6 +460,39 @@ static void SYSV_ABI countAccess(CallFrame* frame, const JSInstruction* instruct
     Access(frame, site).count(instruction);
 }
 
+static void SYSV_ABI countAllocation(CallFrame* frame, AllocationSite* site, int result)
+{
+    Access(frame, 0).didAllocate(*site, VirtualRegister(result));
+}
+
+static void emitCall(CCallHelpers& jit, auto function, const void* pointer, int32_t number)
+{
+    jit.move(GPRInfo::callFrameRegister, GPRInfo::argumentGPR0);
+    jit.move(CCallHelpers::TrustedImmPtr(pointer), GPRInfo::argumentGPR1);
+    jit.move(CCallHelpers::TrustedImm32(number), GPRInfo::argumentGPR2);
+    jit.move(CCallHelpers::TrustedImmPtr(tagCFunction<OperationPtrTag>(function)), GPRInfo::nonArgGPR0);
+    jit.call(GPRInfo::nonArgGPR0, OperationPtrTag);
+}
+
+void emitCountBehind(CCallHelpers& jit, const JSInstruction* instruction)
+{
+    if (!simulates(ExposureSimulation::SitesGiveUp))
+        return;
+    switch (instruction->opcodeID()) {
+#define CASE(Op) \
+    case Op::opcodeID: \
+        return emitCall(jit, countAllocation, fastZeroedMalloc(sizeof(AllocationSite)), instruction->as<Op>().m_dst.offset());
+    CASE(OpNewObject)
+    CASE(OpCreateThis)
+    CASE(OpNewArray)
+    CASE(OpNewArrayBuffer)
+    CASE(OpNewArrayWithSize)
+#undef CASE
+    default:
+        return;
+    }
+}
+
 void countLock(JSCell* cell)
 {
     VM* vm = VMGroup::currentVM();
@@ -472,7 +540,7 @@ void emitCount(CCallHelpers& jit, CodeBlock* codeBlock, const JSInstruction* ins
         return;
     }
 
-    String name = toString(codeBlock->inferredName(), "@", bytecodeOffset, ":", instruction->name());
+    String name = toString(codeBlock->inferredNameWithHash(), "@", bytecodeOffset, ":", instruction->name());
     Locker locker { s_lock };
     if (sites().isEmpty())
         atexit(report);
@@ -481,11 +549,7 @@ void emitCount(CCallHelpers& jit, CodeBlock* codeBlock, const JSInstruction* ins
     if (entry.isNewEntry)
         sites().append({ codeBlock->unlinkedCodeBlock(), WTF::move(name) });
     RELEASE_ASSERT(sites().size() <= maxSites);
-    jit.move(GPRInfo::callFrameRegister, GPRInfo::argumentGPR0);
-    jit.move(CCallHelpers::TrustedImmPtr(instruction), GPRInfo::argumentGPR1);
-    jit.move(CCallHelpers::TrustedImm32(entry.iterator->value), GPRInfo::argumentGPR2);
-    jit.move(CCallHelpers::TrustedImmPtr(tagCFunction<OperationPtrTag>(countAccess)), GPRInfo::nonArgGPR0);
-    jit.call(GPRInfo::nonArgGPR0, OperationPtrTag);
+    emitCall(jit, countAccess, instruction, entry.iterator->value);
 }
 
 } // namespace JSC::ExposureCensus

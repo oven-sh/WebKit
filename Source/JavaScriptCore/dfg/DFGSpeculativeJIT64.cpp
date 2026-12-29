@@ -4273,8 +4273,17 @@ void SpeculativeJIT::compile(Node* node)
     }
         
     case CheckNotExposed: {
-        SpeculateCellOperand cell(this, node->child1());
-        speculationCheck(BadCache, JSValueSource(), nullptr, branch8(Equal, Address(cell.gpr(), JSCell::cellStateOffset()), TrustedImm32(0x7f)));
+        if (node->child1().useKind() == UntypedUse) {
+            JSValueOperand value(this, node->child1());
+            GPRReg valueGPR = value.gpr();
+            JumpList done = branchIfNotCell(valueGPR);
+            done.append(branchIfEmpty(valueGPR));
+            speculationCheck(BadCache, JSValueSource(), nullptr, branch8(Equal, Address(valueGPR, JSCell::cellStateOffset()), TrustedImm32(0x7f)));
+            done.link(this);
+        } else {
+            SpeculateCellOperand cell(this, node->child1());
+            speculationCheck(BadCache, JSValueSource(), nullptr, branch8(Equal, Address(cell.gpr(), JSCell::cellStateOffset()), TrustedImm32(0x7f)));
+        }
         noResult(node);
         break;
     }

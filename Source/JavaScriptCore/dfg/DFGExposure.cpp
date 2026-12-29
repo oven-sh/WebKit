@@ -12,9 +12,18 @@
 #include "DFGGraph.h"
 #include "DFGInsertionSet.h"
 #include "DFGPhase.h"
+#include "FunctionAllowlist.h"
 #include "JSCInlines.h"
 
 namespace JSC::DFG {
+
+bool usesWhatIsExposed(CodeBlock* codeBlock)
+{
+    if (!simulates(ExposureSimulation::OrdinaryHeap))
+        return true;
+    static NeverDestroyed<FunctionAllowlist> functions(Options::functionsWithExposure());
+    return Options::functionsWithExposure() && functions->contains(codeBlock);
+}
 
 class ExposureCheckInsertionPhase : public Phase {
 public:
@@ -30,10 +39,20 @@ public:
             HashSet<Node*> known;
             for (unsigned index = 0; index < block->size(); ++index) {
                 Node* node = block->at(index);
-                if (clobbersHeap(m_graph, node))
+                auto test = [&](Node* value, UseKind useKind) {
+                    if (value && node->origin.exitOK && known.add(value).isNewEntry)
+                        insertionSet.insertNode(index, SpecNone, CheckNotExposed, node->origin, Edge(value, useKind));
+                };
+                if (m_graph.mayRace()) {
+                    for (unsigned child = firstStoredChild(node); child < m_graph.numChildren(node); ++child) {
+                        Edge value = m_graph.child(node, child);
+                        if (value && value->result() == NodeResultJS && !value->hasConstant() && value->prediction() & SpecObject)
+                            test(value.node(), UntypedUse);
+                    }
+                } else if (!clobbersHeap(m_graph, node))
+                    test(objectToTest(node), CellUse);
+                else if (!simulates(ExposureSimulation::TestsOwner))
                     known.clear();
-                else if (Node* object = objectToTest(node); object && node->origin.exitOK && known.add(object).isNewEntry)
-                    insertionSet.insertNode(index, SpecNone, CheckNotExposed, node->origin, Edge(object, CellUse));
                 if (allocates(node))
                     known.add(node);
             }
@@ -43,6 +62,27 @@ public:
     }
 
 private:
+    static unsigned firstStoredChild(Node* node)
+    {
+        switch (node->op()) {
+        case NewArray:
+        case PutGlobalVariable:
+            return 0;
+        case MaterializeNewObject:
+        case MaterializeCreateActivation:
+        case MultiPutByOffset:
+        case PutClosureVar:
+        case AccessSharedElements:
+            return 1;
+        case PutByOffset:
+        case PutByVal:
+        case PutByValDirect:
+            return 2;
+        default:
+            return UINT_MAX;
+        }
+    }
+
     static bool allocates(Node* node)
     {
         switch (node->op()) {

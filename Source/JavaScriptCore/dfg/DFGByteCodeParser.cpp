@@ -2277,6 +2277,9 @@ std::tuple<unsigned, InlineAttribute> ByteCodeParser::inliningCost(CallVariant c
         return { UINT_MAX, InlineAttribute::None };
     }
 
+    if (m_graph.usesThreads() && !m_graph.mayRace() && usesWhatIsExposed(codeBlock)) [[unlikely]]
+        return { UINT_MAX, InlineAttribute::None };
+
     CodeBlock* targetCodeBlock = executable->installedCodeBlockFor(specializationKind);
     if (!m_graph.m_plan.isFTL())
         targetCodeBlock = codeBlock;
@@ -3245,7 +3248,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
     }
 
-    if (m_graph.usesThreads() && (!simulates(ExposureSimulation::ArrayIntrinsics) || intrinsic == ArrayJoinIntrinsic) && intrinsicOnElementsStaysCallWithThreads(intrinsic, argumentCountIncludingThis)) [[unlikely]]
+    if (m_graph.usesThreads() && (m_graph.mayRace() || !simulates(ExposureSimulation::ArrayIntrinsics) || intrinsic == ArrayJoinIntrinsic) && intrinsicOnElementsStaysCallWithThreads(intrinsic, argumentCountIncludingThis)) [[unlikely]]
         return CallOptimizationResult::DidNothing;
 
     // Natives from every realm share one executable, so the callee may come from a realm other than the calling code's.

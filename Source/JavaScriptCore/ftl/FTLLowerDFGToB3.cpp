@@ -1231,7 +1231,7 @@ private:
             speculate(BadConstantValue, noValue(), nullptr, m_out.notEqual(lowJSValue(m_node->child1()), lowJSValue(m_node->child2())));
             break;
         case CheckNotExposed:
-            speculate(BadCache, noValue(), nullptr, m_out.equal(m_out.load8ZeroExt32(lowCell(m_node->child1()), m_heaps.JSCell_cellState), m_out.constInt32(0x7f)));
+            compileCheckNotExposed();
             break;
         case CheckButterfly:
             compileCheckButterfly();
@@ -19487,6 +19487,27 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(continuation, lastNext);
         setBoolean(m_out.phi(Int32, implementsDefaultHasInstanceResult, notDefaultHasInstanceResult));
+    }
+
+    // It has the cost of such a test, and never fails.
+    void compileCheckNotExposed()
+    {
+        auto test = [&](LValue cell) {
+            LValue state = simulates(ExposureSimulation::TestsOwner) ? m_out.load32(m_out.address(m_heaps.VM_heapState, m_vmValue, VM::offsetOfOwnership() + OBJECT_OFFSETOF(AOT::OwnershipWords, owned))) : m_out.constInt32(0x7f);
+            speculate(BadCache, noValue(), nullptr, m_out.equal(m_out.load8ZeroExt32(cell, m_heaps.JSCell_cellState), state));
+        };
+        if (m_node->child1().useKind() != UntypedUse)
+            return test(lowCell(m_node->child1()));
+
+        LBasicBlock cellCase = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+        LValue value = lowJSValue(m_node->child1());
+        SpeculatedType type = provenType(m_node->child1());
+        m_out.branch(type & SpecEmpty ? m_out.bitAnd(isCell(value, type), m_out.notZero64(value)) : isCell(value, type), unsure(cellCase), unsure(continuation));
+        LBasicBlock lastNext = m_out.appendTo(cellCase, continuation);
+        test(value);
+        m_out.jump(continuation);
+        m_out.appendTo(continuation, lastNext);
     }
 
     void compileCheckTypeInfoFlags()

@@ -2345,6 +2345,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionMaxPropertyOffset);
 static JSC_DECLARE_HOST_FUNCTION(functionPropertyOffsetByteDisplacement);
 static JSC_DECLARE_HOST_FUNCTION(functionAssertPropertyOffsetBoundIsEnforced);
 static JSC_DECLARE_HOST_FUNCTION(functionCurrentCPUTime);
+static JSC_DECLARE_HOST_FUNCTION(functionSimulatePublication);
 static JSC_DECLARE_HOST_FUNCTION(functionTotalGCTime);
 static JSC_DECLARE_HOST_FUNCTION(functionHelperThreadPoolStatistics);
 static JSC_DECLARE_HOST_FUNCTION(functionWarmUpMarkedBlocksAreEnabled);
@@ -5200,6 +5201,31 @@ JSC_DEFINE_HOST_FUNCTION(functionCurrentCPUTime, (JSGlobalObject*, CallFrame*))
     return JSValue::encode(jsNumber(CPUTime::forCurrentThread().value()));
 }
 
+// The least that publishing could cost: it follows only inline properties and elements, and marks with a plain store. See docs/Exposure.md.
+JSC_DEFINE_HOST_FUNCTION(functionSimulatePublication, (JSGlobalObject*, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    Vector<JSObject*, 64> pending;
+    auto visit = [&](JSValue value) ALWAYS_INLINE_LAMBDA {
+        if (!value || !value.isObject())
+            return;
+        JSObject* object = asObject(value);
+        if (object->cellState() == CellState::PossiblyBlack || object->cellState() == CellState::PossiblyGrey)
+            return;
+        object->setCellState(CellState::PossiblyGrey);
+        pending.append(object);
+    };
+    unsigned count = 0;
+    for (visit(callFrame->argument(0)); !pending.isEmpty(); ++count) {
+        JSObject* object = pending.takeLast();
+        for (unsigned offset = object->structure()->inlineSize(); offset--;)
+            visit(object->getDirect(offset));
+        for (unsigned index = hasContiguous(object->indexingType()) ? object->getArrayLength() : 0; index--;)
+            visit(object->tryGetIndexQuickly(index));
+    }
+    return JSValue::encode(jsNumber(count));
+}
+
 JSC_DEFINE_HOST_FUNCTION(functionTotalGCTime, (JSGlobalObject* globalObject, CallFrame*))
 {
     DollarVMAssertScope assertScope;
@@ -7015,6 +7041,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "assertPropertyOffsetBoundIsEnforced"_s, functionAssertPropertyOffsetBoundIsEnforced, 0);
     
     addFunction(vm, alwaysAllow, "currentCPUTime"_s, functionCurrentCPUTime, 0);
+    addFunction(vm, alwaysAllow, "simulatePublication"_s, functionSimulatePublication, 0);
     addFunction(vm, alwaysAllow, "totalGCTime"_s, functionTotalGCTime, 0);
     addFunction(vm, alwaysAllow, "helperThreadPoolStatistics"_s, functionHelperThreadPoolStatistics, 0);
     addFunction(vm, alwaysAllow, "warmUpMarkedBlocksAreEnabled"_s, functionWarmUpMarkedBlocksAreEnabled, 0);

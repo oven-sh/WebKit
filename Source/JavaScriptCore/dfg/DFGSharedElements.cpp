@@ -337,7 +337,7 @@ bool initializesNewArray(Node* node)
 
 bool mayFindUnfinishedAppend(Graph& graph, Node* node)
 {
-    return graph.usesThreads() && !graph.m_sharedHeap.readsOfNewArrays.contains(node);
+    return graph.mayRace() && !graph.m_sharedHeap.readsOfNewArrays.contains(node);
 }
 
 bool mayFindConvertedElement(Graph& graph, Node* node)

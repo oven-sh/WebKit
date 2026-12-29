@@ -354,7 +354,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         RUN_PHASE(performTierUpCheckInjection);
 
-        if (usesThreads() && !mayRace()) [[unlikely]]
+        if (usesThreads() && (!mayRace() || simulates(ExposureSimulation::TestsStoredValues))) [[unlikely]]
             RUN_PHASE(performExposureCheckInsertion);
         if (mayRace()) [[unlikely]]
             RUN_PHASE(performButterflyCheckInsertion);
@@ -466,9 +466,9 @@ Plan::CompilationPath Plan::compileInThreadImpl()
             RUN_PHASE(performValueRepReduction);
             RUN_PHASE(performStrengthReduction);
         }
-        if (usesThreads() && (Options::compareReloadsWithThreads() || Options::keepBoundsWithThreads())) [[unlikely]]
+        if (mayRace() && (Options::compareReloadsWithThreads() || Options::keepBoundsWithThreads())) [[unlikely]]
             RUN_PHASE(performGlobalCSEWithReloads);
-        if (usesThreads() && !mayRace()) [[unlikely]]
+        if (usesThreads() && (!mayRace() || simulates(ExposureSimulation::TestsStoredValues))) [[unlikely]]
             RUN_PHASE(performExposureCheckInsertion);
         if (changed) {
             // State-at-tail and state-at-head will be invalid if we did strength reduction since

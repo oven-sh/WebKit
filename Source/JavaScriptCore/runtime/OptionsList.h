@@ -279,6 +279,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, ignoreDFGRefusalsForThreads, false, Restricted, "With useJSThreads, compile such nodes as if there were no threads, which is unsafe."_s) \
     v(Bool, countExposure, false, Restricted, "With useJSThreads, count which accesses of Baseline code are to what other threads can use. See docs/Exposure.md."_s) \
     v(Unsigned, simulateExposure, 0, Restricted, "With useJSThreads, compile as if nothing were exposed to other threads, which is unsafe. See ExposureSimulation."_s) \
+    v(OptionString, functionsWithExposure, nullptr, Restricted, "With simulateExposure, a file with the hashes of the functions that keep the forms for threads."_s) \
     v(Bool, verboseFTLToJSThunk, false, Normal, nullptr) \
     v(Bool, verboseFTLFailure, false, Normal, nullptr) \
     v(Bool, testTheFTL, false, Normal, nullptr) \

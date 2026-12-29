@@ -221,6 +221,7 @@ void JIT::emitGetVirtualRegisters(std::initializer_list<std::pair<VirtualRegiste
 
 void JIT::privateCompileMainPass()
 {
+    const JSInstruction* previousInstruction = nullptr;
     if (JITInternal::verbose)
         dataLog("Compiling ", *m_profiledCodeBlock, "\n");
     
@@ -306,8 +307,11 @@ void JIT::privateCompileMainPass()
             });
         }
 
-        if (Options::countExposure()) [[unlikely]]
+        if (Options::countExposure()) [[unlikely]] {
+            if (auto* previous = std::exchange(previousInstruction, currentInstruction); previous && !isJumpTarget)
+                ExposureCensus::emitCountBehind(*this, previous);
             ExposureCensus::emitCount(*this, m_profiledCodeBlock, currentInstruction, bytecodeOffset);
+        }
 
         // Labels bound at the bytecode start are fine: everything that jumps to the start goes
         // through m_labels, which a reload stub replaces.

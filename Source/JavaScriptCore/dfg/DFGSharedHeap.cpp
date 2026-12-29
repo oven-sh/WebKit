@@ -260,6 +260,8 @@ static void appendSharedHeaps(Heaps& heaps)
 Heaps heapsObservedBy(Graph& graph, Node* node)
 {
     Heaps heaps;
+    if (simulates(ExposureSimulation::LoadsInAnyOrder))
+        return heaps;
     bool readsElements = false;
     auto visit = [&](AbstractHeap heap) {
         if (heap.kind() >= IndexedInt32Properties && heap.kind() <= IndexedArrayStorageProperties)
@@ -453,6 +455,7 @@ static bool isBrief(Graph& graph, Node* node)
     case AssertInBounds:
     case CheckIsConstant:
     case CheckNotEmpty:
+    case CheckNotExposed:
     case AssertNotEmpty:
     case CompareEqPtr:
     case IsEmpty:
@@ -719,6 +722,7 @@ private:
         case Check:
         case CheckVarargs:
         case CheckNotEmpty:
+        case CheckNotExposed:
         case AssertNotEmpty:
         case CheckStructure:
         case RetestStructure:

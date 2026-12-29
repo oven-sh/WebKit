@@ -2714,7 +2714,7 @@ private:
     void addStructureTransitionCheck(NodeOrigin origin, unsigned indexInBlock, JSCell* cell, Structure* structure)
     {
         {
-            if (!m_graph.usesThreads() && m_graph.tryWatch(cell->structure()))
+            if (!m_graph.mayRace() && m_graph.tryWatch(cell->structure()))
                 return;
         }
         

@@ -23,6 +23,9 @@ enum class ExposureSimulation : unsigned {
     OrdinaryCaches = 1 << 9,
     LoadsInAnyOrder = 1 << 10,
     PlainWrites = 1 << 11,
+    TestsOwner = 1 << 12,
+    TestsStoredValues = 1 << 13,
+    SitesGiveUp = 1 << 14,
 };
 
 inline bool simulates(ExposureSimulation bit) { return Options::simulateExposure() & static_cast<unsigned>(bit); }

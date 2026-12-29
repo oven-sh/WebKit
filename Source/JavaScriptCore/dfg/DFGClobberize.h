@@ -1632,6 +1632,11 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         return; 
         
     case CheckNotExposed:
+        // A cell keeps its owner, and stays exposed.
+        if (graph.mayRace() || simulates(ExposureSimulation::TestsOwner)) {
+            def(PureValue(node));
+            return;
+        }
         read(MiscFields);
         def(HeapLocation(CheckNotExposedLoc, MiscFields, node->child1()), LazyNode(node));
         return;
@@ -1919,7 +1924,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         // since it might affect performance.
         auto location = node->hasDoubleResult() ? NamedPropertyDoubleLoc : NamedPropertyLoc;
         // Another thread can change the kind of a property between two tests.
-        if (node->op() == GetGetterSetterByOffset && graph.usesThreads())
+        if (node->op() == GetGetterSetterByOffset && graph.mayRace())
             location = NamedAccessorLoc;
         if (graph.m_planStage >= PlanStage::LICMAndLater)
             def(HeapLocation(location, heap, node->child2(), &node->storageAccessData()), LazyNode(node));

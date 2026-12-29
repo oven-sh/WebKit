@@ -81,7 +81,7 @@ public:
 
     // Whether other threads may use the heap while the code runs. For how a cell is laid out, ask threadsEnabled().
     bool usesThreads() const { return m_usesThreads; }
-    bool mayRace() const { return m_usesThreads && !simulates(ExposureSimulation::OrdinaryHeap); }
+    bool mayRace() const { return m_mayRace; }
 
     void compileForAllVMs();
     SharedCode* sharedCode() const { return m_sharedCode.get(); }
@@ -134,6 +134,7 @@ private:
 
     bool m_willTryToTierUp { false };
     const bool m_usesThreads { threadsEnabled() };
+    const bool m_mayRace { m_usesThreads && usesWhatIsExposed(m_codeBlock) };
 
     const BytecodeIndex m_osrEntryBytecodeIndex;
 

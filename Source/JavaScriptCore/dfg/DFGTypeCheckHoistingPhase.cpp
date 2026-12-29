@@ -252,7 +252,7 @@ private:
             BasicBlock* block = m_graph.block(blockIndex);
             if (!block)
                 continue;
-            if (m_graph.usesThreads()) [[unlikely]]
+            if (m_graph.mayRace()) [[unlikely]]
                 noticeGenericElementAccesses(block);
             for (unsigned indexInBlock = 0; indexInBlock < block->size(); ++indexInBlock) {
                 Node* node = block->at(indexInBlock);

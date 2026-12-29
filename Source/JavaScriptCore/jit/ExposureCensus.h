@@ -19,6 +19,7 @@ class JSCell;
 namespace ExposureCensus {
 
 void emitCount(CCallHelpers&, CodeBlock*, const JSInstruction*, unsigned bytecodeOffset);
+void emitCountBehind(CCallHelpers&, const JSInstruction*);
 void countLock(JSCell*);
 
 } } // namespace JSC::ExposureCensus

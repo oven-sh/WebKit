@@ -1460,7 +1460,7 @@ public:
 
     bool usesThreads() const { return m_plan.usesThreads(); }
     bool mayRace() const { return m_plan.mayRace(); }
-    bool pollsClobberWorld() const { return usesThreads() && !simulates(ExposureSimulation::PollsKeepFacts); }
+    bool pollsClobberWorld() const { return mayRace() || (usesThreads() && !simulates(ExposureSimulation::PollsKeepFacts)); }
     // Then op_enter needs no CheckTraps. The debugger would look for the scope in a frame that has none yet.
     bool pollsInPrologue() const { return threadsEnabled() && m_codeBlock->codeType() == FunctionCode && m_plan.mode() != JITCompilationMode::FTLForOSREntry && !hasDebuggerEnabled(); }
 
