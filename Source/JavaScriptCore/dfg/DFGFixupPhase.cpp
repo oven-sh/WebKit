@@ -4891,6 +4891,10 @@ private:
             }
         }
 
+        // No hole has been seen. With threads it would take an invalidation point to allow for one.
+        if (m_graph.usesThreads() && saneChainSpeculation == Array::InBoundsSaneChain && !m_graph.hasExitSite(node, LoadFromHole)) [[unlikely]]
+            return;
+
         if (saneChainSpeculation)
             setSaneChainIfPossible(node, *saneChainSpeculation);
     }
