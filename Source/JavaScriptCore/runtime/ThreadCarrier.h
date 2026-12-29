@@ -194,6 +194,7 @@ public:
     JSThread* takeNewest();
     // See "Backlogs" in Threads.md. The first is for the owner, and does nothing if there are too many.
     void markNewestAsUrgent();
+    // Or the oldest, once three have passed it. A carrier without a core gives up its turn for the others.
     JSThread* takeUrgent();
     std::optional<uint32_t> numberAheadOfUrgent();
     // Some may have been taken in another way.
@@ -206,7 +207,7 @@ public:
     void didMiss(JSThread*);
     // Until the owner ends or waits for anything else.
     Published<bool> areJoinedOldestFirst;
-    size_t takeOldest(std::span<JSThread*>);
+    size_t takeOldest(std::span<JSThread*>, bool leavesUrgent);
     void scan(bool all, const ScopedLambda<void(void*, void*)>&);
 
 private:
@@ -225,7 +226,9 @@ private:
     std::atomic<bool> m_isLocked { false };
     Published<uint32_t> m_firstUrgent;
     Published<uint32_t> m_endOfUrgent;
-    std::unique_ptr<std::array<uint32_t, mostUrgent>> m_positionsOfUrgent;
+    uint32_t m_oldestPassedOver { 0 };
+    uint32_t m_timesPassedOver { 0 };
+    FixedVector<uint32_t> m_positionsOfUrgent;
 };
 
 // A VM with the thread-local variables of the native thread that made it. The root's runs no Thread but its own.
@@ -868,7 +871,7 @@ private:
     bool watch(ThreadCarrier&, MonotonicTime now, MonotonicTime& next);
     void startOverdueThreads(const Survey&, MonotonicTime);
     bool updateBacklog(MonotonicTime now);
-    JSThread* takeUrgent();
+    JSThread* takeUrgent(bool onlyBehindOthers = false);
     // Those that run may be spinning until an old one has started.
     JSThread* takeUrgentAsOverdue() { return m_areOnlyUrgentOverdue || m_turnOfOverdue++ % 2 ? takeUrgent() : nullptr; }
     bool isLeftBehind(const ThreadCarrier& carrier) const { return m_hasBacklog && carrier.m_index != m_indexOfLastStarter && !carrier.m_worksOffBacklog; }
