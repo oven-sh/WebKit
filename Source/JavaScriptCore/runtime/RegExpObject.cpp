@@ -298,7 +298,8 @@ NEVER_INLINE bool StripedLastIndices::tryStore(VM& vm, RegExpObject& object, JSV
         return false;
     if (unsigned index = vm.groupMember()->index(); index < property->stripes.size() && value.isNumber()) [[likely]] {
         Stripe& stripe = property->stripes[index];
-        if (!(++stripe.numberOfStores % 4096) && property->tryRetire(stripe, value)) [[unlikely]]
+        // A reader does not order the word behind the bit.
+        if (!hasWeakMemoryOrder && !(++stripe.numberOfStores % 4096) && property->tryRetire(stripe, value)) [[unlikely]]
             return true;
         const uint64_t now = StampClock::take(property->clock);
         stripe.stamp.store(Stripe::isBeingWritten, std::memory_order_relaxed);
