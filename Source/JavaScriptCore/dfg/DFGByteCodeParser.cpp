@@ -1950,6 +1950,9 @@ ByteCodeParser::Terminality ByteCodeParser::handleCall(const JSInstruction* pc, 
     // A linked call to JS functions with an empty result profile has only ever thrown: exit only if it returns
     // so throwing calls do not exit-loop, while host callees stay behind a pre-call exit before intrinsics run.
     SpeculatedType prediction = getPredictionWithoutOSRExit();
+    // That exit fills no profile. Nor does any later call, if this VM runs the function in code that another VM has compiled.
+    if (prediction == SpecNone && threadsEnabled() && m_inlineStackTop->m_exitProfile.hasExitSite(osrExitIndex, InadequateCoverage)) [[unlikely]]
+        prediction = SpecBytecodeTop;
     bool forceOSRExitAfterCall = false;
     if (prediction == SpecNone) {
         bool onlyCallsJSFunctions = callLinkStatus.size();

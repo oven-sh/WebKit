@@ -38,6 +38,7 @@
 #include "NumericStrings.h"
 #include "ProxyObject.h"
 #include "RegExpObject.h"
+#include "RetainedStrings.h"
 
 namespace JSC { namespace AOT {
 
@@ -1721,8 +1722,8 @@ static UniquedStringImpl* nameOfKeyOfSharedObject(JSValue property)
     // A look by name would skip what prepareHoldersBeforeLookupsUnder() has asked for.
     if (property.isSymbol())
         return property.asCell()->perCellBit() ? nullptr : &asSymbol(property)->uid();
-    StringImpl* text = property.isString() ? const_cast<StringImpl*>(asString(property)->tryGetValueImpl()) : nullptr;
-    return text && text->isAtom() && !parseIndex(*text) ? static_cast<UniquedStringImpl*>(text) : nullptr;
+    AtomStringImpl* atom = property.isString() ? JSC::RetainedStrings::knownAtom(asString(property)) : nullptr;
+    return atom && !parseIndex(*atom) ? atom : nullptr;
 }
 
 static ALWAYS_INLINE void resolveSubstringKeyOfSharedObject(Instance* instance, JSValue property)
@@ -1735,7 +1736,7 @@ static ALWAYS_INLINE void resolveSubstringKeyOfSharedObject(Instance* instance, 
 static bool keyIsNameOfNothingIn(Instance* instance, JSValue base, JSValue property)
 {
     resolveSubstringKeyOfSharedObject(instance, property);
-    if (!base.isObject() || !property.isString() || atomOfKey(property))
+    if (!base.isObject() || !property.isString() || JSC::RetainedStrings::knownAtom(asString(property)))
         return false;
     JSCell* key = property.asCell();
     const JSCell*& lastKeyWithoutAtom = instance->state->propertyCaches->tables().lastKeyWithoutAtomLike(key);

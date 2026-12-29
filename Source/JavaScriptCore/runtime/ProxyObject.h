@@ -311,4 +311,21 @@ ALWAYS_INLINE JSObject* targetToLock(JSObject* object)
     return object;
 }
 
+// A SharedCellLocker for a read of each property. It is exclusive if the read may create some, which would let go of a shared lock.
+class AllPropertiesLocker : public ThreadLocker {
+public:
+    ALWAYS_INLINE explicit AllPropertiesLocker(const JSCell* cell)
+    {
+        if (threadsEnabled() && cell) [[unlikely]] {
+            if (TypeInfo::hasStaticPropertyTable(cell->inlineTypeFlags()) && hasPropertyToCreate(asObject(const_cast<JSCell*>(cell))))
+                lockCellWith<ThreadLocks::lockCellUnlessHeld>(cell);
+            else
+                lockCellWith<ThreadLocks::lockCellSharedUnlessHeld>(cell);
+        }
+    }
+
+private:
+    static bool hasPropertyToCreate(JSObject*);
+};
+
 } // namespace JSC

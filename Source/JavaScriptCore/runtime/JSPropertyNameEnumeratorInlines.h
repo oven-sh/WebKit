@@ -80,7 +80,9 @@ inline JSPropertyNameEnumerator* propertyNameEnumerator(JSGlobalObject* globalOb
     // Only the base is locked. Names are cached if its prototypes have the same structures before and after they are listed.
     StructureChain* chainBeforeGettingPropertyNames = nullptr;
     uintptr_t versionOfPolyProtos = 0;
+    bool mayChangeInPlace = false;
     if (threadsEnabled()) [[unlikely]] {
+        mayChangeInPlace = structure->isDictionary();
         if (structure->canCacheOwnPropertyNames())
             versionOfPolyProtos = versionOfPolyProtosAbove(base);
         chainBeforeGettingPropertyNames = prototypeChainThatDeterminesPropertyNames(vm, globalObject, base);
@@ -101,7 +103,7 @@ inline JSPropertyNameEnumerator* propertyNameEnumerator(JSGlobalObject* globalOb
     if (structureAfterGettingPropertyNames != structure)
         numberStructureProperties = 0;
     // Asking any other kind of object whether it has a property may make the property, as a static table does, and whoever walks the names is seen to ask.
-    if (structureAfterGettingPropertyNames != structure || base->type() != FinalObjectType || !structure->canCacheOwnPropertyNames())
+    if (structureAfterGettingPropertyNames != structure || base->type() != FinalObjectType || mayChangeInPlace || !structure->canCacheOwnPropertyNames())
         numberOwnProperties = 0;
 
     JSPropertyNameEnumerator* enumerator = nullptr;
