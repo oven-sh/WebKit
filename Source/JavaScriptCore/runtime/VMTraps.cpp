@@ -207,7 +207,7 @@ static bool needsSignal(VM& vm)
 {
     if (!threadsEnabled())
         return vm.traps().needHandling(VMTraps::AsyncEvents);
-    return vm.traps().needHandling(VMTraps::AsyncEvents & ~VMTraps::NeedSafepoint) && vm.group() && vm.group()->noThreadsWatchpointSetIfValid();
+    return vm.traps().needHandling(VMTraps::AsyncEvents & ~VMTraps::NeedSafepoint) && vm.group() && vm.group()->noThreadsWatchpointIsValid();
 }
 
 class VMTraps::SignalSender final : public ThreadSafeRefCounted<VMTraps::SignalSender> {

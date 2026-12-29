@@ -73,16 +73,16 @@ The interpreter keeps the profiles that it keeps without threads, by the handler
 
 ## Before the first Thread
 
-A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSetIfValid()`). A plan that is made while it holds watches it, and has `usesThreads()` false. Its code accesses the heap as without threads.
+A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSet()`). A plan that is made while it holds watches it, and has `usesThreads()` false. Its code accesses the heap as without threads.
 
 - **It fires** in `tryPrepareForFirstThread()`, which every way to a second Thread passes on the root's thread, and in `Thread.restrict()`. Plans in flight are cancelled at their safepoints, and all such code is jettisoned.
   Neither counts as a reoptimization, and the profiles stay. A frame exits at the invalidation point behind its call.
-- **No flags.** Only one thread runs this code, so any watchpoint patches its invalidation points at once. The rest of the jettison is posted as usual.
+- **No flags.** This code is never offered to other VMs. Only one thread runs it, so any watchpoint patches its invalidation points at once. The rest of the jettison is posted as usual.
 - **No polls,** unless `usePollingTraps` is on. A termination or the debugger gets there by a signal. `NeedSafepoint` sends none, so to the collector a loop that neither allocates nor calls is like native code.
 - **The heap is left as threads expect it.** Conversions, deletions, promises, weak tables and the cursor of `forEach()` use what they use with threads. New cells get their tags and marks, and a generator is claimed, by a plain store.
   No `OwnLastIndices` has an entry yet, so `lastIndex` is the word in the object.
 - **Operations and inline caches are those for threads,** since the first Thread can start inside one. The table of nodes is asked once, and `isSafeBeforeFirstThread()` lists what it then admits as well.
-- `--fireNoThreadsWatchpointAtStart=1` gives a test or a benchmark the forms for threads while it warms up on the main thread. So does `validateCellLocks`.
+- `--fireNoThreadsWatchpointAtStart=1` gives a test or a benchmark the forms for threads while it warms up on the main thread. So do `validateCellLocks` and `forceSharedOptimizedCode`.
 
 ## Tiers and calls
 

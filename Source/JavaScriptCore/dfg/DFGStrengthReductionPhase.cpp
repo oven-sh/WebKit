@@ -1363,7 +1363,7 @@ private:
         case StringReplaceAll:
         case StringReplaceRegExp: {
             // No match is folded with threads.
-            if (m_graph.usesThreads())
+            if (threadsEnabled())
                 break;
 
             Node* stringNode = m_node->child1().node();

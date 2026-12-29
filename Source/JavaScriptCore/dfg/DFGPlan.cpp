@@ -148,8 +148,8 @@ Plan::Plan(CodeBlock* passedCodeBlock, CodeBlock* profiledDFGCodeBlock,
 {
     RELEASE_ASSERT(m_codeBlock->alternative()->jitCode());
     m_inlineCallFrames->disableThreadingChecks();
-    if (WatchpointSet* set = m_usesThreads ? m_vm->group()->noThreadsWatchpointSetIfValid() : nullptr) [[unlikely]] {
-        m_watchpoints.addLazily(*set);
+    if (m_usesThreads && m_vm->group()->noThreadsWatchpointIsValid()) [[unlikely]] {
+        m_watchpoints.addLazily(m_vm->group()->noThreadsWatchpointSet());
         m_usesThreads = false;
     }
 }
@@ -195,6 +195,8 @@ void Plan::cancel()
 
 void Plan::compileForAllVMs()
 {
+    // Before the first Thread no function has a copy.
+    RELEASE_ASSERT(usesThreads());
     m_sharedCode = makeUnique<SharedCode>(m_mode, m_osrEntryBytecodeIndex);
 }
 

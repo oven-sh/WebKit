@@ -173,16 +173,17 @@ VMGroup::VMGroup(VM& root)
 
 VMGroup::~VMGroup() = default;
 
-WatchpointSet* VMGroup::noThreadsWatchpointSetIfValid() const
+void VMGroup::destroyNoThreadsWatchpointSet()
 {
-    return m_noThreadsWatchpointSet && m_noThreadsWatchpointSet->isStillValid() ? m_noThreadsWatchpointSet.get() : nullptr;
+    m_noThreadsWatchpointIsValid = false;
+    m_noThreadsWatchpointSet = nullptr;
 }
 
 void VMGroup::fireNoThreadsWatchpoint()
 {
-    WatchpointSet* set = noThreadsWatchpointSetIfValid();
-    if (!set)
+    if (!noThreadsWatchpointIsValid())
         return;
+    m_noThreadsWatchpointIsValid = false;
     ASSERT(s_currentVM == &m_rootVM);
     SuspendLocksScope suspendLocks;
 #if ENABLE(JIT)
@@ -191,7 +192,7 @@ void VMGroup::fireNoThreadsWatchpoint()
         JITWorklist::ensureGlobalWorklist().cancelOptimizingPlans(m_rootVM);
 #endif
     SingletonInvalidationFireDetail detail("The first Thread starts");
-    set->fireAll(m_rootVM, detail);
+    m_noThreadsWatchpointSet->fireAll(m_rootVM, detail);
     m_rootVM.groupMember()->codeToJettison.jettison(m_rootVM);
 }
 
@@ -250,9 +251,9 @@ void VMGroup::didConstruct(VM& vm)
     if (threadsUseJIT()) {
         if (&vm == &m_rootVM) {
             m_plainStores = makeUnique<PlainStores>();
-            // The operations of such code do not all lock.
-            if (Options::useDFGJIT() && !Options::fireNoThreadsWatchpointAtStart() && !Options::validateCellLocks())
-                m_noThreadsWatchpointSet = WatchpointSet::create(IsWatched);
+            // Such code is never shared, and its operations do not all lock.
+            m_noThreadsWatchpointIsValid = Options::useDFGJIT() && !Options::fireNoThreadsWatchpointAtStart() && !Options::forceSharedOptimizedCode() && !Options::validateCellLocks();
+            m_noThreadsWatchpointSet = WatchpointSet::create(IsWatched);
         }
         vm.groupMember()->retiredSlots = makeUnique<RetiredSlots>();
         AOT::Ownership::didCreateVM(vm);
