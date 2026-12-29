@@ -1,7 +1,7 @@
 // The space "random invalidations" of interleavings.js. A function runs one random statement, and has folded a variable that has nothing to do with it.
 // Another thread writes that variable between two nodes, so the code leaves at its next invalidation point. No result or effect may differ for that.
 
-function makeSpaceOfInvalidations({ setAwake, withMeetings, callWithMeetings, takeGapsLeft })
+function makeSpacesOfInvalidations({ setAwake, withMeetings, callWithMeetings, takeGapsLeft })
 {
     const choices = ([text]) => text.trim().split(/\n *| ## /);
 
@@ -21,7 +21,7 @@ function makeSpaceOfInvalidations({ setAwake, withMeetings, callWithMeetings, ta
         p: choices`a ## a ## b ## c ## z`,
         f: choices`id ## add ## fn ## bound ## fns[i & 3] ## Math.max ## sloppy ## rest ## tail ## tick`,
         g: choices`3n ## BigInt(j) ## (2n ** 70n)`,
-        r: choices`re ## /a(b)?/ ## /[ab]/g ## /a/y ## /b/`,
+        r: choices`re ## plain ## plain ## /a(b)?/ ## /[ab]/g ## /a/y ## /b/`,
         S: choices`h = h * 31 + @i | 0 ## see(@v)`,
         I: choices`iters[0] ## iters[i & 1] ## iters[i % 3] ## iters[3] ## iters[4] ## i % 3 ? iters[4] : ai ## i % 3 ? iters[3] : ai ## i % 3 ? iters[i & 1] : ai ## gen(tick()) ## ai ## set`,
         P: choices`settled ## Promise.resolve(i) ## (async () => 1)()`,
@@ -150,14 +150,15 @@ function makeSpaceOfInvalidations({ setAwake, withMeetings, callWithMeetings, ta
     // Programs take the forms in turn. Statements have the most effects and invalidation points, so they come three times.
     const outermost = [...forms.S, ...forms.S, ...Object.entries(forms).flatMap(([type, list]) => list.map(form => type === "S" ? form : `see(${form})`))];
 
+    const fill = (form, depth, random) => form.replace(/@(\w)/g, (_, type) => {
+        const text = fill(random.pick(depth > 0 && forms[type] && random.percent(/[oatkxfr]/.test(type) ? 30 : 70) ? forms[type] : leaves[type]), depth - 1, random);
+        return type === "S" ? `do { ${text}; } while (0)` : /^[a-z]+$/.test(text) ? text : `(${text})`;
+    });
+
     function programAt(number)
     {
-        const { below, pick, percent } = randomFrom(number);
-        const fill = (form, depth) => form.replace(/@(\w)/g, (_, type) => {
-            const text = fill(pick(depth > 0 && forms[type] && percent(/[oatkxfr]/.test(type) ? 30 : 70) ? forms[type] : leaves[type]), depth - 1);
-            return type === "S" ? `do { ${text}; } while (0)` : /^[a-z]+$/.test(text) ? text : `(${text})`;
-        });
-        const statement = fill(outermost[number % outermost.length], below(3)), kinds = [];
+        const random = randomFrom(number), { below, pick } = random;
+        const statement = fill(outermost[number % outermost.length], below(3), random), kinds = [];
         return { statement, kinds, declarations: statement.includes("drawn") ? drawProtocols(pick, kinds) : "", calls: 150 + below(24), turns: pick([1, 1, 2]) };
     }
 
@@ -179,7 +180,7 @@ function makeSpaceOfInvalidations({ setAwake, withMeetings, callWithMeetings, ta
         }
         class B extends A { b = 2; up(k, x) { super.c = super[k] = small(x); return super[k] ?? super.g; } }
         const names = ["a", "b", "c", "ab", "z", "d", "e", "f"], sym = Symbol(), ctors = [A, B, F, Object], Custom = { [Symbol.hasInstance]: tick };
-        const lock = { hold: f => new Lock().hold(f) }, local = new ThreadLocal, re = /a+/g, date = new Date(1e12), settled = Promise.resolve(1);
+        const lock = { hold: f => new Lock().hold(f) }, local = new ThreadLocal, re = /a+/g, plain = /a+/, date = new Date(1e12), settled = Promise.resolve(1);
         const o = { a: 1, b: 2, c: 3 }, q = { b: 1, a: 2 }, inst = new B(1), poly = Array.from({ length: 24 }, (_, k) => ({ ["x" + k]: 0, a: k, b: 1 }));
         const ai = [1, 2, 3, 4, 5, 6, 7, 8], ad = ai.map(x => x + 0.5), ac = [1, "b", null, 4], holey = [1, , 3], arrs = [ai, ad, ac, holey];
         const ti = new Int32Array(8), tf = new Float64Array(8), tu = new Uint8Array(8), tas = [ti, tf, tu];
@@ -235,6 +236,8 @@ function makeSpaceOfInvalidations({ setAwake, withMeetings, callWithMeetings, ta
         return { hot, refill, finish, invalidate() { unrelated = 2; } };
     })`;
 
+    // These need not get to the tier in 50,000 calls.
+    const mayStayCold = /hoisted|raise|instanceof ctors|\(Math\.max\)|a = holey; for/;
     const manyGaps = 1e9;
     let scripts = 0, end;
     function atEnd(beganInTier, endedInTier)
@@ -281,8 +284,7 @@ function makeSpaceOfInvalidations({ setAwake, withMeetings, callWithMeetings, ta
         const hasReachedTier = alone.lastCallInTier;
         if (alone.beganInTier === false && hasReachedTier)
             alone = run(program = { ...program, calls: alone.lastCallInTier }, manyGaps);
-        // These need not get to the tier in so many calls.
-        if (alone.beganInTier === false && !hasReachedTier && !/hoisted|raise|instanceof ctors/.test(program.statement))
+        if (alone.beganInTier === false && !hasReachedTier && !mayStayCold.test(program.statement))
             return ["cold", "in the warm-up"];
 
         // A long program gets some 80 of its gaps, and the next of its form gets others.
@@ -303,5 +305,145 @@ function makeSpaceOfInvalidations({ setAwake, withMeetings, callWithMeetings, ta
         return [verdict];
     }
 
-    return { size: outermost.length * 20, programAt, describe: ({ statement, kinds, turns }) => `${turns > 1 ? "loop: " : ""}${statement} | ${kinds.join(", ")}`, search };
+    // The space "random facts" evaluates an expression behind the read of a flag, which the other thread raises after a change that matters to the expression.
+    // Nobody lists what the compiler folds or keeps: changes are drawn until one makes a difference.
+    const hasEffects = /\+\+|--|delete|\.(push|pop|shift|unshift|splice|reverse|fill|bump|up)\(|Atomics\.(?!load)|assign\((?!\{ \})|\bit\.|loud|twins|tick|Custom|\bre\b|RegExp\.\$|random|now|eval/;
+    const expressions = Object.entries(forms).flatMap(([type, list]) => /[Sxkf]/.test(type) ? [] : list).filter(form => !hasEffects.test(form));
+    const holders = choices`
+        Object.prototype ## Array.prototype ## String.prototype ## Number.prototype ## Function.prototype ## RegExp.prototype ## Map.prototype ## Set.prototype ## WeakMap.prototype
+        WeakSet.prototype ## Date.prototype ## DataView.prototype ## Symbol.prototype ## BigInt.prototype ## ArrayBuffer.prototype ## Int32Array.prototype ## Int32Array.prototype.__proto__
+        [].values().__proto__ ## m.keys().__proto__ ## set.values().__proto__ ## ""[Symbol.iterator]().__proto__ ## Iterator.prototype ## gen.prototype ## A.prototype ## B.prototype ## F.prototype
+        Object ## Array ## String ## Number ## Math ## Reflect ## Atomics ## JSON ## RegExp ## globalThis`;
+    const namedHolders = /\b(o|q|inst|ai|ad|ac|holey|ti|tf|tu|tr|dv|m|set|wm|ws|plain|date|id|add|bound|rest|sloppy|gen|A|B|F|proxy)\b/g;
+    const implicitKeys = choices`
+        "a" ## "b" ## "c" ## "z" ## 0 ## 1 ## 2 ## 3 ## 7 ## "length" ## "prototype" ## "constructor" ## "valueOf" ## "toString" ## "toJSON" ## "join" ## "exec" ## "flags" ## "next" ## "return"
+        Symbol.iterator ## Symbol.toPrimitive ## Symbol.toStringTag ## Symbol.hasInstance ## Symbol.species ## Symbol.isConcatSpreadable ## Symbol.replace ## Symbol.match ## Symbol.split ## Symbol.search`;
+    const changes = choices`
+        HOLDER[KEY] = VALUE ## HOLDER[KEY] = VALUE ## delete HOLDER[KEY] ## Object.assign(HOLDER, { added: 1, [KEY]: VALUE }) ## Object.defineProperty(HOLDER, KEY, { get: () => VALUE })
+        Object.defineProperty(HOLDER, KEY, { value: VALUE, writable: false }) ## Object.setPrototypeOf(HOLDER, { __proto__: Object.getPrototypeOf(HOLDER), [KEY]: VALUE })`;
+    const changesOfState = choices`
+        ci = 77 ## cn = 77.5 ## cs = "b,a" ## cv = q ## gv = 77 ## gl = 77 ## gp = 77 ## fn = rest ## inst.g = 77 ## date.setTime(77) ## plain.compile("c") ## dv.setFloat64(32, 77) ## dv.setInt32(1, -1)
+        m.clear() ## m.set("b", 77) ## set.clear() ## set.add("b") ## wm.delete(o) ## wm.set(q, 77) ## ws.delete(o) ## ws.add(q) ## tr.buffer.resize(4) ## loadString("let gp = 77")
+        HOLDER.buffer.transfer() ## HOLDER.fill(77) ## HOLDER.push(77) ## HOLDER.pop() ## HOLDER.shift() ## HOLDER.length = 0 ## Object.freeze(HOLDER) ## Object.setPrototypeOf(HOLDER, null)`;
+    // The last call goes the way of `i % 5`.
+    const layouts = choices`
+        EARLY FLAG LATE ## EARLY FLAG LATE ## FLAG LATE ## EARLY if (i % 5) FLAG LATE ## EARLY FLAG if (i % 5) LATE ## if (i % 5) { EARLY FLAG } LATE ## EARLY FLAG try { LATE } finally { h++; }
+        const sunk = { a: i }; EARLY if (i % 35 === 0) return; if (i % 5) { flag.kept = sunk; FLAG } LATE h = sunk; ## EARLY for (let k = i % 5 ? 0 : 2; k < 2; ++k) FLAG LATE
+        for (let k = 0; k < 2; ++k) { FLAG LATE } ## let k = i & 1; do { FLAG LATE } while (++k < 2); ## EARLY FLAG late = (() => EXPRESSION)();`;
+    const readsOfFlag = choices`flag.on ## flag.on ## flags[0] ## typedFlags[0] ## isRaised ## "late" in flag ## flags.length > 1 ## Atomics.load(typedFlags, 0)`;
+
+    function instantiateFact({ operands, expression, layout, readOfFlag, change })
+    {
+        const statement = `let early, isUp = 0, late; ${operands.map((operand, i) => `const operand${i} = ${operand};`).join(" ")}
+            const hasMixedOperands = typedFlags[1]; ${layout} atEnd(began, isInTier()); return { isUp, late, early, h, hasMixedOperands }`
+            .replace("EARLY", "early = EXPRESSION;").replace("FLAG", `isUp = ${readOfFlag};`).replace("LATE", "late = EXPRESSION;").replaceAll("EXPRESSION", () => `(${expression})`);
+        const declarations = `let isRaised = 1, flag = 1, flags = 1; const typedFlags = new Int32Array(2), opaque = x => x; noInline(opaque);
+            const raiseFlag = () => { flag.on = flag.late = flags[0] = typedFlags[0] = isRaised = 1; flags.length = 2; };
+            const lower = () => { flag = { on: 1, kept: null }; flags = [isRaised]; flag.on = flags[0] = typedFlags[0] = isRaised = 0; };
+            globalThis.fact = { lower, raiseFlag, change() { typedFlags[1] = 1; try { ${change}; } catch { } } };`;
+        const realm = createGlobalObject(), { hot } = realm.loadString(`${sourceOf({ statement, declarations, turns: 1 })} // ${++scripts}`)(atEnd);
+        realm.fact.lower();
+        return { hot, ...realm.fact };
+    }
+
+    // It calls nothing of the realm that has been changed.
+    const showFact = (value, depth = 2) => Object(value) !== value ? `${typeof value} ${String(value)}` : typeof value === "function" || !depth ? typeof value
+        : `{ ${Reflect.ownKeys(value).slice(0, 12).map(key => `${String(key)}: ${showFact(Reflect.getOwnPropertyDescriptor(value, key).value, depth - 1)}`)}${depth > 1 ? ` on ${Reflect.ownKeys(Reflect.getPrototypeOf(value) ?? { }).length}` : ""} }`;
+    const lateOf = result => typeof result === "string" ? result : showFact(result.late);
+
+    function factAt(number)
+    {
+        const random = randomFrom(number), { below, pick, percent } = random;
+        for (let form = expressions[number % expressions.length], tries = 0; ; form = ++tries < 3 ? form : pick(expressions)) {
+            const operands = [], calls = 151 + below(5) * 5 + below(4);
+            const expression = form.replace(/@\w/g, hole => {
+                const text = fill(hole, +percent(25), random);
+                // A RegExp that is used twice would go on from its lastIndex.
+                return hole === "@p" || /\/[gy]|"g"/.test(text) || percent(40) ? text : `operand${operands.push(percent(50) ? `opaque(${text})` : text) - 1}`;
+            });
+            const text = `${expression} ${operands}`.replaceAll(/\blo\b/g, "q").replaceAll(/\bla\b/g, "ac");
+            const program = { operands, expression, calls, layout: pick(layouts), readOfFlag: pick(readsOfFlag), warmsRaised: percent(70), change: "" };
+            // Both results are shown after the change, which they may refer to.
+            const around = (change, layout = program.layout) => {
+                const code = instantiateFact({ ...program, change, layout }), first = withMeetings(code.hot, [calls]);
+                if (layout === program.layout)
+                    code.change();
+                return [first, layout === program.layout ? withMeetings(code.hot, [calls]) : first].map(lateOf);
+            };
+            if (hasEffects.test(text))
+                continue;
+            const [before] = around(""), named = text.match(namedHolders) ?? holders, words = expression.match(/(?<=\.)\w+|\b[A-Za-z]\w+(?=[(.])/g)?.map(word => `"${word}"`) ?? implicitKeys;
+            const candidates = Array.from({ length: 64 }, () => {
+                const isOfState = percent(20);
+                return pick(isOfState ? changesOfState : changes).replaceAll("HOLDER", pick(isOfState || percent(35) ? named : percent(30) ? holders.slice(0, 2) : holders))
+                    .replace("KEY", pick(percent(20) ? words : implicitKeys)).replace("VALUE", pick(choices`77 ## function () { return 77; } ## function () { return 77; } ## q`));
+            });
+            // Halving finds one that matters with few realms.
+            const matters = list => new Set(around(list.map(change => `try { ${change}; } catch { }`).join(" "))).size > 1;
+            let list = candidates;
+            if (/Error$/.test(before) || !matters(list))
+                continue;
+            while (list.length > 1)
+                list = matters(list.slice(0, list.length / 2)) ? list.slice(0, list.length / 2) : list.slice(list.length / 2);
+            // The operands may be from before the change.
+            const [stale, after] = around(list[0]), [between] = around(list[0], `fact.change(); ${program.layout}`);
+            // It is right to throw if BigInt() changes between two calls, or a proxy's target gets a constant behind the trap.
+            if (!/"BigInt"|proxy.*writable/.test(`${text} ${list[0]}`) && stale !== after && stale !== between)
+                return { ...program, change: list[0], after, between };
+        }
+    }
+
+    function searchFact(program, counts)
+    {
+        const { calls, after, between } = program;
+        let hasReachedTier = false;
+        function warmed(warmUps)
+        {
+            const code = instantiateFact(program);
+            setAwake(0);
+            for (let i = 0; i < warmUps; ++i) {
+                if (program.warmsRaised && i % 3 === 1)
+                    code.raiseFlag();
+                end = { };
+                withMeetings(code.hot, [i]);
+                code.lower();
+                code.isInTier = end.beganInTier ?? code.isInTier;
+                hasReachedTier ||= code.isInTier;
+            }
+            setAwake(1);
+            return code;
+        }
+        const warmUps = [150, 600, 2500, 10000, 50000].find(count => warmed(count).isInTier);
+        if (!warmUps)
+            return hasReachedTier || mayStayCold.test(program.expression + program.operands) ? ["exits"] : ["cold", "in the warm-up"];
+
+        let verdict = "exits";
+        for (let gap = 5, lateInARow = 0; gap < 400; gap += lateInARow ? 0 : 1 + (gap + calls % 32 >> 6) * 2) {
+            const { hot, raiseFlag, change } = warmed(warmUps);
+            const { result, didMeet, wasLate } = callWithMeetings(hot, [calls], gap, () => void (change(), raiseFlag()));
+            if (!didMeet)
+                break;
+            counts.meetings++;
+            const hasThrown = typeof result === "string";
+            // A new `let` is declared before it has its value.
+            const isInDeadZone = result === "ReferenceError" && program.change.includes("let ");
+            if ((hasThrown && !isInDeadZone) || (result.isUp && !result.hasMixedOperands)) {
+                if (lateOf(result) !== between && lateOf(result) !== after)
+                    return ["wrong", `at gap ${gap}: ${JSON.stringify(lateOf(result))} in place of ${JSON.stringify(between)}`];
+                verdict = "right";
+            }
+            lateInARow = wasLate && !hasThrown && !result.isUp && lateInARow < 3 ? lateInARow + 1 : 0;
+            const again = withMeetings(hot, [calls]);
+            if (lateOf(again) !== after || !(again.isUp ?? true))
+                return ["wrong", `after gap ${gap}: ${JSON.stringify(lateOf(again))} in place of ${JSON.stringify(after)}, and the flag is ${again.isUp}`];
+        }
+        return [verdict];
+    }
+
+    const describe = ({ statement, kinds, turns }) => `${turns > 1 ? "loop: " : ""}${statement} | ${kinds.join(", ")}`;
+    const describeFact = ({ operands, expression, change, layout, readOfFlag }) => [expression, operands.join("; "), change, layout.replace("FLAG", `[${readOfFlag}]`)].join(" | ");
+    return {
+        "random invalidations": { size: outermost.length * 20, programAt, describe, search },
+        "random facts": { size: expressions.length * 100, programAt: factAt, describe: describeFact, search: searchFact },
+    };
 }
