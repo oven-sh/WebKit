@@ -1473,6 +1473,10 @@ JSObject* objectConstructorFreeze(JSGlobalObject* globalObject, JSObject* object
 {
     if (threadsEnabled() && isFoundFrozen(globalObject->vm(), object)) [[unlikely]]
         return object;
+    if (threadsEnabled()) [[unlikely]] {
+        if (auto* global = dynamicDowncast<JSGlobalObject>(targetToLock(object)); global && global->symbolTable()->size())
+            global->endStoresToVariablesWithoutLock();
+    }
     CellLocker threadLocker { targetToLock(object) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);

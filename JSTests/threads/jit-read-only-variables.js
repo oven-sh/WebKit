@@ -1,45 +1,68 @@
-//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useFTLJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--thresholdForJITAfterWarmUp=20", "--thresholdForOptimizeAfterWarmUp=60", "--thresholdForOptimizeAfterLongWarmUp=60", "--thresholdForFTLOptimizeAfterWarmUp=200")
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--useJSThreadsJIT=1", "--useFTLJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--thresholdForJITAfterWarmUp=20", "--thresholdForOptimizeAfterWarmUp=60", "--thresholdForOptimizeAfterLongWarmUp=60", "--thresholdForFTLOptimizeAfterWarmUp=200")
 load("./resources/harness.js", "caller relative");
 
 // Every tier stores into a variable of a script without a lock. Once it is read-only, no such store may arrive, not even one that had begun.
+// The first such variable of a realm ends those stores for all of them, so each round has a realm.
 const numberOfWriters = 3;
-const ways = [
-    name => Object.defineProperty(globalThis, name, { value: -1, writable: false }),
-    name => Object.defineProperty(globalThis, name, { writable: false }),
-];
+const ways = {
+    "a value and writable": realm => realm.Object.defineProperty(realm, "variable", { value: -1, writable: false }),
+    "writable": realm => Object.defineProperty(realm, "variable", { writable: false }),
+    "freeze()": realm => realm.Object.freeze(realm),
+};
 
 let optimized = 0;
-for (let round = 0; round < 60; round++) {
-    const name = `variable${round}`;
-    loadString(`var ${name} = 0;`);
-    const store = loadString(`(function (value) { "use strict"; for (let i = 0; i < 50; i++) ${name} = value + i; })`);
-    noInline(store);
-    const progress = { warm: 0 };
-    const writers = Array.from({ length: numberOfWriters }, () => new Thread(() => {
-        let isWarm = false;
-        for (let i = 0; ; i++) {
-            try {
-                store(i);
-            } catch (error) {
-                assert(error instanceof TypeError);
-                return numberOfDFGCompiles(store) > 0;
+for (const [way, makeReadOnly] of Object.entries(ways)) {
+    for (let round = 0; round < 20; round++) {
+        const realm = createGlobalObject();
+        realm.loadString("var variable = 0;");
+        const store = realm.loadString(`(function (value) { "use strict"; for (let i = 0; i < 50; i++) variable = value + i; })`);
+        noInline(store);
+        const progress = { warm: 0 };
+        const writers = Array.from({ length: numberOfWriters }, () => new Thread(() => {
+            let isWarm = false;
+            for (let i = 0; ; i++) {
+                try {
+                    store(i);
+                } catch (error) {
+                    assert(error instanceof realm.TypeError);
+                    return numberOfDFGCompiles(store) > 0;
+                }
+                if (!isWarm && (i > 1e4 || numberOfDFGCompiles(store))) {
+                    isWarm = true;
+                    Atomics.add(progress, "warm", 1);
+                }
             }
-            if (!isWarm && (i > 1e5 || numberOfDFGCompiles(store))) {
-                isWarm = true;
-                Atomics.add(progress, "warm", 1);
-            }
-        }
-    }));
-    while (Atomics.load(progress, "warm") < numberOfWriters)
-        Atomics.wait(progress, "warm", 0, 0.1);
-    ways[round % ways.length](name);
-    const value = globalThis[name];
-    if (round % ways.length === 0)
-        shouldBe(value, -1);
-    for (let i = 0; i < 2000; i++)
-        shouldBe(globalThis[name], value);
-    optimized += writers.filter(writer => writer.join()).length;
-    shouldBe(globalThis[name], value);
-    shouldBe(Object.getOwnPropertyDescriptor(globalThis, name).writable, false);
+        }));
+        while (Atomics.load(progress, "warm") < numberOfWriters)
+            Atomics.wait(progress, "warm", 0, 0.1);
+        makeReadOnly(realm);
+        const value = realm.variable;
+        if (way === "a value and writable")
+            shouldBe(value, -1);
+        for (let i = 0; i < 2000; i++)
+            shouldBe(realm.variable, value);
+        optimized += writers.filter(writer => writer.join()).length;
+        shouldBe(realm.variable, value);
+        shouldBe(Object.getOwnPropertyDescriptor(realm, "variable").writable, false);
+    }
 }
 assert(optimized, "no thread ran optimized code");
+
+// A definition that is refused, or changes nothing, leaves the others alone, and one that declares the variable meanwhile does not get past the test.
+{
+    const realm = createGlobalObject();
+    realm.loadString("var variable = 0;");
+    shouldBe(Reflect.defineProperty(realm, "variable", { get() { } }), false);
+    shouldBe(Reflect.defineProperty(realm, "variable", { writable: false, enumerable: false }), false);
+    realm.variable = 5;
+    shouldBe(realm.variable, 5);
+}
+for (let round = 0; round < 200; round++) {
+    const realm = createGlobalObject();
+    const names = Array.from({ length: 100 }, (_, i) => `p${i}`).join();
+    const thread = new Thread(() => realm.loadString(`"use strict"; var ${names}, x; try { for (let i = 0; i < 1e5; i++) x = i; } catch { }`));
+    while (!Reflect.getOwnPropertyDescriptor(realm, "x")) { }
+    Object.defineProperty(realm, "x", { value: -1, writable: false });
+    thread.join();
+    shouldBe(realm.x, -1);
+}
