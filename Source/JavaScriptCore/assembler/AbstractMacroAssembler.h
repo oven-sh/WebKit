@@ -974,16 +974,6 @@ public:
         return result;
     }
     
-#if CPU(X86_64) || CPU(ARM64)
-    // An instruction that turnNopIntoJump() can replace while other threads execute it. Clobbers the flags.
-    Label nopForJump()
-    {
-        Label result(this);
-        m_assembler.nopForJump();
-        return result;
-    }
-#endif
-
     Label align()
     {
         m_assembler.align(16);

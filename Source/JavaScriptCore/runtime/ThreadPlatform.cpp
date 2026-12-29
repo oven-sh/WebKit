@@ -6,7 +6,6 @@
 #include "config.h"
 #include "ThreadPlatform.h"
 
-#include "CPU.h"
 #include <algorithm>
 #include <cerrno>
 #include <wtf/InlineASM.h>
@@ -766,17 +765,6 @@ void fenceAllThreads()
         Thread::yield();
 }
 
-// On ARM64 the return from the kernel does that, which Thread::barrierInstructionCache() relies on too. SYSRET and Rosetta promise nothing.
-bool tryPrepareToFenceInstructions()
-{
-    return isARM64();
-}
-
-void fenceInstructionsOfAllThreads()
-{
-    fenceAllThreads();
-}
-
 #else // OS(DARWIN)
 
 #if OS(WINDOWS)
@@ -797,17 +785,6 @@ bool tryFenceAllThreads()
     FlushProcessWriteBuffers();
     std::atomic_thread_fence(std::memory_order_seq_cst);
     return true;
-}
-
-// It is not documented whether FlushProcessWriteBuffers() does that.
-bool tryPrepareToFenceInstructions()
-{
-    return false;
-}
-
-void fenceInstructionsOfAllThreads()
-{
-    RELEASE_ASSERT_NOT_REACHED();
 }
 
 #else
@@ -846,25 +823,6 @@ bool tryPrepareToFenceAllThreads()
 bool tryFenceAllThreads()
 {
     return !callMembarrier(privateExpeditedMembarrier) || (tryPrepareToFenceAllThreads() && !callMembarrier(privateExpeditedMembarrier));
-}
-
-static constexpr int privateExpeditedSyncCoreMembarrier = 1 << 5;
-
-bool tryPrepareToFenceInstructions()
-{
-    constexpr int query = 0;
-    constexpr int registerPrivateExpeditedSyncCore = 1 << 6;
-    long commands = callMembarrier(query);
-    return commands > 0 && (commands & privateExpeditedSyncCoreMembarrier) && !callMembarrier(registerPrivateExpeditedSyncCore);
-}
-
-// Also does what fenceAllThreads() does.
-void fenceInstructionsOfAllThreads()
-{
-    while (callMembarrier(privateExpeditedSyncCoreMembarrier) && (!tryPrepareToFenceInstructions() || callMembarrier(privateExpeditedSyncCoreMembarrier))) {
-        RELEASE_ASSERT(errno == ENOMEM || errno == EAGAIN);
-        Thread::yield();
-    }
 }
 
 #endif
