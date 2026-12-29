@@ -143,7 +143,7 @@ There is a *backlog* while more Threads are unstarted than there are cores, some
 That holds whether or not Threads are kept apart.
 
 Waiting in that queue is bad for a request, so there is no backlog during *steady input* (`Client::versionOfInput()`). Each look of the monitor that finds new input, after one that found a queue, adds 100 ms to a level
-that drains in real time and holds a second at most. Above 400 ms the input is steady, and it counts as that until the Threads from that time have started. In Bun, input is data or a connection on any socket, or data from a streamed pipe or terminal.
+that drains in real time and holds a second at most. Above 400 ms the input is steady, and it counts as that until the Threads from that time have left their starter's queue, which may be for that of a thief. In Bun, input is data or a connection on any socket, or data from a streamed pipe or terminal.
 Reads through `node:fs` do not count, nor does the output of a child process. An embedder that cannot tell has no backlogs (`Client::mayAnswerRequests()`).
 How Threads are started would not tell: a bundler starts one whenever it has read a file, as a server does for each request.
 
@@ -151,11 +151,23 @@ How Threads are started would not tell: a bundler starts one whenever it has rea
   or as the backlog begins, sets it to a slice for each copy of the fullest VM, up to 300 ms. A Thread that spins until another has started earns none.
 - Such a carrier is neither stuck for running long nor engrossed. While there is one for each core and nothing is on offer, no Thread is overdue. One that blocks is replaced as ever.
 - What is queued on a carrier that neither is the starter nor works off the backlog is *left behind*. Thieves prefer it, and it still becomes overdue, after a second and one at a time.
-- The first 16 Threads that are started after some input, or in a timer's turn, are *urgent* if the first finds a queue, which holds up to 128 such. They get three of four turns on the carriers that run anyway. If none has been taken for 20 ms, the first is overdue,
+- The first 16 Threads that are started after some input, or in a timer's turn, are *urgent* if the first finds a queue, which holds up to 128 such. They get three of four turns on the carriers that run anyway, and at most three pass the oldest of their queue. If none has been taken for 20 ms, the first is overdue,
   unless more than 64 wait or no other is ahead. They go first for as long again as the backlog has lasted, up to two seconds.
 
 Any other Thread waits for all that are ahead of it, so a rare request does too if it starts more than 16, or if others start 16 while it awaits something. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
 Threads that each take longer than that still get a VM each, and so may those of several starters.
+
+What loses by it is a rare request to an overloaded process. With Fastify on four cores, a short request every 300 ms, and long ones that run Prettier:
+
+| Long requests | Short request | Without backlogs | With |
+| --- | --- | --- | --- |
+| 8 at a time, a Thread each | One Thread: the slowest of the first 5 s | 86 ms | 208 ms |
+| 32 at a time, a Thread each | The same | 325 ms | 537 ms |
+| 2 at a time, 64 Threads each | 64 Threads: the slowest of the first 5 s | 667 ms | 1,739 ms |
+| The same | 64 Threads: the median after that | 60 ms | 482 ms |
+
+The first two are level after that. A short Thread that neither input nor a timer has started can wait for seconds. A limit of 1 to 3 s on every wait made a build on one core twice as slow.
+A build during steady input is as slow as without backlogs. A queue that a timer refills gets further VMs until its first Threads have all started: 8 on one core, for a queue of 24.
 
 ### What Threads of one carrier still share
 
