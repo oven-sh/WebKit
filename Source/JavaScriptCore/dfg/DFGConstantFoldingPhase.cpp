@@ -141,11 +141,22 @@ public:
     }
 
 private:
+    NEVER_INLINE void beginNodeWithThreads(unsigned indexInBlock, Node* node)
+    {
+        m_graph.m_sharedHeap.mayConclude = true;
+        if (!node->origin.exitOK || !node->hasResult() || node->hasConstant())
+            return;
+        m_graph.m_sharedHeap.tryAddInvalidationPoint = [=, this, hasPoint = false]() mutable {
+            if (!std::exchange(hasPoint, true))
+                m_insertionSet.insertNode(indexInBlock, SpecNone, InvalidationPoint, node->origin);
+            return true;
+        };
+    }
+
     NEVER_INLINE void finishNodeWithThreads(unsigned indexInBlock, Node* node, NodeType originalOp)
     {
         m_graph.m_sharedHeap.mayConclude = false;
-        if (std::exchange(m_graph.m_sharedHeap.didFoldMutableValue, false) && node->op() != originalOp && node->origin.exitOK)
-            m_insertionSet.insertNode(indexInBlock, SpecNone, InvalidationPoint, node->origin);
+        m_graph.m_sharedHeap.tryAddInvalidationPoint = nullptr;
         if (std::exchange(m_graph.m_sharedHeap.didConclude, false) && node->op() == originalOp && m_state.isValid())
             m_interpreter.execute(indexInBlock);
         // The site is left with the structures that it has been folded for.
@@ -170,7 +181,8 @@ private:
             bool alreadyHandled = false;
             bool eliminated = false;
 
-            m_graph.m_sharedHeap.mayConclude = true;
+            if (m_graph.usesThreads()) [[unlikely]]
+                beginNodeWithThreads(indexInBlock, node);
             auto takeConclusionBack = makeScopeExit([&, op = node->op()] {
                 if (m_graph.usesThreads()) [[unlikely]]
                     finishNodeWithThreads(indexInBlock, node, op);

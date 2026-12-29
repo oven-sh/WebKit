@@ -149,6 +149,7 @@ static constexpr bool loadsKeepProgramOrder = true;
     macro(IndexedContiguousProperties) \
     macro(IndexedArrayStorageProperties) \
     macro(Butterfly_publicLength) \
+    macro(TypedArrayProperties) \
     macro(DirectArgumentsProperties) \
     macro(ScopeProperties) \
     macro(Absolute) \
@@ -179,7 +180,10 @@ static bool isShared(AbstractHeapKind kind)
 Heaps heapsObservedBy(Graph& graph, Node* node)
 {
     Heaps heaps;
-    if (!node->hasResult() && !node->isTuple())
+    // These tell the program what a structure says.
+    if (node->op() == MatchStructure || node->op() == GetPrototypeOf || node->op() == FilterInByStatus)
+        heaps.append(NamedProperties);
+    else if (!node->hasResult() && !node->isTuple())
         return heaps;
     bool readsElements = false;
     forEachRead(graph, node, [&](AbstractHeap heap) {
@@ -215,8 +219,7 @@ bool tryFoldProperty(Graph& graph, Structure* structure, PropertyOffset offset)
             return entry.offset() != offset;
         });
     }
-    graph.m_sharedHeap.didFoldMutableValue |= mayFold;
-    return mayFold;
+    return mayFold && graph.tryFoldMutableValue();
 }
 
 void describeStore(Graph& graph, StorageAccessData& data, const PutByVariant& variant)
@@ -691,7 +694,9 @@ private:
         }
         StructureSet structures;
         forEachCaseOfSite(m_node, [&](Structure* structure, UniquedStringImpl*) { structures.add(structure); });
-        bool mayDisagree = false;
+        // A property that is missing may be what another thread was about to add.
+        auto misses = [](auto& variant) { return !isValidOffset(variant.offset()); };
+        bool mayDisagree = !structures.isEmpty() && (m_node->op() == FilterInByStatus || (m_node->op() == FilterGetByStatus && m_node->getByStatus()->isSimple() && std::ranges::any_of(m_node->getByStatus()->variants(), misses)));
         forEachCaseOfSite(m_node, [&](Structure* earlier, UniquedStringImpl* absentName) {
             if (earlier->transitionWatchpointSetIsStillValid() || !earlier->isObject())
                 return;

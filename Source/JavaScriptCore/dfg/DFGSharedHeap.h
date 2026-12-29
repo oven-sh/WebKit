@@ -10,6 +10,7 @@
 #include "DFGAbstractHeap.h"
 #include "DFGEdge.h"
 #include "PropertyOffset.h"
+#include <wtf/Function.h>
 #include <wtf/Vector.h>
 
 namespace JSC {
@@ -40,8 +41,8 @@ struct State {
         return mayConclude;
     }
 
-    // A read has just been folded whose answer can change. It gets an invalidation point, which CSE removes unless a load lies in front.
-    bool didFoldMutableValue { false };
+    // A read whose answer can change is only folded where it can have an invalidation point. CSE removes that unless a load lies in front.
+    Function<bool()> tryAddInvalidationPoint;
 };
 
 void forgetStructureIfReadAgain(Graph&, Node*, Edge, AbstractValue&);

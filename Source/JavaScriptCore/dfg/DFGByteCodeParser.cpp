@@ -1148,19 +1148,8 @@ private:
         return data;
     }
     
-    NEVER_INLINE void addInvalidationPointForFold(Node* next)
-    {
-        if (!m_exitOK || next->op() == ExitOK)
-            return;
-        m_graph.m_sharedHeap.didFoldMutableValue = false;
-        m_currentBlock->append(m_graph.addNode(InvalidationPoint, currentNodeOrigin()));
-    }
-
     Node* addToGraph(Node* node)
     {
-        if (m_graph.m_sharedHeap.didFoldMutableValue) [[unlikely]]
-            addInvalidationPointForFold(node);
-
         VERBOSE_LOG("        appended ", node, " ", Graph::opName(node->op()), "\n");
 
         m_hasAnyForceOSRExits |= (node->op() == ForceOSRExit);
@@ -11194,9 +11183,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     // reading are added, we might access freed memory if we do variableAt().
                     WriteBarrier<Unknown>* pointer = std::bit_cast<WriteBarrier<Unknown>*>(operand);
                     JSValue value = pointer->get();
-                    if (value) {
+                    if (value && (isReadOnly || m_graph.tryFoldMutableValue())) {
                         m_graph.watchpoints().addLazily(*watchpoints);
-                        m_graph.m_sharedHeap.didFoldMutableValue |= m_graph.usesThreads() && !isReadOnly;
                         set(bytecode.m_dst, weakJSConstant(value));
                         break;
                     }
@@ -15054,6 +15042,12 @@ void ByteCodeParser::planInlining()
 
 bool ByteCodeParser::parse()
 {
+    m_graph.m_sharedHeap.tryAddInvalidationPoint = [this] {
+        if (m_exitOK && (m_currentBlock->isEmpty() || m_currentBlock->last()->op() != InvalidationPoint))
+            addToGraph(InvalidationPoint);
+        return m_exitOK;
+    };
+
     // Set during construction.
     ASSERT(!m_currentIndex.offset());
     
@@ -15117,6 +15111,7 @@ bool parse(Graph& graph)
     graph.setReplacesFoldedLoads(true);
     bool result = ByteCodeParser(graph).parse();
     graph.setReplacesFoldedLoads(false);
+    graph.m_sharedHeap.tryAddInvalidationPoint = nullptr;
     return result;
 }
 

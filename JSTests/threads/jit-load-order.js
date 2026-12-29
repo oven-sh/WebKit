@@ -1,0 +1,67 @@
+//@ requireOptions("--useJSThreads=1")
+load("./resources/meetings.js", "caller relative");
+
+// Whoever sees a flag also sees what was stored before it, even if the code has read that earlier or has folded it.
+const isNew = result => result === "new";
+
+atEachNode("what a flag announces", {
+    make: () => [{ isReady: false }, { table: "old" }],
+    others: [() => [{ isReady: true }, { table: "new" }]],
+    use(flag, holder) { const early = holder.table; return flag.isReady ? holder.table : early === "" ? "" : "new"; },
+    change(flag, holder) { holder.table = "new"; Atomics.store(flag, "isReady", true); },
+    check: isNew,
+});
+
+for (const List of [Array, Int8Array]) {
+    atEachNode("what a flag announces in a loop", {
+        make: () => [List.of(0, 0), { table: "old" }],
+        others: [() => [List.of(0, 1), { table: "new" }]],
+        use(isLoaded, holder) {
+            let table = "new";
+            for (let i = 0; i < isLoaded.length; ++i) {
+                if (isLoaded[i])
+                    table = holder.table;
+            }
+            return table;
+        },
+        change(isLoaded, holder) { holder.table = "new"; isLoaded[1] = 1; },
+        check: isNew,
+    });
+}
+
+const raised = { isUp: true }, lowered = { isUp: false };
+globalThis.raisedPrototype = raised;
+const flags = [
+    ["flag.isUp", () => ({ isUp: false }), flag => { flag.isUp = true; }],
+    ["flag[0]", () => Array.of(0), flag => { flag[0] = 1; }],
+    ["flag[1]", () => new Int32Array(2), flag => { flag[1] = 1; }],
+    ["flag.length > 1", () => Array.of(0), flag => { flag.push(1); }],
+    ["flag.get()", () => { let isUp = false; return { get: () => isUp, set() { isUp = true; } }; }, flag => flag.set()],
+    ["flag[2]", () => (function () { return arguments; })(0, 0, 0), flag => { flag[2] = 1; }],
+    ["flag.has(1)", () => new Set, flag => { flag.add(1); }],
+    ["flag.size", () => new Map, flag => { flag.set(1, 1); }],
+    ["'isUp' in flag", () => ({ other: 1 }), flag => { flag.isUp = true; }],
+    ["flag.__proto__ === raisedPrototype", () => Object.create(lowered), flag => { Object.setPrototypeOf(flag, raised); }],
+    ["flag.isUp === true", () => Object.create(lowered), flag => { Object.setPrototypeOf(flag, raised); }],
+];
+for (const [test, makeFlag, raise] of flags) {
+    const raisedFlag = () => { const flag = makeFlag(); raise(flag); return flag; };
+    atEachNode(`what ${test} announces`, {
+        make: () => [makeFlag(), { table: "old" }, new Int8Array(1)],
+        others: [() => [raisedFlag(), { table: "new" }, Int8Array.of(1)]],
+        use: `use(flag, holder, bytes) {
+            const early = folded === holder.table, byte = bytes[0];
+            return ${test} ? [folded, holder.table, bytes[0], early, byte] : null;
+        }`,
+        change(flag, holder, bytes) { holder.table = "new"; bytes[0] = 1; raise(flag); },
+        check: result => !result || result.slice(0, 3).join() === "new,new,1",
+    });
+}
+
+atEachNode("a property that a flag announces", {
+    make: () => [{ isReady: false }, { other: 1 }],
+    others: [() => [{ isReady: true }, { other: 1 }]],
+    use(flag, holder) { return holder.other && flag.isReady ? holder.added : "new"; },
+    change(flag, holder) { holder.added = "new"; flag.isReady = true; },
+    check: isNew,
+});

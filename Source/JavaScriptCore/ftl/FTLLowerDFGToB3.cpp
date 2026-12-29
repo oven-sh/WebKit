@@ -13233,7 +13233,7 @@ IGNORE_CLANG_WARNINGS_END
         Vector<HeapRange> ranges;
         for (const B3::AbstractHeap* heap : std::initializer_list<const B3::AbstractHeap*> {
             &m_heaps.variables.atAnyIndex(), &m_heaps.VM_heapState, &m_heaps.VM_exception,
-            &m_heaps.TypedArrayProperties, &m_heaps.JSArrayBufferView_vector, &m_heaps.JSArrayBufferView_length,
+            &m_heaps.JSArrayBufferView_vector, &m_heaps.JSArrayBufferView_length,
             &m_heaps.characters8.atAnyIndex(), &m_heaps.characters16.atAnyIndex(), &m_heaps.singleCharacterStrings.atAnyIndex(),
             &m_heaps.JSCallee_scope, &m_heaps.JSFunction_executableOrRareData, &m_heaps.FunctionRareData_executable })
             ranges.append(heap->range());
