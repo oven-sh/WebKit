@@ -449,6 +449,15 @@ private:
 
 } // namespace SharedAccessValidation
 
+void validateThatProofIsForgotten(Graph& graph, const AbstractValue& value)
+{
+    if (!graph.usesThreads() || !Options::validateSharedAccesses() || !(value.m_type & SpecObject))
+        return;
+    ArrayModes modesOfType = value.m_type & SpecCell & ~SpecArray ? ALL_ARRAY_MODES : ALL_ARRAY_ARRAY_MODES;
+    if (!value.m_structure.isTop() || modesOfType & ~value.m_arrayModes)
+        DFG_CRASH(graph, nullptr, "Two facts of different times are intersected"_s);
+}
+
 bool performSharedAccessMarking(Graph& graph)
 {
     return runPhase<SharedAccessValidation::MarkingPhase>(graph);
