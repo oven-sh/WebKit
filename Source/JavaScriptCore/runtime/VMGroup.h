@@ -154,6 +154,9 @@ public:
     const std::unique_ptr<OwnLastIndices> ownLastIndices;
     RecentThreadLocals recentThreadLocals;
     std::unique_ptr<AtomicSlots> atomicSlots;
+    // See searchMayTakeLong().
+    uint32_t regionOfLastSearch { UINT32_MAX };
+    uint32_t longSearchesLeftInRegion { 0 };
 
     // For Symbol.for, by the hash of the key.
     std::array<RefPtr<WTF::SymbolImpl>, 64> recentRegisteredSymbols;

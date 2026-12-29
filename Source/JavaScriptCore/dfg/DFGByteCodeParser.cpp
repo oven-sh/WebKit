@@ -746,24 +746,50 @@ private:
         return getDirect(m_inlineStackTop->remapOperand(operand));
     }
 
-    // The argument of replace() or match(). With threads, a literal that nothing else refers to is left to the exits, and the search gets its own.
+    // The argument of replace() or match(), or the receiver of test() or exec(). With threads, a literal that nothing else refers to is left to the exits, and the search gets its own.
     Node* getPattern(VirtualRegister argument)
     {
         Node* pattern = get(argument);
         if (!m_graph.usesThreads() || pattern->op() != NewRegExp || !pattern->castOperand<RegExp*>()->global())
             return pattern;
-        // One is for the register of the argument.
-        unsigned numberOfHints = 0;
+        // Otherwise the search could hand it to the program's own exec().
+        if (m_graph.globalObjectFor(pattern->origin.semantic) != m_graph.globalObjectFor(currentCodeOrigin()) || !m_graph.isWatchingRegExpPrimordialPropertiesWatchpoint(pattern))
+            return pattern;
+        // The one register is that of the argument.
+        return isUnpublished(pattern, 1) ? addToGraph(NewRegExp, OpInfo(pattern->cellOperand()), OpInfo(true), pattern->child1()) : pattern;
+    }
+
+    // Whether this block has allocated it, and has since only tested it, filled it in and put it in registers.
+    bool isUnpublished(Node* allocation, unsigned mostRegisters)
+    {
         for (unsigned i = m_currentBlock->size(); i--;) {
             Node* node = m_currentBlock->at(i);
-            if (node == pattern)
-                return addToGraph(NewRegExp, OpInfo(pattern->cellOperand()), OpInfo(true), pattern->child1());
+            if (node == allocation)
+                return true;
             bool isUser = false;
-            m_graph.doToChildren(node, [&](Edge edge) { isUser |= edge.node() == pattern; });
-            if (isUser && node->op() != SetLocal && node->op() != Phantom && (node->op() != MovHint || numberOfHints++))
-                break;
+            m_graph.doToChildren(node, [&](Edge edge) { isUser |= edge.node() == allocation; });
+            if (!isUser)
+                continue;
+            switch (node->op()) {
+            case SetLocal:
+            case Phantom:
+            case Check:
+            case CheckStructure:
+            case FilterGetByStatus:
+                continue;
+            case MovHint:
+                if (mostRegisters--)
+                    continue;
+                return false;
+            case PutInternalField:
+                if (node->child2() != allocation)
+                    continue;
+                return false;
+            default:
+                return false;
+            }
         }
-        return pattern;
+        return false;
     }
     
     enum SetMode {
@@ -3277,7 +3303,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
     UNUSED_PARAM(callOp);
     UNUSED_PARAM(specializationKind);
 
-    if (threadsEnabled() && !SharedBuiltins::mayInline(m_graph, intrinsic))
+    if (threadsEnabled() && !SharedBuiltins::mayInline(intrinsic))
         return CallOptimizationResult::DidNothing;
 
     if (!isOpcodeShape<OpCallShape>(m_currentInstruction)) {
@@ -4425,7 +4451,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
                 return CallOptimizationResult::DidNothing;
             
             insertChecks();
-            Node* regExpExec = addToGraph(RegExpExec, OpInfo(0), OpInfo(prediction), addToGraph(GetGlobalObject, callee), get(virtualRegisterForArgumentIncludingThis(0, registerOffset)), get(virtualRegisterForArgumentIncludingThis(1, registerOffset)));
+            Node* regExpExec = addToGraph(RegExpExec, OpInfo(0), OpInfo(prediction), addToGraph(GetGlobalObject, callee), getPattern(virtualRegisterForArgumentIncludingThis(0, registerOffset)), get(virtualRegisterForArgumentIncludingThis(1, registerOffset)));
             setResult(regExpExec);
             
             return CallOptimizationResult::Inlined;
@@ -4473,7 +4499,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             Node* regExpObject = get(virtualRegisterForArgumentIncludingThis(0, registerOffset));
             addToGraph(Check, Edge(regExpObject, RegExpObjectUse));
 
-            Node* regExpExec = addToGraph(RegExpTest, OpInfo(0), OpInfo(prediction), addToGraph(GetGlobalObject, callee), regExpObject, get(virtualRegisterForArgumentIncludingThis(1, registerOffset)));
+            Node* regExpExec = addToGraph(RegExpTest, OpInfo(0), OpInfo(prediction), addToGraph(GetGlobalObject, callee), getPattern(virtualRegisterForArgumentIncludingThis(0, registerOffset)), get(virtualRegisterForArgumentIncludingThis(1, registerOffset)));
             setResult(regExpExec);
 
             return CallOptimizationResult::Inlined;
@@ -5153,6 +5179,9 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             if (!iteratorResultStructure)
                 return CallOptimizationResult::DidNothing;
 
+            if (m_graph.usesThreads() && m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, ExoticObjectMode))
+                return CallOptimizationResult::DidNothing;
+
             insertChecks();
 
             Node* iterator = get(virtualRegisterForArgumentIncludingThis(0, registerOffset));
@@ -5171,12 +5200,16 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             Node* done = addToGraph(CompareStrictEq, Edge(nextPosition, Int32Use), Edge(doneIndex, Int32Use));
 
             Node* resultObject = addToGraph(NewObject, OpInfo(m_graph.registerStructure(iteratorResultStructure)));
+            static_assert(std::to_underlying(JSStringIterator::Field::Index) == std::to_underlying(JSArrayIterator::Field::Index));
+            if (m_graph.usesThreads()) [[unlikely]]
+                advanceSharedArrayIterator(iterator, position, nextPosition);
             handlePutByOffset(resultObject, m_graph.identifiers().ensure(Identifiers::valueAtom().impl()), iteratorResultObjectValuePropertyOffset, value);
             handlePutByOffset(resultObject, m_graph.identifiers().ensure(Identifiers::doneAtom().impl()), iteratorResultObjectDonePropertyOffset, done);
 
             // Advance the iterator only after all nodes that can OSR exit, so that an exit cannot
             // observe the updated index and run next() again with the advanced position.
-            addToGraph(PutInternalField, OpInfo(static_cast<uint32_t>(JSStringIterator::Field::Index)), iterator, nextPosition);
+            if (!m_graph.usesThreads()) [[likely]]
+                addToGraph(PutInternalField, OpInfo(static_cast<uint32_t>(JSStringIterator::Field::Index)), iterator, nextPosition);
 
             setResult(resultObject);
             return CallOptimizationResult::Inlined;
@@ -5254,6 +5287,9 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
 
             // Pass true so endSpecialCase skips emitArgumentPhantoms; we emit our own
             // intra-continuation-block Phantoms below.
+            if (m_graph.usesThreads() && m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue))
+                return CallOptimizationResult::DidNothing;
+
             insertChecks(true);
 
             VirtualRegister iteratorOperand = virtualRegisterForArgumentIncludingThis(0, registerOffset);
@@ -5261,6 +5297,24 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             Node* iterator = get(iteratorOperand);
             addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(iteratorStructure)), iterator);
             addToGraph(Check, Edge(iterator, iteratorUseKind));
+
+            // Nothing may exit behind the step, so there is no branch either. An iterator of entries would need one.
+            if (m_graph.usesThreads()) [[unlikely]] {
+                Node* undefined = jsConstant(jsUndefined());
+                Node* iterable = iterator->op() == NewInternalFieldObject && isUnpublished(iterator, 1) ? undefined : iterator;
+                Node* kind = addToGraph(GetInternalField, OpInfo(kindFieldIndex), OpInfo(SpecInt32Only), iterator);
+                addToGraph(CheckIsConstant, OpInfo(m_graph.freeze(jsBoolean(false))), addToGraph(CompareStrictEq, kind, jsConstant(jsNumber(std::to_underlying(IterationKind::Entries)))));
+                Node* resultObject = addToGraph(NewObject, OpInfo(m_graph.registerStructure(iteratorResultStructure)));
+                Node* step = addToGraph(MapIteratorStep, OpInfo(), OpInfo(SpecBytecodeTop), Edge(iterator, iteratorUseKind), Edge(iterable), Edge(undefined));
+                Node* value = addToGraph(ExtractFromTuple, OpInfo(0), step);
+                value->setResult(NodeResultJS);
+                Node* done = addToGraph(ExtractFromTuple, OpInfo(2), step);
+                done->setResult(NodeResultBoolean);
+                handlePutByOffset(resultObject, m_graph.identifiers().ensure(Identifiers::valueAtom().impl()), iteratorResultObjectValuePropertyOffset, value);
+                handlePutByOffset(resultObject, m_graph.identifiers().ensure(Identifiers::doneAtom().impl()), iteratorResultObjectDonePropertyOffset, done);
+                setResult(resultObject);
+                return CallOptimizationResult::Inlined;
+            }
 
             Node* storageField = addToGraph(GetInternalField, OpInfo(storageFieldIndex), OpInfo(SpecCellOther | SpecEmpty), iterator);
             Node* iteratedObjectField = addToGraph(GetInternalField, OpInfo(iteratedObjectFieldIndex), OpInfo(ownerSpec), iterator);
@@ -6564,7 +6618,7 @@ bool ByteCodeParser::handleDOMJITCall(Node* callTarget, Operand result, const DO
 template<typename ChecksFunctor>
 bool ByteCodeParser::handleIntrinsicGetter(Operand result, SpeculatedType prediction, const GetByVariant& variant, Node* thisNode, Node* unwrapped, NOESCAPE const ChecksFunctor& insertChecks)
 {
-    if (threadsEnabled() && !SharedBuiltins::mayInline(m_graph, variant.intrinsic()))
+    if (threadsEnabled() && !SharedBuiltins::mayInline(variant.intrinsic()))
         return false;
 
     if (thisNode != unwrapped)
@@ -13461,7 +13515,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
 
         ArrayMode arrayMode = getArrayMode(metadata.m_iterableProfile, Array::Read);
 
-        // The claim exits behind the read of the element, which is then made again. So that must have no effect.
+        // The claim exits behind the read of the element, which is then made again. So that must have no effect, such as to start the first Thread.
         auto canClaimIndex = [&] {
             for (BytecodeIndex index : { m_currentIndex, m_currentIndex.withCheckpoint(OpIteratorNext::getValue) }) {
                 for (ExitKind exit : { ExoticObjectMode, LoadFromHole, OutOfBounds, SparseIndex }) {
@@ -13471,7 +13525,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             }
             return arrayMode.usesButterfly() && (kind == IterationKind::Keys || (arrayMode.isInBounds() && arrayMode.type() != Array::Undecided));
         };
-        if (mayShareIterator && !canClaimIndex()) [[unlikely]] {
+        if (hasIterator && threadsEnabled() && !canClaimIndex()) [[unlikely]] {
             SharedElementAccess access { SharedElementAccess::Kind::Next, SharedElementAccess::Miss::DoesAnything };
             Node* valueOrSentinel = addToGraph(AccessSharedElements, OpInfo(access.asWord()), OpInfo(SpecHeapTop), Edge(get(bytecode.m_iterator), CellUse));
             set(bytecode.m_value, valueOrSentinel);
@@ -13549,7 +13603,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
                 Node* element = kind == IterationKind::Values
                     ? addIteratedValue(Node::VarArg, GetByVal, OpInfo(arrayMode.asWord()), OpInfo(prediction))
                     : addToGraph(Node::VarArg, GetByVal, OpInfo(arrayMode.asWord()), OpInfo(prediction));
-                if (mayShareIterator) [[unlikely]]
+                if (hasIterator && threadsEnabled()) [[unlikely]]
                     m_graph.m_sharedHeap.readsThatMayBeRepeated.add(element);
                 if (kind == IterationKind::Entries) {
                     emitExitOK();

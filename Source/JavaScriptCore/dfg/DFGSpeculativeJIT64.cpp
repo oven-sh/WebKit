@@ -2523,10 +2523,16 @@ void SpeculativeJIT::compileMapGetImpl(Node* node)
     loadValue(Address(entryKeySlotGPR, MapOrSet::Helper::ChainOffset * sizeof(EncodedJSValue)), entryKeyIndexGPR);
     jump().linkTo(loop, this);
 
+    if (m_graph.usesThreads() && std::same_as<MapOrSet, JSMap>) {
+        std::exchange(done, { }).link(this);
+        loadValue(Address(entryKeySlotGPR, sizeof(EncodedJSValue)), entryKeySlotGPR);
+        done.append(jump());
+    }
+
     if (!slowPathCases.empty()) {
         JIT_COMMENT(*this, "The slow path should call the operation.");
         slowPathCases.link(this);
-        auto operation = std::same_as<MapOrSet, JSMap> ? OR_WITH_THREADS(operationMapGet) : OR_WITH_THREADS(operationSetGet);
+        auto operation = m_graph.usesThreads() ? operationFindInSharedTable : std::same_as<MapOrSet, JSMap> ? OR_WITH_THREADS(operationMapGet) : OR_WITH_THREADS(operationSetGet);
         callOperationWithSilentSpill(operation, entryKeySlotGPR, LinkableConstant::globalObject(*this, node), mapGPR, keyGPR, hashGPR);
         done.append(jump());
     }
@@ -10372,7 +10378,7 @@ void SpeculativeJIT::emitRegExpStickyFirstCharacterFilterGuards(const uint8_t* b
     slowCases.append(branchTest64(Zero, Address(scratch1GPR, StringImpl::stateOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
 
     // lastIndex must be writable so the inline no-match path can reset it to 0.
-    slowCases.append(branchTest32(NonZero, Address(baseGPR, RegExpObject::offsetOfRegExpAndFlags()), TrustedImm32(RegExpObject::lastIndexIsNotWritableFlag)));
+    slowCases.append(SharedBuiltins::branchIfLastIndexCannotBeStored(*this, m_graph, baseGPR));
 
     load64(Address(baseGPR, RegExpObject::offsetOfLastIndex()), scratch2GPR);
     slowCases.append(branchIfNotInt32(scratch2GPR));

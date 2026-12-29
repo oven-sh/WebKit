@@ -34,6 +34,7 @@
 #include "ExecutableBaseInlines.h"
 #include "IndexingTypeInlines.h"
 #include "JSCInlines.h"
+#include "JSMapInlines.h"
 #include "JSMapIterator.h"
 #include "JSSet.h"
 #include "JSSetInlines.h"
@@ -549,6 +550,33 @@ static JSArray* tryCreateArrayFromSet(JSGlobalObject* globalObject, JSSet* set)
     return JSArray::createWithButterfly(vm, nullptr, resultStructure, resultButterfly);
 }
 
+// Each step of its iterator would take two locks.
+static NEVER_INLINE JSArray* tryCreateArrayFromMapWithThreads(JSGlobalObject* globalObject, JSMap* map)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    MarkedArgumentBuffer words;
+    {
+        SharedCellLocker locker { map };
+        if (!map->storage() || map->realm() != globalObject || !map->isIteratorProtocolFastAndNonObservable())
+            return nullptr;
+        for (auto next = JSMap::Helper::transitAndNext(vm, *map->storage(), 0); next.storage; next = JSMap::Helper::transitAndNext(vm, *next.storage, next.entry + 1)) {
+            words.append(next.key);
+            words.append(next.value);
+        }
+    }
+    if (words.hasOverflowed()) [[unlikely]]
+        return nullptr;
+
+    MarkedArgumentBuffer pairs;
+    for (size_t index = 0; index < words.size() && !scope.exception(); index += 2)
+        pairs.append(constructArrayPair(globalObject, words.at(index), words.at(index + 1)));
+    if (pairs.hasOverflowed() || scope.exception()) [[unlikely]]
+        return nullptr;
+    RELEASE_AND_RETURN(scope, constructArray(globalObject, static_cast<ArrayAllocationProfile*>(nullptr), pairs));
+}
+
 static JSArray* tryCreateArrayFromMapIterator(JSGlobalObject* globalObject, JSMapIterator* mapIterator)
 {
     VM& vm = globalObject->vm();
@@ -893,6 +921,9 @@ static ALWAYS_INLINE JSArray* tryCreateArrayFromIterableFastInline(JSGlobalObjec
             result = tryCreateArrayFromSetIterator(globalObject, setIterator);
             RETURN_IF_EXCEPTION(scope, { });
         }
+    } else if (threadsEnabled() && items && is<JSMap>(items)) [[unlikely]] {
+        result = tryCreateArrayFromMapWithThreads(globalObject, uncheckedDowncast<JSMap>(items));
+        RETURN_IF_EXCEPTION(scope, { });
     }
 #if ENABLE(AOT)
     // For `Array.from(map)`, `Array.from(map.entries())`
