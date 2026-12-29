@@ -214,6 +214,8 @@ public:
         // One that is indeterminate waits as long as a fatal one, but does not make an exit fail.
         virtual TriState wouldErrorBeFatal(JSGlobalObject*, bool /* isRejection */) { return TriState::False; }
         virtual bool runsTests() { return false; }
+        // On any thread, under locks. Whether somebody outside of the process may be waiting for a Thread. See "Backlogs" in Threads.md.
+        virtual bool mayAnswerRequests() { return Options::jsThreadsAnswerRequests(); }
         // On any thread. Whether Threads have reported errors that the root has yet to take.
         virtual bool hasErrorsForTestRunner() { return false; }
         // Whether a join by the root would hold up an error. If indeterminate, it is only warned of when no Thread has work.
