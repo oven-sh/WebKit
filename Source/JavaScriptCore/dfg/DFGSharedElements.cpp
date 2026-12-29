@@ -410,8 +410,9 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationTryHoldElements, size_t, (VM* vm, JSO
 {
     assumeThreadsEnabledIs<true>();
     unsigned slot = slotAndShape >> 8;
-    // A short array is not worth a change to its header.
-    if (butterfly->publicLength() < 32 || !LoopHolds::tryHoldVector(*vm, array, slot))
+    // A loop that keeps coming here with short arrays is better off without holds, so it has to exit now and then.
+    static thread_local unsigned shortArrays;
+    if ((butterfly->publicLength() < 256 && !(++shortArrays % 16)) || !LoopHolds::tryHoldVector(*vm, array, slot))
         return false;
     if ((array->indexingMode() & (IndexingShapeMask | CopyOnWrite)) != static_cast<IndexingType>(slotAndShape) || array->butterflyWithoutLock() != butterfly)
         return false;

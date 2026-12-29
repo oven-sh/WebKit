@@ -50,7 +50,7 @@ const neverGoesBack = log => log.every((value, i) => value && !(value < log[i - 
 const readInTurn = (a, b, more = "") => `for (let i = 0; i < n; ++i) { log[2 * i] = ${a}; ${more} log[2 * i + 1] = ${b}; } log[2 * n] = ${a};`;
 function shareRowsOnlyInMeeting([o], isForMeeting)
 {
-    // A loop exits at a short array that it cannot hold.
+    // A loop may exit at a short array.
     while (o.rows.length < 40)
         o.rows.push(o.rows[1]);
     o.alias = { rows: isForMeeting ? o.rows : o.rows.slice() };
