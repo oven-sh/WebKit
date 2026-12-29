@@ -2,7 +2,7 @@
 //@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useDollarVM=1", "--validateCellLocks=2")
 //@ run("allowed")
 //@ mustCrash!
-//@ $mistakes = %w[newTransition existingTransition transitionToCustom transitionIntoFreeSlot]
+//@ $mistakes = %w[newTransition existingTransition transitionToCustom transitionIntoFreeSlot onThread]
 //@ $mistakes += %w[accessorOverValue valueOverAccessor customOverValue valueOverCustom withoutBarrier emptyOverValue otherKind otherName fewerSlots movedByHand emptyNewSlot accessorInNewSlot valueInNewSlot] if $assertionsEnabled
 //@ $mistakes.each { | name | run(name, "-e", "globalThis.mistake='#{name}'") } unless $hostOS == "windows" # It has no --signal-expected.
 
@@ -49,11 +49,14 @@ const mistakes = {
     valueInNewSlot: () => ["structure", imitate("store", make(), make("x")), withGetter(make())],
 };
 
-if (globalThis.mistake)
+if (globalThis.mistake === "onThread")
+    new Thread(() => imitate(...mistakes.existingTransition())).join();
+else if (globalThis.mistake)
     imitate(...mistakes[mistake]());
 else {
     for (const prepare of Object.values(mistakes))
         prepare();
+    new Thread(mistakes.existingTransition).join();
 
     for (const object of [make("x"), make("x"), make(..."abcdex"), $vm.toCacheableDictionary(make("x")), withFreeSlot(make("x"))]) {
         if (withGetter(object).x !== 2 || Object.defineProperty(object, "x", { value: 3 }).x !== 3)

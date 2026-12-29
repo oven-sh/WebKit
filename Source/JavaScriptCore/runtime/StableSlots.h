@@ -10,7 +10,6 @@
 #include <wtf/ForbidHeapAllocation.h>
 #include <wtf/HashMap.h>
 #include <wtf/Lock.h>
-#include <wtf/SetForScope.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/text/UniquedStringImpl.h>
 
@@ -45,7 +44,7 @@ private:
     static std::atomic<uint64_t> s_epoch;
     Vector<Entry> m_entries;
     uint64_t m_epochOfLastPoll { 0 };
-    bool m_isMovingProperty { false };
+    unsigned m_numberOfMoveScopes { 0 }; // No Thread may be switched out in one. Unlike a saved flag, a count stays right if one is.
 };
 
 // A structure only gives a new offset to a property that changes its kind. Whoever has this scope grows the storage, stores the value there and retires the old slot.
@@ -54,12 +53,17 @@ class PropertyMoveScope {
     WTF_FORBID_HEAP_ALLOCATION;
 public:
     explicit PropertyMoveScope(VM&);
+    ~PropertyMoveScope()
+    {
+        if (m_slots)
+            --m_slots->m_numberOfMoveScopes;
+    }
 
     static bool isActive(VM&);
     static void releaseAssertIsActive(VM&);
 
 private:
-    std::optional<SetForScope<bool>> m_change;
+    RetiredSlots* m_slots { nullptr };
 };
 
 // Which properties optimized code overwrites in the cell with no lock and no section.

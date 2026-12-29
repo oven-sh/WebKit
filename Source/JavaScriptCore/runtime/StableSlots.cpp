@@ -68,13 +68,15 @@ void RetiredSlots::removeDeadObjects(VM& vm)
 
 PropertyMoveScope::PropertyMoveScope(VM& vm)
 {
-    if (threadsUseJIT())
-        m_change.emplace(vmOfCurrentThread(vm).groupMember()->retiredSlots->m_isMovingProperty, true);
+    if (!threadsUseJIT())
+        return;
+    m_slots = vmOfCurrentThread(vm).groupMember()->retiredSlots.get();
+    ++m_slots->m_numberOfMoveScopes;
 }
 
 bool PropertyMoveScope::isActive(VM& vm)
 {
-    return vmOfCurrentThread(vm).groupMember()->retiredSlots->m_isMovingProperty;
+    return vmOfCurrentThread(vm).groupMember()->retiredSlots->m_numberOfMoveScopes;
 }
 
 NEVER_INLINE void PropertyMoveScope::releaseAssertIsActive(VM& vm)

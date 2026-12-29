@@ -177,14 +177,14 @@ With `threadsUseJIT()`, **a slot has one name and one kind for as long as its ob
 So a `GetByOffset` is safe behind a test of any age. The butterfly is loaded anew for each named access. Inline caches keep their second look at the header.
 On ARM64 each read depends on a load of the structure, and each store that needs a write barrier has a store fence in front (`PublicationFence`). The table below does not have those costs.
 
-Only `JSObject::replaceValueAndAttributesAtomically()` moves a property whose kind changes. `putDirect()` and `putDirectAccessor()` call it. To make an existing property a custom one, call it under the object's lock, and only with threads. It does not look for immutable properties or compiled objects.
+Only `JSObject::replaceValueAndAttributesAtomically()` moves a property whose kind changes. `putDirect()` and `putDirectAccessor()` call it. To make an existing property a custom one, call it with `CustomValue` or `CustomAccessor`, under the object's lock, and only with threads. It does not look for immutable properties, nor for the objects and prototypes of a compiled program.
 Three assertions guard the rule:
 
 - In any build, a change of attributes gives a property a new offset only in that function (`PropertyMoveScope`).
 - With assertions, `putDirectOffset()` stores no other kind of thing in a used slot, and does not empty one.
 - With assertions, `setStructure()` keeps the name and kind of each slot, finds each new slot filled, and moves a property only in that function. It leaves out a comparison for which it would have to wait.
 
-They do not see machine code, `setStructureIDDirectly()` or a store through a pointer to the storage. Nor do they check the first store to a slot that an object is born with or gets without a transition, or that the storage has grown for an *added* property.
+They do not see machine code, `setStructureIDDirectly()` or a store through a pointer to the storage. Nor do they check the first store to a slot that an object is born with or gets without a transition, any store to a slot that an uncacheable dictionary has added itself, or that the storage has grown for an *added* property. A store does not tell a custom value from a custom accessor.
 `jit-slots-changed-by-hand.js` makes each of them fail. The lanes that CI tests have only the first.
 
 ### Overwriting in the cell
