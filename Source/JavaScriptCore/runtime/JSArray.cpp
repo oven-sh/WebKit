@@ -1187,6 +1187,9 @@ NEVER_INLINE bool JSArray::trySpliceWithThreads(JSGlobalObject* globalObject, ui
     IndexingType type = indexingType();
     if (items.isEmpty() || !hasIndexedProperties(type) || hasAnyArrayStorage(type) || length != butterfly()->publicLength() || !isStructureExtensible() || !tryMakeWritable(vm))
         return false;
+    // Its holes have to be read through the prototypes.
+    if (hasUndecided(type) && start != length && !movesElementsUnobserved(this))
+        return false;
     for (unsigned i = 0; i < items.size(); ++i)
         type = leastUpperBoundOfIndexingTypeAndValue(type, items.at(i));
     if (type != indexingType())

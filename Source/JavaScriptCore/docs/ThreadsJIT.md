@@ -538,7 +538,7 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 
 Known bugs, to be fixed before step 5. In each, optimized code sees a part of what should be one step:
 
-- When `splice()` shrinks the storage of an array with a hole while `Array.prototype` has an element, it can see a moved element and then the old length.
+- When `unshift()` or `splice()` adds several elements to an array that ends in a hole, it can see a length in between if a prototype is exotic, such as an `arguments` object.
 
 ## Testing
 
