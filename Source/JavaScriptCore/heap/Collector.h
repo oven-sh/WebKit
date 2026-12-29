@@ -294,6 +294,9 @@ private:
 
     bool suspendCompilerThreads() WTF_REQUIRES_CAPABILITY(conductorRole);
     void resumeCompilerThreads() WTF_REQUIRES_CAPABILITY(conductorRole);
+    // In a group, ahead of a stop, so that the pause need not wait for a compiler.
+    void holdCompilerThreads();
+    void letGoOfCompilerThreads();
 
     void verifyGC() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void verifierMark() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
@@ -377,6 +380,7 @@ private:
     bool m_stoppedThreadConducts WTF_GUARDED_BY_LOCK(*m_threadLock) { false };
     bool m_threadShouldStop WTF_GUARDED_BY_LOCK(*m_threadLock) { false };
     bool m_isCompilerThreadsSuspended { false };
+    bool m_holdsCompilerThreads { false };
     std::atomic<bool> m_hasQueuedRequest { false };
 #if ASSERT_ENABLED
     // For assertIsConductorWithWorldStopped(): set once stopThePeriphery() has stopped every heap, and cleared before

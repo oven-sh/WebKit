@@ -377,7 +377,8 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 
 ## The collector
 
-- Compiler threads are suspended when all threads have stopped, as today. No thread stops while it holds or waits for a lock, so none of them waits for a thread that has stopped.
+- Compiler threads come to their safepoints before the threads are stopped, and stay there (`Collector::holdCompilerThreads()`), since one can take milliseconds to get to the next. The collector waits for that for up to 20 ms.
+  A thread that is slow to stop may be waiting for its code, so then it lets them go again. Those that are missing are suspended when all threads have stopped. No thread stops while it holds or waits for a lock, so none of them waits for a thread that has stopped.
 - **An eden collection skips the roots of a VM that has not run. One with a plan counts as having run.** A compiler thread picks up young cells of other threads, and may be the last to refer to them.
 - Each heap keeps its own `CodeBlock`s and stub routines, and finds them on its own stacks, since no other thread runs them. **Parked frames are scanned only once.** So what they run is recorded with the fiber, and counts as executing in each collection
   until the fiber has run again. Otherwise old code would be thrown away under it.
