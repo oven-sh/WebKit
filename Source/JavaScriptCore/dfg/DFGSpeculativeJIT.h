@@ -1675,6 +1675,7 @@ public:
     void compilePutCellButterflySlot(Node*);
     void compileArraySortCompact(Node*);
     void compileArraySortCommit(Node*);
+    void compileArraySortWithThreads(Node*);
     void compileNewArrayWithSize(Node*);
     void compileNewArrayWithButterfly(Node*);
     void compileNewArrayWithSpecies(Node*);

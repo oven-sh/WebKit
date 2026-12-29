@@ -1077,8 +1077,12 @@ private:
         if (object == m_objectOfWrite)
             m_indexBehindLastWrite = m_index + 1;
         else if (!m_newObjects.contains(object)) {
-            endWrite();
-            m_node->setWaitsForChange();
+            m_node->setIfHeld(Node::IfHeld::Wait);
+            // The exits of code for a loop's entry are never tallied.
+            if (m_graph.hasExitSite(m_node, LockedElements) || m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry)
+                endWrite();
+            if (m_objectOfWrite)
+                m_indicesOfWaits.append(m_index);
         }
     }
 
@@ -1265,6 +1269,11 @@ private:
         m_writeIsShared = false;
         if (!std::exchange(m_objectOfWrite, nullptr))
             return;
+        // A write must not wait.
+        for (unsigned index : std::exchange(m_indicesOfWaits, { })) {
+            if (index < m_indexBehindLastWrite)
+                m_block->at(index)->setIfHeld(Node::IfHeld::Exit);
+        }
         // It is a store, a test of the butterfly, or what is left of a retest.
         Node* last = m_block->at(m_indexBehindLastWrite - 1);
         m_insertionSet.insertNode(m_indexBehindLastWrite, SpecNone, EndWrite, last->op() == Check || last->op() == CheckButterfly ? last->origin : last->origin.withInvalidExit());
@@ -1284,6 +1293,8 @@ private:
     Node* m_objectOfWrite { nullptr };
     const RegisteredStructureSet* m_structuresInWrite { nullptr };
     unsigned m_indexBehindLastWrite { 0 };
+    // The tests of other arrays' butterflies since the write has begun.
+    Vector<unsigned> m_indicesOfWaits;
     Node* m_unpublishedStorage { nullptr };
     bool m_writeIsShared { false };
     bool m_hasFailed { false };

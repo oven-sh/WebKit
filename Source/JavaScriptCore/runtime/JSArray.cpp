@@ -1170,6 +1170,30 @@ JSArray* JSArray::fastToSpliced(JSGlobalObject* globalObject, CallFrame* callFra
     }
 }
 
+NEVER_INLINE bool JSArray::trySpliceWithThreads(JSGlobalObject* globalObject, uint64_t length, uint64_t start, uint64_t deleteCount, const ArgList& items)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    IndexingType type = indexingType();
+    if (items.isEmpty() || !hasIndexedProperties(type) || hasAnyArrayStorage(type) || length != butterfly()->publicLength() || !isStructureExtensible() || !tryMakeWritable(vm))
+        return false;
+    for (unsigned i = 0; i < items.size(); ++i)
+        type = leastUpperBoundOfIndexingTypeAndValue(type, items.at(i));
+    if (type != indexingType())
+        convertToIndexingTypeIfNeeded(vm, type);
+    if (start != length || length + items.size() > MAX_STORAGE_VECTOR_LENGTH || !holesMustForwardToPrototype())
+        RELEASE_AND_RETURN(scope, fastSplice(globalObject, length, start, deleteCount, { items.data(), items.size() }));
+
+    // An append moves no hole, and with this shape no prototype has a setter.
+    if (!ensureLength(vm, length + items.size())) {
+        throwOutOfMemoryError(globalObject, scope);
+        return false;
+    }
+    for (unsigned i = 0; i < items.size(); ++i)
+        setIndexQuickly(vm, length + i, items.at(i));
+    return true;
+}
+
 bool JSArray::fastSplice(JSGlobalObject* globalObject, uint64_t length, uint64_t start, uint64_t deleteCount, std::span<const EncodedJSValue> items)
 {
     VM& vm = globalObject->vm();
@@ -1572,6 +1596,9 @@ bool JSArray::setLength(JSGlobalObject* globalObject, unsigned newLength, bool t
         unsigned lengthToClear = butterfly->publicLength() - newLength;
         unsigned costToAllocateNewButterfly = 64; // a heuristic.
         if (lengthToClear > newLength && lengthToClear > costToAllocateNewButterfly) {
+            // A reader can still pick up the old butterfly, in which a splice() may have moved the elements already.
+            if (threadsEnabled() && !elementsMayMove()) [[unlikely]]
+                butterfly->setPublicLength(newLength);
             reallocateAndShrinkButterfly(vm, newLength);
             return true;
         }

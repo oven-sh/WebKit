@@ -9377,7 +9377,9 @@ IGNORE_CLANG_WARNINGS_END
     COMPILE_FOR_SIZE void compileCheckButterfly()
     {
         LValue object = lowCell(m_node->child1());
-        if (m_node->waitsForChange()) {
+        if (m_node->ifHeld() == Node::IfHeld::Exit)
+            speculate(LockedElements, noValue(), nullptr, m_out.testNonZero32(m_out.load8ZeroExt32(object, m_heaps.JSCell_indexingTypeAndMisc), m_out.constInt32(ThreadLocks::heldBit)));
+        else if (m_node->ifHeld() == Node::IfHeld::Wait) {
             PatchpointValue* patchpoint = m_out.patchpoint(Void);
             patchpoint->appendSomeRegister(object);
             patchpoint->clobber(RegisterSet::macroClobberedGPRs());
@@ -11574,6 +11576,8 @@ IGNORE_CLANG_WARNINGS_END
     {
         LValue array = lowCell(m_node->child1());
         LValue length = m_out.zeroExt(lowInt32(m_node->child2()), pointerType());
+        if (m_graph.usesThreads()) [[unlikely]]
+            return setJSValue(vmCall(pointerType(), operationSortCompactWithThreads, weakPointer(m_graph.globalObjectFor(m_origin.semantic)), array, m_out.castToInt32(length), m_out.constInt32(toIndexingShape(m_node->arrayMode().type()))));
 
         IndexedAbstractHeap& sourceHeap = m_node->arrayMode().type() == Array::Int32 ? m_heaps.indexedInt32Properties : m_heaps.indexedContiguousProperties;
 
@@ -11635,6 +11639,10 @@ IGNORE_CLANG_WARNINGS_END
         LValue array = lowCell(m_node->child1());
         LValue scratch = lowCell(m_node->child2());
         LValue length = m_out.zeroExt(lowInt32(m_node->child3()), pointerType());
+        if (m_graph.usesThreads()) [[unlikely]] {
+            LValue hasStored = m_out.call(Int64, m_out.operation(operationSortCommitWithThreads), weakPointer(m_graph.globalObjectFor(m_origin.semantic)), array, scratch, m_out.castToInt32(length), m_out.constInt32(toIndexingShape(m_node->arrayMode().type())));
+            return blessSpeculation(m_out.speculate(m_out.isZero64(hasStored)), BadIndexingType, noValue(), nullptr, m_origin);
+        }
 
         IndexedAbstractHeap& targetHeap = m_node->arrayMode().type() == Array::Int32 ? m_heaps.indexedInt32Properties : m_heaps.indexedContiguousProperties;
 
@@ -17433,8 +17441,9 @@ IGNORE_CLANG_WARNINGS_END
         OSRExitDescriptor* descriptor = appendOSRExitDescriptor(noValue(), nullptr);
         NodeOrigin origin = m_origin;
         patchpoint->appendColdAnys(buildExitArguments(descriptor, origin.forExit, noValue()));
-        const bool testsFlag = m_graph.usesThreads();
+        const bool usesThreads = m_graph.usesThreads();
         const bool isInWrite = m_isInWrite;
+        const bool testsFlag = usesThreads && (isInWrite || !CodeInvalidation::patchesCode());
         if (testsFlag)
             patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
@@ -17460,7 +17469,7 @@ IGNORE_CLANG_WARNINGS_END
                 // The MacroAssembler knows more about this than B3 does. The watchpointLabel() method
                 // will ensure that this is followed by a nop shadow but only when this is actually
                 // necessary.
-                CCallHelpers::Label label = jit.watchpointLabel();
+                CCallHelpers::Label label = usesThreads ? jit.nopForJump() : jit.watchpointLabel();
 
                 RefPtr<OSRExitHandle> handle = descriptor->emitOSRExitLater(
                     *state, UncountableInvalidation, origin, params, nodeIndex, 0);
@@ -17472,6 +17481,8 @@ IGNORE_CLANG_WARNINGS_END
                         JumpReplacement jumpReplacement(
                             linkBuffer.locationOf<JSInternalPtrTag>(label),
                             linkBuffer.locationOf<OSRExitPtrTag>(handle->label));
+                        if (usesThreads) [[unlikely]]
+                            jumpReplacement.prepareForThreads();
                         state->jumpReplacements.append(jumpReplacement);
                     });
             });

@@ -35,6 +35,7 @@
 #include "ClonedArguments.h"
 #include "CodeInvalidation.h"
 #include "CodeBlock.h"
+#include "DFGSharedElements.h"
 #include "JumpTable.h"
 #include "CodeBlockInlines.h"
 #include "CommonSlowPathsInlines.h"
@@ -6142,6 +6143,8 @@ JSC_DEFINE_JIT_OPERATION(operationSpreadWithThreads, JSCell*, (JSGlobalObject* g
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (JSCell* result = trySpreadShortArray(globalObject, vm, iterable))
+        OPERATION_RETURN(scope, result);
     OPERATION_RETURN(scope, spreadGenericImpl(globalObject, vm, iterable));
 }
 

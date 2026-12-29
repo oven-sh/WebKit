@@ -2562,16 +2562,18 @@ public:
         return { m_opInfo.as<uint64_t>(), m_opInfo2.as<uint64_t>() };
     }
 
-    bool waitsForChange()
+    enum class IfHeld : uint32_t { GoOn, Wait, Exit };
+
+    IfHeld ifHeld()
     {
         ASSERT(op() == CheckButterfly);
-        return m_opInfo.as<bool>();
+        return m_opInfo.as<IfHeld>();
     }
 
-    void setWaitsForChange()
+    void setIfHeld(IfHeld action)
     {
         ASSERT(op() == CheckButterfly);
-        m_opInfo = true;
+        m_opInfo = std::to_underlying(action);
     }
 
     void convertRetestToCheckStructure()

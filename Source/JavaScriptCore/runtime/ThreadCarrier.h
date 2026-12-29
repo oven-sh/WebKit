@@ -242,6 +242,8 @@ public:
     void yieldInNativeCode();
     bool waitForEvents(intptr_t descriptor, Seconds timeout);
     bool hasOtherThreads() const { return numberOfFibers() > 1; }
+    uint32_t numberOfSwitches() const { return m_numberOfSwitches; }
+    bool isIdle() const { return m_inbox.load() & isIdleBit; }
     // As far as the state of the VM goes.
     bool mayBeInterruptedHere() const;
     // By Threads that are set aside. The heap has one count for all.

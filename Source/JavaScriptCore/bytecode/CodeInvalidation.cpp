@@ -24,6 +24,17 @@ bool CodeInvalidation::fencesOtherThreads()
     return isPrepared;
 }
 
+std::atomic<bool> CodeInvalidation::s_patchesCode;
+
+bool CodeInvalidation::patchesCode()
+{
+    static std::once_flag flag;
+    std::call_once(flag, [] {
+        s_patchesCode = (isX86_64() || isARM64()) && Options::usePatchedInvalidationPoints() && ThreadPlatform::tryPrepareToFenceInstructions();
+    });
+    return s_patchesCode;
+}
+
 void CodeInvalidation::finishWithThreads(VM& vm)
 {
     vm.groupMember()->codeToJettison.jettison(vm);
@@ -37,9 +48,12 @@ void CodeInvalidation::didSetFlagOfSlow(VM& vm)
 
 void CodeInvalidation::fenceThreadsIfNeeded()
 {
-    if (!std::exchange(s_didSetFlagOfOtherVM, false) || !fencesOtherThreads())
+    if (!std::exchange(s_didSetFlagOfOtherVM, false))
         return;
-    ThreadPlatform::fenceAllThreads();
+    if (s_patchesCode)
+        ThreadPlatform::fenceInstructionsOfAllThreads();
+    else if (fencesOtherThreads())
+        ThreadPlatform::fenceAllThreads();
 }
 
 void CodeInvalidation::invalidate(CodeBlock& codeBlock, Profiler::JettisonReason reason, ReoptimizationMode mode, const FireDetail& detail)
@@ -144,8 +158,9 @@ void CodeToJettison::jettisonUnproven(Heap& heap)
     }
     for (CodeBlock* baseline : unproven) {
         if (CodeBlock* optimized = baseline->replacement(); !heap.isMarked(optimized)) {
-            bool counts = baseline->reoptimizationRetryCounter() < Options::weakReferenceJettisonReoptimizationLimit();
-            optimized->jettison(Profiler::JettisonDueToWeakReference, counts ? CountReoptimization : DontCountReoptimization);
+            bool agedOut = optimized->agedOut();
+            bool counts = !agedOut && baseline->reoptimizationRetryCounter() < Options::weakReferenceJettisonReoptimizationLimit();
+            optimized->jettison(agedOut ? Profiler::JettisonDueToOldAge : Profiler::JettisonDueToWeakReference, counts ? CountReoptimization : DontCountReoptimization);
             RELEASE_ASSERT(baseline->replacement() == baseline);
         }
         baseline->withdrawDeadOffersAtGCEnd(heap);

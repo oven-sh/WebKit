@@ -171,6 +171,7 @@ private:
     BlockDirectory* m_directoryToSweep { nullptr };
     unsigned m_blockToSweep { 0 };
     unsigned m_collectionsBeforeSweep { 0 };
+    uint32_t m_switchesAtLastCollection { 0 };
     size_t m_bytesReported { 0 };
     size_t m_averageBytesPerCycle { 0 };
     size_t m_shareOfEden { 0 };
@@ -281,6 +282,8 @@ public:
     void forEachStackOfStoppedThread(VM&, const ScopedLambda<void(void* begin, void* end)>&);
     size_t sumOverHeaps(size_t (*)(Heap&));
     bool hasRunSinceLastCollection(const VM&) const;
+    // In the first pause of each collection. Also true if it is in the middle of a sweep, or has swept in an event loop.
+    static bool carrierHasRunThreadSinceLastCall(const VM&);
     bool takeTurnToMeasureFootprint();
     void updateBytesAllowedPerCycle();
     // Until resumeOtherThreads(), nothing is collected unless the caller asks for it. The two nest.

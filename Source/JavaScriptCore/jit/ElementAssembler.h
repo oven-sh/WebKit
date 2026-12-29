@@ -43,9 +43,10 @@ using RegisterID = MacroAssembler::RegisterID;
 // The same for either Int32Shape or ContiguousShape.
 [[nodiscard]] JumpList loadBoxedElement(MacroAssembler&, RegisterID object, RegisterID index, RegisterID result, RegisterID scratch1, RegisterID scratch2);
 
-// These two are shared writes, for elementsMayMove() and for ArrayStorageShape. The length is an int32.
+// These three are shared writes, for elementsMayMove() and for ArrayStorageShape, which stands for SlowPutArrayStorageShape too. The length is an int32.
 [[nodiscard]] JumpList loadMovingLength(MacroAssembler&, RegisterID object, RegisterID result, RegisterID scratch);
 [[nodiscard]] JumpList loadMovingElement(MacroAssembler&, IndexingType shape, RegisterID object, RegisterID index, RegisterID result, RegisterID scratch);
+[[nodiscard]] JumpList overwriteInArrayStorage(MacroAssembler&, RegisterID object, RegisterID index, RegisterID bits, RegisterID scratch1, RegisterID scratch2);
 
 // An object that has not escaped needs no write.
 enum class IsPrivate : bool { No, Yes };
