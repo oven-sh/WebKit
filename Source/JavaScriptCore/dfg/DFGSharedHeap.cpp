@@ -347,9 +347,43 @@ void describeStore(Graph& graph, StorageAccessData& data, const PutByVariant& va
     data.overwrites = variant.kind() == PutByVariant::Replace;
 }
 
-bool meetsBetweenNodes(Graph& graph)
+bool meetsBefore(Graph& graph, Node* node)
 {
-    return graph.usesThreads() && graph.m_vm.groupMember()->wordsOfMeeting;
+    if (!graph.usesThreads() || !graph.m_vm.groupMember()->wordsOfMeeting)
+        return false;
+    switch (node->op()) {
+    // These look at no cell, so a meeting in front of one is the same as the next.
+    case JSConstant:
+    case DoubleConstant:
+    case Int52Constant:
+    case MovHint:
+    case ZombieHint:
+    case PutHint:
+    case ExitOK:
+    case KillStack:
+    case GetStack:
+    case PutStack:
+    case GetLocal:
+    case SetLocal:
+    case SetArgumentDefinitely:
+    case Flush:
+    case Phantom:
+    case PhantomLocal:
+    case Phi:
+    case Upsilon:
+    case Jump:
+    case LoopHint:
+    case FilterCallLinkStatus:
+    case FilterGetByStatus:
+    case FilterPutByStatus:
+    case FilterInByStatus:
+    case FilterDeleteByStatus:
+        return false;
+    case Check:
+        return !!node->child1();
+    default:
+        return true;
+    }
 }
 
 static void SYSV_ABI meet(Probe::Context&)
@@ -360,8 +394,10 @@ static void SYSV_ABI meet(Probe::Context&)
     words[1] = 1;
     LoopHolds& holds = *VMGroup::currentVM()->ownership().loopHolds;
     // The other thread may have to stop this one.
-    for (MonotonicTime deadline = MonotonicTime::now() + 20_ms; words[1] == 1 && !holds.isAnyWanted() && MonotonicTime::now() < deadline;)
-        Thread::yield();
+    for (MonotonicTime start = MonotonicTime::now(), now = start; words[1] == 1 && !holds.isAnyWanted() && now < start + 20_ms; now = MonotonicTime::now()) {
+        if (now > start + 100_us)
+            Thread::yield();
+    }
 }
 
 void emitMeeting(MacroAssembler& jit)

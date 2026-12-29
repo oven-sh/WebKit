@@ -2240,7 +2240,7 @@ void SpeculativeJIT::compileCurrentBlock()
 
         if (m_isInWrite) [[unlikely]]
             m_nodesInWrites.set(m_currentNode->index());
-        else if (SharedHeap::meetsBetweenNodes(m_graph)) [[unlikely]]
+        else if (SharedHeap::meetsBefore(m_graph, m_currentNode)) [[unlikely]]
             SharedHeap::emitMeeting(*this);
 
         compile(m_currentNode);
