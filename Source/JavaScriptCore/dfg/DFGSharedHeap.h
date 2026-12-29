@@ -13,6 +13,7 @@
 #include "Opcode.h"
 #include "Options.h"
 #include "PropertyOffset.h"
+#include <wtf/BitVector.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 #include <wtf/Vector.h>
@@ -89,6 +90,12 @@ uint32_t limitOfExitBefore(Node*);
 
 // Takes the poll out of each innermost loop that calls nothing, into a new loop around it.
 bool performStripMining(Graph&);
+
+// The blocks with a CheckTraps, and the first if the prologue polls.
+BitVector blocksWithPoll(Graph&);
+
+// Behind the last phase that changes loops. Each cycle polls or counts towards a poll, and no count begins before a first poll.
+bool pollsOnEveryPath(Graph&);
 
 // Behind all phases that move or remove accesses. False if the graph has a store that cannot be made safe.
 [[nodiscard]] bool tryLowerSharedAccesses(Graph&);
