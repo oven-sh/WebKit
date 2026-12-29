@@ -289,6 +289,11 @@ public:
     // On the root's thread, if it has not fired. No such code runs on behind the current call.
     void fireNoThreadsWatchpoint();
 
+    // While this is valid, a module's constant is folded without an invalidation point. A namespace can export one of another realm.
+    WatchpointSet& constantExportsWatchpointSet() const { return *m_constantExportsWatchpointSet; }
+    // While nothing is being compiled.
+    void setConstantExportsWatchpointSet(RefPtr<WatchpointSet>&&);
+
     bool tryPrepareForFirstThread();
     // A collection is due and there is no collector thread, and so no thread but the root's.
     void setRootMustConduct(bool value) { m_rootMustConduct.store(value, std::memory_order_relaxed); }
@@ -489,6 +494,7 @@ private:
     Condition m_didAdmitMembers;
 
     RefPtr<WatchpointSet> m_noThreadsWatchpointSet;
+    RefPtr<WatchpointSet> m_constantExportsWatchpointSet;
     std::atomic<bool> m_noThreadsWatchpointIsValid { false };
 
     std::atomic<unsigned> m_numberOfWaitingStoppers { 0 };

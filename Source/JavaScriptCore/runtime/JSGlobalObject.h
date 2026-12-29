@@ -575,7 +575,6 @@ public:
     const Ref<WatchpointSet> m_havingABadTimeWatchpointSet;
     const Ref<WatchpointSet> m_varInjectionWatchpointSet;
     const Ref<WatchpointSet> m_varReadOnlyWatchpointSet;
-    InlineWatchpointSet m_constantExportsWatchpointSet { IsWatched };
     const Ref<WatchpointSet> m_regExpRecompiledWatchpointSet;
     const Ref<WatchpointSet> m_regExpLastIndexWritableWatchpointSet;
     const Ref<WatchpointSet> m_arrayBufferDetachWatchpointSet;
@@ -1342,9 +1341,7 @@ public:
     WatchpointSet& masqueradesAsUndefinedWatchpointSet() LIFETIME_BOUND { return m_masqueradesAsUndefinedWatchpointSet.get(); }
     WatchpointSet& havingABadTimeWatchpointSet() LIFETIME_BOUND { return m_havingABadTimeWatchpointSet.get(); }
     WatchpointSet& varInjectionWatchpointSet() LIFETIME_BOUND { return m_varInjectionWatchpointSet.get(); }
-    // With threads, a module's constant is folded without an invalidation point while this is valid.
-    InlineWatchpointSet& constantExportsWatchpointSet() LIFETIME_BOUND { return m_constantExportsWatchpointSet; }
-    // With threads and no lock. The first call stops the other threads.
+    // With threads and no lock, for all realms. The first call may stop the other threads.
     JS_EXPORT_PRIVATE void prepareToOverrideExports();
     WatchpointSet& varReadOnlyWatchpointSet() LIFETIME_BOUND { return m_varReadOnlyWatchpointSet.get(); }
     // With threads, every tier stores into the variables of scripts without a lock, until the first one becomes read-only.
