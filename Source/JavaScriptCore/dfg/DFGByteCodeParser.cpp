@@ -11440,7 +11440,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     addToGraph(CheckNotEmpty, value);
                 }
                 if (resolveType == GlobalVar || resolveType == GlobalVarWithVarInjectionChecks)
-                    m_graph.watchpoints().addLazily(globalObject->varReadOnlyWatchpointSet());
+                    m_graph.watchpoints().addLazily(globalObject->varReadOnlyWatchpointSet(), NeedsPoint::No); // It fires in a stop.
 
                 JSSegmentedVariableObject* scopeObject = uncheckedDowncast<JSSegmentedVariableObject>(JSScope::constantScopeForCodeBlock(resolveType, m_inlineStackTop->m_codeBlock));
                 Node* scopeNode = weakJSConstant(scopeObject);
