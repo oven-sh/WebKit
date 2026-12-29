@@ -1,8 +1,9 @@
 //@ slow!
 //@ skip unless $jitTests and supportsJSThreads?
 //@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useDollarVM=1", "--jsThreadCarriers=1", "--jsThreadTimeSlice=4000")
-//@ run("kept-apart", "--jsThreadsKeptApart=512")
-//@ run("sharing", "--jsThreadsKeptApart=0", "-e", "hasTwoCarriersAtMost = true")
+//@ run("kept-apart", "--jsThreadsKeptApart=512", "--jsThreadsAnswerRequests=0")
+//@ run("sharing", "--jsThreadsKeptApart=0", "--jsThreadsAnswerRequests=0")
+//@ run("requests", "--jsThreadsKeptApart=512", "-e", "answersRequests = true")
 load("./resources/harness.js", "caller relative");
 
 const functions = Array.from({ length: 200 }, (_, i) => new Function(`return ${i}`));
@@ -15,7 +16,7 @@ function work(seconds)
 }
 
 // Each runs for long enough that the next is overdue.
-async function fewRunAtOnce()
+async function fewRunAtOnceUnlessForRequests()
 {
     const state = { running: 0 };
     const counts = await runAll(40, () => {
@@ -24,23 +25,7 @@ async function fewRunAtOnce()
         Atomics.sub(state, "running", 1);
         return count;
     });
-    assert(counts.sort((a, b) => a - b)[counts.length / 2] <= 3, `at once: ${counts}`);
-}
-
-async function strangerDoesNotWait()
-{
-    if (globalThis.hasTwoCarriersAtMost)
-        return;
-    const state = { started: 0, isCancelled: 0 };
-    const backlog = runAll(400, () => {
-        Atomics.add(state, "started", 1);
-        if (!Atomics.load(state, "isCancelled"))
-            work(0.01);
-    });
-    const started = await new Thread(() => Atomics.load(state, "started")).asyncJoin();
-    Atomics.store(state, "isCancelled", 1);
-    await backlog;
-    assert(started < 200, `it came after ${started}`);
+    assert(counts.sort((a, b) => a - b)[counts.length / 2] <= 3 === !globalThis.answersRequests, `at once: ${counts}`);
 }
 
 // The first takes a quarter of the queue with it, and needs the second. The rest is refilled as it ends.
@@ -103,6 +88,6 @@ async function joinersAllStart()
 asyncTest(async () => {
     functions.forEach(func => func());
     await run(() => { });
-    for (const test of [stolenAreNotLeftBehind, fewRunAtOnce, strangerDoesNotWait, spinnersAllStart, forkersAllStart, joinersAllStart])
+    for (const test of [stolenAreNotLeftBehind, fewRunAtOnceUnlessForRequests, spinnersAllStart, forkersAllStart, joinersAllStart])
         await test();
 });

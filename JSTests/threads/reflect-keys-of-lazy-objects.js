@@ -22,6 +22,7 @@ function strictArguments() {
     "use strict";
     return arguments;
 }
+const newReflect = () => createGlobalObject().Reflect;
 
 // The first listing creates the lazy properties of these objects. It still gives the keys of one moment.
 const cases = [
@@ -34,6 +35,13 @@ const cases = [
     [functionWithOnlyPrototypeLazy, object => Object.entries(object).map(([key]) => key)],
     // The read flattens the dictionary, which keeps its structure.
     [dictionaryWithChild, Reflect.ownKeys, { deletesName: true, lastly: "object.child.prototype" }],
+    // These read the properties of a static table.
+    [newReflect, object => Object.keys(Object.getOwnPropertyDescriptors(object))],
+    [newReflect, object => Object.keys({ ...new Proxy(object, { }) })],
+    [newReflect, object => Object.keys({ first: 1, ...new Proxy(object, { }) })],
+    [newReflect, object => Object.keys(Object.assign({ }, new Proxy(object, { })))],
+    [newReflect, object => Object.entries(new Proxy(object, { })).map(([key]) => key)],
+    [newReflect, object => Object.values(new Proxy(object, { })).map(value => ({ 13: "0", 2: "y", 1: "x" })[value])],
 ];
 
 for (const [make, list, { skipsDeletedKeys, deletesName, lastly = "" } = { }] of cases) {

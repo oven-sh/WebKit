@@ -15,10 +15,39 @@ namespace JSC {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RetainedStrings);
 
+void RetainedStrings::rehash()
+{
+    unsigned size = std::bit_ceil(3 * m_numberOfLiveSlots + 4);
+    auto oldSlots = std::exchange(m_slots, MallocSpan<Slot>::zeroedMalloc(size * sizeof(Slot)));
+    m_table.slots = m_slots.span().data();
+    m_table.mask = size - 1;
+    m_numberOfDeadSlots = 0;
+    for (Slot slot : oldSlots.span()) {
+        if (slot.atom)
+            slotFor(slot.owner) = slot;
+    }
+}
+
 void RetainedStrings::addAtomOfOtherWidth(const JSString* owner, AtomStringImpl& atom)
 {
-    if (m_atomsOfOtherWidth.add(owner, &atom).isNewEntry)
-        m_entries.append({ owner, atom });
+    Slot& slot = slotFor(owner);
+    if (slot.owner)
+        return;
+    slot = { owner, &atom };
+    m_entries.append({ owner, atom });
+    if (2 * (++m_numberOfLiveSlots + m_numberOfDeadSlots) > m_slots.span().size())
+        rehash();
+}
+
+AtomStringImpl* RetainedStrings::addAtomOfOtherWidthAtFirstUse(const JSString* owner, Ref<AtomStringImpl>&& atom)
+{
+    m_table.latest = { owner, atom.ptr() };
+    // A key that comes again gets a second entry, and a Vector has room for 2^27.
+    if (m_entries.size() < 1 << 24) [[likely]]
+        m_entries.append({ owner, WTF::move(atom) });
+    else
+        addAtomOfOtherWidth(owner, atom.get());
+    return m_table.latest.atom;
 }
 
 void RetainedStrings::removeDeadOwners(JSC::Heap& heap)
@@ -29,7 +58,11 @@ void RetainedStrings::removeDeadOwners(JSC::Heap& heap)
         if (heap.isMarked(taken.owner))
             m_entries[kept++] = WTF::move(taken);
         else {
-            m_atomsOfOtherWidth.remove(taken.owner);
+            if (Slot* slot = m_numberOfLiveSlots ? &slotFor(taken.owner) : nullptr; slot && slot->owner) {
+                *slot = { std::bit_cast<const JSString*>(uintptr_t { 1 }), nullptr };
+                --m_numberOfLiveSlots;
+                ++m_numberOfDeadSlots;
+            }
             m_unused.append(WTF::move(taken.impl));
         }
     }
@@ -37,6 +70,9 @@ void RetainedStrings::removeDeadOwners(JSC::Heap& heap)
     if (heap.collectionScope() == CollectionScope::Full)
         m_entries.shrinkToFit();
     m_numberOfOldEntries = kept;
+    m_table.latest = { };
+    if (m_numberOfDeadSlots > m_numberOfLiveSlots)
+        rehash();
 }
 
 JSString* RetainedStrings::formerSubstringBase(JSC::Heap& heap, const JSString* string)

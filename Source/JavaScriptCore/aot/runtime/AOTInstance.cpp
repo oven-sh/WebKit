@@ -102,6 +102,7 @@
 #include "Options.h"
 #include "ParserArena.h"
 #include "ReservedRangeHeap.h"
+#include "RetainedStrings.h"
 #include "SlotVisitorInlines.h"
 #include "StringConstructor.h"
 #include "SubspaceInlines.h"
@@ -594,6 +595,7 @@ static void finishInstanceOrView(VM& vm, Instance* instance, Instance* home)
     instance->state->caches->addClearedEachCollection("last lookup in a Map"_s, asMutableByteSpan(instance->arrays.lastMapLookup));
     if (threadsEnabled()) [[unlikely]] {
         instance->state->caches->addClearedEachCollection("last step through a shared collection"_s, asMutableByteSpan(instance->vm->aotState().lastSharedStep));
+        instance->ownership.atomsOfOtherWidth = &instance->vm->retainedStrings().table();
         instance->ownership.atomicFields = instance->state->tableArena.allocate<AtomicField>(AtomicField::numberInTable);
         instance->state->caches->addClearedEachCollection("fields used by Atomics"_s, asWritableBytes(std::span { instance->ownership.atomicFields, AtomicField::numberInTable }));
     }

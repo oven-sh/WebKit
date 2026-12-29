@@ -18,10 +18,12 @@
 #include "AOTStubsBarriers.h"
 #include "AOTStubsElements.h"
 #include "AOTStubsField.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyAccessors.h"
 #include "AOTStubsPropertyExtraProperties.h"
 #include "AOTStubsPropertyProbes.h"
 #include "AOTStubsStrings.h"
+#include "AtomsOfOtherWidth.h"
 #include "Butterfly.h"
 #include "IndexingType.h"
 #include "JSArrayBufferView.h"
@@ -1092,6 +1094,41 @@ static void loadWordsOfRope(StubAssembler& jit, const KeyedProbeRegisters& regis
     jit.addPtr(TrustedImm32(sizeOfText), stackPointer);
 }
 
+// With threads a 16-bit string never gets its 8-bit atom. Falls through, with uid as it was, if the thread has none for the key.
+static Jump branchIfKeyHasAtomOfOtherWidth(StubAssembler& jit, const KeyedProbeRegisters& registers)
+{
+    const GPRReg table = registers.entry;
+    const GPRReg index = registers.header;
+    const GPRReg slot = registers.payload;
+    const Address mask(table, OBJECT_OFFSETOF(AtomsOfOtherWidth, mask));
+    const Address owner(slot, OBJECT_OFFSETOF(AtomOfOtherWidth, owner));
+    jit.loadPtr(AOT_OWNERSHIP_WORD(atomsOfOtherWidth), table);
+    // As in firstIndexFor().
+    jit.move(TrustedImm64(static_cast<int64_t>(AtomsOfOtherWidth::hashMultiplier)), index);
+    jit.urshift64(registers.key, TrustedImm32(4), slot);
+    jit.mul64(slot, index);
+    jit.urshift64(TrustedImm32(32), index);
+    jit.load32(mask, slot);
+    jit.mul64(slot, index);
+    jit.urshift64(TrustedImm32(32), index);
+    Label probe = jit.label();
+    jit.load32(mask, slot);
+    jit.and32(index, slot);
+    static_assert(sizeof(AtomOfOtherWidth) == 1 << 4);
+    jit.lshift64(TrustedImm32(4), slot);
+    jit.addPtr(Address(table, OBJECT_OFFSETOF(AtomsOfOtherWidth, slots)), slot);
+    Jump isOfOtherString = jit.branchPtr(CCallHelpers::NotEqual, owner, registers.key);
+    Label hasSlot = jit.label();
+    jit.loadPtr(Address(slot, OBJECT_OFFSETOF(AtomOfOtherWidth, atom)), registers.uid);
+    Jump found = jit.jump();
+    isOfOtherString.link(&jit);
+    jit.add32(TrustedImm32(1), index);
+    jit.branchTestPtr(CCallHelpers::NonZero, owner).linkTo(probe, &jit);
+    jit.addPtr(TrustedImm32(OBJECT_OFFSETOF(AtomsOfOtherWidth, latest)), table, slot);
+    jit.branchPtr(CCallHelpers::Equal, owner, registers.key).linkTo(hasSlot, &jit);
+    return found;
+}
+
 static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& registers, StructureIDOfBase structureIDOfBase, JumpList& hasNoName)
 {
     const GPRReg key = registers.key;
@@ -1119,6 +1156,9 @@ static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& reg
     Jump hasCharacters = jit.jump();
 
     isWide.link(&jit);
+    JumpList hasAtomOfOtherWidth;
+    if (jit.options().usesThreads)
+        hasAtomOfOtherWidth.append(branchIfKeyHasAtomOfOtherWidth(jit, registers));
     jit.move(TrustedImm32(0), characters);
     Label isPartOfWideText = jit.label();
     jit.lshift64(TrustedImm32(1), characters);
@@ -1158,6 +1198,7 @@ static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& reg
     // So is an old flat text that has a name.
     hasNoName.append(jit.branch8(CCallHelpers::NotEqual, Address(key, JSCell::cellStateOffset()), TrustedImm32(static_cast<int32_t>(CellState::DefinitelyWhite))));
     hasNameOfRope.link(&jit);
+    hasAtomOfOtherWidth.link(&jit);
     if (structureIDOfBase == StructureIDOfBase::IsLoaded)
         jit.load32(Address(registers.base, JSCell::structureIDOffset()), registers.structureID);
     isKnownAtom.link(&jit);
