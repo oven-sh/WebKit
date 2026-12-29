@@ -15010,6 +15010,11 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         m_currentBlock = innerCmpBlock;
         clearCaches();
         emitExitOK();
+        // One comparison can take long.
+        if (m_graph.usesThreads()) [[unlikely]] {
+            handleCheckTraps();
+            emitExitOK();
+        }
         keepUsesOfCurrentInstructionAlive(m_currentInstruction, m_currentIndex.checkpoint());
         Node* j = get(tmpJ);
         Node* pivot = get(tmpPivot);
@@ -15085,7 +15090,6 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         m_currentBlock = innerShift;
         clearCaches();
         emitExitOK();
-        m_currentBlock->last()->mergeFlags(NodeEndsOneOfFewTurns);
         keepUsesOfCurrentInstructionAlive(m_currentInstruction, m_currentIndex.checkpoint());
         Node* j = get(tmpJ);
         Node* current = addToGraph(GetCellButterflySlot, OpInfo(arrayMode.asWord()), get(tmpScratch), j);
