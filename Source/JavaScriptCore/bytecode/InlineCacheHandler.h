@@ -50,6 +50,7 @@ enum class CacheType : int8_t {
     Stub,
     ArrayLength,
     StringLength,
+    MegamorphicWithThreads, // Only preconfigured. The site looks at the MegamorphicCacheWithThreads itself.
 };
 
 class JSC_CACHE_LINE_ALIGNED InlineCacheHandler : public RefCounted<InlineCacheHandler> {

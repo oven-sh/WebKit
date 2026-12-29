@@ -118,6 +118,13 @@ public:
     }
 
 private:
+    bool isWatchingProtocolFor(Node* spread)
+    {
+        auto originOfFold = [spread] { return spread->origin.semantic; };
+        DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
+        return m_graph.isWatchingAllArrayIteratorProtocolWatchpointsForAllocation(spread->child1().node());
+    }
+
     // Just finds nodes that we know how to work with.
     void identifyCandidates()
     {
@@ -137,7 +144,7 @@ private:
                         if (node->child1().useKind() == ArrayUse) {
                             if ((node->child1()->op() == CreateRest || node->child1()->op() == NewArrayBuffer)
                                 && m_candidates.contains(node->child1().node())
-                                && m_graph.isWatchingAllArrayIteratorProtocolWatchpointsForAllocation(node->child1().node()))
+                                && isWatchingProtocolFor(node))
                                 m_candidates.add(node, AvailabilityMap { });
                         }
                     }
@@ -403,7 +410,7 @@ private:
                                 && child->child1().useKind() == ArrayUse
                                 && (child->child1()->op() == CreateRest || child->child1()->op() == NewArrayBuffer)
                                 && isWatchingHavingABadTimeWatchpoint
-                                && m_graph.isWatchingAllArrayIteratorProtocolWatchpointsForAllocation(child->child1().node());
+                                && isWatchingProtocolFor(child.node());
                         } else
                             dontEscape = false;
 
@@ -425,7 +432,7 @@ private:
                     // supported PutById/Offset we would have to be more careful.
                     bool isOK = node->child1().useKind() == ArrayUse
                         && (node->child1()->op() == CreateRest || node->child1()->op() == NewArrayBuffer)
-                        && m_graph.isWatchingAllArrayIteratorProtocolWatchpointsForAllocation(node->child1().node());
+                        && isWatchingProtocolFor(node);
                     if (!isOK)
                         escape(node->child1(), node);
                     break;
@@ -495,6 +502,7 @@ private:
                 case FilterInByStatus:
                 case FilterDeleteByStatus:
                 case RetestStructure:
+                case ExpectAccess:
                 case FilterCheckPrivateBrandStatus:
                 case FilterSetPrivateBrandStatus:
                     break;
@@ -1483,6 +1491,7 @@ private:
                 case FilterInByStatus:
                 case FilterDeleteByStatus:
                 case RetestStructure:
+                case ExpectAccess:
                 case FilterCheckPrivateBrandStatus:
                 case FilterSetPrivateBrandStatus: {
                     if (!isEliminatedAllocation(node->child1().node()))

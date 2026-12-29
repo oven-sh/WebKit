@@ -26,6 +26,7 @@
 #include "config.h"
 #include "ThunkGenerators.h"
 
+#include "CompileForSize.h"
 #include "ElementAssembler.h"
 #include "JITOperations.h"
 #include "JITThunks.h"
@@ -242,7 +243,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> throwStackOverflowAtPrologueGenerator(VM& 
 }
 
 // See AssemblyHelpers::emitStackCheckAndPoll().
-MacroAssemblerCodeRef<JITThunkPtrTag> pollInPrologueGenerator(VM& vm)
+COMPILE_FOR_SIZE MacroAssemblerCodeRef<JITThunkPtrTag> pollInPrologueGenerator(VM& vm)
 {
     CCallHelpers jit;
 
@@ -1985,6 +1986,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> arrayPopThunkGenerator(VM& vm)
     return jit.finalize(vm.jitStubs->ctiNativeTailCall(vm), "pop");
 }
 
+BEGIN_COMPILE_FOR_SIZE
+
 // `emit` returns from the thunk, or gives the jumps by which it fails.
 static void switchOnShapeOfThisArray(SpecializedThunkJIT& jit, GPRReg arrayGPR, GPRReg scratchGPR, const ScopedLambda<CCallHelpers::JumpList(IndexingType)>& emit)
 {
@@ -2071,6 +2074,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> arrayPopThunkGeneratorWithThreads(VM& vm)
     });
     return jit.finalize(vm.jitStubs->ctiNativeTailCall(vm), "pop");
 }
+
+END_COMPILE_FOR_SIZE
 
 } // namespace JSC
 

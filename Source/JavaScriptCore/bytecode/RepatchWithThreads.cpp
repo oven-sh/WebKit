@@ -29,6 +29,7 @@
 #include "PropertyNameInlines.h"
 #include "PrototypeChainSnapshot.h"
 #include "Repatch.h"
+#include "RetainedStrings.h"
 #include "ScopedArguments.h"
 #include "VMEntryScopeInlines.h"
 
@@ -88,9 +89,16 @@ private:
 
     JSObject* operandOfIn(JSValue);
     CacheableIdentifier nameOf(JSValue key);
+    CacheableIdentifier nameOfKeyOfOtherWidth(JSString*);
 
     bool shouldLearn(JSValue base, CacheableIdentifier);
     bool shouldLearnElement(JSValue base, JSValue key, ArrayProfile*);
+    bool mayAddCase();
+    size_t numberOfCasesToKeep();
+    bool hasTransitionFor(JSValue base, CacheableIdentifier);
+    std::optional<AccessCase::AccessType> megamorphicCase() const;
+    void becomeMegamorphic();
+    bool tryUseEntries(bool callsGetter = false);
     void cannotCache() { m_cache.tookSlowPath = true; }
     void flattenOrGiveUp(JSCell* obstacle);
     size_t cacheableDepth(const PrototypeChainSnapshot&, JSCell* holder);
@@ -115,13 +123,29 @@ private:
     PropertyInlineCache& m_cache;
     // undefined, null or a boolean, if the name stands for one.
     JSValue m_primitiveKey;
+    // What the key has in place of its atom, which is of the other width. The name then only lives as long as the key, and makes no case.
+    StringImpl* m_keyOfOtherWidth { nullptr };
 };
+
+// A case compares the key with an atom, so only a megamorphic site can know this one. It has no atom at its first use.
+CacheableIdentifier AccessWithThreads::nameOfKeyOfOtherWidth(JSString* key)
+{
+    if (!is(GetByVal, PutByValStrict, PutByValSloppy, InByVal) || key->isRope())
+        return { };
+    AtomStringImpl* atom = m_vm.retainedStrings().atomOfOtherWidth(key);
+    if (!atom || parseIndex(*atom))
+        return { };
+    m_keyOfOtherWidth = key->tryGetValueImpl();
+    return CacheableIdentifier::createFromImmortalIdentifier(atom);
+}
 
 // The caller keeps the key alive.
 ALWAYS_INLINE CacheableIdentifier AccessWithThreads::nameOf(JSValue key)
 {
     if (auto name = CacheableIdentifier::getCacheableIdentifier(key))
         return key.isSymbol() || !parseIndex(*name.data) ? CacheableIdentifier::createFromCell(key.asCell()) : CacheableIdentifier();
+    if (key.isString())
+        return nameOfKeyOfOtherWidth(asString(key));
     if (key.isCell() || key.isNumber() || is(InByVal, DeleteByValStrict, DeleteByValSloppy))
         return { };
     m_primitiveKey = key;
@@ -134,18 +158,92 @@ ALWAYS_INLINE bool AccessWithThreads::shouldLearn(JSValue base, CacheableIdentif
 {
     // The code raises the countdown if it has found an entry that it cannot use.
     if (m_cache.isMegamorphicWithThreads) {
-        if (std::exchange(m_cache.countdown, 0) || !name || m_primitiveKey)
+        if (std::exchange(m_cache.countdown, 0) || !base.isCell())
             return false;
-        if (base.isObject())
-            return base.asCell()->structure()->hasMonoProto();
-        return base.isString() && is(GetById, GetByIdWithThis, GetByVal, GetByValWithThis) && canUseMegamorphicGetByIdExcludingIndex(name.uid());
+        // The usual cool-down is too long for filling a table. This only limits the attempts that give no entry.
+        constexpr unsigned freeAttempts = 32;
+        constexpr unsigned missesPerAttempt = 32;
+        // A fixed interval could meet the same access of a loop each time.
+        if (m_cache.repatchCount >= freeAttempts)
+            return !(WTF::intHash(m_vm.groupMember()->missesOfInlineCaches) % missesPerAttempt);
+        ++m_cache.repatchCount;
+        return true;
     }
-    return m_cache.considerRepatchingCacheBy(m_vm, m_codeBlock, base.structureOrNull(), name);
+    if (!m_cache.considerRepatchingCacheBy(m_vm, m_codeBlock, base.structureOrNull(), name))
+        return false;
+    // Optimized code can have used the table in line, and then this access is not typical.
+    if (m_cache.canBeMegamorphic)
+        becomeMegamorphic();
+    return true;
+}
+
+bool AccessWithThreads::mayAddCase()
+{
+    if (m_keyOfOtherWidth) {
+        cannotCache();
+        return false;
+    }
+    return !m_cache.isMegamorphicWithThreads || !m_cache.isFullWithThreads || !numberOfCasesToKeep();
+}
+
+// The next case drops them all if one is out of date.
+size_t AccessWithThreads::numberOfCasesToKeep()
+{
+    ConcurrentJSLocker locker(m_codeBlock->m_lock);
+    auto cases = m_cache.listedAccessCases(locker);
+    return std::ranges::all_of(cases, &AccessCase::couldStillSucceed) ? cases.size() : 0;
+}
+
+std::optional<AccessCase::AccessType> AccessWithThreads::megamorphicCase() const
+{
+    if (m_cache.hasMegamorphicGetterWithThreads)
+        return AccessCase::LoadMegamorphicGetter;
+    if (is(GetById, GetByIdWithThis, GetPrivateNameById))
+        return AccessCase::LoadMegamorphic;
+    if (is(GetByVal, GetByValWithThis, GetPrivateName))
+        return AccessCase::IndexedMegamorphicLoad;
+    if (is(PutByIdStrict, PutByIdSloppy, PutByIdDirectStrict, PutByIdDirectSloppy))
+        return AccessCase::StoreMegamorphic;
+    if (is(PutByValStrict, PutByValSloppy, PutByValDirectStrict, PutByValDirectSloppy))
+        return AccessCase::IndexedMegamorphicStore;
+    if (is(InById))
+        return AccessCase::InMegamorphic;
+    if (is(InByVal, HasPrivateName))
+        return AccessCase::IndexedMegamorphicIn;
+    return std::nullopt;
+}
+
+// What no entry can stand for gets its case again later.
+void AccessWithThreads::becomeMegamorphic()
+{
+    // So the DFG uses a cache there too. Its megamorphic nodes read the MegamorphicCache.
+    m_cache.tookSlowPath = true;
+    if (Options::forceICFailure())
+        return;
+    Ref accessCase = AccessCase::create(m_vm, m_codeBlock, *megamorphicCase(), m_cache.hasMegamorphicGetterWithThreads ? m_cache.identifier() : CacheableIdentifier());
+    GCSafeConcurrentJSLocker locker(m_codeBlock->m_lock, m_vm);
+    m_cache.reset(locker, m_codeBlock);
+    m_cache.canBeMegamorphic = true;
+    m_cache.addAccessCase(locker, m_globalObject, m_codeBlock, ECMAMode::fromBool(isStrict()), m_cache.identifier(), WTF::move(accessCase));
+}
+
+// For an access that an entry can stand for. False if it is to get a case.
+bool AccessWithThreads::tryUseEntries(bool callsGetter)
+{
+    if (m_primitiveKey || (callsGetter && !is(GetById)))
+        return false;
+    if (m_cache.isMegamorphicWithThreads && (!callsGetter || m_cache.hasMegamorphicGetterWithThreads))
+        return true;
+    if (!megamorphicCase() || (!m_keyOfOtherWidth && numberOfCasesToKeep() + 1 < Options::maxAccessVariantListSize()))
+        return false;
+    m_cache.hasMegamorphicGetterWithThreads |= callsGetter;
+    becomeMegamorphic();
+    return m_cache.isMegamorphicWithThreads;
 }
 
 ALWAYS_INLINE bool AccessWithThreads::shouldLearnElement(JSValue base, JSValue key, ArrayProfile* profile)
 {
-    if (!base.isCell() || !key.isInt32() || !shouldLearn(base, { }))
+    if (!base.isCell() || !key.isInt32() || !shouldLearn(base, { }) || !mayAddCase())
         return false;
     if (profile)
         profile->computeUpdatedPrediction(m_codeBlock, base.asCell()->structure());
@@ -231,6 +329,7 @@ auto AccessWithThreads::describeLookup(Structure* base, Links prototypes, Unique
 
 void AccessWithThreads::addCase(RefPtr<AccessCase>&& accessCase, RefPtr<PolyProtoAccessChain>&& chain)
 {
+    RELEASE_ASSERT(!m_keyOfOtherWidth);
     if (!accessCase || Options::forceICFailure())
         return cannotCache();
     accessCase->setPrototypeChainWithThreads(WTF::move(chain));
@@ -266,10 +365,13 @@ void AccessWithThreads::addCase(RefPtr<AccessCase>&& accessCase, RefPtr<PolyProt
 
 void AccessWithThreads::addEntry(bool isStore, Structure* base, Links prototypes, CacheableIdentifier name, PropertyOffset offset, Entry&& entry)
 {
-    if (leadsThroughPolyProto(base, prototypes))
-        return;
-    entry.uid = name.uid();
+    ASSERT(!leadsThroughPolyProto(base, prototypes));
+    // This pays for two attempts. A key that is no atom may never come again.
+    if (!m_keyOfOtherWidth)
+        m_cache.repatchCount -= std::min<uint8_t>(m_cache.repatchCount, 2);
+    entry.uid = m_keyOfOtherWidth ? m_keyOfOtherWidth : name.uid();
     entry.structureID = base->id();
+    entry.isDirect = isDirectPut();
     entry.encodedOffset = isValidOffset(offset) ? indexRelativeToBase(offset) : 0;
     auto& cache = MegamorphicCacheWithThreads::of(m_vm);
     cache.add(isStore ? cache.stores() : cache.loads(), WTF::move(entry), prototypesToCompare(prototypes).span());
@@ -278,7 +380,7 @@ void AccessWithThreads::addEntry(bool isStore, Structure* base, Links prototypes
 NEVER_INLINE void AccessWithThreads::learnProxy(CacheableIdentifier name)
 {
     const bool isById = is(GetById, GetByIdWithThis, InById, PutByIdStrict, PutByIdSloppy);
-    if (name.isPrivateName() || m_primitiveKey || m_cache.throwsIfAbsent || m_cache.isMegamorphicWithThreads || !(isById || is(GetByVal, GetByValWithThis, InByVal, PutByValStrict, PutByValSloppy)))
+    if (name.isPrivateName() || m_primitiveKey || m_cache.throwsIfAbsent || !mayAddCase() || !(isById || is(GetByVal, GetByValWithThis, InByVal, PutByValStrict, PutByValSloppy)))
         return cannotCache();
 
     AccessCase::AccessType type = isById ? AccessCase::ProxyObjectStore : AccessCase::IndexedProxyObjectStore;
@@ -293,11 +395,12 @@ NEVER_INLINE void AccessWithThreads::learnProxy(CacheableIdentifier name)
 
 bool AccessWithThreads::tryLearnSpecialProperty(JSCell* base, CacheableIdentifier name, const PropertySlot& slot)
 {
-    if (isQuery() || m_cache.isMegamorphicWithThreads || isRestrictedToThread(base))
+    if (isQuery() || isRestrictedToThread(base))
         return false;
 
     if (auto* module = dynamicDowncast<JSModuleNamespaceObject>(base); module && !name.isSymbol() && slot.moduleNamespaceSlot()) {
-        addCase(ModuleNamespaceAccessCase::create(m_vm, m_codeBlock, name, module, slot.moduleNamespaceSlot()->environment, ScopeOffset(slot.moduleNamespaceSlot()->scopeOffset)));
+        if (mayAddCase())
+            addCase(ModuleNamespaceAccessCase::create(m_vm, m_codeBlock, name, module, slot.moduleNamespaceSlot()->environment, ScopeOffset(slot.moduleNamespaceSlot()->scopeOffset)));
         return true;
     }
 
@@ -314,7 +417,8 @@ bool AccessWithThreads::tryLearnSpecialProperty(JSCell* base, CacheableIdentifie
         type = AccessCase::ScopedArgumentsLength;
     else
         return false;
-    addCase(AccessCase::create(m_vm, m_codeBlock, type, CacheableIdentifier::createFromImmortalIdentifier(name.uid())));
+    if (mayAddCase())
+        addCase(AccessCase::create(m_vm, m_codeBlock, type, CacheableIdentifier::createFromImmortalIdentifier(name.uid())));
     return true;
 }
 
@@ -336,7 +440,7 @@ void AccessWithThreads::learnLookup(const PrototypeChainSnapshot& chain, JSCell*
 
     Links links = chain.links().first(depth + 1);
     // Functions of one structure can differ in what they have yet to reify.
-    if (!found && !canUseMegamorphicGetByIdExcludingIndex(name.uid()) && std::ranges::any_of(links, [](auto& link) { return link.structure->typeInfo().type() == JSFunctionType; }))
+    if (!canUseMegamorphicGetByIdExcludingIndex(name.uid()) && std::ranges::any_of(links.first(depth + !found), [](auto& link) { return link.structure->typeInfo().type() == JSFunctionType; }))
         return cannotCache();
 
     bool viaGlobalProxy = base->type() == GlobalProxyType;
@@ -344,11 +448,13 @@ void AccessWithThreads::learnLookup(const PrototypeChainSnapshot& chain, JSCell*
     Links prototypes = links.subspan(base->isObject());
     bool isCustom = found && slot.isCustom();
     PropertyOffset offset = found && !isCustom ? slot.cachedOffset() : invalidOffset;
-    if (m_cache.isMegamorphicWithThreads) {
-        if (!isCustom && !viaGlobalProxy && canUseMegamorphicGetByIdExcludingIndex(name.uid()))
-            addEntry(false, chain[0].structure, links.subspan(1), name, offset, { .isAccessor = found && slot.isAccessor() });
+    bool isAccessor = found && slot.isAccessor();
+    // A string uses the entries of its prototype, which has another length.
+    bool fitsEntry = !isCustom && !viaGlobalProxy && (base->isObject() || base->isString()) && name != Identifiers::lengthAtom() && !leadsThroughPolyProto(structure, prototypes);
+    if (fitsEntry && tryUseEntries(isAccessor && !isQuery()))
+        return addEntry(false, chain[0].structure, links.subspan(1), name, offset, { .isAccessor = isAccessor });
+    if (!mayAddCase())
         return;
-    }
     if (viaGlobalProxy && (depth || !found || isQuery()))
         return cannotCache();
     if (isCustom && (leadsThroughPolyProto(structure, prototypes) || (chain[depth].structure->isDictionary() && !isValidOffset(slot.cachedOffset()))))
@@ -437,7 +543,7 @@ void AccessWithThreads::learnOwnLookup(const PrototypeChainSnapshot& chain, Cach
         return;
 
     Structure* structure = chain[0].structure;
-    if (m_cache.isMegamorphicWithThreads)
+    if (tryUseEntries())
         return addEntry(false, structure, { }, name, offset);
     if (is(CheckPrivateBrand))
         return addCase(AccessCase::createCheckPrivateBrand(m_vm, m_codeBlock, name, structure));
@@ -498,8 +604,8 @@ static bool hasNoElements(JSCell* cell)
 JSValue AccessWithThreads::getByVal(JSValue base, JSValue receiver, JSValue key, ArrayProfile* profile)
 {
     EnsureStillAliveScope ownerOfName(key);
-    if (auto name = nameOf(key); name && base.isCell())
-        return get(base, receiver, name);
+    if (auto name = nameOf(key); name && !base.isUndefinedOrNull())
+        return base.isCell() ? get(base, receiver, name) : table().get(m_globalObject, base.synthesizePrototype(m_globalObject), receiver, name);
     if (shouldLearnElement(base, key, profile)) {
         if (hasNoElements(base.asCell()))
             learnAbsentElement(base.asCell(), key.asInt32());
@@ -594,27 +700,28 @@ void AccessWithThreads::learnStore(const PrototypeChainSnapshot& chain, Structur
     Structure* structure = chain[0].structure;
     if (structure->mayHaveImmutableProperties() || newStructure->mayHaveImmutableProperties() || isCopyOnWrite(structure->indexingMode()))
         return cannotCache();
-    bool isMegamorphic = m_cache.isMegamorphicWithThreads;
-    if (slot.isCacheableSetter() && !isMegamorphic)
+    if (slot.isCacheableSetter() && mayAddCase())
         return learnSetter(chain, name, slot.base());
-    if (!slot.isCacheablePut() || slot.base() != chain[0].object || (isMegamorphic && structure->typeInfo().overridesPut()))
+    if (!slot.isCacheablePut() || slot.base() != chain[0].object)
         return cannotCache();
 
+    bool isPlain = isDirectPut() ? structure->typeInfo().type() == FinalObjectType : !structure->typeInfo().overridesPut();
     PropertyOffset offset = slot.cachedOffset();
     if (slot.type() == PutPropertySlot::ExistingProperty) {
         if (newStructure != structure)
             return;
         structure->didCachePropertyReplacement(m_vm, offset);
-        if (isMegamorphic)
-            return addEntry(true, structure, { }, name, offset);
-        return addCase(AccessCase::createReplace(m_vm, m_codeBlock, name, offset, structure, false));
+        if (isPlain && !isDirectPut() && tryUseEntries())
+            addEntry(true, structure, { }, name, offset);
+        else if (mayAddCase())
+            addCase(AccessCase::createReplace(m_vm, m_codeBlock, name, offset, structure, false));
+        return;
     }
 
     if (structure->isDictionary() || (isPrivatePut() && !structure->privateElementAdditionsAreCacheable()))
         return;
     unsigned newCapacity = structure->outOfLineCapacity() == newStructure->outOfLineCapacity() ? 0 : newStructure->outOfLineCapacity();
-    if (isMegamorphic && newCapacity && (newCapacity > MegamorphicCacheWithThreads::maxNewCapacity || structure->couldHaveIndexingHeader()))
-        return;
+    bool needsOperation = newCapacity && (newCapacity > MegamorphicCacheWithThreads::maxNewCapacity || structure->couldHaveIndexingHeader());
     if (structure->mayBePrototype() || newStructure->isDictionary() || !newStructure->propertyAccessesAreCacheable()
         || Structure::addPropertyTransitionToExistingStructureConcurrently(structure, name.uid(), static_cast<unsigned>(PropertyAttribute::None), offset) != newStructure)
         return cannotCache();
@@ -626,18 +733,35 @@ void AccessWithThreads::learnStore(const PrototypeChainSnapshot& chain, Structur
             return;
         prototypes = chain.links().subspan(1);
     }
-    // Otherwise the conditions see to that.
-    if ((isMegamorphic || leadsThroughPolyProto(structure, prototypes)) && std::ranges::any_of(prototypes, [&](auto& link) { return mayInterceptPut(link.structure, name.uid()); }))
+    // Only the conditions can say more about such a prototype.
+    bool mayBeIntercepted = std::ranges::any_of(prototypes, [&](auto& link) { return mayInterceptPut(link.structure, name.uid()); });
+    bool usesPolyProto = leadsThroughPolyProto(structure, prototypes);
+    if (mayBeIntercepted && usesPolyProto)
         return cannotCache();
-    if (isMegamorphic) {
+    if (isPlain && !mayBeIntercepted && !usesPolyProto && !needsOperation && tryUseEntries()) {
         RELEASE_ASSERT(!newCapacity || newCapacity == std::max(structure->outOfLineCapacity() * outOfLineGrowthFactor, initialOutOfLineCapacity));
         return addEntry(true, structure, prototypes, name, offset, { .newStructureID = newStructure->id(), .newCapacity = static_cast<uint8_t>(newCapacity) });
     }
+    if (!mayAddCase())
+        return;
     auto description = describe(structure, prototypes, [&](JSObject* object, Structure* structureOfPrototype) {
         return ObjectPropertyCondition::absenceOfSetEffect(m_vm, m_codeBlock, object, name.uid(), structureOfPrototype->storedPrototypeObject());
     });
     if (description)
         addCase(AccessCase::createTransition(m_vm, m_codeBlock, name, offset, structure, newStructure, description->conditions, nullptr, m_cache), WTF::move(description->chain));
+}
+
+// The code of a case does not grow the storage of an array, but the case still saves the lookup. The base is locked.
+ALWAYS_INLINE bool AccessWithThreads::hasTransitionFor(JSValue base, CacheableIdentifier name)
+{
+    if (!isJSArray(base))
+        return false;
+    for (auto* handler = m_cache.firstHandler(); handler; handler = handler->next()) {
+        AccessCase* accessCase = handler->accessCase();
+        if (accessCase && accessCase->type() == AccessCase::Transition && accessCase->structureID() == base.asCell()->structureID() && accessCase->uid() == name.uid())
+            return !accessCase->usesPolyProto() && accessCase->couldStillSucceed();
+    }
+    return false;
 }
 
 void AccessWithThreads::put(JSValue base, CacheableIdentifier name, JSValue value)
@@ -664,6 +788,8 @@ void AccessWithThreads::put(JSValue base, CacheableIdentifier name, JSValue valu
         asObject(base)->setPrivateField(m_globalObject, name, value, slot);
     else if (isDirectPut())
         CommonSlowPaths::putDirectWithReify(m_vm, m_globalObject, asObject(base), name, value, slot);
+    else if (hasTransitionFor(base, name))
+        asObject(base)->putDirect(m_vm, name, value, slot);
     else
         base.putInline(m_globalObject, name, value, slot);
     RETURN_IF_EXCEPTION(scope, void());
@@ -675,7 +801,7 @@ void AccessWithThreads::put(JSValue base, CacheableIdentifier name, JSValue valu
     Structure* newStructure = base.asCell()->structure();
     EnsureStillAliveScope keepNewStructure(newStructure);
     locker.unlockEarly();
-    if (name == Identifiers::lengthAtom() && isJSArray(base) && is(PutByIdStrict, PutByIdSloppy) && !m_cache.isMegamorphicWithThreads)
+    if (name == Identifiers::lengthAtom() && isJSArray(base) && is(PutByIdStrict, PutByIdSloppy) && mayAddCase())
         return addCase(AccessCase::create(m_vm, m_codeBlock, AccessCase::ArrayLengthStore, name));
     learnStore(chain, newStructure, name, slot);
 }
@@ -865,89 +991,56 @@ DEFINE_OPERATION_WITH_THREADS(operationInstanceOfWithThreads, EncodedJSValue, (E
 
 #undef DEFINE_OPERATION_WITH_THREADS
 
-// The ordinary operation and the one for threads, which has the same signature.
-static std::array<CodePtr<CFunctionPtrTag>, 2> slowOperationsOf(AccessType type)
-{
-    auto both = []<typename Operation>(Operation* ordinary, Operation* withThreads) {
-        return std::array<CodePtr<CFunctionPtrTag>, 2> { ordinary, withThreads };
-    };
-    switch (type) {
-    case AccessType::GetById:
-        return both(operationGetByIdOptimize, operationGetByIdWithThreads);
-    case AccessType::GetByIdWithThis:
-        return both(operationGetByIdWithThisOptimize, operationGetByIdWithThisWithThreads);
-    case AccessType::GetByIdDirect:
-        return both(operationGetByIdDirectOptimize, operationGetOwnByIdWithThreads);
-    case AccessType::GetPrivateNameById:
-        return both(operationGetPrivateNameByIdOptimize, operationGetOwnByIdWithThreads);
-    case AccessType::GetPrivateName:
-        return both(operationGetPrivateNameOptimize, operationGetPrivateNameWithThreads);
-    case AccessType::GetByVal:
-        return both(operationGetByValOptimize, operationGetByValWithThreads);
-    case AccessType::GetByValWithThis:
-        return both(operationGetByValWithThisOptimize, operationGetByValWithThisWithThreads);
-    case AccessType::InById:
-        return both(operationInByIdOptimize, operationInByIdWithThreads);
-    case AccessType::InByVal:
-        return both(operationInByValOptimize, operationInByValWithThreads);
-    case AccessType::HasPrivateName:
-        return both(operationHasPrivateNameOptimize, operationHasPrivateWithThreads);
-    case AccessType::HasPrivateBrand:
-        return both(operationHasPrivateBrandOptimize, operationHasPrivateWithThreads);
-    case AccessType::PutByIdStrict:
-        return both(operationPutByIdStrictOptimize, operationPutByIdWithThreads);
-    case AccessType::PutByIdSloppy:
-        return both(operationPutByIdSloppyOptimize, operationPutByIdWithThreads);
-    case AccessType::PutByIdDirectStrict:
-        return both(operationPutByIdDirectStrictOptimize, operationPutByIdWithThreads);
-    case AccessType::PutByIdDirectSloppy:
-        return both(operationPutByIdDirectSloppyOptimize, operationPutByIdWithThreads);
-    case AccessType::DefinePrivateNameById:
-        return both(operationPutByIdDefinePrivateFieldStrictOptimize, operationPutByIdWithThreads);
-    case AccessType::SetPrivateNameById:
-        return both(operationPutByIdSetPrivateFieldStrictOptimize, operationPutByIdWithThreads);
-    case AccessType::PutByValStrict:
-        return both(operationPutByValStrictOptimize, operationPutByValWithThreads);
-    case AccessType::PutByValSloppy:
-        return both(operationPutByValSloppyOptimize, operationPutByValWithThreads);
-    case AccessType::PutByValDirectStrict:
-        return both(operationDirectPutByValStrictOptimize, operationPutByValWithThreads);
-    case AccessType::PutByValDirectSloppy:
-        return both(operationDirectPutByValSloppyOptimize, operationPutByValWithThreads);
-    case AccessType::DefinePrivateNameByVal:
-        return both(operationPutByValDefinePrivateFieldOptimize, operationPutByValWithThreads);
-    case AccessType::SetPrivateNameByVal:
-        return both(operationPutByValSetPrivateFieldOptimize, operationPutByValWithThreads);
-    case AccessType::DeleteByIdStrict:
-        return both(operationDeleteByIdStrictOptimize, operationDeleteByIdWithThreads);
-    case AccessType::DeleteByIdSloppy:
-        return both(operationDeleteByIdSloppyOptimize, operationDeleteByIdWithThreads);
-    case AccessType::DeleteByValStrict:
-        return both(operationDeleteByValStrictOptimize, operationDeleteByValWithThreads);
-    case AccessType::DeleteByValSloppy:
-        return both(operationDeleteByValSloppyOptimize, operationDeleteByValWithThreads);
-    case AccessType::CheckPrivateBrand:
-        return both(operationCheckPrivateBrandOptimize, operationPrivateBrandWithThreads);
-    case AccessType::SetPrivateBrand:
-        return both(operationSetPrivateBrandOptimize, operationPrivateBrandWithThreads);
-    case AccessType::InstanceOf:
-        return both(operationInstanceOfOptimize, operationInstanceOfWithThreads);
-    }
-    RELEASE_ASSERT_NOT_REACHED();
-}
-
 CodePtr<CFunctionPtrTag> slowOperationWithThreads(AccessType type)
 {
-    return slowOperationsOf(type)[1];
-}
-
-CodePtr<CFunctionPtrTag> replaceSlowOperationWithThreads(CodePtr<CFunctionPtrTag> function)
-{
-    for (unsigned type = 0; type < numberOfAccessTypes; ++type) {
-        if (auto [ordinary, withThreads] = slowOperationsOf(static_cast<AccessType>(type)); function == ordinary)
-            return withThreads;
+    switch (type) {
+    case AccessType::GetById:
+        return operationGetByIdWithThreads;
+    case AccessType::GetByIdWithThis:
+        return operationGetByIdWithThisWithThreads;
+    case AccessType::GetByIdDirect:
+    case AccessType::GetPrivateNameById:
+        return operationGetOwnByIdWithThreads;
+    case AccessType::GetPrivateName:
+        return operationGetPrivateNameWithThreads;
+    case AccessType::GetByVal:
+        return operationGetByValWithThreads;
+    case AccessType::GetByValWithThis:
+        return operationGetByValWithThisWithThreads;
+    case AccessType::InById:
+        return operationInByIdWithThreads;
+    case AccessType::InByVal:
+        return operationInByValWithThreads;
+    case AccessType::HasPrivateName:
+    case AccessType::HasPrivateBrand:
+        return operationHasPrivateWithThreads;
+    case AccessType::PutByIdStrict:
+    case AccessType::PutByIdSloppy:
+    case AccessType::PutByIdDirectStrict:
+    case AccessType::PutByIdDirectSloppy:
+    case AccessType::DefinePrivateNameById:
+    case AccessType::SetPrivateNameById:
+        return operationPutByIdWithThreads;
+    case AccessType::PutByValStrict:
+    case AccessType::PutByValSloppy:
+    case AccessType::PutByValDirectStrict:
+    case AccessType::PutByValDirectSloppy:
+    case AccessType::DefinePrivateNameByVal:
+    case AccessType::SetPrivateNameByVal:
+        return operationPutByValWithThreads;
+    case AccessType::DeleteByIdStrict:
+    case AccessType::DeleteByIdSloppy:
+        return operationDeleteByIdWithThreads;
+    case AccessType::DeleteByValStrict:
+    case AccessType::DeleteByValSloppy:
+        return operationDeleteByValWithThreads;
+    case AccessType::CheckPrivateBrand:
+    case AccessType::SetPrivateBrand:
+        return operationPrivateBrandWithThreads;
+    case AccessType::InstanceOf:
+        return operationInstanceOfWithThreads;
     }
-    return function;
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 } // namespace JSC

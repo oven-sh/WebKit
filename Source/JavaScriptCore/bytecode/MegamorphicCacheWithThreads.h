@@ -19,7 +19,8 @@ public:
     using Prototype = PolyProtoAccessChain::Prototype;
 
     struct Entry {
-        RefPtr<UniquedStringImpl> uid;
+        // Until the next full collection, this can also be what a string has in place of its atom of the other width.
+        RefPtr<StringImpl> uid;
         StructureID structureID;
         // indexRelativeToBase(), or zero if the property is absent.
         int32_t encodedOffset { 0 };
@@ -30,6 +31,8 @@ public:
         // The outOfLineCapacity() of that, if it is the next larger one.
         uint8_t newCapacity { 0 };
         bool isAccessor { false };
+        // It is from a direct store, which did not look at the prototypes.
+        bool isDirect { false };
     };
 
     // Larger storage is allocated by C++.
@@ -46,6 +49,7 @@ public:
 
     Table& loads() LIFETIME_BOUND { return m_loads; }
     Table& stores() LIFETIME_BOUND { return m_stores; }
+    static constexpr ptrdiff_t offsetOfLoads() { return OBJECT_OFFSETOF(MegamorphicCacheWithThreads, m_loads); }
 
     void add(Table&, Entry&&, std::span<const Prototype>);
     // Code has the addresses of the tables, so they stay.

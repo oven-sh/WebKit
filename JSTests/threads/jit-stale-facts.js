@@ -1,4 +1,5 @@
-//@ requireOptions("--useJSThreads=1")
+//@ requireOptions("--useJSThreads=1", "--useConcurrentJIT=0", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--thresholdForFTLOptimizeSoon=1000")
+//@ requireOptions("--thresholdForOptimizeAfterWarmUp=1000", "--thresholdForOptimizeAfterLongWarmUp=1000", "--thresholdForOptimizeSoon=1000") # The caches have to fill first.
 load("./resources/meetings.js", "caller relative");
 
 // "The heap" in docs/ThreadsJIT.md.
@@ -205,7 +206,13 @@ atEachNode("the length of a new butterfly, behind a flag", {
     check: ([, isOn, length]) => !isOn || length === 100,
 });
 
-const withoutPrototype = (...names) => Object.assign(Object.create(null), objectWith(...names));
+function withoutPrototype(...names)
+{
+    const object = Object.create(null);
+    for (const name of names)
+        object[name] = name;
+    return object;
+}
 var storeByKey;
 for (const [first, change] of [[["a"], p => { p.y = "theirs"; }], [six.slice(0, 5), Object.preventExtensions]]) {
     atEachNode("a store whose key turns out to be constant", {
@@ -216,8 +223,40 @@ for (const [first, change] of [[["a"], p => { p.y = "theirs"; }], [six.slice(0, 
         },
         make: () => [withoutPrototype(...first, "m")],
         others: [() => [withoutPrototype(...first, "n")]],
-        use(p) { const a = p.a; storeByKey(p, "x", "mine"); return a && p.x; },
+        use(p) { const a = p.a; storeByKey(p, "x", "mine"); return [a, p.x]; },
         change,
-        check: (result, p) => result === p.x,
+        check: ([, x], p) => x === p.x,
     });
 }
+
+atEachNode("a read behind a store by an alias", {
+    prepare() { },
+    make: () => twice(objectWith("a", "x")),
+    others: [() => { const q = objectWith("a", "x"); delete q.x; return [objectWith("a", "x"), q]; }],
+    use(p, q) { const a = p.a; q.x = "mine"; return [a, p.x]; },
+    change(p) { delete p.x; },
+    check: isOneOf("a,mine", "a,"),
+});
+
+var constantHolder, readConstant;
+atEachNode("a folded property of an object that has had a transition", {
+    prepare(place) {
+        const names = [...ten, "unique" + place, "x"];
+        objectWith(...names, "more");
+        constantHolder = objectWith(...names);
+        // The parser knows no constant behind a branch.
+        readConstant = new Function("holder", `return flag => { const p = holder; return flag.skips ? [] : [p.a, flag.isOn, p.x]; }; // ${place}`)(constantHolder);
+    },
+    make: () => [{ isOn: false, skips: false }],
+    use(flag) { return readConstant(flag); },
+    change(flag) { constantHolder.more = 1; constantHolder.x = "new"; flag.isOn = true; },
+    check: ([, isOn, x]) => !isOn || x === "new",
+});
+
+atEachNode("the lastIndex of a restricted RegExp", {
+    prepare() { },
+    make: () => [/a/g],
+    use(regExp) { return regExp.lastIndex; },
+    change(regExp) { Thread.restrict(regExp); regExp.lastIndex = 77; },
+    check: result => result !== 77,
+});

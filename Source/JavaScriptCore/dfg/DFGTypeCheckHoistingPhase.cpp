@@ -166,7 +166,7 @@ public:
                         insertionSet.insertNode(
                             indexInBlock + 1, SpecNone, checkOp, origin,
                             OpInfo(m_graph.addStructureSet(iter->value.m_structure)),
-                            Edge(getLocal, CellUse))->mergeFlags(NodeNeedsNoRetest);
+                            Edge(getLocal, CellUse))->mergeFlags(SharedHeap::flagsOfTestForElements());
                     } else if (iter->value.m_arrayModeIsValid) {
                         ASSERT(iter->value.m_arrayModeHoistingOkay);
                         auto checkOp = CheckArray;
@@ -209,7 +209,7 @@ public:
                             indexForChecks, SpecNone, (SpecCellCheck & SpecEmpty) ? CheckStructureOrEmpty : CheckStructure,
                             originForChecks.withSemantic(origin.semantic),
                             OpInfo(m_graph.addStructureSet(iter->value.m_structure)),
-                            Edge(child1.node(), CellUse))->mergeFlags(NodeNeedsNoRetest);
+                            Edge(child1.node(), CellUse))->mergeFlags(SharedHeap::flagsOfTestForElements());
                     } else if (iter->value.m_arrayModeIsValid) {
                         ASSERT(iter->value.m_arrayModeHoistingOkay);
                         insertionSet.insertNode(
@@ -388,7 +388,7 @@ private:
                 noticeStructureCheck(access->variableAccessData(), RegisteredStructure());
         };
         for (Node* node : *block) {
-            if ((node->op() != GetByVal && node->op() != PutByVal) || node->arrayMode().type() != Array::Generic || !m_graph.child(node, 1)->shouldSpeculateInt32())
+            if ((node->op() != GetByVal && node->op() != PutByVal) || node->arrayMode().type() != Array::Generic || !isInt32Speculation(m_graph.child(node, 1)->prediction() & ~SpecOther))
                 continue;
             Node* base = m_graph.child(node, 0).node();
             if (base->op() == GetLocal)

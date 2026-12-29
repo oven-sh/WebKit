@@ -2240,7 +2240,7 @@ void SpeculativeJIT::compileCurrentBlock()
 
         if (m_isInWrite) [[unlikely]]
             m_nodesInWrites.set(m_currentNode->index());
-        else if (SharedHeap::meetsBefore(m_graph, m_currentNode)) [[unlikely]]
+        else if (m_graph.usesThreads() && SharedHeap::meetsBefore(m_graph, m_currentNode)) [[unlikely]]
             SharedHeap::emitMeeting(*this);
 
         compile(m_currentNode);
@@ -7800,7 +7800,7 @@ void SpeculativeJIT::cageTypedArrayStorage(GPRReg baseReg, GPRReg storageReg)
         if (!vm.primitiveGigacageEnabled().isStillValid())
             return;
         SharedCodeScope::keepToOneVM();
-        m_graph.watchpoints().addLazily(vm.primitiveGigacageEnabled());
+        m_graph.watchpoints().addLazily(vm.primitiveGigacageEnabled(), NeedsPoint::No);
     }
     
     cage(Gigacage::Primitive, storageReg);

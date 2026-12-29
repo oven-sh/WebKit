@@ -55,7 +55,7 @@ function atEachNode(name, { prepare, make, others = [], use, change, check })
         Atomics.store(wordsOfMeeting, request, 1);
         waitForChanger();
 
-        for (let place = 1; ; ++place) {
+        for (let place = 1, misses = 0; ; ++place) {
             if (prepare || source.includes("folded"))
                 compile(place);
             shouldReachTier(name, warm);
@@ -68,10 +68,15 @@ function atEachNode(name, { prepare, make, others = [], use, change, check })
             } catch (error) {
                 result = error;
             }
-            if (Atomics.exchange(wordsOfMeeting, countdown, 0)) {
-                assert(place > 1 || requiredTier < 2, `${name}: no meeting`);
-                return;
+            const placesLeft = Atomics.exchange(wordsOfMeeting, countdown, 0);
+            // The code was thrown away just before the call.
+            if (placesLeft === place && requiredTier >= 2) {
+                assert(++misses < 10, `${name}: no meeting`);
+                --place;
+                continue;
             }
+            if (placesLeft)
+                return;
             waitForChanger();
             assert(check(result, ...values), `${name}: ${String(result)} with the change at place ${place}`);
         }

@@ -193,6 +193,8 @@ enum class AccessCaseWithThreads : uint8_t {
     Generic,
 };
 AccessCaseWithThreads accessCaseWithThreads(AccessCase::AccessType);
+// Changes all registers but the base, which is a cell.
+[[nodiscard]] CCallHelpers::JumpList loadMegamorphicPropertyWithThreads(CCallHelpers&, GPRReg base, GPRReg uid, GPRReg result, GPRReg scratch1, GPRReg scratch2);
 // Null if such a case does not use the MegamorphicCacheWithThreads.
 void* megamorphicTableWithThreads(VM&, AccessCase::AccessType);
 

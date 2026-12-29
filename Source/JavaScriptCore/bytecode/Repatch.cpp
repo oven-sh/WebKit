@@ -63,7 +63,6 @@
 #include "PropertyInlineCache.h"
 #include "PropertyInlineCacheClearingWatchpoint.h"
 #include "RegExpObject.h"
-#include "RepatchWithThreads.h"
 #include "ScopedArguments.h"
 #include "ScratchRegisterAllocator.h"
 #include "StackAlignment.h"
@@ -351,9 +350,9 @@ void ftlThunkAwareRepatchCall(CodeBlock* codeBlock, CodeLocationCall<JSInternalP
 
 static void repatchSlowPathCall(CodeBlock* codeBlock, PropertyInlineCache& propertyCache, CodePtr<CFunctionPtrTag> newCalleeFunction)
 {
-    // See slowOperationWithThreads(). The caller either starts over or gives up.
+    // See slowOperationWithThreads(). The caller gives up.
     if (threadsEnabled()) [[unlikely]] {
-        propertyCache.tookSlowPath |= replaceSlowOperationWithThreads(newCalleeFunction) == newCalleeFunction;
+        propertyCache.tookSlowPath = true;
         return;
     }
 

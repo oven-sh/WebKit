@@ -882,6 +882,7 @@ bool LoopUnrollingPhase::LoopData::isMaterialNode(Graph& graph, Node* node)
     }
     // This aligns with LowerDFGToB3::compileNode.
     case RetestStructure:
+    case ExpectAccess:
     case PhantomLocal:
     case MovHint:
     case ZombieHint:
