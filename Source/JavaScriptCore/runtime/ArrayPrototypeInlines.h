@@ -259,6 +259,18 @@ void shift(JSGlobalObject* globalObject, JSObject* thisObj, uint64_t header, uin
     }
 }
 
+// Whether gets, puts and deletes of indices neither run JavaScript nor are refused.
+inline bool movesElementsUnobserved(JSArray* array)
+{
+    if (!hasIndexedProperties(array->indexingType()) || hasAnyArrayStorage(array->indexingType()) || !array->isStructureExtensible())
+        return false;
+    for (JSValue prototype = array->getPrototypeDirect(); prototype.isObject(); prototype = asObject(prototype)->getPrototypeDirect()) {
+        if (asObject(prototype)->structure()->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero())
+            return false;
+    }
+    return true;
+}
+
 inline void unshift(JSGlobalObject* globalObject, JSObject* thisObj, uint64_t header, uint64_t currentCount, uint64_t resultCount, uint64_t length)
 {
     ASSERT(header <= maxSafeInteger());
@@ -288,6 +300,11 @@ inline void unshift(JSGlobalObject* globalObject, JSObject* thisObj, uint64_t he
             EXCEPTION_ASSERT(!scope.exception() || handled);
             if (handled)
                 return;
+            // Behind a hole at the end, the puts would show other threads a length in between.
+            if (threadsEnabled() && movesElementsUnobserved(array)) [[unlikely]] {
+                array->setLength(globalObject, length + count, true);
+                RETURN_IF_EXCEPTION(scope, void());
+            }
         }
     }
 
