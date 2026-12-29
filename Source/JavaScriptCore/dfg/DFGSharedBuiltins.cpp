@@ -624,11 +624,21 @@ JumpList loadLastIndexForSearch(CCallHelpers& jit, RunningVM vm, GPRReg object, 
     jit.load64(Address(object, RegExpObject::offsetOfLastIndex()), result);
     Jump done = jit.branchTest32(CCallHelpers::Zero, isGlobalOrSticky);
     JumpList slowCases = branchIfNotSharedByThreads(jit, object, scratch);
-    slowCases.append(branchIfMayBeStriped(jit, object));
     slowCases.append(branchIfNoRecentLastIndex(jit, vm, object, scratch, result));
     jit.load64(recentLastIndex(result), result);
     done.link(&jit);
     return slowCases;
+}
+
+Jump branchIfLastIndexCannotBeStored(CCallHelpers& jit, Graph& graph, GPRReg object)
+{
+    const Address flags { object, RegExpObject::offsetOfRegExpAndFlags() };
+    JumpList isWritable;
+    if (threadsEnabled() && !graph.usesThreads())
+        isWritable.append(jit.branchTest32(CCallHelpers::NonZero, flags, TrustedImm32(RegExpObject::sharedLiteralFlag)));
+    Jump result = jit.branchTest32(CCallHelpers::NonZero, flags, TrustedImm32(RegExpObject::lastIndexIsNotWritableFlag));
+    isWritable.link(&jit);
+    return result;
 }
 
 JumpList storeLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg value, GPRReg scratch, GPRReg entry)

@@ -2407,7 +2407,7 @@ void SpeculativeJIT::linkOSREntries(LinkBuffer& linkBuffer)
     
 void SpeculativeJIT::compileCheckTraps(Node* node)
 {
-    ASSERT(Options::usePollingTraps() || m_graph.usesThreads() || m_graph.m_plan.isUnlinked());
+    ASSERT(Options::usePollingTraps() || threadsEnabled() || m_graph.m_plan.isUnlinked());
     GPRTemporary unused(this);
     GPRReg unusedGPR = unused.gpr();
 
@@ -14170,7 +14170,7 @@ void SpeculativeJIT::emitRegExpTestDirectJITCall(GPRReg globalObjectGPR, GPRReg 
     Jump haveStart = jump();
 
     isGlobalOrSticky.link(this);
-    operationCases.append(branchTestPtr(NonZero, Address(baseGPR, RegExpObject::offsetOfRegExpAndFlags()), TrustedImm32(RegExpObject::lastIndexIsNotWritableFlag)));
+    operationCases.append(SharedBuiltins::branchIfLastIndexCannotBeStored(*this, m_graph, baseGPR));
     zeroExtend32ToWord(startGPR, startGPR);
     operationCases.append(branch32(Above, startGPR, lengthGPR));
 
@@ -14208,7 +14208,7 @@ void SpeculativeJIT::emitRegExpTestDirectJITCall(GPRReg globalObjectGPR, GPRReg 
     noMatchCases.link(this);
     Jump keepLastIndexOnNoMatch = branchTest16(Zero, Address(regExpGPR, RegExp::offsetOfFlags()), TrustedImm32(RegExp::globalOrStickyFlagsMask));
     if (filter.checksMinimumSize())
-        operationCases.append(branchTestPtr(NonZero, Address(baseGPR, RegExpObject::offsetOfRegExpAndFlags()), TrustedImm32(RegExpObject::lastIndexIsNotWritableFlag)));
+        operationCases.append(SharedBuiltins::branchIfLastIndexCannotBeStored(*this, m_graph, baseGPR));
     store64(TrustedImm64(JSValue::encode(jsNumber(0))), Address(baseGPR, RegExpObject::offsetOfLastIndex()));
     keepLastIndexOnNoMatch.link(this);
     move(TrustedImm32(0), resultGPR);

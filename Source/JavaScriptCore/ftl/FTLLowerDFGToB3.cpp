@@ -21170,7 +21170,7 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileCheckTraps()
     {
-        ASSERT(Options::usePollingTraps() || m_graph.usesThreads());
+        ASSERT(Options::usePollingTraps() || threadsEnabled());
         LBasicBlock needTrapHandling = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
@@ -21474,10 +21474,9 @@ IGNORE_CLANG_WARNINGS_END
 
         // lastIndex must be writable so the no-match path can reset it to 0.
         m_out.appendTo(checkWritable, checkInt32);
+        LValue regExpAndFlags = m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags);
         m_out.branch(
-            m_out.testNonZeroPtr(
-                m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags),
-                m_out.constIntPtr(RegExpObject::lastIndexIsNotWritableFlag)),
+            m_graph.usesThreads() ? m_out.testNonZeroPtr(regExpAndFlags, m_out.constIntPtr(RegExpObject::lastIndexIsNotWritableFlag)) : lastIndexIsReadOnly(regExpAndFlags),
             rarely(operationCase), usually(checkInt32));
 
         m_out.appendTo(checkInt32, checkInBounds);
@@ -21786,9 +21785,16 @@ IGNORE_CLANG_WARNINGS_END
         auto storeLastIndex = [&](LValue value) {
             if (!m_graph.usesThreads())
                 return m_out.store64(value, base, m_heaps.RegExpObject_lastIndex);
-            emitSharedCode(Void, { base, value }, operationCase, { 2, /* writes */ true, [](CCallHelpers& jit, const SharedBuiltins::Context& r) {
+            LBasicBlock slowStore = m_out.newBlock();
+            LBasicBlock isStored = m_out.newBlock();
+            emitSharedCode(Void, { base, value }, slowStore, { 2, /* writes */ true, [](CCallHelpers& jit, const SharedBuiltins::Context& r) {
                 return SharedBuiltins::storeLastIndex(jit, r.runningVM, r[0], r[1], r[2], r[3]);
             } });
+            m_out.jump(isStored);
+            m_out.appendTo(slowStore);
+            LValue didStore = vmCall(Int64, operationBuiltinWithThreads, globalObject, base, value, m_out.int64Zero, m_out.int64Zero, m_out.constInt32(SetRegExpObjectLastIndex));
+            m_out.branch(m_out.notZero64(didStore), usually(isStored), rarely(operationCase));
+            m_out.appendTo(isStored);
         };
         m_out.branch(isNotInt32(lastIndexValue), rarely(operationCase), usually(checkMinimumSize));
 

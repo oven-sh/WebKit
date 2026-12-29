@@ -13403,7 +13403,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
 
         ArrayMode arrayMode = getArrayMode(metadata.m_iterableProfile, Array::Read);
 
-        // The claim exits behind the read of the element, which is then made again. So that must have no effect.
+        // The claim exits behind the read of the element, which is then made again. So that must have no effect, such as to start the first Thread.
         auto canClaimIndex = [&] {
             for (BytecodeIndex index : { m_currentIndex, m_currentIndex.withCheckpoint(OpIteratorNext::getValue) }) {
                 for (ExitKind exit : { ExoticObjectMode, LoadFromHole, OutOfBounds, SparseIndex }) {
@@ -13413,7 +13413,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             }
             return arrayMode.usesButterfly() && (kind == IterationKind::Keys || (arrayMode.isInBounds() && arrayMode.type() != Array::Undecided));
         };
-        if (mayShareIterator && !canClaimIndex()) [[unlikely]] {
+        if (hasIterator && threadsEnabled() && !canClaimIndex()) [[unlikely]] {
             SharedElementAccess access { SharedElementAccess::Kind::Next, SharedElementAccess::Miss::DoesAnything };
             Node* valueOrSentinel = addToGraph(AccessSharedElements, OpInfo(access.asWord()), OpInfo(SpecHeapTop), Edge(get(bytecode.m_iterator), CellUse));
             set(bytecode.m_value, valueOrSentinel);
@@ -13491,7 +13491,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
                 Node* element = kind == IterationKind::Values
                     ? addIteratedValue(Node::VarArg, GetByVal, OpInfo(arrayMode.asWord()), OpInfo(prediction))
                     : addToGraph(Node::VarArg, GetByVal, OpInfo(arrayMode.asWord()), OpInfo(prediction));
-                if (mayShareIterator) [[unlikely]]
+                if (hasIterator && threadsEnabled()) [[unlikely]]
                     m_graph.m_sharedHeap.readsThatMayBeRepeated.add(element);
                 if (kind == IterationKind::Entries) {
                     emitExitOK();
