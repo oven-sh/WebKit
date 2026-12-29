@@ -180,6 +180,17 @@ bool isRestrictedToThreadSlow(const JSCell* cell)
     return isClassOfRestrictedObjects(cell->classInfo());
 }
 
+bool isRestrictedToOtherThread(VM& vm, JSCell* cell)
+{
+    if (!isRestrictedToThread(cell))
+        return false;
+#if ENABLE(AOT)
+    if (AOT::compiledObjectOrNull(cell))
+        return true;
+#endif
+    return !ThreadRestriction::isOnOwningThread(vm, cell);
+}
+
 void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
 {
 #if ENABLE(AOT)
