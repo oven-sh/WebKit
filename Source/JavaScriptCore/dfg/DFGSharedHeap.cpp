@@ -146,9 +146,15 @@ void forgetStructureIfReadAgain(Graph& graph, Node* node, Edge edge, AbstractVal
     value.m_arrayModes = ALL_ARRAY_MODES;
 }
 
+bool mayHaveKnownValue(Graph& graph, Node* node)
+{
+    // The first returns the constants of its cases, and the second goes by the realm of a structure.
+    return node->op() == MultiGetByOffset || node->op() == UnwrapGlobalProxy || node->hasConstant() || heapsObservedBy(graph, node).isEmpty() || clobbersHeap(graph, node);
+}
+
 void forgetValueIfLoaded(Graph& graph, Node* node, AbstractValue& value)
 {
-    if (node->hasConstant() || heapsObservedBy(graph, node).isEmpty() || clobbersHeap(graph, node))
+    if (mayHaveKnownValue(graph, node))
         return;
     switch (node->result()) {
     case NodeResultBoolean:
@@ -167,11 +173,9 @@ void forgetValueIfLoaded(Graph& graph, Node* node, AbstractValue& value)
         return value.set(graph, graph.m_vm.getterSetterStructure.get());
     case GetByOffset:
     case GetByVal:
-    case GetClosureVar:
-    case GetLazyClosureVar:
         return value.makeHeapTop();
     default:
-        return;
+        return value.makeBytecodeTop();
     }
 }
 

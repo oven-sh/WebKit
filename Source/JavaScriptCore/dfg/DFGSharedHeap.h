@@ -53,6 +53,7 @@ struct State {
 // A node that is executed finds the heap as it is. So the abstract interpreter concludes nothing about it from what may be stale.
 void forgetStructureIfReadAgain(Graph&, Node*, Edge, AbstractValue&);
 void forgetValueIfLoaded(Graph&, Node*, AbstractValue&);
+bool mayHaveKnownValue(Graph&, Node*);
 bool tryFoldLoad(Graph&, InPlaceAbstractState&, InsertionSet&, unsigned index, Node*);
 // False for a few common bytecodes that fold nothing.
 bool hasPlaceOfPoint(OpcodeID);
