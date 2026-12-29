@@ -3860,15 +3860,15 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         if (newStructure->maxOffset() != structure->maxOffset())
             newOffset = newStructure->maxOffset();
         // See tryAtomicOnKnownSlot(). Nobody else reads the new slot yet.
-        const bool isAnnounced = threadsUseJIT() && newOffset == offset;
+        const bool isAnnounced = threadsUseJIT() && newOffset == offset && attributes & PropertyAttribute::ReadOnly && getDirect(offset) != value;
         if (isAnnounced) {
-            vm.group()->numberOfAttributeChanges.fetch_add(1);
+            vm.group()->numberOfPropertiesBecomingReadOnly.fetch_add(1);
             WTF::storeStoreFence();
         }
         store(newStructure->maxOffset());
         setStructure(vm, newStructure);
         if (isAnnounced)
-            vm.group()->numberOfAttributeChanges.fetch_sub(1);
+            vm.group()->numberOfPropertiesBecomingReadOnly.fetch_sub(1);
     }
     if (newOffset != offset)
         RetiredSlots::add(vm, this, offset);
