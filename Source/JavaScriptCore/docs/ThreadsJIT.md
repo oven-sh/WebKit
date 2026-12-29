@@ -501,7 +501,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   whose termination ends it. The nodes of a claim and of a hold clobber the world, so no access moves past them.
 - **`Atomics` on a property** look up the structure and the name in `AtomicSlots`, a table of the VM that each collection drops. A slot in the cell is changed in a [write](#writes), by a compare-and-swap.
   It is read with no lock, behind a fence that keeps the test of the structure from passing earlier stores. A `compareExchange()` that fails is such a read, unless it finds a string or a BigInt.
-  Such a `compareExchange()` tests the structure again behind its load, because `Object.defineProperty()` stores the last value of a property before the structure that makes it read-only. If the object is locked, an operation finds out from `numberOfAttributeChanges` whether a thread is between those two stores, and waits only then.
+  Such a `compareExchange()` tests the structure again behind its load, because `Object.defineProperty()` stores the last value of a property before the structure that makes it read-only. Optimized code leaves a locked object to C++, which waits only while `numberOfAttributeChanges` says that some thread is between those two stores, on any object.
   Everything else takes the lock, and that `compareExchange()` takes it exclusively: a slot of the butterfly, an element, a dictionary, a prototype, any object that is not plain, and all without `threadsUseJIT()`. So do `wait()`, a read-only slot and a key that is not yet an atom.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
@@ -520,8 +520,9 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 
 Known bugs, to be fixed before step 5. In each, optimized code sees a part of what should be one step:
 
+- When `Object.defineProperty()` or a class field changes a value together with its attributes, it can see the new value, and then the old attributes in `Object.keys()` or `for`-`in`. Every tier can, if it reads the value with `Atomics.load()`.
 - When `splice()` shrinks the storage of an array with a hole while `Array.prototype` has an element, it can see a moved element and then the old length.
-- When `push()`, `unshift()` or `splice()` adds several values to an array that has never had one, or `push()` adds values of several types, it can see a length in between.
+- When `push()`, `unshift()` or `splice()` adds several values to an array that has never had one, or `push()` adds values of several types, it can see a length in between. While a prototype has an element, every tier can see one during a `push()` of several values.
 
 In these, optimized code of another thread goes by an old fact until its next invalidation point:
 

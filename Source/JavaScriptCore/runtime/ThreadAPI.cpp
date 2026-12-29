@@ -1071,6 +1071,7 @@ static NEVER_INLINE AtomicSlots::Entry* rememberAtomicSlot(VM& vm, Structure* st
         return nullptr;
     if (stores)
         structure->didCachePropertyReplacement(vm, offset);
+    ensureStillAliveHere(structure);
 
     auto& slots = vm.groupMember()->atomicSlots;
     if (!slots || ++slots->count > AtomicSlots::size * 3 / 4)
@@ -1100,8 +1101,14 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
     const PropertyOffset offset = entry->offset;
     // One that fails is a load. Threads that retry it would keep the lock from the one that can succeed.
     if (operation == PropertyAtomic::CompareExchange && isInlineOffset(offset)) {
+        // After a collection, structureID can be another structure's.
+        AssertNoGC assertNoGC;
+        WTF::storeLoadFence();
+        if (object->structureID() != structureID)
+            return { };
         for (unsigned attemptsLeft = 64;; --attemptsLeft) {
-            const JSValue current = tryAtomicOnKnownSlot(vm, arguments, PropertyAtomic::Load);
+            WTF::loadLoadFence();
+            const JSValue current = JSValue::decode(std::bit_cast<std::atomic<EncodedJSValue>*>(&unsafeMakeSpan(object->inlineStorageUnsafe(), firstOutOfLineOffset)[offset])->load());
             const JSValue next = current ? valueAfterSimpleAtomic(operation, current, arguments.at(2), arguments.at(3)) : current;
             if (!next)
                 return next;

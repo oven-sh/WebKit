@@ -532,7 +532,7 @@ An FFI call pins its arguments and counts as blocked. A callback runs on the thr
 ## Array built-ins
 
 The native functions of `Array.prototype` lock an array for the whole call, and so do spread and `Array.from()`. One that changes
-the array is an atomic step. One that reads it sees no such step half done, but can see single elements being overwritten. Both
+the array is an atomic step (but see the known bugs in [ThreadsJIT.md](ThreadsJIT.md), of which one with `push()` needs no JIT). One that reads it sees no such step half done, but can see single elements being overwritten. Both
 end where JavaScript could run: at a callback, an accessor, or the conversion of an object. The functions that take a callback,
 `for`-`of`, and any function on an object that is not an array are the sequences of property accesses that the specification gives.
 Threads that share an array iterator get each index once.

@@ -2123,6 +2123,7 @@ void VM::didDetach(JSArrayBufferView* view)
 {
     // A VM that shuts down detaches the buffers that only it has left.
     if (threadsEnabled() && !heap.isShuttingDown()) [[unlikely]] {
+        RELEASE_ASSERT(!group()->hasThreads() || group()->currentThreadHasStoppedOthers());
         // Each thread's code watches a set of its own. No thread compiles code now. A buffer can have very many views.
         if (!group()->codeWatchesViews.load(std::memory_order_relaxed)) [[likely]]
             return;
