@@ -38,7 +38,7 @@ RefPtr<OpaqueJSString> OpaqueJSString::tryCreate(const String& string)
     if (string.isNull())
         return nullptr;
 
-    return adoptRef(new OpaqueJSString(String { string }));
+    return adoptRef(new OpaqueJSString(withoutSymbol(String { string })));
 }
 
 RefPtr<OpaqueJSString> OpaqueJSString::tryCreate(String&& string)
@@ -46,7 +46,7 @@ RefPtr<OpaqueJSString> OpaqueJSString::tryCreate(String&& string)
     if (string.isNull())
         return nullptr;
 
-    return adoptRef(new OpaqueJSString(WTF::move(string)));
+    return adoptRef(new OpaqueJSString(withoutSymbol(WTF::move(string))));
 }
 
 OpaqueJSString::~OpaqueJSString()
