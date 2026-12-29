@@ -50,7 +50,7 @@ IDBKeyData::IDBKeyData(const IDBKey* key)
     case IndexedDB::KeyType::Array: {
         m_value = Vector<IDBKeyData>();
         auto& array = std::get<Vector<IDBKeyData>>(m_value);
-        for (auto& key2 : borrow(key->array()))
+        for (Ref key2 : borrow(key->array()))
             array.append(IDBKeyData(key2.ptr()));
         break;
     }
@@ -70,13 +70,6 @@ IDBKeyData::IDBKeyData(const IDBKey* key)
     case IndexedDB::KeyType::Min:
         break;
     }
-}
-
-IDBKeyData::IDBKeyData(const IDBKeyData& data, IsolatedCopyTag)
-    : m_isDeletedValue(data.m_isDeletedValue)
-    , m_isPlaceholder(data.m_isPlaceholder)
-    , m_value(crossThreadCopy(data.m_value))
-{
 }
 
 IndexedDB::KeyType IDBKeyData::type() const
@@ -133,11 +126,6 @@ RefPtr<IDBKey> IDBKeyData::maybeCreateIDBKey() const
 
     ASSERT_NOT_REACHED();
     return nullptr;
-}
-
-IDBKeyData IDBKeyData::isolatedCopy() const
-{
-    return { *this, IsolatedCopy };
 }
 
 void IDBKeyData::encode(KeyedEncoder& encoder) const

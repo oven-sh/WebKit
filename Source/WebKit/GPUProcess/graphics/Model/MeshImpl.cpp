@@ -107,6 +107,22 @@ void MeshImpl::setPortalContentOrder(Vector<WebModel::TypedResourceId>&& identif
 {
     m_backing->setPortalContentOrder(WTF::move(identifiers));
 }
+
+#if PLATFORM(COCOA)
+void MeshImpl::setSelectedPortalContentTextures(Vector<WebModel::TypedResourceId>&& identifiers)
+{
+    m_backing->setSelectedPortalContentTextures(WTF::move(identifiers));
+}
+
+Vector<MachSendRight> MeshImpl::updateSelectionOcclusionMaskBuffers(WebModel::ResizeMeshDescriptor&& descriptor)
+{
+    m_backing->updateSelectionOcclusionMaskBuffers(descriptor);
+    m_selectionMaskBuffers = WTF::move(descriptor.renderBuffers);
+    return m_selectionMaskBuffers.map([](const auto& buffer) {
+        return buffer->createSendRight();
+    });
+}
+#endif
 #endif
 
 #if PLATFORM(COCOA)
@@ -159,7 +175,7 @@ void MeshImpl::updateContentsHeadroom(float headroom)
 {
 #if HAVE(SUPPORT_HDR_DISPLAY) && PLATFORM(COCOA)
     m_contentsHeadroom = headroom;
-    for (auto& renderBuffer : m_renderBuffers)
+    for (auto& renderBuffer : borrow(m_renderBuffers))
         renderBuffer->setContentEDRHeadroom(headroom);
 #else
     UNUSED_PARAM(headroom);

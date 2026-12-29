@@ -37,6 +37,7 @@
 #include "WebProcess.h"
 #include <WebCore/GraphicsLayerContentsDisplayDelegate.h>
 #include <WebCore/HTMLVideoElement.h>
+#include <WebCore/ImageBuffer.h>
 #include <WebCore/LocalFrameView.h>
 #include <WebCore/Model.h>
 #include <WebCore/PlatformCALayerDelegatedContents.h>
@@ -148,7 +149,7 @@ public:
 
     bool tryCopyToLayer(ImageBuffer& buffer, bool opaque, PlaceholderFrameIdentifier frame, const std::optional<IntRect>&) final
     {
-        auto clone = buffer.clone();
+        RefPtr clone = buffer.cloneForLayerContents();
         if (!clone)
             return false;
 
@@ -159,11 +160,6 @@ public:
         RemoteLayerBackingStoreProperties properties(WTF::move(*backendHandle), frame, opaque);
         m_connection->send(Messages::RemoteLayerTreeDrawingAreaProxy::AsyncSetLayerContents(*m_layerID, WTF::move(properties)), m_drawingArea.toUInt64());
         return true;
-    }
-
-    bool setContentsForNextDisplay(ImageBuffer& buffer, bool opaque, PlaceholderFrameIdentifier frame) final
-    {
-        return !!storeContents(buffer, opaque, frame);
     }
 
     bool tryDisplaySurface(const MachSendRight& surface, ContentsFormat contentsFormat, bool opaque, PlaceholderFrameIdentifier frame) final
@@ -210,6 +206,10 @@ private:
     // Keeps the contents for display() to hand to the next rendering update.
     std::optional<ImageBufferBackendHandle> storeContents(ImageBuffer& buffer, bool opaque, PlaceholderFrameIdentifier frame)
     {
+        auto contentsFormat = contentsFormatForPixelFormat(buffer.pixelFormat());
+        if (!contentsFormat)
+            return std::nullopt;
+
         buffer.flushDrawingContext();
 
         auto* sharing = dynamicDowncast<ImageBufferBackendHandleSharing>(buffer.toBackendSharing());
@@ -223,7 +223,7 @@ private:
         Locker locker { m_surfaceLock };
         m_surfaceBackendHandle = ImageBufferBackendHandle { *backendHandle };
         m_frame = frame;
-        m_contentsFormat = convertToContentsFormat(buffer.pixelFormat());
+        m_contentsFormat = *contentsFormat;
         m_opaque = opaque;
         return backendHandle;
     }

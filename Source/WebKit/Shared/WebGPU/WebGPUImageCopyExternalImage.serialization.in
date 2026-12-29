@@ -20,12 +20,24 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 [AdditionalEncoder=StreamConnectionEncoder] struct WebKit::WebGPU::ImageCopyExternalImage {
     std::optional<WebKit::WebGPU::Origin2D> origin;
     bool flipY;
     std::optional<WebCore::RenderingResourceIdentifier> imageBufferIdentifier;
     bool premultipliedAlpha;
+};
+
+[CustomHeader, AdditionalEncoder=StreamConnectionEncoder] struct WebKit::WebGPU::ImageCopyExternalImageData {
+    std::optional<WebKit::WebGPU::Origin2D> origin;
+    bool flipY;
+    bool premultipliedAlpha;
+    bool hasAlpha;
+    bool isDisplayP3;
+    ::WebGPU::TextureFormat format;
+    uint32_t width;
+    uint32_t height;
+    uint32_t bytesPerRow;
 };
 
 #if PLATFORM(COCOA) && ENABLE(VIDEO)

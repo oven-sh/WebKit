@@ -37,6 +37,7 @@
 #include "MathMLScriptsElement.h"
 #include "RenderMathMLBlockInlines.h"
 #include "RenderMathMLOperator.h"
+#include "RenderObjectInlines.h"
 #include "Settings.h"
 #include <wtf/TZoneMallocInlines.h>
 
@@ -55,6 +56,16 @@ RenderMathMLScripts::RenderMathMLScripts(Type type, MathMLScriptsElement& elemen
 }
 
 RenderMathMLScripts::~RenderMathMLScripts() = default;
+
+void RenderMathMLScripts::setScriptShifts(const ScriptShifts& scriptShifts)
+{
+    if (m_scriptShifts == scriptShifts)
+        return;
+    m_scriptShifts = scriptShifts;
+
+    if (parent())
+        setNeedsLayoutAndInvalidateContentLogicalWidths();
+}
 
 MathMLScriptsElement& RenderMathMLScripts::element() const
 {
@@ -273,19 +284,19 @@ RenderMathMLScripts::VerticalMetrics RenderMathMLScripts::verticalMetrics(const 
     LayoutUnit baseDescent = reference.base->logicalHeight() + reference.base->marginLogicalHeight() - baseAscent;
     if (scriptType() == MathMLScriptsElement::ScriptType::Sub || scriptType() == MathMLScriptsElement::ScriptType::SubSup || scriptType() == MathMLScriptsElement::ScriptType::Multiscripts || scriptType() == MathMLScriptsElement::ScriptType::Under || scriptType() == MathMLScriptsElement::ScriptType::UnderOver) {
         metrics.subShift = std::max(parameters.subscriptShiftDown, baseDescent + parameters.subscriptBaselineDropMin);
-        if (!isRenderMathMLUnderOver() && !document().settings().coreMathMLEnabled()) {
+        if (!isRenderMathMLUnderOver() && !pageSettings().coreMathMLEnabled) {
             // It is not clear how to interpret the default shift and it is not available yet anyway.
             // Hence we just pass 0 as the default value used by toUserUnits.
-            LayoutUnit specifiedMinSubShift = toUserUnits(protect(element())->subscriptShift(), protect(style()), 0);
+            LayoutUnit specifiedMinSubShift = toUserUnits(m_scriptShifts.subscriptShift, protect(style()), 0);
             metrics.subShift = std::max(metrics.subShift, specifiedMinSubShift);
         }
     }
     if (scriptType() == MathMLScriptsElement::ScriptType::Super || scriptType() == MathMLScriptsElement::ScriptType::SubSup || scriptType() == MathMLScriptsElement::ScriptType::Multiscripts  || scriptType() == MathMLScriptsElement::ScriptType::Over || scriptType() == MathMLScriptsElement::ScriptType::UnderOver) {
         metrics.supShift = std::max(parameters.superscriptShiftUp, baseAscent - parameters.superScriptBaselineDropMax);
-        if (!isRenderMathMLUnderOver() && !document().settings().coreMathMLEnabled()) {
+        if (!isRenderMathMLUnderOver() && !pageSettings().coreMathMLEnabled) {
             // It is not clear how to interpret the default shift and it is not available yet anyway.
             // Hence we just pass 0 as the default value used by toUserUnits.
-            LayoutUnit specifiedMinSupShift = toUserUnits(protect(element())->superscriptShift(), protect(style()), 0);
+            LayoutUnit specifiedMinSupShift = toUserUnits(m_scriptShifts.superscriptShift, protect(style()), 0);
             metrics.supShift = std::max(metrics.supShift, specifiedMinSupShift);
         }
     }
@@ -372,6 +383,8 @@ void RenderMathMLScripts::layoutBlock(RelayoutChildren relayoutChildren, LayoutU
     auto& reference = possibleReference.value();
 
     layoutFloatingChildren();
+
+    auto previousSize = borderBoxSize();
 
     recomputeLogicalWidth();
     computeAndSetBlockDirectionMarginsOfChildren();
@@ -501,7 +514,7 @@ void RenderMathMLScripts::layoutBlock(RelayoutChildren relayoutChildren, LayoutU
 
     updateLogicalHeight();
 
-    layoutOutOfFlowBoxes(relayoutChildren);
+    layoutOutOfFlowBoxes(borderBoxSize() != previousSize ? RelayoutChildren::Yes : relayoutChildren);
 }
 
 std::optional<LayoutUnit> RenderMathMLScripts::firstLineBaseline() const

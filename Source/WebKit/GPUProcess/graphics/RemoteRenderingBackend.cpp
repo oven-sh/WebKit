@@ -66,6 +66,7 @@
 #include <WebCore/RenderingResourceIdentifier.h>
 #include <wtf/Borrow.h>
 #include <wtf/CheckedArithmetic.h>
+#include <wtf/CompletionHandler.h>
 #include <wtf/RunLoop.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/SystemTracing.h>
@@ -218,8 +219,8 @@ void RemoteRenderingBackend::moveToImageBuffer(RemoteSerializedImageBufferIdenti
     ImageBufferCreationContext creationContext;
     adjustImageBufferCreationContext(m_sharedResourceCache, creationContext);
     imageBuffer->transferToNewContext(creationContext);
-    auto result = m_remoteImageBuffers.add(imageBufferIdentifier, RemoteImageBuffer::create(imageBuffer.releaseNonNull(), imageBufferIdentifier, contextIdentifier, *this));
-    MESSAGE_CHECK(result.isNewEntry, "Duplicate ImageBuffer");
+    bool isNewEntry = m_remoteImageBuffers.add(imageBufferIdentifier, RemoteImageBuffer::create(imageBuffer.releaseNonNull(), imageBufferIdentifier, contextIdentifier, *this)).isNewEntry;
+    MESSAGE_CHECK(isNewEntry, "Duplicate ImageBuffer");
 }
 
 void RemoteRenderingBackend::moveSerializedBufferToTransferHeap(RemoteSerializedImageBufferIdentifier serializedIdentifier, CompletionHandler<void(std::optional<WebCore::ImageBufferTransferIdentifier>)>&& completionHandler)
@@ -258,8 +259,8 @@ void RemoteRenderingBackend::takeTransferredBuffer(const ImageBufferTransferHand
         imageBuffer = ImageBuffer::create<NullImageBufferBackend>({ 0, 0 }, 1, ColorSpace::SRGB(), { PixelFormat::BGRA8 }, RenderingPurpose::Unspecified, { });
         RELEASE_ASSERT(imageBuffer);
         streamConnection().send(Messages::RemoteImageBufferProxy::DidFailToCreateBackend(), imageBufferIdentifier);
-        auto result = m_remoteImageBuffers.add(imageBufferIdentifier, RemoteImageBuffer::create(imageBuffer.releaseNonNull(), imageBufferIdentifier, contextIdentifier, *this));
-        MESSAGE_CHECK(result.isNewEntry, "Duplicate ImageBuffer");
+        bool isNewEntry = m_remoteImageBuffers.add(imageBufferIdentifier, RemoteImageBuffer::create(imageBuffer.releaseNonNull(), imageBufferIdentifier, contextIdentifier, *this)).isNewEntry;
+        MESSAGE_CHECK(isNewEntry, "Duplicate ImageBuffer");
         return;
     }
 
@@ -271,8 +272,8 @@ void RemoteRenderingBackend::takeTransferredBuffer(const ImageBufferTransferHand
     creationContext.surfacePool = nullptr;
 #endif
     imageBuffer->transferToNewContext(creationContext);
-    auto result = m_remoteImageBuffers.add(imageBufferIdentifier, RemoteImageBuffer::create(imageBuffer.releaseNonNull(), imageBufferIdentifier, contextIdentifier, *this));
-    MESSAGE_CHECK(result.isNewEntry, "Duplicate ImageBuffer");
+    bool isNewEntry = m_remoteImageBuffers.add(imageBufferIdentifier, RemoteImageBuffer::create(imageBuffer.releaseNonNull(), imageBufferIdentifier, contextIdentifier, *this)).isNewEntry;
+    MESSAGE_CHECK(isNewEntry, "Duplicate ImageBuffer");
 }
 
 void RemoteRenderingBackend::createSnapshot(RemoteSnapshotIdentifier snapshotIdentifier, FrameIdentifier rootFrameIdentifier, const FloatSize& size, CompletionHandler<void()>&& completionHandler)
@@ -286,8 +287,8 @@ void RemoteRenderingBackend::createSnapshotRecorder(RemoteSnapshotRecorderIdenti
 {
     assertIsCurrent(workQueue());
     Ref snapshot = GPUProcess::singleton().snapshotForRecorder(snapshotIdentifier);
-    auto result = m_remoteSnapshotRecorders.add(identifier, RemoteSnapshotRecorder::create(identifier, snapshot, *this));
-    MESSAGE_CHECK(result.isNewEntry, "Recorder already created");
+    bool isNewEntry = m_remoteSnapshotRecorders.add(identifier, RemoteSnapshotRecorder::create(identifier, snapshot, *this)).isNewEntry;
+    MESSAGE_CHECK(isNewEntry, "Recorder already created");
 }
 
 void RemoteRenderingBackend::sinkSnapshotRecorderIntoSnapshotFrame(RemoteSnapshotRecorderIdentifier identifier, FrameIdentifier frameIdentifier, CompletionHandler<void(bool)>&& completionHandler)
@@ -415,8 +416,8 @@ void RemoteRenderingBackend::createImageBufferWithBackingStore(const FloatSize& 
         RELEASE_ASSERT(imageBuffer);
         streamConnection().send(Messages::RemoteImageBufferProxy::DidFailToCreateBackend(), identifier);
     }
-    auto result = m_remoteImageBuffers.add(identifier, RemoteImageBuffer::create(imageBuffer.releaseNonNull(), identifier, contextIdentifier, *this));
-    MESSAGE_CHECK(result.isNewEntry, "Duplicate ImageBuffers");
+    bool isNewEntry = m_remoteImageBuffers.add(identifier, RemoteImageBuffer::create(imageBuffer.releaseNonNull(), identifier, contextIdentifier, *this)).isNewEntry;
+    MESSAGE_CHECK(isNewEntry, "Duplicate ImageBuffers");
 }
 
 void RemoteRenderingBackend::releaseImageBuffer(RenderingResourceIdentifier identifier)
@@ -451,8 +452,8 @@ RefPtr<NativeImage> RemoteRenderingBackend::createPlaceholderNativeImage()
 void RemoteRenderingBackend::createImageBufferSet(ImageBufferSetIdentifier identifier, RemoteGraphicsContextIdentifier contextIdentifier)
 {
     assertIsCurrent(workQueue());
-    auto result = m_remoteImageBufferSets.add(identifier, RemoteImageBufferSet::create(identifier, contextIdentifier, *this));
-    MESSAGE_CHECK(result.isNewEntry, "Duplicate ImageBufferSet");
+    bool isNewEntry = m_remoteImageBufferSets.add(identifier, RemoteImageBufferSet::create(identifier, contextIdentifier, *this)).isNewEntry;
+    MESSAGE_CHECK(isNewEntry, "Duplicate ImageBufferSet");
 }
 
 void RemoteRenderingBackend::releaseImageBufferSet(ImageBufferSetIdentifier identifier)
@@ -461,6 +462,31 @@ void RemoteRenderingBackend::releaseImageBufferSet(ImageBufferSetIdentifier iden
     bool success = m_remoteImageBufferSets.take(identifier).get();
     MESSAGE_CHECK(success, "Missing ImageBufferSet");
 }
+
+#if ENABLE(MODEL_PROCESS) && ENABLE(SPATIAL_PORTAL) && HAVE(IOSURFACE)
+void RemoteRenderingBackend::frontBufferForExternalRead(ImageBufferSetIdentifier identifier, WTF::UUID externalReadToken, std::optional<uint64_t> alreadyMappedBuffer, CompletionHandler<void(std::optional<MachSendRight>&&, uint64_t, bool)>&& completionHandler)
+{
+    ASSERT(RunLoop::isMain());
+    CompletionHandlerWithFinalizer<void(std::optional<MachSendRight>&&, uint64_t, bool)> guardedHandler(
+        [completionHandler = WTF::move(completionHandler)](std::optional<MachSendRight>&& sendRight, uint64_t bufferIdentifier, bool isBusy) mutable {
+            ensureOnMainRunLoop([completionHandler = WTF::move(completionHandler), sendRight = WTF::move(sendRight), bufferIdentifier, isBusy] mutable {
+                completionHandler(WTF::move(sendRight), bufferIdentifier, isBusy);
+            });
+        },
+        [](auto& function) {
+            function(std::nullopt, 0, false);
+        },
+        CompletionHandlerCallThread::AnyThread
+    );
+
+    dispatch([protectedThis = Ref { *this }, identifier, externalReadToken, alreadyMappedBuffer, guardedHandler = WTF::move(guardedHandler)] mutable {
+        assertIsCurrent(protectedThis->workQueue());
+        RefPtr bufferSet = protectedThis->imageBufferSet(identifier);
+        auto result = bufferSet ? bufferSet->frontBufferSendRightForExternalRead(externalReadToken, alreadyMappedBuffer) : RemoteImageBufferSet::ExternalReadSendRight { };
+        guardedHandler(WTF::move(result.sendRight), result.bufferIdentifier, result.isBusy);
+    });
+}
+#endif
 
 void RemoteRenderingBackend::destroyGetPixelBufferSharedMemory()
 {
@@ -654,8 +680,8 @@ void RemoteRenderingBackend::releaseFilter(RenderingResourceIdentifier identifie
 void RemoteRenderingBackend::createDisplayListRecorder(RemoteDisplayListRecorderIdentifier identifier)
 {
     assertIsCurrent(workQueue());
-    auto result = m_remoteDisplayListRecorders.add(identifier, RemoteDisplayListRecorder::create(identifier, *this));
-    MESSAGE_CHECK(result.isNewEntry, "Recorder already created");
+    bool isNewEntry = m_remoteDisplayListRecorders.add(identifier, RemoteDisplayListRecorder::create(identifier, *this)).isNewEntry;
+    MESSAGE_CHECK(isNewEntry, "Recorder already created");
 }
 
 void RemoteRenderingBackend::sinkDisplayListRecorderIntoDisplayList(RemoteDisplayListRecorderIdentifier identifier, RemoteDisplayListIdentifier displayListIdentifier)

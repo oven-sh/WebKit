@@ -28,6 +28,7 @@
 
 #include "NetworkResourceLoader.h"
 #include <algorithm>
+#include <wtf/Borrow.h>
 
 namespace WebKit {
 
@@ -41,14 +42,14 @@ NetworkResourceLoadMap::~NetworkResourceLoadMap()
     clear();
 }
 
-NetworkResourceLoadMap::MapType::AddResult NetworkResourceLoadMap::add(WebCore::ResourceLoaderIdentifier identifier, Ref<NetworkResourceLoader>&& loader) LIFETIME_BOUND
+NetworkResourceLoadMap::MapType::AddResult NetworkResourceLoadMap::add(WebCore::ResourceLoaderIdentifier identifier, Ref<NetworkResourceLoader>&& loaderMoveIn) LIFETIME_BOUND
 {
+    Ref loader = WTF::move(loaderMoveIn);
     ASSERT(!m_loaders.contains(identifier));
     bool hasUpload = loader->originalRequest().hasUpload();
-    auto result = m_loaders.add(identifier, WTF::move(loader));
     if (hasUpload)
         setHasUpload(true);
-    return result;
+    return m_loaders.add(identifier, WTF::move(loader));
 }
 
 bool NetworkResourceLoadMap::remove(WebCore::ResourceLoaderIdentifier identifier)
@@ -68,8 +69,12 @@ RefPtr<NetworkResourceLoader> NetworkResourceLoadMap::take(WebCore::ResourceLoad
     if (!loader)
         return nullptr;
 
-    if (loader->originalRequest().hasUpload())
-        setHasUpload(std::ranges::any_of(m_loaders.values(), [](auto& loader) { return loader->originalRequest().hasUpload(); }));
+    if (loader->originalRequest().hasUpload()) {
+        bool hasUpload = std::ranges::any_of(borrow(m_loaders).values(), [](auto& loader) {
+            return loader->originalRequest().hasUpload();
+        });
+        setHasUpload(hasUpload);
+    }
 
     return loader;
 }

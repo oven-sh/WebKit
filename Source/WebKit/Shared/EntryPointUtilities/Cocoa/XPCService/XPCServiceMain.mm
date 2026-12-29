@@ -71,7 +71,9 @@ static void setAppleLanguagesPreference()
     if (overrideLanguagesFromBootstrap().isEmpty())
         return;
     LOG_WITH_STREAM(Language, stream << "Overriding user prefered language: " << overrideLanguagesFromBootstrap());
-    overrideUserPreferredLanguages(overrideLanguagesFromBootstrap());
+    overrideUserPreferredLanguages(WTF::map(overrideLanguagesFromBootstrap(), [](auto& language) -> RefPtr<StringImpl> {
+        return language.impl();
+    }));
 }
 
 static void initializeCFPrefs()
@@ -114,7 +116,7 @@ static void checkFrameworkVersion(xpc_object_t message)
 {
     auto uiProcessWebKitBundleVersion = xpcDictionaryGetString(message, "WebKitBundleVersion"_s);
     auto webkitBundleVersion = ASCIILiteral { WEBKIT_BUNDLE_VERSION };
-    if (!uiProcessWebKitBundleVersion.isNull() && uiProcessWebKitBundleVersion != webkitBundleVersion) {
+    if (uiProcessWebKitBundleVersion && uiProcessWebKitBundleVersion != webkitBundleVersion) {
         auto errorMessage = makeString("WebKit framework version mismatch: "_s, uiProcessWebKitBundleVersion, " != "_s, webkitBundleVersion);
         logAndSetCrashLogMessage(makeUTF8CString(errorMessage));
         crashDueWebKitFrameworkVersionMismatch();
@@ -229,7 +231,7 @@ void XPCServiceEventHandler(xpc_connection_t peer)
             } else if (serviceName == modelServiceName)
                 entryPointFunctionName = CFSTR(STRINGIZE_VALUE_OF(MODEL_SERVICE_INITIALIZER));
             else {
-                RELEASE_LOG_ERROR(IPC, "XPCServiceEventHandler: Unexpected 'service-name': %{public}s", makeUTF8CString(serviceName));
+                RELEASE_LOG_ERROR(IPC, "XPCServiceEventHandler: Unexpected 'service-name': %{public}s", serviceName);
                 return;
             }
 
@@ -283,11 +285,10 @@ void XPCServiceEventHandler(xpc_connection_t peer)
 
 int XPCServiceMain(int, const char**)
 {
+#if (PLATFORM(MAC) || PLATFORM(MACCATALYST)) && ASAN_ENABLED
     SUPPRESS_RETAINPTR_CTOR_ADOPT OSObjectPtr bootstrap = adoptOSObject(xpc_copy_bootstrap());
 
     if (bootstrap) {
-#if PLATFORM(MAC) || PLATFORM(MACCATALYST)
-#if ASAN_ENABLED
         // EXC_RESOURCE on ASAN builds freezes the process for several minutes: rdar://65027596
         if (auto* disableFreezingOnExcResource = getenv("DISABLE_FREEZING_ON_EXC_RESOURCE")) {
             if (equalIgnoringASCIICase(disableFreezingOnExcResource, "yes"_s) || equalIgnoringASCIICase(disableFreezingOnExcResource, "true"_s) || equalIgnoringASCIICase(disableFreezingOnExcResource, "1"_s)) {
@@ -299,9 +300,8 @@ int XPCServiceMain(int, const char**)
                     WTFLogAlways("debug.toggle_address_reuse is now 1.\n");
             }
         }
-#endif
-#endif
     }
+#endif
 
     xpc_main(XPCServiceEventHandler);
     return 0;

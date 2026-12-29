@@ -43,7 +43,7 @@ static const size_t IVSIZE = 16;
 
 NODELETE static inline bool usagesAreInvalidForCryptoAlgorithmAESCBC(CryptoKeyUsageBitmap usages)
 {
-    return usages & (CryptoKeyUsageSign | CryptoKeyUsageVerify | CryptoKeyUsageDeriveKey | CryptoKeyUsageDeriveBits);
+    return usages & ~(CryptoKeyUsageEncrypt | CryptoKeyUsageDecrypt | CryptoKeyUsageWrapKey | CryptoKeyUsageUnwrapKey);
 }
 
 Ref<CryptoAlgorithm> CryptoAlgorithmAESCBC::create()
@@ -147,12 +147,12 @@ void CryptoAlgorithmAESCBC::importKey(CryptoKeyFormat format, KeyData&& data, co
     callback(*result);
 }
 
-void CryptoAlgorithmAESCBC::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& key, KeyDataCallback&& callback, ExceptionCallback&& exceptionCallback)
+void CryptoAlgorithmAESCBC::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& keyMoveIn, KeyDataCallback&& callback, ExceptionCallback&& exceptionCallback)
 {
     using namespace CryptoAlgorithmAESCBCInternal;
-    const auto& aesKey = downcast<CryptoKeyAES>(key.get());
+    const Ref aesKey = downcast<CryptoKeyAES>(WTF::move(keyMoveIn));
 
-    if (aesKey.key().isEmpty()) {
+    if (aesKey->key().isEmpty()) {
         exceptionCallback(ExceptionCode::OperationError);
         return;
     }
@@ -160,11 +160,11 @@ void CryptoAlgorithmAESCBC::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& k
     KeyData result;
     switch (format) {
     case CryptoKeyFormat::Raw:
-        result = Vector<uint8_t>(aesKey.key());
+        result = Vector<uint8_t>(aesKey->key());
         break;
     case CryptoKeyFormat::Jwk: {
-        JsonWebKey jwk = aesKey.exportJwk();
-        switch (aesKey.key().size() * 8) {
+        JsonWebKey jwk = aesKey->exportJwk();
+        switch (aesKey->key().size() * 8) {
         case CryptoKeyAES::s_length128:
             jwk.alg = String(ALG128);
             break;

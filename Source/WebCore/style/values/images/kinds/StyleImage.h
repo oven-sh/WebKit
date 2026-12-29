@@ -47,6 +47,7 @@ class CSSStyleDeclaration;
 class CSSValue;
 class CSSValuePool;
 class Document;
+class SecurityOrigin;
 class ImageBuffer;
 class ImageSizingContext;
 class LayoutSize;
@@ -105,6 +106,7 @@ public:
 
     // Platform Image.
     NODELETE virtual WebCore::CachedImage* cachedImage() const { return nullptr; }
+    virtual bool isOriginClean(SecurityOrigin&) const { return true; }
     virtual bool currentFrameIsComplete(const RenderElement*) const { return true; }
     virtual std::optional<IntPoint> hotSpot() const { return std::nullopt; }
     virtual ColorSpace colorSpace(const ColorSpace& defaultColorSpace = ColorSpace::SRGB()) const { return defaultColorSpace; }
@@ -115,7 +117,7 @@ public:
 
     // Rendering.
     virtual bool canRender(const RenderElement*) const { return true; }
-    virtual ImageRenditionOptions renditionOptionsForRenderer(const RenderElement&, ImageRenditionOptions rendition) const { return rendition; }
+    virtual ImageRenditionOptions renditionOptionsForRenderer(const RenderElement&) const { return ImageRenditionOptions::withoutURL("Only a Style::CachedImage has a URL"_s); }
     virtual bool knownToBeOpaque(const RenderElement&) const = 0;
     virtual bool canDraw(const RenderElement&) const { return true; }
     virtual bool containsCurrentColor() const = 0;
@@ -136,7 +138,8 @@ public:
     virtual ImageDrawResult drawTiled(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatPoint& phase, const FloatSize& tileSize, const FloatSize& spacing, bool isForFirstLine = false) const;
     virtual ImageDrawResult drawNinePiece(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const NinePieceGeometry&) const;
     // Rasterizes the image at its concrete object size, with resolutionScale pixels per unit rounded up to whole pixels.
-    // A bitmap is its own pixels, whatever size it is asked for.
+    // A bitmap whose pixels already have the right aspect ratio and orientation is returned as is, at whatever resolution
+    // it has. Callers have to compute the scale from the size of the result.
     virtual RefPtr<NativeImage> nativeImage(const RenderElement&, const ImageDrawDescriptor&, float resolutionScale) const;
 
     // Drawing options

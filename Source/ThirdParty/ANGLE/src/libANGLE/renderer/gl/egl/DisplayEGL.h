@@ -24,6 +24,33 @@ class FunctionsEGL;
 class FunctionsEGLDL;
 class RendererEGL;
 
+// DRM formats supported by the native display, lazily queried on first use.  ThreadSafeDisplayEGL
+// reaches this from eglQueryDmaBufFormatsEXT() and eglQueryDmaBufModifiersEXT() on any thread
+// without the display lock, so the formats are only accessible through these methods, which lock
+// mMutex.
+class DrmFormatCache final : angle::NonCopyable
+{
+  public:
+    DrmFormatCache()  = default;
+    ~DrmFormatCache() = default;
+
+    // Returns whether |format| is one of the formats.
+    bool contains(const FunctionsEGL *egl, EGLint format);
+    // Returns the number of formats in |numFormats|, and copies as many of them as fit to
+    // |formats|.
+    void query(const FunctionsEGL *egl, angle::Span<EGLint> formats, EGLint *numFormats);
+    // Drops the formats, so that they are queried again on next use.
+    void reset();
+
+  private:
+    // Queries the formats from |egl|, unless they are already cached.  mMutex must be held.
+    void ensureInitialized(const FunctionsEGL *egl);
+
+    angle::SimpleMutex mMutex;
+    std::vector<EGLint> mFormats;
+    bool mInitialized = false;
+};
+
 // The native EGL function table is loaded during DisplayEGL::initialize() and is immutable
 // afterwards, so creating sync objects out of it does not require the display lock.
 class ThreadSafeDisplayEGL : public ThreadSafeDisplayGL
@@ -39,6 +66,19 @@ class ThreadSafeDisplayEGL : public ThreadSafeDisplayGL
     egl::Error afterDestroyContext() override;
 
     EGLSyncImpl *createSync() override;
+
+    egl::Error validateImageClientBuffer(const gl::Context *context,
+                                         EGLenum target,
+                                         EGLClientBuffer clientBuffer,
+                                         const egl::AttributeMap &attribs) const override;
+
+    bool supportsDmaBufFormat(EGLint format) override;
+    egl::Error queryDmaBufFormats(angle::Span<EGLint> formats, EGLint *numFormats) override;
+    egl::Error queryDmaBufModifiers(EGLint format,
+                                    EGLint maxModifiers,
+                                    EGLuint64KHR *modifiers,
+                                    EGLBoolean *externalOnly,
+                                    EGLint *numModifiers) override;
 
   protected:
     struct CurrentNativeContext
@@ -56,6 +96,11 @@ class ThreadSafeDisplayEGL : public ThreadSafeDisplayGL
 
     FunctionsEGLDL *mEGL    = nullptr;
     EGLSurface mMockPbuffer = EGL_NO_SURFACE;
+
+    // Only written in DisplayEGL::initialize(), so it can be read without a lock.  If true, DMA-buf
+    // formats and modifiers are not queried from the native display.
+    bool mNoOpDmaBufImportModifiers = false;
+    DrmFormatCache mDrmFormats;
 
   private:
     egl::Error makeCurrentSurfaceless(gl::Context *context) override;
@@ -117,11 +162,6 @@ class DisplayEGL : public DisplayGL, public ThreadSafeDisplayEGL
 
     RendererGL *getRenderer() const override;
 
-    egl::Error validateImageClientBuffer(const gl::Context *context,
-                                         EGLenum target,
-                                         EGLClientBuffer clientBuffer,
-                                         const egl::AttributeMap &attribs) const override;
-
     ExternalImageSiblingImpl *createExternalImageSibling(const gl::Context *context,
                                                          EGLenum target,
                                                          EGLClientBuffer buffer,
@@ -130,14 +170,6 @@ class DisplayEGL : public DisplayGL, public ThreadSafeDisplayEGL
     const FunctionsEGL *getFunctionsEGL() const;
 
     DeviceImpl *createDevice() override;
-
-    bool supportsDmaBufFormat(EGLint format) override;
-    egl::Error queryDmaBufFormats(EGLint maxFormats, EGLint *formats, EGLint *numFormats) override;
-    egl::Error queryDmaBufModifiers(EGLint format,
-                                    EGLint maxModifiers,
-                                    EGLuint64KHR *modifiers,
-                                    EGLBoolean *externalOnly,
-                                    EGLint *numModifiers) override;
 
     ThreadSafeDisplayImpl *getThreadSafeDisplayImpl() override { return this; }
 
@@ -190,11 +222,7 @@ class DisplayEGL : public DisplayGL, public ThreadSafeDisplayEGL
     bool mSupportsSurfaceless      = false;
     bool mSupportsNoConfigContexts = false;
 
-    // Supported DRM formats
     bool mSupportsDmaBufImportModifiers = false;
-    bool mNoOpDmaBufImportModifiers     = false;
-    std::vector<EGLint> mDrmFormats;
-    bool mDrmFormatsInitialized = false;
 };
 
 }  // namespace rx

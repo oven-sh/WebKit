@@ -535,6 +535,7 @@ void FocusController::setFocusedFrame(Frame* frame, BroadcastFocusedFrame broadc
     bool wasRemoteFrameFocused { is<RemoteFrame>(m_focusedFrame) };
 #endif
     RefPtr oldFrame { localFocusedFrame() };
+    RefPtr oldRemoteFrame { dynamicDowncast<RemoteFrame>(m_focusedFrame) };
     RefPtr newFrame { dynamicDowncast<LocalFrame>(frame) };
 
     m_focusedFrame = frame;
@@ -545,6 +546,9 @@ void FocusController::setFocusedFrame(Frame* frame, BroadcastFocusedFrame broadc
         protect(oldFrame->selection())->setFocused(false);
         protect(oldFrame->document())->dispatchWindowEvent(Event::create(eventNames().blurEvent, Event::CanBubble::No, Event::IsCancelable::No));
         for (Ref localFrame : inclusiveAncestorFrames<LocalFrame>(*oldFrame))
+            protect(localFrame->document())->updateServiceWorkerClientData();
+    } else if (oldRemoteFrame) {
+        for (Ref localFrame : inclusiveAncestorFrames<LocalFrame>(*oldRemoteFrame))
             protect(localFrame->document())->updateServiceWorkerClientData();
     }
 
@@ -558,8 +562,11 @@ void FocusController::setFocusedFrame(Frame* frame, BroadcastFocusedFrame broadc
         protect(newFrame->document())->dispatchWindowEvent(Event::create(eventNames().focusEvent, Event::CanBubble::No, Event::IsCancelable::No));
         for (Ref localFrame : inclusiveAncestorFrames<LocalFrame>(*newFrame))
             protect(localFrame->document())->updateServiceWorkerClientData();
-    } else if (RefPtr remoteFrame = dynamicDowncast<RemoteFrame>(frame))
+    } else if (RefPtr remoteFrame = dynamicDowncast<RemoteFrame>(frame)) {
         remoteFrameWillGainFocus(*remoteFrame);
+        for (Ref localFrame : inclusiveAncestorFrames<LocalFrame>(*remoteFrame))
+            protect(localFrame->document())->updateServiceWorkerClientData();
+    }
 
 #if PLATFORM(MAC) && (ENABLE(SERVICE_CONTROLS) || ENABLE(TELEPHONE_NUMBER_DETECTION))
     if (wasRemoteFrameFocused || is<RemoteFrame>(frame))
@@ -803,7 +810,8 @@ FocusableElementSearchResult FocusController::findFocusableElementInDocumentOrde
     if (continuingRemoteSearch == ContinuingRemoteSearch::No)
         document->updateLayoutIgnorePendingStylesheets();
 
-    auto findResult = findFocusableElementAcrossFocusScope(direction, FocusNavigationScope::scopeOf(scopeNode ? *scopeNode : *document), startingNode.get(), focusEventData, shouldFocusElement);
+    auto scope = FocusNavigationScope::scopeOf(scopeNode ? *scopeNode : *document);
+    auto findResult = continuingRemoteSearch == ContinuingRemoteSearch::Yes ? findFocusableElementWithinScope(direction, scope, startingNode.get(), focusEventData, shouldFocusElement) : findFocusableElementAcrossFocusScope(direction, scope, startingNode.get(), focusEventData, shouldFocusElement);
     if (findResult.continuedSearchInRemoteFrame == ContinuedSearchInRemoteFrame::Yes) {
         // In currently supported cases (e.g. descendant-frame-only search), the following steps occurs in the remote frame's WebContent process
         // FIXME: Make sure they happen in all cases (e.g. searching sibling frames)

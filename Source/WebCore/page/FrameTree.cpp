@@ -161,7 +161,6 @@ void FrameTree::replaceChild(Frame& oldChild, Frame& newChild)
     ASSERT(!newTree.previousSibling());
     ASSERT(!newTree.firstChild());
     ASSERT(!newTree.lastChild());
-    ASSERT(newTree.m_scopedChildCount == invalidCount);
     ASSERT(!newTree.m_remoteFrameDescendantCount);
     ASSERT(newTree.m_thisFrame.ptr() == &newChild);
     ASSERT(is<LocalFrame>(oldChild) != is<LocalFrame>(newChild));
@@ -178,6 +177,7 @@ void FrameTree::replaceChild(Frame& oldChild, Frame& newChild)
         removeChild(oldChild);
 
     newTree.m_parent = m_thisFrame.ptr();
+    newTree.m_scopedChildCount = invalidCount;
     newTree.m_nextSibling = oldNextSibling.get();
     newTree.m_previousSibling = oldPreviousSibling.get();
 
@@ -525,24 +525,6 @@ RefPtr<Frame> FrameTree::nextRenderedSibling() const
     return nullptr;
 }
 
-LocalFrame* FrameTree::firstLocalDescendant() const
-{
-    for (auto* child = firstChild(); child; child = child->tree().traverseNext()) {
-        if (auto* localChild = dynamicDowncast<LocalFrame>(child))
-            return localChild;
-    }
-    return nullptr;
-}
-
-LocalFrame* FrameTree::nextLocalSibling() const
-{
-    for (auto* sibling = nextSibling(); sibling; sibling = sibling->tree().nextSibling()) {
-        if (auto* localSibling = dynamicDowncast<LocalFrame>(sibling))
-            return localSibling;
-    }
-    return nullptr;
-}
-
 RefPtr<Frame> FrameTree::traverseNextRendered(const Frame* stayWithin) const
 {
     RefPtr child = firstRenderedChild();
@@ -738,7 +720,7 @@ static void printFrames(const WebCore::Frame& frame, const WebCore::Frame* targe
         printIndent(indent);
         printf("  document=%p (needs style recalc %d)\n", localFrame->document(), localFrame->document() ? localFrame->document()->childNeedsStyleRecalc() : false);
         printIndent(indent);
-        SAFE_PRINTF("  uri=%s\n", makeUTF8CString(localFrame->document()->documentURI()));
+        SAFE_PRINTF("  uri=%s\n", localFrame->document()->documentURI());
     }
     for (auto* child = frame.tree().firstChild(); child; child = child->tree().nextSibling())
         printFrames(*child, targetFrame, indent + 1);

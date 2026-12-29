@@ -1,0 +1,5 @@
+
+PASS Moving a control into a form calls connectedMoveCallback before formAssociatedCallback
+PASS Moving a control out of a form calls connectedMoveCallback before formAssociatedCallback
+PASS Moving a control from one form to another calls connectedMoveCallback, then formAssociatedCallback once
+

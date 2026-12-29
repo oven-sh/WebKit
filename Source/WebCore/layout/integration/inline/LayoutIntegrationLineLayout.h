@@ -52,6 +52,13 @@ class RenderListItem;
 struct PaintInfo;
 struct SVGTextFragment;
 
+namespace DisplayIterator {
+class BoxIterator;
+class UnfragmentedBox;
+template<typename> class TypedBoxIterator;
+using UnfragmentedBoxIterator = TypedBoxIterator<UnfragmentedBox>;
+}
+
 namespace Layout {
 class InlineDamage;
 }
@@ -85,7 +92,7 @@ public:
     bool insertedIntoTree(RenderObject& child);
     bool removedFromTree(RenderObject& child);
     bool updateTextContent(RenderText&, std::optional<size_t> offset, size_t oldLength);
-    bool rootStyleWillChange(const RenderBlockFlow&, const Style::ComputedStyle& newStyle);
+    bool rootStyleWillChange(const RenderBlockFlow&, const Style::ComputedStyle& newStyle, Style::Difference);
     bool styleWillChange(const RenderElement&, const Style::ComputedStyle& newStyle, Style::Difference);
     bool boxContentWillChange(const RenderBox&);
 
@@ -96,10 +103,10 @@ public:
     std::optional<LayoutRect> layout(RenderBlockFlow::MarginInfo&, ForceFullLayout = ForceFullLayout::No);
     // Builds the display content without line layout. Returns false when the content needs the full layout.
     bool layoutSVGText();
-    void paint(PaintInfo&, const LayoutPoint& paintOffset, const RenderBoxModelObject* layerRenderer = nullptr);
-    bool hitTest(const HitTestRequest&, HitTestResult&, const HitTestLocation&, const LayoutPoint& accumulatedOffset, HitTestAction, const RenderBoxModelObject* layerRenderer = nullptr);
+    void paint(PaintInfo&, const LayoutPoint& paintOffset, const RenderBoxModelObject* layerRenderer = nullptr) const;
+    bool hitTest(const HitTestRequest&, HitTestResult&, const HitTestLocation&, const LayoutPoint& accumulatedOffset, HitTestAction, const RenderBoxModelObject* layerRenderer = nullptr) const;
     void adjustForPagination();
-    void shiftLinesByInBlockDirection(LayoutUnit blockShift);
+    LayoutUnit applyAlignContent(LayoutUnit contentBoxLogicalHeight, LayoutUnit contentLogicalHeight);
 
     void collectOverflow();
     LayoutRect inkOverflowBoundingBoxRectFor(const RenderBoxModelObject&) const;
@@ -129,6 +136,7 @@ public:
 
     InlineIterator::TextBoxIterator textBoxesFor(const RenderText&) const;
     InlineIterator::LeafBoxIterator boxFor(const RenderElement&) const;
+    DisplayIterator::UnfragmentedBoxIterator displayBoxFor(const RenderBox&) const;
     InlineIterator::InlineBoxIterator firstInlineBoxFor(const RenderBoxModelObject&) const;
     InlineIterator::InlineBoxIterator firstRootInlineBox() const;
     InlineIterator::BoxIterator lastBox() const;

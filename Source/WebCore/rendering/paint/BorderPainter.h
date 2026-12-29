@@ -32,12 +32,18 @@ namespace WebCore {
 
 class UsedStyle;
 
+namespace DisplayIterator {
+class Box;
+}
+
 namespace Paint {
 
 class BorderShapePainter;
 
 class BorderPainter {
 public:
+    BorderPainter(const DisplayIterator::Box&, const PaintInfo&);
+    // For painting a border shape that isn't a box's own, like an outline or a clip mask.
     BorderPainter(const RenderElement&, const PaintInfo&);
 
     void paintBorder(const LayoutRect&, const UsedStyle&, BleedAvoidance = BleedAvoidance::None, RectEdges<bool> closedEdges = { true }) const;
@@ -45,7 +51,7 @@ public:
     bool paintNinePieceImage(const LayoutRect&, const UsedStyle&, const Style::BorderImage&, CompositeOperator = CompositeOperator::SourceOver) const;
     bool paintNinePieceImage(const LayoutRect&, const UsedStyle&, const Style::MaskBorder&, CompositeOperator = CompositeOperator::SourceOver) const;
 
-    static void drawLineForBoxSide(GraphicsContext&, const Document&, const FloatRect&, BoxSide, Color, BorderStyle, float adjacentWidth1, float adjacentWidth2, bool antialias = false);
+    static void drawLineForBoxSide(GraphicsContext&, float deviceScaleFactor, const FloatRect&, BoxSide, Color, BorderStyle, float adjacentWidth1, float adjacentWidth2, bool antialias = false);
 
     static std::optional<Path> pathForBorderArea(const LayoutRect&, const UsedStyle&, float deviceScaleFactor, RectEdges<bool> closedEdges = { true });
 
@@ -79,13 +85,11 @@ private:
     void drawBoxSideFromPath(const BorderShapePainter&, const Path& borderPath, const BorderEdges&, float thickness, float drawThickness, BoxSide, Color, BorderStyle, BleedAvoidance) const;
     void clipBorderSidePolygon(const BorderShapePainter&, BoxSide, bool firstEdgeMatches, bool secondEdgeMatches) const;
 
-    LayoutRect borderRectAdjustedForBleedAvoidance(const LayoutRect&, BleedAvoidance) const;
-
     static Color calculateBorderStyleColor(const BorderStyle&, const BoxSide&, const Color&);
 
-    NODELETE const Document& document() const;
+    NODELETE const RenderTreeDocumentState& documentState() const;
 
-    CheckedRef<const RenderElement> m_renderer;
+    const CheckedRef<const RenderElement> m_renderer;
     const PaintInfo& m_paintInfo;
 };
 

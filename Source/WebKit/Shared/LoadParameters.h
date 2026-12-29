@@ -72,6 +72,8 @@ struct LoadParameters {
     String baseURLString;
     String unreachableURLString;
     String provisionalLoadErrorURLString;
+    RefPtr<FrameState> provisionalLoadErrorHistoryItem;
+    std::optional<WebCore::FrameLoadType> provisionalLoadErrorLoadType;
 
     std::optional<WebsitePoliciesData> websitePolicies;
     std::optional<FrameInfoData> originatingFrame;
@@ -99,11 +101,13 @@ struct LoadParameters {
 #endif
     bool isRequestFromClientOrUserInput { false };
     bool hasCrossOriginRedirect { false };
+    WebCore::AllowFragmentNavigationToCurrentURL allowFragmentNavigationToCurrentURL { WebCore::AllowFragmentNavigationToCurrentURL::No };
     bool hadUserGesture { false };
     WebCore::NavigationUpgradeToHTTPSBehavior navigationUpgradeToHTTPSBehavior { WebCore::NavigationUpgradeToHTTPSBehavior::BasedOnPolicy };
     bool isHandledByAboutSchemeHandler { false };
     bool isHistoryItemNavigation { false };
     bool shouldConsiderEnhancedSecurityForInsecureResponse { false };
+    bool contentExtensionsDisabledByReload { false };
 
     std::optional<OptionSet<WebCore::AdvancedPrivacyProtections>> advancedPrivacyProtections;
     uint64_t requiredCookiesVersion { 0 };

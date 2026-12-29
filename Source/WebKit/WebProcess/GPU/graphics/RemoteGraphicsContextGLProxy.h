@@ -40,6 +40,7 @@
 #include <WebCore/GraphicsContextGL.h>
 #include <WebCore/NotImplemented.h>
 #include <wtf/HashMap.h>
+#include <wtf/ThreadSafeWeakPtr.h>
 #include <wtf/WeakPtr.h>
 
 // Used by generate-gpup-webgl
@@ -427,7 +428,7 @@ private:
     void abandonGpuProcess();
     NODELETE uint32_t createObjectName();
 
-    WeakPtr<GPUProcessConnection> m_gpuProcessConnection; // Only main thread use.
+    ThreadSafeWeakPtr<GPUProcessConnection> m_gpuProcessConnection; // Only main thread use.
     RefPtr<IPC::StreamClientConnection> m_streamConnection;
     bool m_didInitialize { false };
 #if PLATFORM(COCOA)
@@ -459,7 +460,6 @@ private:
     GCGLint m_maxArrayTextureLayers { 0 };
     std::optional<size_t> m_estimatedMemoryCost;
     uint32_t m_nextObjectName { 0 };
-    WebCore::ColorSpace m_drawingBufferColorSpace { WebCore::ColorSpace::SRGB() };
     WeakPtr<RemoteRenderingBackendProxy> m_renderingBackend;
     const RefPtr<RemoteSharedResourceCacheProxy> m_sharedResourceCache;
 };

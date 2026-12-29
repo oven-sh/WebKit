@@ -29,28 +29,32 @@
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
 
 #import "Logging.h"
-#import "WKContentRuleListStoreInternal.h"
 #import <WebCore/DNS.h>
 #import <WebCore/LinkDecorationFilteringData.h>
 #import <WebCore/OrganizationStorageAccessPromptQuirk.h>
 #import <WebCore/ResourceRequest.h>
 #import <WebCore/TrackingPreventionTypes.h>
 #import <numeric>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CFNetworkSPI.h>
 #import <pal/spi/cocoa/NetworkSPI.h>
 #import <pal/spi/cocoa/WebPrivacySPI.h>
 #import <time.h>
+#import <wtf/ASCIICType.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/Borrow.h>
+#import <wtf/JSONValues.h>
 #import <wtf/MonotonicTime.h>
 #import <wtf/NeverDestroyed.h>
 #import <wtf/RobinHoodHashMap.h>
 #import <wtf/RunLoop.h>
 #import <wtf/Scope.h>
 #import <wtf/WeakRandom.h>
+#import <wtf/cocoa/SpanCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
 #import <wtf/posix/SocketPOSIX.h>
 #import <wtf/text/MakeString.h>
+#import <wtf/text/StringToIntegerConversion.h>
 #import <pal/cocoa/WebPrivacySoftLink.h>
 
 @interface WKWebPrivacyNotificationListener : NSObject
@@ -71,21 +75,21 @@
     _callback = callback;
 
     if (PAL::isWebPrivacyFrameworkAvailable())
-        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(didUpdate:) name:PAL::get_WebPrivacy_WPResourceDataChangedNotificationNameSingleton() object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(didUpdate:) name:PAL::WPResourceDataChangedNotificationName object:nil];
     return self;
 }
 
 - (void)dealloc
 {
     if (PAL::isWebPrivacyFrameworkAvailable())
-        [[NSNotificationCenter defaultCenter] removeObserver:self name:PAL::get_WebPrivacy_WPResourceDataChangedNotificationNameSingleton() object:nil];
+        [[NSNotificationCenter defaultCenter] removeObserver:self name:PAL::WPResourceDataChangedNotificationName object:nil];
     [super dealloc];
 }
 
 - (void)didUpdate:(NSNotification *)notification
 {
     ASSERT(PAL::isWebPrivacyFrameworkAvailable());
-    RetainPtr type = dynamic_objc_cast<NSNumber>([retainPtr(notification.userInfo) objectForKey:PAL::get_WebPrivacy_WPNotificationUserInfoResourceTypeKeySingleton()]);
+    RetainPtr type = dynamic_objc_cast<NSNumber>([retainPtr(notification.userInfo) objectForKey:PAL::WPNotificationUserInfoResourceTypeKey]);
     if (!type)
         return;
 
@@ -163,7 +167,7 @@ void LinkDecorationFilteringController::updateList(CompletionHandler<void()>&& c
         else {
             RetainPtr rules = [data rules];
             for (WPLinkFilteringRule *rule : rules.get()) {
-                auto domain = WebCore::RegistrableDomain { URL { makeString("http://"_s, String { rule.domain }) } };
+                auto domain = WebCore::RegistrableDomain { URL { makeString("http://"_s, String { rule.domain }).releaseImpl() } };
                 result.append(WebCore::LinkDecorationFilteringData { WTF::move(domain), [rule respondsToSelector:@selector(path)] ? rule.path : @"", rule.queryParameter });
             }
             setCachedListData(WTF::move(result));
@@ -175,11 +179,199 @@ void LinkDecorationFilteringController::updateList(CompletionHandler<void()>&& c
 
 }
 
-using LinkFilteringRulesCallback = CompletionHandler<void(Vector<WebCore::LinkDecorationFilteringData>&&)>;
-void requestLinkDecorationFilteringData(LinkFilteringRulesCallback&& callback)
+static bool isValidLinkComponentPattern(const String& pattern)
 {
+    return !![NSRegularExpression regularExpressionWithPattern:pattern.createNSString().get() options:0 error:nil];
+}
+
+// Parses "<name>[N]" where N is a 1-based index, e.g. "path[4]".
+static std::optional<unsigned> linkComponentIndexFromKey(StringView key, ASCIILiteral name)
+{
+    if (!key.startsWith(name) || !key.substring(name.length()).startsWith('[') || !key.endsWith(']'))
+        return std::nullopt;
+
+    auto digits = key.substring(name.length() + 1, key.length() - name.length() - 2);
+    if (digits.isEmpty() || !digits.containsOnly<isASCIIDigit>())
+        return std::nullopt;
+
+    auto index = parseInteger<unsigned>(digits);
+    if (!index || !*index)
+        return std::nullopt;
+    return index;
+}
+
+Vector<WebCore::DocumentURLMutationData> parseDocumentURLMutationData(StringView json)
+{
+    RefPtr root = JSON::Value::parseJSON(json);
+    RefPtr entries = root ? root->asArray() : nullptr;
+    if (!entries) {
+        RELEASE_LOG_ERROR(ResourceLoadStatistics, "Failed to parse document URL mutation data: expected a JSON array.");
+        return { };
+    }
+
+    // An absent or null field and "*" both mean "no constraint". Any other non-string value is malformed.
+    auto optionalString = [](const JSON::Object& object, const String& name, String& output) {
+        RefPtr<JSON::Value> value;
+        if (!object.getValue(name, value) || value->isNull())
+            return true;
+        RefPtr<StringImpl> string;
+        if (!value->asString(string))
+            return false;
+        output = equal(string, "*"_s) ? String { } : String { WTF::move(string) };
+        return true;
+    };
+
+    // Reads one set of URL constraints. Returns an error message if any of them is malformed. When empty values are
+    // rejected, a constraint that is present but empty is malformed rather than meaning "no constraint".
+    enum class EmptyValues : bool { Allowed, Rejected };
+    auto parseURLConstraints = [&](const JSON::Object& object, ASCIILiteral domainKey, ASCIILiteral subdomainKey, ASCIILiteral pathKey, EmptyValues emptyValues, WebCore::DocumentURLMutationURLConstraints& constraints) -> std::optional<ASCIILiteral> {
+        auto isExplicitlyEmpty = [&](const String& value) {
+            return emptyValues == EmptyValues::Rejected && !value.isNull() && value.isEmpty();
+        };
+
+        String domain;
+        if (!optionalString(object, domainKey, domain))
+            return "expected a string domain."_s;
+        if (isExplicitlyEmpty(domain))
+            return "empty domain."_s;
+        if (!domain.isEmpty()) {
+            WebCore::RegistrableDomain registrableDomain { URL { makeString("http://"_s, domain).releaseImpl() } };
+            if (registrableDomain.isEmpty())
+                return "invalid domain."_s;
+            constraints.domain = WTF::move(registrableDomain);
+        }
+        if (!optionalString(object, subdomainKey, constraints.subdomain) || !optionalString(object, pathKey, constraints.path))
+            return "expected a string."_s;
+        if (isExplicitlyEmpty(constraints.subdomain) || isExplicitlyEmpty(constraints.path))
+            return "empty subdomain or path."_s;
+        return std::nullopt;
+    };
+
+    Vector<WebCore::DocumentURLMutationData> result;
+    Vector<String> ignoredEntries;
+    for (size_t i = 0; i < entries->length(); ++i) {
+        RefPtr object = entries->get(i)->asObject();
+        if (!object) {
+            ignoredEntries.append(makeString("entry "_s, i, ": not an object."_s));
+            continue;
+        }
+
+        WebCore::DocumentURLMutationData rule;
+
+        auto componentName = object->getString("component"_s);
+        String key = object->getString("key"_s);
+        bool isValid = true;
+        if (componentName == "query"_s) {
+            rule.component = WebCore::LinkComponent::Query;
+            rule.queryParameter = key;
+            isValid = !key.isEmpty();
+        } else if (componentName == "path"_s) {
+            rule.component = WebCore::LinkComponent::Path;
+            auto index = linkComponentIndexFromKey(key, "path"_s);
+            isValid = !!index;
+            rule.index = index.value_or(0);
+        } else if (componentName == "subdomain"_s) {
+            rule.component = WebCore::LinkComponent::Subdomain;
+            auto index = linkComponentIndexFromKey(key, "subdomain"_s);
+            isValid = !!index;
+            rule.index = index.value_or(0);
+        } else if (componentName == "fragment"_s) {
+            rule.component = WebCore::LinkComponent::Fragment;
+            isValid = key == "fragment"_s;
+        } else
+            isValid = false;
+
+        if (!isValid) {
+            ignoredEntries.append(makeString("entry "_s, i, ": invalid component or key."_s));
+            continue;
+        }
+
+        if (auto error = parseURLConstraints(*object, "domain"_s, "subdomain"_s, "path"_s, EmptyValues::Allowed, rule.documentURL)) {
+            ignoredEntries.append(makeString("entry "_s, i, ": "_s, *error));
+            continue;
+        }
+
+        // The domain is optional for query rules, where "*" means any domain. It is required for every other
+        // component, and must name a specific domain.
+        if (rule.component != WebCore::LinkComponent::Query && !rule.documentURL.domain) {
+            ignoredEntries.append(makeString("entry "_s, i, ": a specific domain is required."_s));
+            continue;
+        }
+
+        // An empty source constraint would silently match every source, so it's more likely a mistake than intended.
+        if (auto error = parseURLConstraints(*object, "sourceDomain"_s, "sourceSubdomain"_s, "sourcePath"_s, EmptyValues::Rejected, rule.sourceURL)) {
+            ignoredEntries.append(makeString("entry "_s, i, ": invalid source constraint: "_s, *error));
+            continue;
+        }
+
+        if (!optionalString(*object, "pattern"_s, rule.pattern)) {
+            ignoredEntries.append(makeString("entry "_s, i, ": expected a string."_s));
+            continue;
+        }
+
+        if (!rule.pattern.isEmpty() && !isValidLinkComponentPattern(rule.pattern)) {
+            ignoredEntries.append(makeString("entry "_s, i, ": invalid pattern."_s));
+            continue;
+        }
+
+        result.append(WTF::move(rule));
+    }
+    if (!ignoredEntries.isEmpty())
+        RELEASE_LOG_ERROR(ResourceLoadStatistics, "Ignoring %zu invalid document URL mutation entries: %{public}s", ignoredEntries.size(), makeString(interleave(ignoredEntries, "; "_s)));
+    return result;
+}
+
+unsigned DocumentURLMutationController::resourceTypeValue() const
+{
+    return WPResourceTypeDocumentURLMutationRules;
+}
+
+void DocumentURLMutationController::updateList(CompletionHandler<void()>&& completion)
+{
+    ASSERT(RunLoop::isMain());
+    if (!PAL::isWebPrivacyFrameworkAvailable() || ![PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(requestDocumentURLMutationRules:completionHandler:)]) {
+        RELEASE_LOG(ResourceLoadStatistics, "WebPrivacy does not provide document URL mutation rules.");
+        RunLoop::mainSingleton().dispatch(WTF::move(completion));
+        return;
+    }
+
+    static MainRunLoopNeverDestroyed<Vector<CompletionHandler<void()>, 1>> pendingCompletionHandlers;
+    pendingCompletionHandlers->append(WTF::move(completion));
+    if (pendingCompletionHandlers->size() > 1)
+        return;
+
+    RetainPtr options = adoptNS([PAL::allocWPResourceRequestOptionsInstance() init]);
+    [options setAfterUpdates:NO];
+
+    [[PAL::getWPResourcesClassSingleton() sharedInstance] requestDocumentURLMutationRules:options.get() completionHandler:^(NSData *data, NSError *error) {
+        auto callCompletionHandlers = makeScopeExit([&] {
+            for (auto& completionHandler : std::exchange(pendingCompletionHandlers.get(), { }))
+                completionHandler();
+        });
+
+        if (error || !data) {
+            RELEASE_LOG_ERROR(ResourceLoadStatistics, "Failed to request document URL mutation data from WebPrivacy.");
+            return;
+        }
+
+        auto rules = parseDocumentURLMutationData(String::fromUTF8(span(data)));
+        RELEASE_LOG(ResourceLoadStatistics, "Loaded %zu document URL mutation rules from WebPrivacy.", rules.size());
+        setCachedListData(WTF::move(rules));
+    }];
+}
+
+using LinkFilteringRulesCallback = CompletionHandler<void(Vector<WebCore::LinkDecorationFilteringData>&&)>;
+
+unsigned AllowedLinkDecorationFilteringController::resourceTypeValue() const
+{
+    return WPResourceTypeAllowedLinkFilteringData;
+}
+
+void AllowedLinkDecorationFilteringController::updateList(CompletionHandler<void()>&& completionHandler)
+{
+    RELEASE_ASSERT(RunLoop::isMain());
     if (!PAL::isWebPrivacyFrameworkAvailable()) {
-        callback({ });
+        completionHandler();
         return;
     }
 
@@ -188,39 +380,33 @@ void requestLinkDecorationFilteringData(LinkFilteringRulesCallback&& callback)
     }();
 
     if (!canRequestAllowedQueryParameters) {
-        callback({ });
+        completionHandler();
         return;
     }
 
-    static NeverDestroyed<Vector<LinkFilteringRulesCallback, 1>> lookupCallbacks;
-    lookupCallbacks->append(WTF::move(callback));
-    if (lookupCallbacks->size() > 1)
+    static NeverDestroyed<Vector<CompletionHandler<void()>, 1>> lookupCompletionHandlers;
+    lookupCompletionHandlers->append(WTF::move(completionHandler));
+    if (lookupCompletionHandlers->size() > 1)
         return;
 
-    auto options = adoptNS([PAL::allocWPResourceRequestOptionsInstance() init]);
+    RetainPtr options = adoptNS([PAL::allocWPResourceRequestOptionsInstance() init]);
     [options setAfterUpdates:NO];
 
     [[PAL::getWPResourcesClassSingleton() sharedInstance] requestAllowedLinkFilteringData:options.get() completionHandler:^(WPLinkFilteringData *data, NSError *error) {
-        Vector<WebCore::LinkDecorationFilteringData> result;
         if (error)
             RELEASE_LOG_ERROR(ResourceLoadStatistics, "Failed to request allowed query parameters from WebPrivacy.");
         else {
+            Vector<WebCore::LinkDecorationFilteringData> result;
             RetainPtr rules = [data rules];
             for (WPLinkFilteringRule *rule : rules.get()) {
-                auto domain = WebCore::RegistrableDomain { URL { makeString("http://"_s, String { rule.domain }) } };
+                auto domain = WebCore::RegistrableDomain { URL { makeString("http://"_s, String { rule.domain }).releaseImpl() } };
                 result.append(WebCore::LinkDecorationFilteringData { WTF::move(domain), { }, rule.queryParameter });
             }
+            setCachedListData(WTF::move(result));
         }
 
-        auto callbacks = std::exchange(lookupCallbacks.get(), { });
-        Borrow borrowedCallbacks = callbacks;
-        for (int i = borrowedCallbacks->size() - 1; i >= 0; --i) {
-            auto& callback = borrowedCallbacks[i];
-            if (i)
-                callback(Vector { result });
-            else
-                callback(WTF::move(result));
-        }
+        for (auto& completionHandler : std::exchange(lookupCompletionHandlers.get(), { }))
+            completionHandler();
     }];
 }
 
@@ -253,7 +439,7 @@ static Vector<URL> quirkPagesArrayToVector(NSArray<NSString *> *triggerPages)
     Vector<URL> triggers;
     for (NSString *page : triggerPages) {
         if (![page isEqualToString:@"*"])
-            triggers.append(URL { page });
+            triggers.append(URL { StringImpl::create(page) });
     }
     return triggers;
 }
@@ -332,6 +518,30 @@ void StorageAccessUserAgentStringQuirkController::updateList(CompletionHandler<v
     }];
 }
 
+#if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WebPrivacyHelpersAdditions.mm>)
+#import <WebKitAdditions/WebPrivacyHelpersAdditions.mm>
+#else
+static bool isEmbeddedHighValueFraudTargetDomain(const WebCore::RegistrableDomain&)
+{
+    return false;
+}
+#endif
+
+static bool canUseHighValueFraudTargetDomainsListFromWebPrivacy()
+{
+    static bool canUse = PAL::isWebPrivacyFrameworkAvailable()
+        && NSClassFromString(@"WPHighValueFraudTargetDomainsList")
+        && [PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(requestHighValueFraudTargetDomainsList:completionHandler:)];
+    return canUse;
+}
+
+static bool canRequestHighValueFraudTargetDomainsFromWebPrivacy()
+{
+    static bool canRequest = canUseHighValueFraudTargetDomainsListFromWebPrivacy()
+        || (PAL::isWebPrivacyFrameworkAvailable() && [PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(requestHighValueFraudTargetDomains:completionHandler:)]);
+    return canRequest;
+}
+
 HighValueFraudTargetDomainsController& HighValueFraudTargetDomainsController::singleton()
 {
     static MainRunLoopNeverDestroyed<HighValueFraudTargetDomainsController> sharedInstance;
@@ -345,6 +555,9 @@ HighValueFraudTargetDomainsController::HighValueFraudTargetDomainsController()
     : m_retryTimer(RunLoop::mainSingleton(), "HighValueFraudTargetDomainsController::RetryTimer"_s, [this] { update(); })
     , m_nextRetryDelay(highValueFraudTargetDomainsInitialRetryDelay)
 {
+    if (!canRequestHighValueFraudTargetDomainsFromWebPrivacy())
+        return;
+
     scheduleNextUpdate(ContinuousApproximateTime::now());
     update();
 
@@ -371,13 +584,22 @@ void HighValueFraudTargetDomainsController::scheduleNextUpdate(ContinuousApproxi
     m_nextScheduledUpdateTime = now + 24_h + random.get() * 2_h;
 }
 
+void HighValueFraudTargetDomainsController::didReceiveEmptyList()
+{
+    ASSERT(RunLoop::isMain());
+    m_webPrivacyDomainsList = nullptr;
+    m_domains.clear();
+    m_didReceiveInitialData = false;
+    RELEASE_LOG_ERROR(SiteIsolation, "HighValueFraudTargetDomainsController::update: WebPrivacy list unexpectedly contains 0 entries; falling back to built-in list.");
+}
+
 void HighValueFraudTargetDomainsController::update()
 {
     ASSERT(RunLoop::isMain());
     if (m_hasInjectedDomainsForTesting)
         return;
 
-    if (!PAL::isWebPrivacyFrameworkAvailable() || ![PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(requestHighValueFraudTargetDomains:completionHandler:)])
+    if (!canRequestHighValueFraudTargetDomainsFromWebPrivacy())
         return;
 
     RetainPtr options = adoptNS([PAL::allocWPResourceRequestOptionsInstance() init]);
@@ -389,6 +611,35 @@ void HighValueFraudTargetDomainsController::update()
             m_initialRequestStartTime = requestStartTime;
         ++m_initialRequestCount;
     }
+    if (canUseHighValueFraudTargetDomainsListFromWebPrivacy()) {
+        [[PAL::getWPResourcesClassSingleton() sharedInstance] requestHighValueFraudTargetDomainsList:options completionHandler:^(WPHighValueFraudTargetDomainsList *domainsList, NSError *error) {
+            if (m_hasInjectedDomainsForTesting)
+                return;
+
+            auto elapsed = MonotonicTime::now() - requestStartTime;
+            if (error || !domainsList) {
+                RELEASE_LOG_ERROR(SiteIsolation, "Failed to request high-value fraud target domains list from WebPrivacy after %.1f ms: %@", elapsed.milliseconds(), error);
+                scheduleRetryAfterFailure(error);
+                return;
+            }
+
+            m_retryTimer.stop();
+            m_nextRetryDelay = highValueFraudTargetDomainsInitialRetryDelay;
+            if (!domainsList.count) {
+                didReceiveEmptyList();
+                return;
+            }
+
+            m_webPrivacyDomainsList = domainsList;
+
+            if (std::exchange(m_didReceiveInitialData, true))
+                RELEASE_LOG(SiteIsolation, "HighValueFraudTargetDomainsController::update: Reloaded %lu high-value fraud target domain(s) from WebPrivacy in %.1f ms.", static_cast<unsigned long>(domainsList.count), elapsed.milliseconds());
+            else
+                RELEASE_LOG(SiteIsolation, "HighValueFraudTargetDomainsController::update: Loaded initial %lu high-value fraud target domain(s) from WebPrivacy in %.1f ms (%.1f ms and %u request(s) since the first request).", static_cast<unsigned long>(domainsList.count), elapsed.milliseconds(), (MonotonicTime::now() - m_initialRequestStartTime.value_or(requestStartTime)).milliseconds(), m_initialRequestCount);
+        }];
+        return;
+    }
+
     [[PAL::getWPResourcesClassSingleton() sharedInstance] requestHighValueFraudTargetDomains:options.get() completionHandler:^(NSArray<WPHighValueFraudTargetDomain *> *domains, NSError *error) {
         if (m_hasInjectedDomainsForTesting)
             return;
@@ -413,6 +664,11 @@ void HighValueFraudTargetDomainsController::update()
             highValueDomains.add(WTF::move(registrableDomain));
         }
 
+        if (highValueDomains.isEmpty()) {
+            didReceiveEmptyList();
+            return;
+        }
+
         m_domains = WTF::move(highValueDomains);
 
         if (std::exchange(m_didReceiveInitialData, true))
@@ -424,102 +680,36 @@ void HighValueFraudTargetDomainsController::update()
 
 bool HighValueFraudTargetDomainsController::contains(const WebCore::RegistrableDomain& domain) const
 {
-    auto now = ContinuousApproximateTime::now();
-    if (now > m_nextScheduledUpdateTime) {
-        auto mutableThis = const_cast<HighValueFraudTargetDomainsController*>(this);
-        mutableThis->scheduleNextUpdate(now);
-        mutableThis->update();
+    if (canRequestHighValueFraudTargetDomainsFromWebPrivacy()) {
+        auto now = ContinuousApproximateTime::now();
+        if (now > m_nextScheduledUpdateTime) {
+            auto mutableThis = const_cast<HighValueFraudTargetDomainsController*>(this);
+            mutableThis->scheduleNextUpdate(now);
+            mutableThis->update();
+        }
     }
 
-    return m_domains.contains(domain);
+    if (m_hasInjectedDomainsForTesting)
+        return m_domains.contains(domain);
+
+    if (RetainPtr webPrivacyDomainsList = m_webPrivacyDomainsList)
+        return [webPrivacyDomainsList isHighValueFraudTargetDomain:domain.string().createNSString()];
+
+    if (m_didReceiveInitialData)
+        return m_domains.contains(domain);
+
+    return isEmbeddedHighValueFraudTargetDomain(domain);
 }
 
 void HighValueFraudTargetDomainsController::setDomainsForTesting(HashSet<WebCore::RegistrableDomain>&& domains)
 {
     RELEASE_ASSERT(RunLoop::isMain());
+    m_webPrivacyDomainsList = nullptr;
     m_domains = WTF::move(domains);
     m_didReceiveInitialData = true;
     // Keep update() from replacing the injected list with real data from WebPrivacy.
     m_hasInjectedDomainsForTesting = true;
     m_retryTimer.stop();
-}
-
-ResourceMonitorURLsController& ResourceMonitorURLsController::singleton()
-{
-    static MainRunLoopNeverDestroyed<ResourceMonitorURLsController> sharedInstance;
-    return sharedInstance.get();
-}
-
-void ResourceMonitorURLsController::setContentRuleListStore(API::ContentRuleListStore& store)
-{
-    m_contentRuleListStore = &store;
-}
-
-bool ResourceMonitorURLsController::canRequestContentRuleList() const
-{
-    return PAL::isWebPrivacyFrameworkAvailable() && [PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(prepareResourceMonitorRulesForStore:completionHandler:)];
-}
-
-void ResourceMonitorURLsController::requestContentRuleList(PrepareCompletionHandler&& completionHandler)
-{
-    Ref<API::ContentRuleListStore> store = m_contentRuleListStore ? *m_contentRuleListStore : API::ContentRuleListStore::defaultStoreSingleton();
-
-    [[PAL::getWPResourcesClassSingleton() sharedInstance] prepareResourceMonitorRulesForStore:protect(wrapper(store.get())).get() completionHandler:makeBlockPtr([completionHandler = WTF::move(completionHandler)](WKContentRuleList *list, bool updated, NSError *error) mutable {
-        if (error)
-            RELEASE_LOG_ERROR(ResourceMonitoring, "Failed to request resource monitor urls from WebPrivacy: %@", error);
-
-        completionHandler(list, updated);
-    }).get()];
-}
-
-void ResourceMonitorURLsController::getSource(CompletionHandler<void(String&&)>&& completionHandler)
-{
-    RELEASE_ASSERT(RunLoop::isMain());
-    if (!PAL::isWebPrivacyFrameworkAvailable() || ![PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(requestResourceMonitorRulesSource:completionHandler:)]) {
-        completionHandler({ });
-        return;
-    }
-
-    static MainRunLoopNeverDestroyed<Vector<CompletionHandler<void(NSString *)>, 1>> lookupCompletionHandlers;
-    lookupCompletionHandlers->append(WTF::move(completionHandler));
-    if (lookupCompletionHandlers->size() > 1)
-        return;
-
-    [[PAL::getWPResourcesClassSingleton() sharedInstance] requestResourceMonitorRulesSource:nil completionHandler:^(NSString *source, NSError *error) {
-        if (error)
-            RELEASE_LOG_ERROR(ResourceMonitoring, "Failed to request resource monitor urls source from WebPrivacy");
-
-        for (auto& completionHandler : std::exchange(lookupCompletionHandlers.get(), { }))
-            completionHandler(source);
-    }];
-}
-
-TrackingPreventionContentRuleListController& TrackingPreventionContentRuleListController::singleton()
-{
-    static MainRunLoopNeverDestroyed<TrackingPreventionContentRuleListController> sharedInstance;
-    return sharedInstance.get();
-}
-
-unsigned TrackingPreventionContentRuleListController::resourceTypeValue() const
-{
-    return WPResourceTypeDefaultTrackerBlockRules;
-}
-
-bool TrackingPreventionContentRuleListController::canRequestContentRuleList() const
-{
-    return PAL::isWebPrivacyFrameworkAvailable() && [PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(loadDefaultContentRuleListForStore:completionHandler:)];
-}
-
-void TrackingPreventionContentRuleListController::requestContentRuleList(PrepareCompletionHandler&& completionHandler)
-{
-    Ref<API::ContentRuleListStore> store = API::ContentRuleListStore::defaultStoreSingleton();
-
-    [[PAL::getWPResourcesClassSingleton() sharedInstance] loadDefaultContentRuleListForStore:protect(wrapper(store.get())).get() completionHandler:makeBlockPtr([completionHandler = WTF::move(completionHandler)](WKContentRuleList *list, NSError *error) mutable {
-        if (error)
-            RELEASE_LOG_ERROR(ResourceLoadStatistics, "Failed to load the tracking prevention content rule list from WebPrivacy: %@", error);
-
-        completionHandler(list);
-    }).get()];
 }
 
 #if HAVE(SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS)
@@ -773,7 +963,7 @@ public:
     static bool find(const String& host, NOESCAPE const Function& function)
     {
         Locker locker { TrackerAddressLookupInfo::trackerLookupLock() };
-        auto* info = matchingInfo(host);
+        auto info = matchingInfo(host);
         if (!info || !info->owner().length())
             return false;
         function(*info);
@@ -783,17 +973,16 @@ public:
     static bool contains(const String& host)
     {
         Locker locker { TrackerAddressLookupInfo::trackerLookupLock() };
-        auto* info = matchingInfo(host);
+        auto info = matchingInfo(host);
         return info && info->owner().length();
     }
 
 private:
-    static const TrackerDomainLookupInfo* matchingInfo(const String& host) WTF_REQUIRES_LOCK(TrackerAddressLookupInfo::trackerLookupLock())
+    static std::optional<TrackerDomainLookupInfo> matchingInfo(const String& host) WTF_REQUIRES_LOCK(TrackerAddressLookupInfo::trackerLookupLock())
     {
         if (!list().isValidKey(host))
-            return nullptr;
-        auto it = list().find(host);
-        return it != list().end() ? &it->value : nullptr;
+            return std::nullopt;
+        return list().getOptional(host);
     }
 
     NODELETE static MemoryCompactRobinHoodHashMap<String, TrackerDomainLookupInfo>& list() WTF_REQUIRES_LOCK(TrackerAddressLookupInfo::trackerLookupLock())
@@ -845,7 +1034,7 @@ void configureForAdvancedPrivacyProtections(NSURLSession *session)
         }
 
         if (auto host = hostname(endpoint)) {
-            auto domain = WebCore::RegistrableDomain { URL { makeString("http://"_s, String::fromLatin1(*host)) } };
+            auto domain = WebCore::RegistrableDomain { URL { makeString("http://"_s, String::fromLatin1(*host)).releaseImpl() } };
             TrackerDomainLookupInfo::find(domain.string(), [&](auto& info) {
                 lastOwner.get() = info.owner();
                 *owner = lastOwner.get().legacyCStringPointer();
@@ -866,7 +1055,7 @@ bool isKnownTrackerAddressOrDomain(StringView host)
             return true;
     }
 
-    auto domain = WebCore::RegistrableDomain { URL { makeString("http://"_s, host) } };
+    auto domain = WebCore::RegistrableDomain { URL { makeString("http://"_s, host).releaseImpl() } };
     return TrackerDomainLookupInfo::contains(domain.string());
 }
 

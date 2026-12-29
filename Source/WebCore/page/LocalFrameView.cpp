@@ -50,7 +50,6 @@
 #include "DocumentView.h"
 #include "Editor.h"
 #include "EventHandler.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "FindRevealAlgorithms.h"
 #include "FixedContainerEdges.h"
@@ -137,6 +136,7 @@
 #include "StyleComputedStyle+SettersInlines.h"
 #include "StyleDocumentScope.h"
 #include "StyleResolver.h"
+#include "TaskSource.h"
 #include "TextIndicator.h"
 #include "TextIterator.h"
 #include "TextResourceDecoder.h"
@@ -154,6 +154,7 @@
 #include <wtf/SetForScope.h>
 #include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/URLEscapeSequences.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/TextStream.h>
 
@@ -300,6 +301,7 @@ void LocalFrameView::reset()
     m_needsDeferredScrollbarsUpdate = false;
     m_needsDeferredPositionScrollbarLayers = false;
     m_maintainScrollPositionAnchor = nullptr;
+    m_layoutSizeHeldForDelegatedScale = std::nullopt;
     resetLayoutMilestones();
     protect(layoutContext())->reset();
 }
@@ -2155,29 +2157,6 @@ LayoutRect LocalFrameView::visualViewportRect() const
     return visibleDocumentRect(visibleContentRect, headerHeight(), footerHeight(), totalContentsSize(), frameScaleFactor());
 }
 
-LayoutRect LocalFrameView::layoutViewportRectIncludingObscuredInsets() const
-{
-    auto layoutViewportRect = this->layoutViewportRect();
-    if (!m_frame->isMainFrame())
-        return layoutViewportRect;
-
-    FloatBoxExtent insets;
-    if (auto* page = m_frame->page()) {
-#if PLATFORM(IOS_FAMILY)
-        insets = page->obscuredInsets();
-#else
-        insets = page->obscuredContentInsets();
-#endif
-    }
-    layoutViewportRect.expand({
-        LayoutUnit::fromFloatRound(insets.top()),
-        LayoutUnit::fromFloatRound(insets.right()),
-        LayoutUnit::fromFloatRound(insets.bottom()),
-        LayoutUnit::fromFloatRound(insets.left()),
-    });
-    return layoutViewportRect;
-}
-
 LayoutRect LocalFrameView::viewportConstrainedVisibleContentRect() const
 {
     ASSERT(!m_frame->settings().visualViewportEnabled());
@@ -3289,7 +3268,7 @@ bool LocalFrameView::scrollToFragment(const URL& url)
     if (scrollToAnchorFragment(fragmentIdentifier))
         return true;
 
-    if (scrollToAnchorFragment(PAL::decodeURLEscapeSequences(fragmentIdentifier)))
+    if (scrollToAnchorFragment(decodeURLEscapeSequences(fragmentIdentifier)))
         return true;
 
     resetScrollAnchor();
@@ -3625,6 +3604,12 @@ void LocalFrameView::scheduleScrollToFocusedElement(SelectionRevealMode selectio
 {
     if (selectionRevealMode == SelectionRevealMode::DoNotReveal)
         return;
+
+    // Focusing an element after the fragment scroll has been performed supersedes it. Otherwise the next layout
+    // re-scrolls to the anchor and cancels the focus scroll in scrollToAnchor(). If the anchor scroll is still
+    // pending (e.g. autofocus during load), leave it alone so that the fragment keeps winning.
+    if (m_maintainScrollPositionAnchor && !m_scheduledToScrollToAnchor)
+        m_maintainScrollPositionAnchor = nullptr;
 
     m_selectionRevealModeForFocusedElement = selectionRevealMode;
     if (m_shouldScrollToFocusedElement)
@@ -4014,7 +3999,7 @@ void LocalFrameView::didChangeScrollOffset()
 {
     if (RefPtr page = m_frame->page()) {
         page->pageOverlayController().didScrollFrame(m_frame.get());
-        InspectorInstrumentation::didScroll(*page);
+        InspectorInstrumentation::didScroll(m_frame.get());
     }
 
     m_frame->loader().client().didChangeScrollOffset();
@@ -4904,7 +4889,7 @@ void LocalFrameView::scheduleScrollToAnchorAndTextFragment()
     ASSERT(document);
 
     m_scheduledToScrollToAnchor = true;
-    protect(document->eventLoop())->queueTask(TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
+    document->queueTask(TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
@@ -5268,7 +5253,7 @@ void LocalFrameView::scheduleResizeEventIfNeeded()
         return;
 
     CheckedPtr renderView = this->renderView();
-    if (!renderView || renderView->printing())
+    if (!renderView || renderView->documentState().printing)
         return;
 
     RefPtr page = m_frame->page();
@@ -5382,6 +5367,14 @@ void LocalFrameView::performFixedWidthAutoSize()
     setHorizontalScrollbarLock(false);
     setScrollbarModes(horizonalScrollbarMode, verticalScrollbarMode, true, true);
 
+    setLayoutSizeHeldForDelegatedScale(std::nullopt);
+
+    // A delegated page scale isn't in contentsSize(), so apply it here. Use the stable scale, so a layout mid-gesture doesn't resize the view.
+    float delegatedScale = 1;
+    if (RefPtr page = m_frame->page(); page && page->delegatesScaling() && m_frame->isMainFrame())
+        delegatedScale = page->pageScaleFactorViewsWereSizedFor();
+    bool sizesForDelegatedScale = delegatedScale != 1 && !useFixedLayout();
+
     ASSERT(is<RenderElement>(*firstChild));
     CheckedRef documentRenderer = downcast<RenderElement>(*firstChild);
     protect(documentRenderer->mutableStyle())->setMaxWidth(Style::MaximumSize::Fixed { static_cast<float>(m_autoSizeConstraint.width()) });
@@ -5396,8 +5389,36 @@ void LocalFrameView::performFixedWidthAutoSize()
 
     auto finalWidth = std::max(m_autoSizeConstraint.width(), m_autoSizeContentSize.width());
     auto finalHeight = m_autoSizeFixedMinimumHeight ? std::max(m_autoSizeFixedMinimumHeight, m_autoSizeContentSize.height()) : m_autoSizeContentSize.height();
-    resize(finalWidth, finalHeight);
+
+    if (sizesForDelegatedScale) {
+        auto scaledContentSize = expandedIntSize(FloatSize(finalWidth, m_autoSizeContentSize.height()).scaled(delegatedScale));
+        auto viewHeight = std::max(scaledContentSize.height(), m_autoSizeFixedMinimumHeight);
+
+        setLayoutSizeHeldForDelegatedScale(IntSize { finalWidth, static_cast<int>(std::floor(std::max<float>(m_autoSizeContentSize.height(), viewHeight / delegatedScale))) });
+
+        m_autoSizeContentSize = scaledContentSize;
+        resize(scaledContentSize.width(), viewHeight);
+    } else
+        resize(finalWidth, finalHeight);
+
     document->updateLayoutIgnorePendingStylesheets();
+}
+
+IntSize LocalFrameView::layoutSize() const
+{
+    if (m_layoutSizeHeldForDelegatedScale && !useFixedLayout())
+        return *m_layoutSizeHeldForDelegatedScale;
+    return ScrollView::layoutSize();
+}
+
+void LocalFrameView::setLayoutSizeHeldForDelegatedScale(std::optional<IntSize> layoutSize)
+{
+    if (m_layoutSizeHeldForDelegatedScale == layoutSize)
+        return;
+
+    m_layoutSizeHeldForDelegatedScale = layoutSize;
+    if (!useFixedLayout())
+        availableContentSizeChanged(AvailableSizeChangeReason::AreaSizeChanged);
 }
 
 void LocalFrameView::performSizeToContentAutoSize()
@@ -5653,7 +5674,7 @@ float LocalFrameView::adjustVerticalPageScrollStepForFixedContent(float step)
     float bottomObscuredArea = 0;
     for (CheckedRef viewPositionedOutOfFlowBox : *viewPositionedOutOfFlowBoxes) {
         CheckedRef style = viewPositionedOutOfFlowBox->style();
-        if (style->position() != PositionType::Fixed || viewPositionedOutOfFlowBox->usedStyle().visibility() == UsedVisibility::Hidden || style->opacity().isTransparent())
+        if (style->position() != Style::PositionType::Fixed || viewPositionedOutOfFlowBox->usedStyle().visibility() == UsedVisibility::Hidden || style->opacity().isTransparent())
             continue;
 
         FloatQuad contentQuad = viewPositionedOutOfFlowBox->absoluteContentQuad();
@@ -6558,6 +6579,7 @@ void LocalFrameView::enableAutoSizeMode(bool enable, const IntSize& viewSize, Au
     m_autoSizeContentSize = contentsSize();
     m_didRunAutosize = false;
 
+    setLayoutSizeHeldForDelegatedScale(std::nullopt);
     setNeedsLayoutAfterViewConfigurationChange();
     protect(layoutContext())->scheduleLayout();
     if (m_shouldAutoSize) {
@@ -6592,7 +6614,7 @@ void LocalFrameView::forceLayoutForPagination(const FloatSize& pageSize, const F
     Ref<LocalFrameView> protectedThis(*this);
     CheckedRef renderView = *this->renderView();
 
-    // Dumping makeLossyASCIICString(externalRepresentation(m_frame->renderer())) is a good trick to see
+    // Dumping makeUTF8CString(externalRepresentation(m_frame->renderer())) is a good trick to see
     // the state of things before and after the layout
     // FIXME: This is the writing mode from before print styles apply, so print styles that change writing-mode swap the page's logical width and height.
     bool isHorizontalWritingMode = renderView->writingMode().isHorizontal();
@@ -7240,12 +7262,12 @@ void LocalFrameView::notifyWidgets(WidgetNotification notification)
         widget->notifyWidget(notification);
 }
 
-void LocalFrameView::setViewExposedRect(std::optional<FloatRect> viewExposedRect)
+void LocalFrameView::setViewExposedRect(std::optional<ViewFloatRect> viewExposedRect)
 {
     if (m_viewExposedRect == viewExposedRect)
         return;
 
-    LOG_WITH_STREAM(Scrolling, stream << "LocalFrameView " << this << " setViewExposedRect " << (viewExposedRect ? viewExposedRect.value() : FloatRect()));
+    LOG_WITH_STREAM(Scrolling, stream << "LocalFrameView " << this << " setViewExposedRect " << (viewExposedRect ? viewExposedRect->raw() : FloatRect()));
 
     bool hasRectExistenceChanged = !m_viewExposedRect != !viewExposedRect;
     m_viewExposedRect = viewExposedRect;
@@ -7258,7 +7280,7 @@ void LocalFrameView::setViewExposedRect(std::optional<FloatRect> viewExposedRect
         if (hasRectExistenceChanged)
             updateTiledBackingAdaptiveSizing();
         adjustTiledBackingCoverage();
-        tiledBacking->setTiledScrollingIndicatorPosition(m_viewExposedRect ? m_viewExposedRect.value().location() : FloatPoint());
+        tiledBacking->setTiledScrollingIndicatorPosition(m_viewExposedRect ? m_viewExposedRect->raw().location() : FloatPoint());
     }
 
     if (RefPtr page = m_frame->page()) {
@@ -7442,9 +7464,13 @@ FloatSize LocalFrameView::calculateSizeForCSSViewportUnitsOverride(std::optional
 
     // Viewport units must not shrink as the page is zoomed, and visibleContentRectIncludingScrollbars() is
     // the zoomed rect when scaling is delegated. The two are the same otherwise.
-    auto visibleContentSizeIncludingScrollbars = !hasDelegatedPageScale(*this)
-        ? visibleContentRectIncludingScrollbars().size()
-        : sizeForUnobscuredContent(VisibleContentRectIncludesScrollbars::Yes);
+    auto visibleContentSizeIncludingScrollbars = [&] {
+        if (m_layoutSizeHeldForDelegatedScale)
+            return *m_layoutSizeHeldForDelegatedScale;
+        return !hasDelegatedPageScale(*this)
+            ? visibleContentRectIncludingScrollbars().size()
+            : sizeForUnobscuredContent(VisibleContentRectIncludesScrollbars::Yes);
+    }();
     viewportSize.width = viewportSize.width.value_or(visibleContentSizeIncludingScrollbars.width());
     viewportSize.height = viewportSize.height.value_or(visibleContentSizeIncludingScrollbars.height());
     return { *viewportSize.width, *viewportSize.height };
@@ -7468,6 +7494,8 @@ FloatSize LocalFrameView::sizeForCSSDynamicViewportUnits() const
 
     if (m_frame->settings().visualViewportEnabled()) {
         // As in calculateSizeForCSSViewportUnitsOverride(), the unobscured rect is zoomed and viewport units are not.
+        if (m_layoutSizeHeldForDelegatedScale)
+            return *m_layoutSizeHeldForDelegatedScale;
         if (hasDelegatedPageScale(*this))
             return sizeForUnobscuredContent(VisibleContentRectIncludesScrollbars::Yes);
         return unobscuredContentRectIncludingScrollbars().size();
@@ -7704,11 +7732,6 @@ float LocalFrameView::deviceScaleFactor() const
     if (auto* page = m_frame->page())
         return page->deviceScaleFactor();
     return 1;
-}
-
-void LocalFrameView::writeRenderTreeAsText(TextStream& ts, OptionSet<RenderAsTextFlag> behavior)
-{
-    externalRepresentationForLocalFrame(ts, frame(), behavior);
 }
 
 static void collectUnregisteredScrollableAreas(RenderLayer& layer, const LocalFrameView::ScrollableAreaSet* registeredScrollableAreas, Vector<WeakPtr<ScrollableArea>>& scrollableAreas)

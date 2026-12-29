@@ -590,7 +590,7 @@ NODELETE static WebKit::UnifiedOriginStorageLevel toUnifiedOriginStorageLevel(_W
 {
     Vector<WebCore::SecurityOriginData> origins(ReserveCapacityTag { }, originStrings.count);
     for (NSString *originString in originStrings) {
-        auto origin = WebCore::SecurityOriginData::fromURL(URL { String { originString } });
+        auto origin = WebCore::SecurityOriginData::fromURL(URL { String { originString }.releaseImpl() });
         if (origin.isNull() || origin.isOpaque())
             continue;
 
@@ -993,6 +993,16 @@ NODELETE static WebKit::UnifiedOriginStorageLevel toUnifiedOriginStorageLevel(_W
 - (void)setQualifiedServerTrustDebugEnabledForTesting:(BOOL)enabled
 {
     _configuration->setQualifiedServerTrustDebugEnabledForTesting(enabled);
+}
+
+- (BOOL)isolatedSiteStoreUserSignalsEnabled
+{
+    return _configuration->isolatedSiteStoreUserSignalsEnabled();
+}
+
+- (void)setIsolatedSiteStoreUserSignalsEnabled:(BOOL)enabled
+{
+    _configuration->setIsolatedSiteStoreUserSignalsEnabled(enabled);
 }
 
 - (NSUUID *)identifier

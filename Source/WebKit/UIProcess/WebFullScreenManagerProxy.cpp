@@ -117,6 +117,11 @@ void WebFullScreenManagerProxy::didEnterFullScreen(CompletionHandler<void(bool)>
     if (!page)
         return completionHandler(false);
 
+    if (!m_fullScreenFrameID) {
+        ALWAYS_LOG(LOGIDENTIFIER, "fullscreen was closed while entering; bailing");
+        return completionHandler(false);
+    }
+
     m_fullscreenState = FullscreenState::InFullscreen;
     page->fullscreenClient().didEnterFullscreen(page.get());
     completionHandler(true);
@@ -285,6 +290,8 @@ Awaitable<bool> WebFullScreenManagerProxy::enterFullScreen(IPC::Connection& conn
     if (!webFrame)
         co_return false;
 
+    saveScrollPositionInMainFrameProcess(WebProcessProxy::fromConnection(connection));
+
     {
         CheckedPtr client = m_client;
         if (!client)
@@ -298,6 +305,7 @@ Awaitable<bool> WebFullScreenManagerProxy::enterFullScreen(IPC::Connection& conn
     }
 
     m_fullscreenState = FullscreenState::EnteringFullscreen;
+    m_fullScreenFrameID = frameID;
     page->fullscreenClient().willEnterFullscreen(page.get());
 
     auto needsPresentationUpdate = co_await AwaitableFromCompletionHandler<NeedsPresentationUpdate> { [this, protectedThis = Ref { *this }, frameID] (auto completionHandler) {
@@ -353,6 +361,21 @@ void WebFullScreenManagerProxy::enterFullScreenForOwnerElementsInOtherProcesses(
     }
 }
 
+void WebFullScreenManagerProxy::saveScrollPositionInMainFrameProcess(WebProcessProxy& fullScreenProcess)
+{
+    // Save before the client starts the transition, which can scroll the main frame.
+    RefPtr page = m_page;
+    if (!page)
+        return;
+    RefPtr mainFrame = page->mainFrame();
+    if (!mainFrame)
+        return;
+    Ref mainFrameProcess = mainFrame->process();
+    if (mainFrameProcess.ptr() == &fullScreenProcess)
+        return;
+    mainFrameProcess->send(Messages::WebFullScreenManager::SaveScrollPositionInMainFrame(), page->webPageIDInProcess(mainFrameProcess));
+}
+
 #if ENABLE(QUICKLOOK_FULLSCREEN)
 void WebFullScreenManagerProxy::updateImageSource(FullScreenMediaDetails&& mediaDetails)
 {
@@ -363,8 +386,31 @@ void WebFullScreenManagerProxy::updateImageSource(FullScreenMediaDetails&& media
 }
 #endif // ENABLE(QUICKLOOK_FULLSCREEN)
 
-Awaitable<void> WebFullScreenManagerProxy::exitFullScreen()
+static bool wasFrameRemovedFromPage(WebPageProxy& page, FrameIdentifier frameID)
 {
+    RefPtr frame = WebFrameProxy::webFrame(frameID);
+    if (!frame)
+        return true;
+    while (RefPtr parent = frame->parentFrame())
+        frame = WTF::move(parent);
+    return frame != page.mainFrame();
+}
+
+Awaitable<void> WebFullScreenManagerProxy::exitFullScreen(IPC::Connection& connection)
+{
+    if (m_fullscreenState == FullscreenState::EnteringFullscreen || m_fullscreenState == FullscreenState::InFullscreen) {
+        if (RefPtr page = m_page; page && m_fullScreenFrameID && wasFrameRemovedFromPage(*page, *m_fullScreenFrameID)) {
+            ALWAYS_LOG(LOGIDENTIFIER, "fullscreen frame was removed, closing");
+            close();
+            co_return;
+        }
+        RefPtr fullScreenProcess = m_fullScreenProcess;
+        if (fullScreenProcess && fullScreenProcess.get() != WebProcessProxy::fromConnection(connection).ptr()) {
+            requestExitFullScreen();
+            co_return;
+        }
+    }
+
 #if ENABLE(QUICKLOOK_FULLSCREEN)
     m_mediaDetails = std::nullopt;
 #endif
@@ -386,6 +432,7 @@ Awaitable<void> WebFullScreenManagerProxy::exitFullScreen()
 Awaitable<void> WebFullScreenManagerProxy::enterInWindowFullScreen(IPC::Connection& connection, FrameIdentifier frameID)
 {
     MESSAGE_CHECK_BASE_COROUTINE_VOID(isFrameInSendingProcess(frameID, connection), connection);
+    saveScrollPositionInMainFrameProcess(WebProcessProxy::fromConnection(connection));
 
     co_await AwaitableFromCompletionHandler<NeedsPresentationUpdate> { [this, protectedThis = Ref { *this }, frameID] (auto completionHandler) {
         enterFullScreenForOwnerElementsInOtherProcesses(frameID, WTF::move(completionHandler));
@@ -443,7 +490,7 @@ void WebFullScreenManagerProxy::prepareQuickLookImageURL(CompletionHandler<void(
         fileHandle = { };
 
         RunLoop::mainSingleton().dispatch([filePath, completionHandler = WTF::move(completionHandler)]() mutable {
-            completionHandler(URL::fileURLWithFileSystemPath(filePath));
+            completionHandler(URL::fileURLWithFileSystemPath(filePath.get()));
         });
     });
 }

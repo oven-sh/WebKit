@@ -67,6 +67,7 @@
 namespace WebCore {
 
 class CachedResourceRequest;
+class Color;
 class DOMMatrixReadOnly;
 class DOMPointReadOnly;
 class EnvironmentMapLoader;
@@ -188,7 +189,7 @@ public:
     NODELETE WEBCORE_EXPORT bool supportsDragging() const;
     bool isDraggableIgnoringAttributes() const final;
 
-    NODELETE WEBCORE_EXPORT bool isInteractive() const;
+    WEBCORE_EXPORT bool isInteractive() const;
 
 #if ENABLE(MODEL_ELEMENT_ANIMATIONS_CONTROL)
     double playbackRate() const { return m_playbackRate; }
@@ -223,6 +224,7 @@ public:
 
 #if ENABLE(SPATIAL_PORTAL)
     bool isInsidePortal() const;
+    void displayInsidePortalMayHaveChanged();
     void updateEntityTransformFromCSS();
     void updateAnchorFromCSS();
 #endif
@@ -258,12 +260,16 @@ public:
 private:
     HTMLModelElement(const QualifiedName&, Document&);
 
-    URL selectModelSource() const;
-    void setSourceURL(const URL&);
+    struct SelectedModelSource {
+        URL url;
+        AtomString surfaceColor;
+    };
+    SelectedModelSource selectModelSource() const;
+    void setSource(const URL&, const AtomString& surfaceColor);
     void modelDidChange();
     void createModelPlayer();
     void deleteModelPlayer();
-    NODELETE void deletePendingModelPlayer();
+    void deletePendingModelPlayer();
     void unloadModelPlayer(bool onSuspend);
     void reloadModelPlayer();
     void updatePlayerVisibility();
@@ -358,7 +364,7 @@ private:
     void updateSpatialPortalController();
 #endif
 
-    NODELETE ModelPlayer* effectiveModelPlayer() const;
+    ModelPlayer* effectiveModelPlayer() const;
 
     void reportExtraMemoryCost();
 
@@ -393,6 +399,7 @@ private:
 #endif
 
     void modelResourceFinished();
+    std::optional<Color> parsedSurfaceColor() const;
     void sourceRequestResource();
     bool shouldDeferLoading() const;
     NODELETE bool isModelDeferred() const;
@@ -408,6 +415,7 @@ private:
 #endif
 
     URL m_sourceURL;
+    AtomString m_surfaceColor;
     CachedResourceHandle<CachedRawResource> m_resource;
     String m_originalMIMEType;
     SharedBufferBuilder m_data;

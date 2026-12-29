@@ -12,7 +12,9 @@
 
 #include "libANGLE/Context.h"
 #include "libANGLE/Context.inl.h"
+#include "libANGLE/Framebuffer.h"
 #include "libANGLE/PixelLocalStorage.h"
+#include "libANGLE/angletypes.h"
 #include "libANGLE/renderer/gl/BufferGL.h"
 #include "libANGLE/renderer/gl/CompilerGL.h"
 #include "libANGLE/renderer/gl/FenceNVGL.h"
@@ -56,17 +58,32 @@ GLsizei GetInstancedDrawAdjustedInstanceCount(const gl::ProgramExecutable *execu
 }
 }  // anonymous namespace
 
-ContextGL::PixelBufferGL::PixelBufferGL(const FunctionsGL *functions_)
-    : functions(functions_), bufferID(0), size(0), lifetimeCounter(0)
+ContextGL::PixelBufferGL::PixelBufferGL(const FunctionsGL *functions,
+                                        StateManagerGL *stateManager,
+                                        bool isHardenedContext)
+    : stateManager(stateManager),
+      bufferID(0),
+      size(0),
+      lifetimeCounter(0),
+      isHardenedContext(isHardenedContext)
 {
     functions->genBuffers(1, &bufferID);
 }
 ContextGL::PixelBufferGL::~PixelBufferGL()
 {
-    if (functions && bufferID != 0)
+    reset();
+}
+void ContextGL::PixelBufferGL::reset()
+{
+    if (stateManager && bufferID != 0)
     {
-        functions->deleteBuffers(1, &bufferID);
+        stateManager->deleteBuffer(bufferID, size, isHardenedContext);
     }
+    stateManager      = nullptr;
+    bufferID          = 0;
+    size              = 0;
+    lifetimeCounter   = 0;
+    isHardenedContext = false;
 }
 ContextGL::PixelBufferGL::PixelBufferGL(PixelBufferGL &&other)
 {
@@ -76,17 +93,15 @@ ContextGL::PixelBufferGL &ContextGL::PixelBufferGL::operator=(PixelBufferGL &&ot
 {
     if (this != &other)
     {
-        if (functions && bufferID != 0)
-        {
-            functions->deleteBuffers(1, &bufferID);
-        }
-        functions       = other.functions;
-        bufferID        = other.bufferID;
-        size            = other.size;
-        lifetimeCounter = other.lifetimeCounter;
+        reset();
+        stateManager      = other.stateManager;
+        bufferID          = other.bufferID;
+        size              = other.size;
+        lifetimeCounter   = other.lifetimeCounter;
+        isHardenedContext = other.isHardenedContext;
 
         other.bufferID = 0;
-        other.size     = 0;
+        other.reset();
     }
     return *this;
 }
@@ -931,8 +946,21 @@ angle::Result ContextGL::syncState(const gl::Context *context,
                                    const gl::state::ExtendedDirtyBits extendedBitMask,
                                    gl::Command command)
 {
-    return mRenderer->getStateManager()->syncState(context, dirtyBits, bitMask, extendedDirtyBits,
-                                                   extendedBitMask);
+    ANGLE_TRY(mRenderer->getStateManager()->syncState(context, dirtyBits, bitMask,
+                                                      extendedDirtyBits, extendedBitMask));
+
+    if (getFeaturesGL().finishBeforeRenderingTo3DTextureAttachment.enabled &&
+        (command == gl::Command::Draw || command == gl::Command::Clear ||
+         (command >= gl::Command::Blit && command <= gl::Command::BlitAll)))
+    {
+        const gl::Framebuffer *drawFramebuffer = context->getState().getDrawFramebuffer();
+        if (drawFramebuffer && GetImplAs<FramebufferGL>(drawFramebuffer)->has3DTextureAttachment())
+        {
+            ANGLE_TRY(mRenderer->finish());
+        }
+    }
+
+    return angle::Result::Continue;
 }
 
 GLint ContextGL::getGPUDisjoint()
@@ -953,8 +981,19 @@ angle::Result ContextGL::onMakeCurrent(const gl::Context *context)
 
 angle::Result ContextGL::onUnMakeCurrent(const gl::Context *context)
 {
+    const angle::FeaturesGL &features = getFeaturesGL();
+    if (features.flushBeforeFboAttachmentReallocation.enabled)
+    {
+        // Another context may reallocate shared images this context rendered to.  This also
+        // covers flushQueriesIfNecessary().
+        mRenderer->forcefullyFlush();
+    }
+    else
+    {
+        mRenderer->getStateManager()->flushQueriesIfNecessary();
+    }
     ANGLE_TRY(flush(context));
-    if (getFeaturesGL().unbindFBOBeforeSwitchingContext.enabled)
+    if (features.unbindFBOBeforeSwitchingContext.enabled)
     {
         mRenderer->getStateManager()->bindFramebuffer(GL_FRAMEBUFFER, 0);
     }
@@ -1105,7 +1144,8 @@ angle::Result ContextGL::getDepthInitPBO(const gl::Context *context,
     auto iter = mDepthInitPBOs.Get(type);
     if (iter == mDepthInitPBOs.end())
     {
-        iter = mDepthInitPBOs.Put(type, PixelBufferGL(functions));
+        iter = mDepthInitPBOs.Put(
+            type, PixelBufferGL(functions, stateManager, context->isHardenedContext()));
     }
 
     PixelBufferGL &pbo = iter->second;
@@ -1121,8 +1161,8 @@ angle::Result ContextGL::getDepthInitPBO(const gl::Context *context,
 
     if (requestedSize > pbo.size)
     {
-        stateManager->bindBuffer(gl::BufferBinding::PixelUnpack, pbo.bufferID,
-                                 context->isHardenedContext());
+        ScopedBindPixelUnpackBuffer scopedUnpackBuffer(stateManager, pbo.bufferID,
+                                                       context->isHardenedContext());
 
         functions->bufferData(GL_PIXEL_UNPACK_BUFFER, requestedSize, nullptr, GL_STATIC_DRAW);
         GLubyte *mapPointer = static_cast<GLubyte *>(

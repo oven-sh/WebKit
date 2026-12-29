@@ -33,6 +33,7 @@
 
 #include <WebCore/AgentClusterAssignment.h>
 #include <WebCore/BackForwardCacheCommitData.h>
+#include <WebCore/CachePolicy.h>
 #include <WebCore/FrameIdentifier.h>
 #include <WebCore/FrameLoaderStateMachine.h>
 #include <WebCore/FrameLoaderTypes.h>
@@ -51,6 +52,7 @@
 #include <WebCore/ResourceLoadNotifier.h>
 #include <WebCore/ResourceLoaderOptions.h>
 #include <WebCore/ResourceRequestBase.h>
+#include <WebCore/ScriptExecutionContextIdentifier.h>
 #include <WebCore/SecurityContext.h>
 #include <WebCore/StoredCredentialsPolicy.h>
 #include <WebCore/Timer.h>
@@ -91,6 +93,7 @@ class NetworkingContext;
 class Node;
 class Page;
 class PolicyChecker;
+class RemoteFrame;
 class ResourceError;
 class ResourceRequest;
 class ResourceResponse;
@@ -98,7 +101,6 @@ class SerializedScriptValue;
 class SubstituteData;
 class DocumentPrefetcher;
 
-enum class CachePolicy : uint8_t;
 enum class IsSameDocumentNavigation : bool;
 enum class NewLoadInProgress : bool;
 enum class NavigationPolicyDecision : uint8_t;
@@ -119,6 +121,7 @@ struct DelegatedBackForwardLoadDecision {
 
 NODELETE WEBCORE_EXPORT bool isBackForwardLoadType(FrameLoadType);
 NODELETE WEBCORE_EXPORT bool isReload(FrameLoadType);
+bool isReloadNavigation(FrameLoadType, const DocumentLoader&);
 
 using ContentPolicyDecisionFunction = CompletionHandler<void(PolicyAction)>;
 
@@ -160,7 +163,7 @@ public:
 #if ENABLE(WEB_ARCHIVE) || ENABLE(MHTML)
     WEBCORE_EXPORT void loadArchive(Ref<Archive>&&);
 #endif
-    ResourceLoaderIdentifier loadResourceSynchronously(const ResourceRequest&, ClientCredentialPolicy, const FetchOptions&, const HTTPHeaderMap&, ResourceError&, ResourceResponse&, RefPtr<SharedBuffer>& data);
+    ResourceLoaderIdentifier loadResourceSynchronously(const ResourceRequest&, ClientCredentialPolicy, const FetchOptions&, const HTTPHeaderMap&, ResourceError&, ResourceResponse&, RefPtr<SharedBuffer>& data, const String& initiatorType = { });
 
     WEBCORE_EXPORT void changeLocation(const URL&, const AtomString& target, Event*, const ReferrerPolicy&, ShouldOpenExternalURLsPolicy, std::optional<NewFrameOpenerPolicy> = std::nullopt, const AtomString& downloadAttribute = nullAtom(), std::optional<PrivateClickMeasurement>&& = std::nullopt, NavigationHistoryBehavior = NavigationHistoryBehavior::Push, Element* sourceElement = nullptr);
     void changeLocation(FrameLoadRequest&&, Event* = nullptr, std::optional<PrivateClickMeasurement>&& = std::nullopt);
@@ -178,8 +181,8 @@ public:
 
     // FIXME: These are all functions which stop loads. We have too many.
     void stopAllLoadersAndCheckCompleteness();
-    WEBCORE_EXPORT void stopAllLoaders(ClearProvisionalItem = ClearProvisionalItem::Yes, StopLoadingPolicy = StopLoadingPolicy::PreventDuringUnloadEvents);
-    WEBCORE_EXPORT void stopForUserCancel(DeferCheckLoadComplete = DeferCheckLoadComplete::No, AbortOngoingNavigation = AbortOngoingNavigation::Yes);
+    WEBCORE_EXPORT void stopAllLoaders(ClearProvisionalItem = ClearProvisionalItem::Yes, StopLoadingPolicy = StopLoadingPolicy::PreventDuringUnloadEvents, NotifyRemoteChildren = NotifyRemoteChildren::Yes);
+    WEBCORE_EXPORT void stopForUserCancel(DeferCheckLoadComplete = DeferCheckLoadComplete::No, AbortOngoingNavigation = AbortOngoingNavigation::Yes, NotifyRemoteChildren = NotifyRemoteChildren::Yes);
     void stopForBackForwardCache();
     void stop();
     void stopLoading(UnloadEventPolicy);
@@ -206,7 +209,6 @@ public:
     enum class CanIncludeCurrentDocumentLoader : bool { No, Yes };
     NODELETE WEBCORE_EXPORT RefPtr<DocumentLoader> loaderForWebsitePolicies(CanIncludeCurrentDocumentLoader = CanIncludeCurrentDocumentLoader::Yes) const;
 
-    bool shouldReportResourceTimingToParentFrame() const { return m_shouldReportResourceTimingToParentFrame; };
     void setShouldReportResourceTimingToParentFrame(bool value) { m_shouldReportResourceTimingToParentFrame = value; }
     RefPtr<Frame> parentFrameForResourceTiming() const;
     
@@ -251,6 +253,7 @@ public:
 
     static void addHTTPOriginIfNeeded(ResourceRequest&, const String& origin);
     static void addSameSiteInfoToRequestIfNeeded(ResourceRequest&, const Document* initiator = nullptr);
+    static void addSameSiteInfoToRequestIfNeeded(ResourceRequest&, const RemoteFrame& initiator, const URL& firstPartyForCookies);
     static URL partitionedFirstPartyForCookiesForSubframeNavigation(const Document&);
 
     const LocalFrameLoaderClient& client() const LIFETIME_BOUND { return m_client.get(); }
@@ -269,7 +272,7 @@ public:
 
     void receivedFirstData();
 
-    void dispatchOnloadEvents();
+    void dispatchOnloadEvents(DocumentWasOpenedByScript);
     String userAgent(const URL&) const;
     String navigatorPlatform() const;
 
@@ -362,6 +365,7 @@ public:
 
     const URL& provisionalLoadErrorBeingHandledURL() const LIFETIME_BOUND { return m_provisionalLoadErrorBeingHandledURL; }
     void setProvisionalLoadErrorBeingHandledURL(const URL& url) { m_provisionalLoadErrorBeingHandledURL = url; }
+    WEBCORE_EXPORT void setProvisionalLoadErrorBeingHandledHistoryItem(Ref<HistoryItem>&&, FrameLoadType);
 
     NODELETE bool shouldSuppressTextInputFromEditing() const;
     bool isReloadingFromOrigin() const { return m_loadType == FrameLoadType::ReloadFromOrigin; }
@@ -397,6 +401,7 @@ public:
     void setWaitingForDelegatedBackForwardLoad() { m_isWaitingForDelegatedBackForwardLoad = true; }
     WEBCORE_EXPORT void clearWaitingForDelegatedBackForwardLoad();
     bool isWaitingForDelegatedBackForwardLoad() const { return m_isWaitingForDelegatedBackForwardLoad; }
+    bool hasInFlightLoadDelayingOwnerDocumentLoadEvent() const;
     void setDelegatedBackForwardLoadDecision(DelegatedBackForwardLoadDecision&& decision) { m_delegatedBackForwardLoadDecision = WTF::move(decision); }
 
     void setRequiredCookiesVersion(uint64_t version) { m_requiredCookiesVersion = version; }
@@ -467,6 +472,7 @@ private:
     void setDocumentLoader(RefPtr<DocumentLoader>&&);
     void setPolicyDocumentLoader(RefPtr<DocumentLoader>&&, LoadWillContinueInAnotherProcess = LoadWillContinueInAnotherProcess::No);
     void setProvisionalDocumentLoader(RefPtr<DocumentLoader>&&);
+    void scheduleParentCheckCompletedIfNeeded();
 
     void setState(FrameState);
 
@@ -478,7 +484,7 @@ private:
     void dispatchDidCommitLoad(const std::optional<BackForwardCacheCommitData>&);
 
     void loadWithDocumentLoader(DocumentLoader*, FrameLoadType, RefPtr<const FormSubmission>&&, AllowNavigationToInvalidURL, ShouldRestoreFromBackForwardCache = ShouldRestoreFromBackForwardCache::Unspecified, CompletionHandler<void()>&& = [] { }); // Calls continueLoadAfterNavigationPolicy
-    void updateShouldReportResourceTimingToParentFrame(const DocumentLoader&, FrameLoadType);
+    void updateShouldReportResourceTimingToParentFrame(DocumentLoader&, FrameLoadType);
     bool shouldCheckNavigationPolicyAfterDispatchingEvents(DocumentLoader&);
     void load(DocumentLoader&, const SecurityOrigin* requesterOrigin); // Calls loadWithDocumentLoader
 
@@ -489,12 +495,13 @@ private:
 
     NODELETE bool shouldReload(const URL& currentURL, const URL& destinationURL);
 
-    ResourceLoaderIdentifier requestFromDelegate(ResourceRequest&, ResourceError&);
+    ResourceLoaderIdentifier requestFromDelegate(ResourceRequest&, ResourceError&, const std::optional<NetworkRequestDetails>& = std::nullopt);
 
     WEBCORE_EXPORT void detachChildren();
     void closeAndRemoveChild(LocalFrame&);
 
-    void loadInSameDocument(URL&&, RefPtr<SerializedScriptValue> stateObject, const SecurityOrigin* requesterOrigin, bool isNewNavigation, NavigationHistoryBehavior historyHandling = NavigationHistoryBehavior::Auto);
+    enum class IsHistoryTraversal : bool { No, Yes };
+    void loadInSameDocument(URL&&, RefPtr<SerializedScriptValue> stateObject, const SecurityOrigin* requesterOrigin, bool isNewNavigation, IsHistoryTraversal, NavigationHistoryBehavior historyHandling = NavigationHistoryBehavior::Auto);
 
     void prepareForLoadStart();
     void provisionalLoadStarted();
@@ -510,6 +517,7 @@ private:
     void dispatchGlobalObjectAvailableInAllWorlds();
 
     NODELETE bool isNavigationAllowed() const;
+    bool didAlreadyDispatchBeforeUnloadEventForCurrentDocument(const DocumentLoader&) const;
     NODELETE bool isStopLoadingAllowed() const;
 
     enum class LoadContinuingState : uint8_t { NotContinuing, ContinuingWithRequest, ContinuingWithHistoryItem };
@@ -518,6 +526,7 @@ private:
     // SubframeLoader specific.
     void loadURLIntoChildFrame(const URL&, const String& referer, LocalFrame&);
     void started();
+    void broadcastSubresourceCachePolicyIfChanged();
 
     // PolicyChecker specific.
     void clearProvisionalLoadForPolicyCheck();
@@ -558,8 +567,10 @@ private:
     bool m_sentRedirectNotification { false };
     bool m_inStopAllLoaders { false };
     bool m_inClearProvisionalLoadForPolicyCheck { false };
+    bool m_isStoppingPolicyCheckForNewLoad { false };
     bool m_shouldReportResourceTimingToParentFrame { true };
     bool m_provisionalLoadHappeningInAnotherProcess { false };
+    bool m_provisionalLoadInAnotherProcessDelaysOwnerDocumentLoadEvent { false };
 
     String m_outgoingReferrer;
     URL m_outgoingReferrerURL;
@@ -571,6 +582,7 @@ private:
 
     PageDismissalType m_pageDismissalEventBeingDispatched { PageDismissalType::None };
     bool m_isComplete { false };
+    CachePolicy m_broadcastSubresourceCachePolicy { CachePolicy::Verify };
     bool m_needsToDetachDocument { false };
 
     URL m_submittedFormURL;
@@ -593,6 +605,12 @@ private:
     bool m_isStrictRawResourceValidationPolicyDisabledForTesting { false };
 
     LoadContinuingState m_currentLoadContinuingState { LoadContinuingState::NotContinuing };
+
+    struct NavigationThatDispatchedBeforeUnloadEvent {
+        NavigationIdentifier navigationID;
+        ScriptExecutionContextIdentifier documentID;
+    };
+    std::optional<NavigationThatDispatchedBeforeUnloadEvent> m_lastNavigationThatDispatchedBeforeUnloadEvent;
 
     bool m_checkingLoadCompleteForDetachment { false };
 

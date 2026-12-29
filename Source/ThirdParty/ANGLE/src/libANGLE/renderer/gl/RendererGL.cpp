@@ -249,6 +249,13 @@ angle::Result RendererGL::finish()
     return angle::Result::Continue;
 }
 
+void RendererGL::forcefullyFlush()
+{
+    mStateManager->forcefullyFlush();
+    mNeedsFlushBeforeDeleteTextures = false;
+    mWorkDoneSinceLastFlush         = false;
+}
+
 gl::GraphicsResetStatus RendererGL::getResetStatus()
 {
     return gl::FromGLenum<gl::GraphicsResetStatus>(mFunctions->getGraphicsResetStatus());
@@ -335,7 +342,7 @@ const ShPixelLocalStorageOptions &RendererGL::getNativePixelLocalStorageOptions(
 void RendererGL::initializeFrontendFeatures(angle::FrontendFeatures *features) const
 {
     ensureCapsInitialized();
-    nativegl_gl::InitializeFrontendFeatures(mFunctions.get(), features);
+    nativegl_gl::InitializeFrontendFeatures(mFunctions.get(), mNativeExtensions, features);
 }
 
 angle::Result RendererGL::dispatchCompute(const gl::Context *context,

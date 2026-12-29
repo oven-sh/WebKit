@@ -47,19 +47,9 @@ ServiceWorkerRegistrationKey ServiceWorkerRegistrationKey::emptyKey()
     return { };
 }
 
-ServiceWorkerRegistrationKey ServiceWorkerRegistrationKey::isolatedCopy() const &
-{
-    return { m_topOrigin.isolatedCopy(), m_scope.isolatedCopy() };
-}
-
-ServiceWorkerRegistrationKey ServiceWorkerRegistrationKey::isolatedCopy() &&
-{
-    return { WTF::move(m_topOrigin).isolatedCopy(), WTF::move(m_scope).isolatedCopy() };
-}
-
 bool ServiceWorkerRegistrationKey::isMatching(const SecurityOriginData& topOrigin, const URL& clientURL) const
 {
-    return originIsMatching(topOrigin, clientURL) && clientURL.string().startsWith(m_scope.string());
+    return originIsMatching(topOrigin, clientURL) && startsWith(clientURL.string(), m_scope.string());
 }
 
 bool ServiceWorkerRegistrationKey::originIsMatching(const SecurityOriginData& topOrigin, const URL& clientURL) const
@@ -88,8 +78,8 @@ static const char separatorCharacter = '_';
 String ServiceWorkerRegistrationKey::toDatabaseKey() const
 {
     if (m_topOrigin.port())
-        return makeString(m_topOrigin.protocol(), separatorCharacter, m_topOrigin.host(), separatorCharacter, String::number(m_topOrigin.port().value()), separatorCharacter, m_scope.string());
-    return makeString(m_topOrigin.protocol(), separatorCharacter, m_topOrigin.host(), separatorCharacter, separatorCharacter, m_scope.string());
+        return makeString(m_topOrigin.protocol(), separatorCharacter, m_topOrigin.host(), separatorCharacter, String::number(m_topOrigin.port().value()), separatorCharacter, protect(m_scope.string()));
+    return makeString(m_topOrigin.protocol(), separatorCharacter, m_topOrigin.host(), separatorCharacter, separatorCharacter, protect(m_scope.string()));
 }
 
 std::optional<ServiceWorkerRegistrationKey> ServiceWorkerRegistrationKey::fromDatabaseKey(const String& key)
@@ -118,11 +108,11 @@ std::optional<ServiceWorkerRegistrationKey> ServiceWorkerRegistrationKey::fromDa
     auto scheme = StringView(key).left(first);
     auto host = StringView(key).substring(first + 1, second - first - 1);
 
-    URL topOriginURL { makeString(scheme, "://"_s, host) };
+    URL topOriginURL { makeString(scheme, "://"_s, host).releaseImpl() };
     if (!topOriginURL.isValid())
         return std::nullopt;
 
-    URL scope { key.substring(third + 1) };
+    URL scope { key.substring(third + 1).impl() };
     if (!scope.isValid())
         return std::nullopt;
 

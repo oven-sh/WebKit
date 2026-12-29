@@ -61,7 +61,7 @@ String SecurityOriginData::toString() const
 
 URL SecurityOriginData::toURL() const
 {
-    return URL { toString() };
+    return URL { toString().impl() };
 }
 
 SecurityOriginData SecurityOriginData::fromLocalFrame(LocalFrame* frame)
@@ -102,7 +102,7 @@ SecurityOriginData SecurityOriginData::fromURLWithoutStrictOpaqueness(const URL&
 
 Ref<SecurityOrigin> SecurityOriginData::securityOrigin() const
 {
-    return SecurityOrigin::create(isolatedCopy());
+    return SecurityOrigin::create(SecurityOriginData { *this });
 }
 
 static const char separatorCharacter = '_';
@@ -118,7 +118,7 @@ String SecurityOriginData::databaseIdentifier() const
     if (equalLettersIgnoringASCIICase(protocol, "file"_s))
         return "file__0"_s;
 
-    return makeString(protocol, separatorCharacter, FileSystem::encodeForFileName(host()), separatorCharacter, port().value_or(0));
+    return makeString(protocol, separatorCharacter, FileSystem::encodeForFileName(host().impl()), separatorCharacter, port().value_or(0));
 }
 
 String SecurityOriginData::optionalDatabaseIdentifier() const
@@ -162,16 +162,6 @@ std::optional<SecurityOriginData> SecurityOriginData::fromDatabaseIdentifier(Str
     auto protocol = databaseIdentifier.left(separator1);
     auto host = databaseIdentifier.substring(separator1 + 1, separator2 - separator1 - 1);
     return SecurityOriginData { protocol.toString(), host.toString(), port };
-}
-
-SecurityOriginData SecurityOriginData::isolatedCopy() const &
-{
-    return SecurityOriginData { crossThreadCopy(m_data) };
-}
-
-SecurityOriginData SecurityOriginData::isolatedCopy() &&
-{
-    return SecurityOriginData { crossThreadCopy(WTF::move(m_data)) };
 }
 
 bool operator==(const SecurityOriginData& a, const SecurityOriginData& b)

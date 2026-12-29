@@ -35,6 +35,7 @@
 #include "XRInputSourceEvent.h"
 #include "XRInputSourcesChangeEvent.h"
 #include <algorithm>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -83,7 +84,7 @@ void WebXRInputSourceArray::clear()
 }
 
 // https://immersive-web.github.io/webxr/#list-of-active-xr-input-sources
-void WebXRInputSourceArray::update(double timestamp, const InputSourceList& inputSources)
+void WebXRInputSourceArray::update(MonotonicTime timestamp, const InputSourceList& inputSources)
 {
     Vector<Ref<WebXRInputSource>> added;
     Vector<Ref<WebXRInputSource>> removed;
@@ -163,13 +164,13 @@ void WebXRInputSourceArray::handleRemovedInputSources(const InputSourceList& inp
 }
 
 // https://immersive-web.github.io/webxr/#list-of-active-xr-input-sources
-void WebXRInputSourceArray::handleAddedOrUpdatedInputSources(double timestamp, const InputSourceList& inputSources, Vector<Ref<WebXRInputSource>>& added, Vector<Ref<WebXRInputSource>>& removed, Vector<Ref<WebXRInputSource>>& removedWithInputEvents, Vector<Ref<XRInputSourceEvent>>& inputEvents)
+void WebXRInputSourceArray::handleAddedOrUpdatedInputSources(MonotonicTime timestamp, const InputSourceList& inputSources, Vector<Ref<WebXRInputSource>>& added, Vector<Ref<WebXRInputSource>>& removed, Vector<Ref<WebXRInputSource>>& removedWithInputEvents, Vector<Ref<XRInputSourceEvent>>& inputEvents)
 {
     RefPtr document = downcast<Document>(protect(m_session)->scriptExecutionContext());
     if (!document)
         return;
 
-    for (auto& inputSource : inputSources) {
+    for (auto& inputSource : borrow(inputSources)) {
         auto index = m_inputSources.findIf([&inputSource](auto& item) { return item->handle() == inputSource.handle; });
         if (index == notFound) {
             // When new XR input sources become available for XRSession session, the user agent MUST run the following steps:

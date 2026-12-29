@@ -11,6 +11,7 @@
 
 #include <optional>
 
+#include "common/span.h"
 #include "libANGLE/Texture.h"
 #include "libANGLE/angletypes.h"
 #include "libANGLE/renderer/TextureImpl.h"
@@ -321,6 +322,7 @@ class TextureGL : public TextureImpl
     };
 
     bool isVirtualMipchainType() const;
+    bool shouldClampMaxLevel(const gl::Context *context) const;
     angle::Result allocateTexStorage(const gl::Context *context,
                                      GLuint texID,
                                      gl::TextureType type,
@@ -371,14 +373,54 @@ class TextureGL : public TextureImpl
                                                       GLenum nativeFormat,
                                                       GLenum nativeType,
                                                       const gl::PixelUnpackState &unpack,
+                                                      const gl::Buffer *unpackBuffer,
                                                       const uint8_t *pixels);
+    angle::Result setCompressedSubImageHelper(const gl::Context *context,
+                                              const NativeLevelTarget &nlt,
+                                              gl::TextureTarget target,
+                                              size_t level,
+                                              const gl::Box &area,
+                                              const gl::Extents &levelSize,
+                                              const gl::InternalFormat &originalInternalFormatInfo,
+                                              GLenum compressedSubImageFormat,
+                                              const gl::PixelUnpackState &unpack,
+                                              const gl::Buffer *unpackBuffer,
+                                              size_t imageSize,
+                                              const uint8_t *pixels);
 
     angle::Result recreateTexture(const gl::Context *context);
 
-    angle::Result recreateTextureOnTexImage3DDepthIncreaseWorkaround(const gl::Context *context,
-                                                                     gl::TextureTarget target,
-                                                                     size_t level,
-                                                                     const gl::Extents &size);
+    // For the recreateTextureOnTexImage3dDepthIncrease workaround: the native storage that a level
+    // is about to be redefined with.
+    struct RedefinedLevelStorage
+    {
+        gl::Extents size;
+        GLenum internalFormat = GL_NONE;
+        GLenum format         = GL_NONE;
+        GLenum type           = GL_NONE;
+        GLsizei imageSize     = 0;
+        bool compressed       = false;
+    };
+
+    // Replaces the native texture with a new one.  The levels starting at firstRedefinedLevel are
+    // allocated with the storage in redefinedLevels and left without contents for the caller to
+    // fill; all the other levels are allocated as they are and their contents are copied.
+    // *outRecreated tells whether the native texture was replaced.
+    angle::Result recreateTextureWithRedefinedLevels(
+        const gl::Context *context,
+        gl::TextureTarget target,
+        size_t firstRedefinedLevel,
+        angle::Span<const RedefinedLevelStorage> redefinedLevels,
+        bool *outRecreated);
+
+    angle::Result recreateTextureOnTexImage3DDepthIncreaseWorkaround(
+        const gl::Context *context,
+        gl::TextureTarget target,
+        size_t level,
+        const RedefinedLevelStorage &storage,
+        bool *outLevelAllocated);
+    angle::Result recreateTextureOnGenerateMipmapDepthIncreaseWorkaround(
+        const gl::Context *context);
 
     angle::Result setImageHelper(const gl::Context *context,
                                  gl::TextureTarget target,
@@ -387,8 +429,9 @@ class TextureGL : public TextureImpl
                                  const gl::Extents &size,
                                  GLenum format,
                                  GLenum type,
+                                 const gl::PixelUnpackState &unpack,
+                                 const gl::Buffer *unpackBuffer,
                                  const uint8_t *pixels);
-    // This changes the current pixel unpack state that will have to be reapplied.
     angle::Result reserveTexImageToBeFilled(const gl::Context *context,
                                             gl::TextureTarget target,
                                             size_t level,
@@ -403,9 +446,29 @@ class TextureGL : public TextureImpl
                                                 GLenum format,
                                                 GLenum type,
                                                 const gl::PixelUnpackState &unpack,
-                                                const gl::Buffer *unpackBuffer,
+                                                GLuint unpackBufferID,
                                                 size_t maxBytesUploadedPerChunk,
                                                 const uint8_t *pixels);
+    angle::Result setSubImage2D1x1FromUnpackBufferViaCpu(const gl::Context *context,
+                                                         const NativeLevelTarget &nlt,
+                                                         const gl::Box &area,
+                                                         GLenum format,
+                                                         GLenum type,
+                                                         GLenum nativeFormat,
+                                                         GLenum nativeType,
+                                                         const gl::PixelUnpackState &unpack,
+                                                         const gl::Buffer *unpackBuffer,
+                                                         const uint8_t *pixels);
+
+    angle::Result setSubImageSplitLevel0PboWorkaround(const gl::Context *context,
+                                                      gl::TextureTarget target,
+                                                      size_t level,
+                                                      const gl::Box &area,
+                                                      GLenum format,
+                                                      GLenum type,
+                                                      const gl::PixelUnpackState &unpack,
+                                                      GLuint unpackBufferID,
+                                                      const uint8_t *pixels);
 
     angle::Result setSubImagePaddingWorkaround(const gl::Context *context,
                                                gl::TextureTarget target,

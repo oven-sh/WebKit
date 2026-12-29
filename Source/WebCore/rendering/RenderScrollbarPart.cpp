@@ -26,6 +26,7 @@
 #include "config.h"
 #include "RenderScrollbarPart.h"
 
+#include "DisplayIteratorBox.h"
 #include "LocalFrameViewInlines.h"
 #include "Page.h"
 #include "PaintDispatcher.h"
@@ -124,8 +125,8 @@ void RenderScrollbarPart::computeScrollbarWidth()
     setBorderBoxWidth(std::max(minWidth, std::min(maxWidth, width)));
     
     // Buttons and track pieces can all have margins along the axis of the scrollbar. 
-    m_marginBox.setLeft(usedStyle().marginLeft(0_lu).value_or(0_lu));
-    m_marginBox.setRight(usedStyle().marginRight(0_lu).value_or(0_lu));
+    m_marginBox.setLeft(usedStyle().marginLeft(0_lu).valueOrZero());
+    m_marginBox.setRight(usedStyle().marginRight(0_lu).valueOrZero());
 }
 
 void RenderScrollbarPart::computeScrollbarHeight()
@@ -140,19 +141,22 @@ void RenderScrollbarPart::computeScrollbarHeight()
     setBorderBoxHeight(std::max(minHeight, std::min(maxHeight, height)));
 
     // Buttons and track pieces can all have margins along the axis of the scrollbar. 
-    m_marginBox.setTop(usedStyle().marginTop(0_lu).value_or(0_lu));
-    m_marginBox.setBottom(usedStyle().marginBottom(0_lu).value_or(0_lu));
+    m_marginBox.setTop(usedStyle().marginTop(0_lu).valueOrZero());
+    m_marginBox.setBottom(usedStyle().marginBottom(0_lu).valueOrZero());
 }
 
-void RenderScrollbarPart::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
+RenderScrollbar* RenderScrollbarPart::scrollbar() const
 {
-    RenderBlock::styleDidChange(diff, oldStyle);
+    return m_scrollbar.get();
+}
+
+void RenderScrollbarPart::updateFromStyle()
+{
+    RenderBlock::updateFromStyle();
+    // Scrollbar parts are laid out and painted by their scrollbar, so they are never inline, floating or positioned.
     setInline(false);
     clearPositionedState();
     setFloating(false);
-    setHasNonVisibleOverflow(false);
-    if (oldStyle && m_scrollbar && m_part != NoPart && diff >= Style::DifferenceResult::Repaint)
-        m_scrollbar->theme().invalidatePart(protect(*m_scrollbar), m_part);
 }
 
 void RenderScrollbarPart::imageChanged(const Style::Image& image, const IntRect* rect)
@@ -190,16 +194,12 @@ void RenderScrollbarPart::paintIntoRect(GraphicsContext& graphicsContext, const 
     }
     
     // Now do the paint.
+    auto box = DisplayIterator::rootBoxFor(*this);
     PaintInfo paintInfo(graphicsContext, snappedIntRect(rect), PaintPhase::BlockBackground, PaintBehavior::Normal);
-    Paint::paint(*this, paintInfo, paintOffset);
-    paintInfo.phase = PaintPhase::ChildBlockBackgrounds;
-    Paint::paint(*this, paintInfo, paintOffset);
-    paintInfo.phase = PaintPhase::Float;
-    Paint::paint(*this, paintInfo, paintOffset);
-    paintInfo.phase = PaintPhase::Foreground;
-    Paint::paint(*this, paintInfo, paintOffset);
-    paintInfo.phase = PaintPhase::Outline;
-    Paint::paint(*this, paintInfo, paintOffset);
+    for (auto phase : { PaintPhase::BlockBackground, PaintPhase::ChildBlockBackgrounds, PaintPhase::Float, PaintPhase::Foreground, PaintPhase::Outline }) {
+        paintInfo.phase = phase;
+        Paint::paint(*box, paintInfo, rect.location());
+    }
 
     if (needsTransparencyLayer) {
         graphicsContext.endTransparencyLayer();

@@ -46,6 +46,16 @@ inline Style::Color ComputedStyleProperties::initialTestColorPropertyWithVisited
     return CSS::Keyword::CurrentColor { };
 }
 
+constexpr Style::TestEnumeration ComputedStyleProperties::initialTestFontProperty()
+{
+    return Style::TestEnumeration::Foo;
+}
+
+constexpr Style::TestEnumeration ComputedStyleProperties::initialTestFontPropertyGetterNodeleteFalse()
+{
+    return Style::TestEnumeration::Foo;
+}
+
 constexpr Style::TestEnumeration ComputedStyleProperties::initialTestRenderStyleGetterNodeleteFalse()
 {
     return Style::TestEnumeration::Foo;
@@ -80,6 +90,12 @@ constexpr Style::TestRaw ComputedStyleProperties::initialTestRenderStyleStorageO
 }
 
 inline Style::Number<> ComputedStyleProperties::initialTestRenderStyleStorageOneLevelReference()
+{
+    using namespace CSS::Literals;
+    return 0_css_number;
+}
+
+inline Style::Number<> ComputedStyleProperties::initialTestRenderStyleStorageOneLevelSettingsFlag()
 {
     using namespace CSS::Literals;
     return 0_css_number;

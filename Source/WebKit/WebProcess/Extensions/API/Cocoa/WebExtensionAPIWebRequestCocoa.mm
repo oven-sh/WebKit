@@ -174,8 +174,8 @@ static NSString *toWebAPI(const WebCore::FormData& formData, const String& conte
                 auto dataString = String::fromUTF8(borrow(*data)->span());
 
                 for (auto& pair : URLParser::parseURLEncodedForm(dataString)) {
-                    RetainPtr key = pair.key.createNSString();
-                    RetainPtr value = pair.value.createNSString();
+                    RetainPtr key = createNSString(pair.key);
+                    RetainPtr value = createNSString(pair.value);
 
                     NSMutableArray *array = formDataDictionary[key.get()];
                     if (!array) {
@@ -265,14 +265,14 @@ static NSMutableDictionary *webRequestDetailsForResourceLoad(const ResourceLoadI
         parentFrameIdKey: @(toWebAPI(parentFrameIdentifier)),
         requestIdKey: adoptNS([[NSString alloc] initWithFormat:@"%llu", resourceLoad.resourceLoadID.toUInt64()]).get(),
         timeStampKey: @(floor(resourceLoad.eventTimestamp.approximate<WallTime>().secondsSinceEpoch().milliseconds())),
-        @"url": resourceLoad.originalURL.string().createNSString().get(),
+        @"url": createNSString(resourceLoad.originalURL.string()).get(),
         @"tabId": @(toWebAPI(tabIdentifier)),
         typeKey: resourceLoad.type == ResourceLoadInfo::Type::Document && resourceLoad.parentFrameID ? @"sub_frame" : toWebAPI(resourceLoad.type),
         methodKey: resourceLoad.originalHTTPMethod.createNSString().get(),
     } mutableCopy];
 
     if (resourceLoad.documentID)
-        result[@"documentId"] = resourceLoad.documentID.value().toString().createNSString().get();
+        result[@"documentId"] = createNSString(resourceLoad.documentID.value().toString()).get();
 
     return result;
 }
@@ -382,7 +382,7 @@ void WebExtensionContextProxy::resourceLoadDidPerformHTTPRedirection(WebExtensio
         handleListeners(protect(protect(namespaceObject.webRequest())->onHeadersReceived()));
     });
 
-    details[redirectURLKey] = newRequest.url().string().createNSString().get();
+    details[redirectURLKey] = createNSString(newRequest.url().string()).get();
 
     enumerateNamespaceObjects([&](auto& namespaceObject) {
         handleListeners(protect(protect(namespaceObject.webRequest())->onBeforeRedirect()));

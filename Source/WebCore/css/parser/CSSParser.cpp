@@ -268,44 +268,62 @@ void CSSParser::parseStyleSheet(StringView string, const CSSParserContext& conte
     styleSheet.shrinkToFit();
 }
 
-CSSSelectorList CSSParser::parsePageSelector(CSSParserTokenRange range, StyleSheetContents* styleSheet)
+// <page-selector> = [ <ident-token>? <pseudo-page>* ]!, with no whitespace between components.
+static std::unique_ptr<MutableCSSSelector> consumePageSelector(CSSParserTokenRange& range, StyleSheetContents* styleSheet)
 {
-    // We only support a small subset of the css-page spec.
-    range.consumeWhitespace();
-    AtomString typeSelector;
-    if (range.peek().type() == IdentToken)
-        typeSelector = range.consume().value().toAtomString();
+    std::unique_ptr<MutableCSSSelector> selector;
+    if (range.peek().type() == IdentToken) {
+        auto& defaultNamespace = styleSheet ? styleSheet->defaultNamespace() : starAtom();
+        selector = makeUnique<MutableCSSSelector>(QualifiedName(nullAtom(), range.consume().value().toAtomString(), defaultNamespace));
+    }
 
-    StringView pseudo;
-    if (range.peek().type() == ColonToken) {
+    while (range.peek().type() == ColonToken) {
         range.consume();
         if (range.peek().type() != IdentToken)
-            return { };
-        pseudo = range.consume().value();
+            return nullptr;
+        auto pseudo = MutableCSSSelector::parsePagePseudoSelector(range.consume().value());
+        if (!pseudo)
+            return nullptr;
+        if (selector)
+            selector->prependInComplexSelector(CSSSelector::Relation::Subselector, WTF::move(pseudo));
+        else
+            selector = WTF::move(pseudo);
     }
 
+    if (selector)
+        selector->setForPage();
+    return selector;
+}
+
+CSSSelectorList CSSParser::parsePageSelector(CSSParserTokenRange range, StyleSheetContents* styleSheet)
+{
+    // https://drafts.csswg.org/css-page/#syntax-page-selector
+    // @page <page-selector-list>? { ... }, where <page-selector-list> = <page-selector>#.
     range.consumeWhitespace();
-    if (!range.atEnd())
-        return { }; // Parse error; extra tokens in @page selector
 
-    auto& defaultNamespace = styleSheet ? styleSheet->defaultNamespace() : starAtom();
-
-    std::unique_ptr<MutableCSSSelector> selector;
-    if (!typeSelector.isNull() && pseudo.isNull())
-        selector = makeUnique<MutableCSSSelector>(QualifiedName(nullAtom(), typeSelector, defaultNamespace));
-    else {
-        selector = makeUnique<MutableCSSSelector>();
-        if (!pseudo.isNull()) {
-            selector = std::unique_ptr<MutableCSSSelector>(MutableCSSSelector::parsePagePseudoSelector(pseudo));
-            if (!selector || selector->match() != CSSSelector::Match::PagePseudoClass)
-                return { };
-        }
-        if (!typeSelector.isNull())
-            selector->appendTagInComplexSelector(QualifiedName(nullAtom(), typeSelector, defaultNamespace));
+    if (range.atEnd()) {
+        auto selector = makeUnique<MutableCSSSelector>();
+        selector->setForPage();
+        return CSSSelectorList { MutableCSSSelectorList::from(WTF::move(selector)) };
     }
 
-    selector->setForPage();
-    return CSSSelectorList { MutableCSSSelectorList::from(WTF::move(selector)) };
+    MutableCSSSelectorList selectorList;
+    while (true) {
+        auto selector = consumePageSelector(range, styleSheet);
+        if (!selector)
+            return { };
+        selectorList.append(WTF::move(selector));
+
+        range.consumeWhitespace();
+        if (range.atEnd())
+            break;
+        if (range.peek().type() != CommaToken)
+            return { };
+        range.consume();
+        range.consumeWhitespace();
+    }
+
+    return CSSSelectorList { WTF::move(selectorList) };
 }
 
 bool CSSParser::supportsDeclaration(CSSParserTokenRange& range)
@@ -1583,7 +1601,7 @@ static void validateUserAgentSheetSelector(const CSSSelectorList& selectorList)
         }
         // Don't use subject position :is(foo, bar) and similar on UA sheet before we have good optimizations for them.
         // Selectors like this should be expanded manually.
-        ASSERT_WITH_MESSAGE(hasBucketedSelector || !hasLogicalCombination, "Subject position selector list in '%s' not allowed in user-agent stylesheet", makeUTF8CString(complexSelector.selectorText()));
+        ASSERT_WITH_MESSAGE(hasBucketedSelector || !hasLogicalCombination, "Subject position selector list in '%s' not allowed in user-agent stylesheet", complexSelector.selectorText());
     };
 
     for (auto& complexSelector : selectorList)

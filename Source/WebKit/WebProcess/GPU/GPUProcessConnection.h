@@ -35,16 +35,20 @@
 #include "RemoteGraphicsContextGLIdentifier.h"
 #include "RemoteRenderingBackendIdentifier.h"
 #include "StreamServerConnection.h"
-#include "WebGPUIdentifier.h"
 #include <WebCore/AudioSession.h>
 #include <WebCore/MediaSessionIdentifier.h>
 #include <WebCore/PlatformMediaSession.h>
 #include <WebCore/SharedMemory.h>
 #include <wtf/AbstractThreadSafeRefCountedAndCanMakeWeakPtr.h>
 #include <wtf/Forward.h>
+#include <wtf/MainThread.h>
 #include <wtf/RefCounted.h>
 #include <wtf/ThreadSafeWeakHashSet.h>
 #include <wtf/text/WTFString.h>
+
+#if ENABLE(WEBGPU)
+#include "WebGPUIdentifier.h"
+#endif
 
 namespace WebCore {
 class CAAudioStreamDescription;
@@ -64,6 +68,7 @@ class DisplayListData;
 class RemoteAudioSourceProviderManager;
 class RemoteMediaPlayerManager;
 class RemoteSharedResourceCacheProxy;
+class SampleBufferDisplayLayer;
 class SampleBufferDisplayLayerManager;
 class WebPage;
 struct GPUProcessConnectionInfo;
@@ -74,7 +79,7 @@ struct WebPageCreationParameters;
 class RemoteVideoFrameObjectHeapProxy;
 #endif
 
-class GPUProcessConnection : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<GPUProcessConnection>, public IPC::Connection::Client {
+class GPUProcessConnection : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<GPUProcessConnection, WTF::DestructionThread::MainRunLoop>, public IPC::Connection::Client {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(GPUProcessConnection);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(GPUProcessConnection);
 public:
@@ -94,7 +99,8 @@ public:
 #endif
     Ref<RemoteSharedResourceCacheProxy> sharedResourceCache();
 #if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
-    SampleBufferDisplayLayerManager& sampleBufferDisplayLayerManager() LIFETIME_BOUND;
+    void addSampleBufferDisplayLayer(SampleBufferDisplayLayer&);
+    void removeSampleBufferDisplayLayer(SampleBufferDisplayLayer&);
     void resetAudioMediaStreamTrackRendererInternalUnit(AudioMediaStreamTrackRendererInternalUnitIdentifier);
 #endif
 #if ENABLE(VIDEO)
@@ -113,8 +119,8 @@ public:
     void destroyVisibilityPropagationContextForPage(WebPage&);
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
-    void setMediaPlaybackEnvironment(WebCore::PageIdentifier, const String&);
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+    void setMediaPlaybackEnvironment(WebCore::PageIdentifier, const String& environment, const String& environmentURL);
     void setDisplayCaptureEnvironment(WebCore::PageIdentifier, const String&);
 #endif
 
@@ -126,8 +132,10 @@ public:
     void createGraphicsContextGL(RemoteGraphicsContextGLIdentifier, const WebCore::GraphicsContextGLAttributes&, RemoteRenderingBackendIdentifier, IPC::StreamServerConnection::Handle&&);
     void releaseGraphicsContextGL(RemoteGraphicsContextGLIdentifier);
 #endif
+#if ENABLE(WEBGPU)
     void createGPU(RemoteGPUIdentifier, RemoteRenderingBackendIdentifier, IPC::StreamServerConnection::Handle&&);
     void releaseGPU(RemoteGPUIdentifier);
+#endif
 
     class Client : public AbstractThreadSafeRefCountedAndCanMakeWeakPtr {
     public:
@@ -165,6 +173,10 @@ private:
 
 #if PLATFORM(COCOA)
     void drawDisplayListToPDF(DisplayListData&&, const WebCore::FloatSize&, CompletionHandler<void(RefPtr<WebCore::SharedBuffer>&&)>&&);
+#endif
+
+#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+    SampleBufferDisplayLayerManager& sampleBufferDisplayLayerManager() LIFETIME_BOUND;
 #endif
 
     // The connection from the web process to the GPU process.

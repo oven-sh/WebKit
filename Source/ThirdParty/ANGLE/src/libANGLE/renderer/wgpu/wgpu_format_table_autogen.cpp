@@ -25,7 +25,7 @@ void Format::initialize(const angle::Format &angleFormat)
     {
         case angle::FormatID::A16_FLOAT:
             mIntendedGLFormat         = GL_ALPHA16F_EXT;
-            mActualImageFormatID      = angle::FormatID::R16_FLOAT;
+            mActualImageFormatID      = angle::FormatID::R16G16B16A16_FLOAT;
             mImageInitializerFunction = nullptr;
             mIsRenderable             = true;
 
@@ -97,7 +97,7 @@ void Format::initialize(const angle::Format &angleFormat)
 
         case angle::FormatID::A32_FLOAT:
             mIntendedGLFormat         = GL_ALPHA32F_EXT;
-            mActualImageFormatID      = angle::FormatID::R32_FLOAT;
+            mActualImageFormatID      = angle::FormatID::R32G32B32A32_FLOAT;
             mImageInitializerFunction = nullptr;
             mIsRenderable             = true;
 
@@ -105,7 +105,7 @@ void Format::initialize(const angle::Format &angleFormat)
 
         case angle::FormatID::A8_UNORM:
             mIntendedGLFormat         = GL_ALPHA8_EXT;
-            mActualImageFormatID      = angle::FormatID::R8_UNORM;
+            mActualImageFormatID      = angle::FormatID::R8G8B8A8_UNORM;
             mImageInitializerFunction = nullptr;
             mIsRenderable             = true;
 
@@ -927,23 +927,24 @@ void Format::initialize(const angle::Format &angleFormat)
 
         case angle::FormatID::L16A16_FLOAT:
             mIntendedGLFormat         = GL_LUMINANCE_ALPHA16F_EXT;
-            mActualImageFormatID      = angle::FormatID::R16G16_FLOAT;
+            mActualImageFormatID      = angle::FormatID::R16G16B16A16_FLOAT;
             mImageInitializerFunction = nullptr;
             mIsRenderable             = true;
 
             break;
 
         case angle::FormatID::L16_FLOAT:
-            mIntendedGLFormat         = GL_LUMINANCE16F_EXT;
-            mActualImageFormatID      = angle::FormatID::R16_FLOAT;
-            mImageInitializerFunction = nullptr;
-            mIsRenderable             = true;
+            mIntendedGLFormat    = GL_LUMINANCE16F_EXT;
+            mActualImageFormatID = angle::FormatID::R16G16B16A16_FLOAT;
+            mImageInitializerFunction =
+                Initialize4ComponentData<GLhalf, 0x0000, 0x0000, 0x0000, gl::Float16One>;
+            mIsRenderable = true;
 
             break;
 
         case angle::FormatID::L32A32_FLOAT:
             mIntendedGLFormat         = GL_LUMINANCE_ALPHA32F_EXT;
-            mActualImageFormatID      = angle::FormatID::R32G32_FLOAT;
+            mActualImageFormatID      = angle::FormatID::R32G32B32A32_FLOAT;
             mImageInitializerFunction = nullptr;
             mIsRenderable             = true;
 
@@ -951,19 +952,24 @@ void Format::initialize(const angle::Format &angleFormat)
 
         case angle::FormatID::L32_FLOAT:
             mIntendedGLFormat         = GL_LUMINANCE32F_EXT;
-            mActualImageFormatID      = angle::FormatID::R32_FLOAT;
-            mImageInitializerFunction = nullptr;
+            mActualImageFormatID      = angle::FormatID::R32G32B32A32_FLOAT;
+            mImageInitializerFunction = Initialize4ComponentData<GLfloat, 0x00000000, 0x00000000,
+                                                                 0x00000000, gl::Float32One>;
             mIsRenderable             = true;
 
             break;
 
         case angle::FormatID::L4A4_UNORM:
-            // This format is not implemented in WebGPU.
+            mIntendedGLFormat         = GL_LUMINANCE4_ALPHA4_OES;
+            mActualImageFormatID      = angle::FormatID::R8G8B8A8_UNORM;
+            mImageInitializerFunction = nullptr;
+            mIsRenderable             = true;
+
             break;
 
         case angle::FormatID::L8A8_UNORM:
             mIntendedGLFormat         = GL_LUMINANCE8_ALPHA8_EXT;
-            mActualImageFormatID      = angle::FormatID::R8G8_UNORM;
+            mActualImageFormatID      = angle::FormatID::R8G8B8A8_UNORM;
             mImageInitializerFunction = nullptr;
             mIsRenderable             = true;
 
@@ -971,8 +977,8 @@ void Format::initialize(const angle::Format &angleFormat)
 
         case angle::FormatID::L8_UNORM:
             mIntendedGLFormat         = GL_LUMINANCE8_EXT;
-            mActualImageFormatID      = angle::FormatID::R8_UNORM;
-            mImageInitializerFunction = nullptr;
+            mActualImageFormatID      = angle::FormatID::R8G8B8A8_UNORM;
+            mImageInitializerFunction = Initialize4ComponentData<GLubyte, 0x00, 0x00, 0x00, 0xFF>;
             mIsRenderable             = true;
 
             break;
@@ -1100,11 +1106,7 @@ void Format::initialize(const angle::Format &angleFormat)
             break;
 
         case angle::FormatID::R10G10B10A2_SINT:
-            mIntendedGLFormat         = GL_RGB10_A2_SINT_ANGLEX;
-            mActualImageFormatID      = angle::FormatID::R10G10B10A2_SINT;
-            mImageInitializerFunction = nullptr;
-            mIsRenderable             = true;
-
+            // This format is not implemented in WebGPU.
             break;
 
         case angle::FormatID::R10G10B10A2_SNORM:
@@ -1124,10 +1126,12 @@ void Format::initialize(const angle::Format &angleFormat)
             break;
 
         case angle::FormatID::R10G10B10A2_UINT:
-            mIntendedGLFormat = GL_RGB10_A2UI;
-
-            mActualBufferFormatID = angle::FormatID::R16G16B16A16_UINT;
-            mVertexLoadFunction   = CopyXYZ10W2ToXYZWFloatVertexData<false, false, false, false>;
+            mIntendedGLFormat         = GL_RGB10_A2UI;
+            mActualImageFormatID      = angle::FormatID::R10G10B10A2_UINT;
+            mImageInitializerFunction = nullptr;
+            mIsRenderable             = true;
+            mActualBufferFormatID     = angle::FormatID::R16G16B16A16_UINT;
+            mVertexLoadFunction = CopyXYZ10W2ToXYZWFloatVertexData<false, false, false, false>;
             mVertexLoadRequiresConversion = true;
             break;
 
@@ -1280,7 +1284,14 @@ void Format::initialize(const angle::Format &angleFormat)
             break;
 
         case angle::FormatID::R16G16B16_UINT:
-            // This format is not implemented in WebGPU.
+            mIntendedGLFormat    = GL_RGB16UI;
+            mActualImageFormatID = angle::FormatID::R16G16B16A16_UINT;
+            mImageInitializerFunction =
+                Initialize4ComponentData<GLushort, 0x0000, 0x0000, 0x0000, 0x0001>;
+            mIsRenderable                 = true;
+            mActualBufferFormatID         = angle::FormatID::R16G16B16A16_UINT;
+            mVertexLoadFunction           = CopyNativeVertexData<GLushort, 3, 4, 1>;
+            mVertexLoadRequiresConversion = true;
             break;
 
         case angle::FormatID::R16G16B16_UNORM:
@@ -1367,27 +1378,33 @@ void Format::initialize(const angle::Format &angleFormat)
             break;
 
         case angle::FormatID::R16_FLOAT:
-            mIntendedGLFormat         = GL_R16F;
-            mActualImageFormatID      = angle::FormatID::R16_FLOAT;
-            mImageInitializerFunction = nullptr;
-            mIsRenderable             = true;
-
+            mIntendedGLFormat             = GL_R16F;
+            mActualImageFormatID          = angle::FormatID::R16_FLOAT;
+            mImageInitializerFunction     = nullptr;
+            mIsRenderable                 = true;
+            mActualBufferFormatID         = angle::FormatID::R16_FLOAT;
+            mVertexLoadFunction           = CopyNativeVertexData<GLhalf, 1, 1, 0>;
+            mVertexLoadRequiresConversion = false;
             break;
 
         case angle::FormatID::R16_SINT:
-            mIntendedGLFormat         = GL_R16I;
-            mActualImageFormatID      = angle::FormatID::R16_SINT;
-            mImageInitializerFunction = nullptr;
-            mIsRenderable             = true;
-
+            mIntendedGLFormat             = GL_R16I;
+            mActualImageFormatID          = angle::FormatID::R16_SINT;
+            mImageInitializerFunction     = nullptr;
+            mIsRenderable                 = true;
+            mActualBufferFormatID         = angle::FormatID::R16_SINT;
+            mVertexLoadFunction           = CopyNativeVertexData<GLshort, 1, 1, 0>;
+            mVertexLoadRequiresConversion = false;
             break;
 
         case angle::FormatID::R16_SNORM:
-            mIntendedGLFormat         = GL_R16_SNORM_EXT;
-            mActualImageFormatID      = angle::FormatID::R16_SNORM;
-            mImageInitializerFunction = nullptr;
-            mIsRenderable             = false;
-
+            mIntendedGLFormat             = GL_R16_SNORM_EXT;
+            mActualImageFormatID          = angle::FormatID::R16_SNORM;
+            mImageInitializerFunction     = nullptr;
+            mIsRenderable                 = false;
+            mActualBufferFormatID         = angle::FormatID::R16_SNORM;
+            mVertexLoadFunction           = CopyNativeVertexData<GLshort, 1, 1, 0>;
+            mVertexLoadRequiresConversion = false;
             break;
 
         case angle::FormatID::R16_SSCALED:
@@ -1399,11 +1416,13 @@ void Format::initialize(const angle::Format &angleFormat)
             break;
 
         case angle::FormatID::R16_UINT:
-            mIntendedGLFormat         = GL_R16UI;
-            mActualImageFormatID      = angle::FormatID::R16_UINT;
-            mImageInitializerFunction = nullptr;
-            mIsRenderable             = true;
-
+            mIntendedGLFormat             = GL_R16UI;
+            mActualImageFormatID          = angle::FormatID::R16_UINT;
+            mImageInitializerFunction     = nullptr;
+            mIsRenderable                 = true;
+            mActualBufferFormatID         = angle::FormatID::R16_UINT;
+            mVertexLoadFunction           = CopyNativeVertexData<GLushort, 1, 1, 0>;
+            mVertexLoadRequiresConversion = false;
             break;
 
         case angle::FormatID::R16_UNORM:
@@ -1411,9 +1430,9 @@ void Format::initialize(const angle::Format &angleFormat)
             mActualImageFormatID          = angle::FormatID::R16_UNORM;
             mImageInitializerFunction     = nullptr;
             mIsRenderable                 = true;
-            mActualBufferFormatID         = angle::FormatID::R16G16_UNORM;
-            mVertexLoadFunction           = CopyNativeVertexData<GLushort, 1, 2, 0>;
-            mVertexLoadRequiresConversion = true;
+            mActualBufferFormatID         = angle::FormatID::R16_UNORM;
+            mVertexLoadFunction           = CopyNativeVertexData<GLushort, 1, 1, 0>;
+            mVertexLoadRequiresConversion = false;
             break;
 
         case angle::FormatID::R16_USCALED:
@@ -1503,10 +1522,13 @@ void Format::initialize(const angle::Format &angleFormat)
             break;
 
         case angle::FormatID::R32G32B32_FLOAT:
-            mIntendedGLFormat = GL_RGB32F;
-
-            mActualBufferFormatID         = angle::FormatID::R32G32B32_FLOAT;
-            mVertexLoadFunction           = CopyNativeVertexData<GLfloat, 3, 3, 0>;
+            mIntendedGLFormat         = GL_RGB32F;
+            mActualImageFormatID      = angle::FormatID::R32G32B32A32_FLOAT;
+            mImageInitializerFunction = Initialize4ComponentData<GLfloat, 0x00000000, 0x00000000,
+                                                                 0x00000000, gl::Float32One>;
+            mIsRenderable             = true;
+            mActualBufferFormatID     = angle::FormatID::R32G32B32_FLOAT;
+            mVertexLoadFunction       = CopyNativeVertexData<GLfloat, 3, 3, 0>;
             mVertexLoadRequiresConversion = false;
             break;
 
@@ -1538,8 +1560,11 @@ void Format::initialize(const angle::Format &angleFormat)
             break;
 
         case angle::FormatID::R32G32B32_UINT:
-            mIntendedGLFormat = GL_RGB32UI;
-
+            mIntendedGLFormat    = GL_RGB32UI;
+            mActualImageFormatID = angle::FormatID::R32G32B32A32_UINT;
+            mImageInitializerFunction =
+                Initialize4ComponentData<GLuint, 0x00000000, 0x00000000, 0x00000000, 0x00000001>;
+            mIsRenderable = true;
             {
                 static constexpr BufferFormatInitInfo kInfo[] = {
                     {angle::FormatID::R32G32B32_UINT, CopyNativeVertexData<GLuint, 3, 3, 0>, false},
@@ -1892,20 +1917,19 @@ void Format::initialize(const angle::Format &angleFormat)
             mActualImageFormatID          = angle::FormatID::R8G8_SINT;
             mImageInitializerFunction     = nullptr;
             mIsRenderable                 = true;
-            mActualBufferFormatID         = angle::FormatID::R8G8B8A8_SINT;
-            mVertexLoadFunction           = CopyNativeVertexData<GLbyte, 2, 4, 1>;
-            mVertexLoadRequiresConversion = true;
+            mActualBufferFormatID         = angle::FormatID::R8G8_SINT;
+            mVertexLoadFunction           = CopyNativeVertexData<GLbyte, 2, 2, 0>;
+            mVertexLoadRequiresConversion = false;
             break;
 
         case angle::FormatID::R8G8_SNORM:
-            mIntendedGLFormat         = GL_RG8_SNORM;
-            mActualImageFormatID      = angle::FormatID::R8G8_SNORM;
-            mImageInitializerFunction = nullptr;
-            mIsRenderable             = false;
-            mActualBufferFormatID     = angle::FormatID::R8G8B8A8_SNORM;
-            mVertexLoadFunction =
-                CopyNativeVertexData<GLbyte, 2, 4, std::numeric_limits<GLbyte>::max()>;
-            mVertexLoadRequiresConversion = true;
+            mIntendedGLFormat             = GL_RG8_SNORM;
+            mActualImageFormatID          = angle::FormatID::R8G8_SNORM;
+            mImageInitializerFunction     = nullptr;
+            mIsRenderable                 = false;
+            mActualBufferFormatID         = angle::FormatID::R8G8_SNORM;
+            mVertexLoadFunction           = CopyNativeVertexData<GLbyte, 2, 2, 0>;
+            mVertexLoadRequiresConversion = false;
             break;
 
         case angle::FormatID::R8G8_SSCALED:
@@ -1921,20 +1945,19 @@ void Format::initialize(const angle::Format &angleFormat)
             mActualImageFormatID          = angle::FormatID::R8G8_UINT;
             mImageInitializerFunction     = nullptr;
             mIsRenderable                 = true;
-            mActualBufferFormatID         = angle::FormatID::R8G8B8A8_UINT;
-            mVertexLoadFunction           = CopyNativeVertexData<GLubyte, 2, 4, 1>;
-            mVertexLoadRequiresConversion = true;
+            mActualBufferFormatID         = angle::FormatID::R8G8_UINT;
+            mVertexLoadFunction           = CopyNativeVertexData<GLubyte, 2, 2, 0>;
+            mVertexLoadRequiresConversion = false;
             break;
 
         case angle::FormatID::R8G8_UNORM:
-            mIntendedGLFormat         = GL_RG8;
-            mActualImageFormatID      = angle::FormatID::R8G8_UNORM;
-            mImageInitializerFunction = nullptr;
-            mIsRenderable             = true;
-            mActualBufferFormatID     = angle::FormatID::R8G8B8A8_UNORM;
-            mVertexLoadFunction =
-                CopyNativeVertexData<GLubyte, 2, 4, std::numeric_limits<GLubyte>::max()>;
-            mVertexLoadRequiresConversion = true;
+            mIntendedGLFormat             = GL_RG8;
+            mActualImageFormatID          = angle::FormatID::R8G8_UNORM;
+            mImageInitializerFunction     = nullptr;
+            mIsRenderable                 = true;
+            mActualBufferFormatID         = angle::FormatID::R8G8_UNORM;
+            mVertexLoadFunction           = CopyNativeVertexData<GLubyte, 2, 2, 0>;
+            mVertexLoadRequiresConversion = false;
             break;
 
         case angle::FormatID::R8G8_UNORM_SRGB:
@@ -1954,20 +1977,19 @@ void Format::initialize(const angle::Format &angleFormat)
             mActualImageFormatID          = angle::FormatID::R8_SINT;
             mImageInitializerFunction     = nullptr;
             mIsRenderable                 = true;
-            mActualBufferFormatID         = angle::FormatID::R8G8B8A8_SINT;
-            mVertexLoadFunction           = CopyNativeVertexData<GLbyte, 1, 4, 1>;
-            mVertexLoadRequiresConversion = true;
+            mActualBufferFormatID         = angle::FormatID::R8_SINT;
+            mVertexLoadFunction           = CopyNativeVertexData<GLbyte, 1, 1, 0>;
+            mVertexLoadRequiresConversion = false;
             break;
 
         case angle::FormatID::R8_SNORM:
-            mIntendedGLFormat         = GL_R8_SNORM;
-            mActualImageFormatID      = angle::FormatID::R8_SNORM;
-            mImageInitializerFunction = nullptr;
-            mIsRenderable             = false;
-            mActualBufferFormatID     = angle::FormatID::R8G8B8A8_SNORM;
-            mVertexLoadFunction =
-                CopyNativeVertexData<GLbyte, 1, 4, std::numeric_limits<GLbyte>::max()>;
-            mVertexLoadRequiresConversion = true;
+            mIntendedGLFormat             = GL_R8_SNORM;
+            mActualImageFormatID          = angle::FormatID::R8_SNORM;
+            mImageInitializerFunction     = nullptr;
+            mIsRenderable                 = false;
+            mActualBufferFormatID         = angle::FormatID::R8_SNORM;
+            mVertexLoadFunction           = CopyNativeVertexData<GLbyte, 1, 1, 0>;
+            mVertexLoadRequiresConversion = false;
             break;
 
         case angle::FormatID::R8_SSCALED:
@@ -1983,20 +2005,19 @@ void Format::initialize(const angle::Format &angleFormat)
             mActualImageFormatID          = angle::FormatID::R8_UINT;
             mImageInitializerFunction     = nullptr;
             mIsRenderable                 = true;
-            mActualBufferFormatID         = angle::FormatID::R8G8B8A8_UINT;
-            mVertexLoadFunction           = CopyNativeVertexData<GLubyte, 1, 4, 1>;
-            mVertexLoadRequiresConversion = true;
+            mActualBufferFormatID         = angle::FormatID::R8_UINT;
+            mVertexLoadFunction           = CopyNativeVertexData<GLubyte, 1, 1, 0>;
+            mVertexLoadRequiresConversion = false;
             break;
 
         case angle::FormatID::R8_UNORM:
-            mIntendedGLFormat         = GL_R8;
-            mActualImageFormatID      = angle::FormatID::R8_UNORM;
-            mImageInitializerFunction = nullptr;
-            mIsRenderable             = true;
-            mActualBufferFormatID     = angle::FormatID::R8G8B8A8_UNORM;
-            mVertexLoadFunction =
-                CopyNativeVertexData<GLubyte, 1, 4, std::numeric_limits<GLubyte>::max()>;
-            mVertexLoadRequiresConversion = true;
+            mIntendedGLFormat             = GL_R8;
+            mActualImageFormatID          = angle::FormatID::R8_UNORM;
+            mImageInitializerFunction     = nullptr;
+            mIsRenderable                 = true;
+            mActualBufferFormatID         = angle::FormatID::R8_UNORM;
+            mVertexLoadFunction           = CopyNativeVertexData<GLubyte, 1, 1, 0>;
+            mVertexLoadRequiresConversion = false;
             break;
 
         case angle::FormatID::R8_UNORM_SRGB:
@@ -2162,7 +2183,7 @@ WGPUTextureFormat GetWgpuTextureFormatFromFormatID(angle::FormatID formatID)
         {angle::FormatID::EXTERNAL6, WGPUTextureFormat_Undefined},
         {angle::FormatID::EXTERNAL7, WGPUTextureFormat_Undefined},
         {angle::FormatID::NONE, WGPUTextureFormat_Undefined},
-        {angle::FormatID::R10G10B10A2_SINT, WGPUTextureFormat_RGB10A2Uint},
+        {angle::FormatID::R10G10B10A2_UINT, WGPUTextureFormat_RGB10A2Uint},
         {angle::FormatID::R10G10B10A2_UNORM, WGPUTextureFormat_RGB10A2Unorm},
         {angle::FormatID::R11G11B10_FLOAT, WGPUTextureFormat_RG11B10Ufloat},
         {angle::FormatID::R16G16B16A16_FLOAT, WGPUTextureFormat_RGBA16Float},
@@ -2329,7 +2350,7 @@ angle::FormatID GetFormatIDFromWgpuTextureFormat(WGPUTextureFormat wgpuFormat)
         case WGPUTextureFormat_Undefined:
             return angle::FormatID::NONE;
         case WGPUTextureFormat_RGB10A2Uint:
-            return angle::FormatID::R10G10B10A2_SINT;
+            return angle::FormatID::R10G10B10A2_UINT;
         case WGPUTextureFormat_RGB10A2Unorm:
             return angle::FormatID::R10G10B10A2_UNORM;
         case WGPUTextureFormat_RG11B10Ufloat:
@@ -2442,6 +2463,11 @@ WGPUVertexFormat GetWgpuVertexFormatFromFormatID(angle::FormatID formatID)
         {angle::FormatID::R16G16_SNORM, WGPUVertexFormat_Snorm16x2},
         {angle::FormatID::R16G16_UINT, WGPUVertexFormat_Uint16x2},
         {angle::FormatID::R16G16_UNORM, WGPUVertexFormat_Unorm16x2},
+        {angle::FormatID::R16_FLOAT, WGPUVertexFormat_Float16},
+        {angle::FormatID::R16_SINT, WGPUVertexFormat_Sint16},
+        {angle::FormatID::R16_SNORM, WGPUVertexFormat_Snorm16},
+        {angle::FormatID::R16_UINT, WGPUVertexFormat_Uint16},
+        {angle::FormatID::R16_UNORM, WGPUVertexFormat_Unorm16},
         {angle::FormatID::R32G32B32A32_FLOAT, WGPUVertexFormat_Float32x4},
         {angle::FormatID::R32G32B32A32_SINT, WGPUVertexFormat_Sint32x4},
         {angle::FormatID::R32G32B32A32_UINT, WGPUVertexFormat_Uint32x4},
@@ -2457,7 +2483,15 @@ WGPUVertexFormat GetWgpuVertexFormatFromFormatID(angle::FormatID formatID)
         {angle::FormatID::R8G8B8A8_SINT, WGPUVertexFormat_Sint8x4},
         {angle::FormatID::R8G8B8A8_SNORM, WGPUVertexFormat_Snorm8x4},
         {angle::FormatID::R8G8B8A8_UINT, WGPUVertexFormat_Uint8x4},
-        {angle::FormatID::R8G8B8A8_UNORM, WGPUVertexFormat_Unorm8x4}};
+        {angle::FormatID::R8G8B8A8_UNORM, WGPUVertexFormat_Unorm8x4},
+        {angle::FormatID::R8G8_SINT, WGPUVertexFormat_Sint8x2},
+        {angle::FormatID::R8G8_SNORM, WGPUVertexFormat_Snorm8x2},
+        {angle::FormatID::R8G8_UINT, WGPUVertexFormat_Uint8x2},
+        {angle::FormatID::R8G8_UNORM, WGPUVertexFormat_Unorm8x2},
+        {angle::FormatID::R8_SINT, WGPUVertexFormat_Sint8},
+        {angle::FormatID::R8_SNORM, WGPUVertexFormat_Snorm8},
+        {angle::FormatID::R8_UINT, WGPUVertexFormat_Uint8},
+        {angle::FormatID::R8_UNORM, WGPUVertexFormat_Unorm8}};
 
     return kMap[formatID];
 }
@@ -2488,6 +2522,16 @@ angle::FormatID GetFormatIDFromWgpuBufferFormat(WGPUVertexFormat wgpuFormat)
             return angle::FormatID::R16G16_UINT;
         case WGPUVertexFormat_Unorm16x2:
             return angle::FormatID::R16G16_UNORM;
+        case WGPUVertexFormat_Float16:
+            return angle::FormatID::R16_FLOAT;
+        case WGPUVertexFormat_Sint16:
+            return angle::FormatID::R16_SINT;
+        case WGPUVertexFormat_Snorm16:
+            return angle::FormatID::R16_SNORM;
+        case WGPUVertexFormat_Uint16:
+            return angle::FormatID::R16_UINT;
+        case WGPUVertexFormat_Unorm16:
+            return angle::FormatID::R16_UNORM;
         case WGPUVertexFormat_Float32x4:
             return angle::FormatID::R32G32B32A32_FLOAT;
         case WGPUVertexFormat_Sint32x4:
@@ -2520,6 +2564,22 @@ angle::FormatID GetFormatIDFromWgpuBufferFormat(WGPUVertexFormat wgpuFormat)
             return angle::FormatID::R8G8B8A8_UINT;
         case WGPUVertexFormat_Unorm8x4:
             return angle::FormatID::R8G8B8A8_UNORM;
+        case WGPUVertexFormat_Sint8x2:
+            return angle::FormatID::R8G8_SINT;
+        case WGPUVertexFormat_Snorm8x2:
+            return angle::FormatID::R8G8_SNORM;
+        case WGPUVertexFormat_Uint8x2:
+            return angle::FormatID::R8G8_UINT;
+        case WGPUVertexFormat_Unorm8x2:
+            return angle::FormatID::R8G8_UNORM;
+        case WGPUVertexFormat_Sint8:
+            return angle::FormatID::R8_SINT;
+        case WGPUVertexFormat_Snorm8:
+            return angle::FormatID::R8_SNORM;
+        case WGPUVertexFormat_Uint8:
+            return angle::FormatID::R8_UINT;
+        case WGPUVertexFormat_Unorm8:
+            return angle::FormatID::R8_UNORM;
 
         default:
             UNREACHABLE();

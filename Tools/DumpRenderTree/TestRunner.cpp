@@ -2126,8 +2126,8 @@ void TestRunner::waitToDumpWatchdogTimerFired()
     fputs("FAIL: Timed out waiting for notifyDone to be called\n", testResult);
 
     auto logs = getAndResetAccumulatedLogs();
-    if (!logs.isEmpty())
-        SAFE_FPRINTF(testResult, "Logs accumulated during test run:\n%s\n", makeUTF8CString(logs));
+    if (!isEmpty(logs))
+        SAFE_FPRINTF(testResult, "Logs accumulated during test run:\n%s\n", logs);
 
     notifyDone();
 }

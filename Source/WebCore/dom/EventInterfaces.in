@@ -11,6 +11,7 @@ BackgroundFetchUpdateUIEvent
 BeforeLoadEvent interfaceName=Event
 BeforeUnloadEvent
 BufferedChangeEvent conditional=MEDIA_SOURCE
+CameraMovedEvent conditional=VIDEO
 ClipboardEvent
 CloseEvent
 CommandEvent
@@ -111,5 +112,5 @@ XRReferenceSpaceEvent conditional=WEBXR
 XRSessionEvent conditional=WEBXR
 NotificationEvent conditional=NOTIFICATION_EVENT
 ContentVisibilityAutoStateChangeEvent
-GPUUncapturedErrorEvent
+GPUUncapturedErrorEvent conditional=WEBGPU
 CanvasPaintEvent

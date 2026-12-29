@@ -31,13 +31,13 @@
 
 #include "ARKitBadgeSystemImage.h"
 #include "AbortSignal.h"
+#include "CSSPropertyParserConsumer+ColorInlines.h"
 #include "CommonAtomStrings.h"
 #include "ContainerNodeInlines.h"
 #include "DOMMatrixReadOnly.h"
 #include "DOMPointReadOnly.h"
 #include "DOMPromiseProxy.h"
 #include "DiagnosticLoggingClient.h"
-#include "DocumentEventLoop.h"
 #include "DocumentPage.h"
 #include "DocumentQuirks.h"
 #include "DocumentResourceLoader.h"
@@ -92,6 +92,7 @@
 #include "ScreenProperties.h"
 #include "ScriptController.h"
 #include "Settings.h"
+#include "TaskSource.h"
 #include <JavaScriptCore/ConsoleTypes.h>
 #include <JavaScriptCore/HeapInlines.h>
 #include <WebCore/HTTPStatusCodes.h>
@@ -248,7 +249,7 @@ NODELETE static bool isSupportedModelType(const AtomString& type)
     return type.isEmpty() || MIMETypeRegistry::isSupportedModelMIMEType(type);
 }
 
-URL HTMLModelElement::selectModelSource() const
+auto HTMLModelElement::selectModelSource() const -> SelectedModelSource
 {
     // FIXME: This should probably work more like media element resource
     // selection, where if a <source> element fails to load, an error event
@@ -257,8 +258,11 @@ URL HTMLModelElement::selectModelSource() const
     if (!document().hasBrowsingContext())
         return { };
 
+    bool isSTLEnabled = document().settings().modelElementSTLEnabled();
+    auto& surfaceColor = isSTLEnabled ? attributeWithoutSynchronization(surfacecolorAttr) : nullAtom();
+
     if (auto src = getNonEmptyURLAttribute(srcAttr); src.isValid())
-        return src;
+        return { WTF::move(src), surfaceColor };
 
     Ref document = this->document();
     for (Ref element : childrenOfType<HTMLSourceElement>(*this)) {
@@ -266,15 +270,23 @@ URL HTMLModelElement::selectModelSource() const
         if (!isSupportedModelType(type))
             continue;
 
-        if (MIMETypeRegistry::isSTLMIMEType(type) && !document->settings().modelElementSTLEnabled())
+        if (MIMETypeRegistry::isSTLMIMEType(type) && !isSTLEnabled)
             continue;
 
         auto& queries = element->parsedMediaAttribute(document);
         if (!queries.isEmpty() && !MQ::MediaQueryEvaluator { screenAtom(), document }.evaluate(queries))
             continue;
 
-        if (auto src = element->getNonEmptyURLAttribute(srcAttr); src.isValid())
-            return src;
+        auto rawSrc = element->attributeWithoutSynchronization(srcAttr).string().trim(isASCIIWhitespace);
+        if (!rawSrc.isEmpty()) {
+            if (auto src = document->encodingParseURL(rawSrc); src.isValid()) {
+                bool mayBeSTL = isSTLEnabled && (type.isEmpty() || MIMETypeRegistry::isSTLMIMEType(type));
+                if (!mayBeSTL)
+                    return { WTF::move(src), nullAtom() };
+                auto& sourceSurfaceColor = element->attributeWithoutSynchronization(surfacecolorAttr);
+                return { WTF::move(src), sourceSurfaceColor.isNull() ? surfaceColor : sourceSurfaceColor };
+            }
+        }
     }
 
     return { };
@@ -282,7 +294,8 @@ URL HTMLModelElement::selectModelSource() const
 
 void HTMLModelElement::sourcesChanged()
 {
-    setSourceURL(selectModelSource());
+    auto [url, surfaceColor] = selectModelSource();
+    setSource(url, surfaceColor);
 }
 
 CachedResourceRequest HTMLModelElement::createResourceRequest(const URL& resourceURL, FetchOptions::Destination destination)
@@ -305,13 +318,14 @@ CachedResourceRequest HTMLModelElement::createResourceRequest(const URL& resourc
     return request;
 }
 
-void HTMLModelElement::setSourceURL(const URL& url)
+void HTMLModelElement::setSource(const URL& url, const AtomString& surfaceColor)
 {
-    if (url == m_sourceURL)
+    if (url == m_sourceURL && surfaceColor == m_surfaceColor)
         return;
 
     bool rendersFallbackContentBefore = rendersFallbackContent();
     m_sourceURL = url;
+    m_surfaceColor = surfaceColor;
 
     m_data.reset();
     m_dataMemoryCost.store(0, std::memory_order_relaxed);
@@ -393,8 +407,12 @@ void HTMLModelElement::updatePlayerVisibility()
             return;
         }
 
-        if (isModelDeferred())
-            startLoadModelTimer();
+        if (isModelDeferred()) {
+            if (controller->isPortalVisible())
+                sourceRequestResource();
+            else
+                startLoadModelTimer();
+        }
         return;
     }
 #endif
@@ -492,6 +510,14 @@ RefPtr<const Element> HTMLModelElement::findPortalAncestor() const
 bool HTMLModelElement::isInsidePortal() const
 {
     return !!findPortalAncestor();
+}
+
+void HTMLModelElement::displayInsidePortalMayHaveChanged()
+{
+    queueTaskKeepingObjectAlive(*this, TaskSource::DOMManipulation, [](auto& element) {
+        if (CheckedPtr controller = element.findPortalController())
+            controller->childModelDidChange(element);
+    });
 }
 
 SpatialPortalController* HTMLModelElement::findPortalController() const
@@ -609,6 +635,13 @@ void HTMLModelElement::willDetachRenderers()
         page->decrementModelElementCount();
     m_didIncrementModelElementCount = false;
 #endif
+
+#if ENABLE(SPATIAL_PORTAL)
+    if (isInsidePortal()) {
+        clearDisplayContentsOrNoneStyle();
+        displayInsidePortalMayHaveChanged();
+    }
+#endif
 }
 
 // MARK: - CachedRawResourceClient overrides.
@@ -645,8 +678,8 @@ void HTMLModelElement::didFinishLoading(ModelPlayer& modelPlayer, NodeIdentifier
         RefPtr oldPlayer = m_modelPlayer;
         m_modelPlayer = std::exchange(m_pendingModelPlayer, nullptr);
 
-        if (CheckedPtr renderer = this->renderer())
-            renderer->updateFromElement();
+        if (CheckedPtr renderer = dynamicDowncast<RenderModel>(this->renderer()))
+            renderer->modelChanged();
 
         if (oldPlayer) {
             if (RefPtr provider = m_modelPlayerProvider)
@@ -665,8 +698,8 @@ void HTMLModelElement::didFinishLoading(ModelPlayer& modelPlayer, NodeIdentifier
 
     reportExtraMemoryCost();
 
-    if (CheckedPtr renderer = this->renderer())
-        renderer->updateFromElement();
+    if (CheckedPtr renderer = dynamicDowncast<RenderModel>(this->renderer()))
+        renderer->modelChanged();
     if (!m_readyPromise->isFulfilled())
         m_readyPromise->resolve(*this);
 
@@ -720,9 +753,9 @@ void HTMLModelElement::didConvertModelData(ModelPlayer& modelPlayer, Ref<SharedB
 #endif
     ASSERT(m_dataComplete);
 
-    RELEASE_LOG(ModelElement, "%p - HTMLModelElement::didConvertModelData: Received converted model data, size=%zu mimeType=%s", this, convertedData->size(), makeUTF8CString(convertedMIMEType));
+    RELEASE_LOG(ModelElement, "%p - HTMLModelElement::didConvertModelData: Received converted model data, size=%zu mimeType=%s", this, convertedData->size(), convertedMIMEType);
 
-    m_model = Model::create(WTF::move(convertedData), String { convertedMIMEType }, URL { m_sourceURL }, true /* isConverted */);
+    m_model = Model::create(WTF::move(convertedData), String { convertedMIMEType }, URL { m_sourceURL }, std::nullopt, true /* isConverted */);
     m_dataMemoryCost.store(m_model->data()->size(), std::memory_order_relaxed);
     reportExtraMemoryCost();
 }
@@ -771,8 +804,8 @@ void HTMLModelElement::didUpdate(ModelPlayer& modelPlayer)
     ASSERT_UNUSED(modelPlayer, &modelPlayer == m_modelPlayer);
 #endif
 
-    if (CheckedPtr renderer = this->renderer())
-        renderer->updateFromElement();
+    if (CheckedPtr renderer = dynamicDowncast<RenderModel>(this->renderer()))
+        renderer->modelChanged();
 }
 
 #if ENABLE(MODEL_ELEMENT_ENTITY_TRANSFORM)
@@ -1123,7 +1156,7 @@ void HTMLModelElement::startLoadModelTimer()
 
     Ref document = this->document();
     Seconds delay = document->page() && document->page()->shouldDisableModelLoadDelaysForTesting() ? 0_s : reloadModelDelay;
-    m_loadModelTimer = protect(document->eventLoop())->scheduleTask(delay, TaskSource::ModelElement, [weakThis = WeakPtr { *this }] {
+    m_loadModelTimer = document->scheduleTask(delay, TaskSource::ModelElement, [weakThis = WeakPtr { *this }] {
         if (RefPtr protectedThis = weakThis)
             protectedThis->loadModelTimerFired();
     });
@@ -1345,10 +1378,10 @@ bool HTMLModelElement::isInteractive() const
 
 void HTMLModelElement::attributeChanged(const QualifiedName& name, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason attributeModificationReason)
 {
-    if (name == srcAttr)
+    if (name == srcAttr || name == surfacecolorAttr)
         sourcesChanged();
     else if (name == interactiveAttr) {
-        if (auto* modelPlayer = m_modelPlayer.get())
+        if (RefPtr modelPlayer = m_modelPlayer)
             modelPlayer->setInteractionEnabled(isInteractive());
     }
 #if ENABLE(MODEL_ELEMENT_ANIMATIONS_CONTROL)
@@ -1629,8 +1662,8 @@ WebCore::StageModeOperation HTMLModelElement::stageMode() const
 void HTMLModelElement::updateStageMode()
 {
     auto mode = stageMode();
-    if (m_modelPlayer)
-        m_modelPlayer->setStageMode(mode);
+    if (RefPtr modelPlayer = m_modelPlayer)
+        modelPlayer->setStageMode(mode);
 
 #if ENABLE(TOUCH_EVENTS)
     if (!m_eventListener)
@@ -1660,8 +1693,8 @@ bool HTMLModelElement::hasPortal() const
 
 void HTMLModelElement::updateHasPortal()
 {
-    if (CheckedPtr renderer = this->renderer())
-        renderer->updateFromElement();
+    if (CheckedPtr renderer = dynamicDowncast<RenderModel>(this->renderer()))
+        renderer->modelChanged();
 
     if (RefPtr modelPlayer = m_modelPlayer)
         modelPlayer->setHasPortal(hasPortal());
@@ -1843,14 +1876,28 @@ static String modelMIMEType(const SharedBuffer& data, const String& contentType)
     return mimeType.isNull() ? contentType : mimeType;
 }
 
+std::optional<Color> HTMLModelElement::parsedSurfaceColor() const
+{
+    if (m_surfaceColor.isEmpty())
+        return std::nullopt;
+
+    Ref document = this->document();
+    auto color = CSSPropertyParserHelpers::parseColorRaw(m_surfaceColor, document->cssParserContext(), document);
+    if (!color.isValid()) {
+        document->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, makeString("Ignoring the surfacecolor \""_s, m_surfaceColor, "\" of the model because it is not a valid CSS color."_s));
+        return std::nullopt;
+    }
+    return color;
+}
+
 void HTMLModelElement::modelResourceFinished()
 {
     auto invalidateResourceHandleAndUpdateRenderer = [&] {
         protect(m_resource)->removeClient(*this);
         m_resource = nullptr;
 
-        if (CheckedPtr renderer = this->renderer())
-            renderer->updateFromElement();
+        if (CheckedPtr renderer = dynamicDowncast<RenderModel>(this->renderer()))
+            renderer->modelChanged();
     };
 
     RefPtr resource = m_resource;
@@ -1883,7 +1930,8 @@ void HTMLModelElement::modelResourceFinished()
     m_dataComplete = true;
     m_dataMemoryCost.store(data->size(), std::memory_order_relaxed);
     m_originalMIMEType = resource->mimeType();
-    m_model = Model::create(WTF::move(data), WTF::move(mimeType), URL { resource->url() });
+    auto surfaceColor = MIMETypeRegistry::isSTLMIMEType(mimeType) ? parsedSurfaceColor() : std::nullopt;
+    m_model = Model::create(WTF::move(data), WTF::move(mimeType), URL { resource->url() }, WTF::move(surfaceColor));
 
     ActiveDOMObject::queueTaskToDispatchEvent(*this, TaskSource::DOMManipulation, Event::create(eventNames().loadEvent, Event::CanBubble::No, Event::IsCancelable::No));
 
@@ -2141,8 +2189,8 @@ void HTMLModelElement::setPresentationMode(ModelPresentationMode mode)
 
     // Re-running layer configuration is what moves the content between the page and its new host.
     invalidateStyleAndLayerComposition();
-    if (CheckedPtr renderer = this->renderer())
-        renderer->updateFromElement();
+    if (CheckedPtr renderer = dynamicDowncast<RenderModel>(this->renderer()))
+        renderer->modelChanged();
 }
 
 #endif // ENABLE(MODEL_ELEMENT_IMMERSIVE) || ENABLE(CONNECTED_VOLUMETRIC_SCENE)
@@ -2154,7 +2202,7 @@ void HTMLModelElement::triggerModelPlayerCreationCallbacksIfNeeded(ExceptionOr<R
         return;
 
     if (result.hasException())
-        RELEASE_LOG_ERROR(ModelElement, "%p - HTMLModelElement: Model Player creation request: FAILED with error: %s", this, makeUTF8CString(result.exception().message()));
+        RELEASE_LOG_ERROR(ModelElement, "%p - HTMLModelElement: Model Player creation request: FAILED with error: %s", this, result.exception().message());
     else
         RELEASE_LOG_INFO(ModelElement, "%p - HTMLModelElement: Model Player creation request: SUCCEEDED", this);
 
@@ -2273,12 +2321,8 @@ Node::NeedsPostConnectionSteps HTMLModelElement::insertionSteps(InsertionType in
         }
 #if ENABLE(SPATIAL_PORTAL)
         updateSpatialPortalController();
-        if (isInsidePortal()) {
-            queueTaskKeepingObjectAlive(*this, TaskSource::DOMManipulation, [](auto& element) {
-                if (CheckedPtr controller = element.findPortalController())
-                    controller->childModelDidChange(element);
-            });
-        }
+        if (isInsidePortal())
+            displayInsidePortalMayHaveChanged();
 #endif
     }
 

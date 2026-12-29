@@ -30,6 +30,7 @@
 #include "CachePolicy.h"
 #include "CachedResourceLoader.h"
 #include "CachedResourceRequestInitiatorTypes.h"
+#include "CommonAtomStrings.h"
 #include "ContentExtensionsBackend.h"
 #include "CrossOriginAccessControl.h"
 #include "Document.h"
@@ -95,8 +96,7 @@ const AtomString& CachedResourceRequest::initiatorType() const
     if (!m_initiatorType.isEmpty())
         return m_initiatorType;
 
-    static MainThreadNeverDestroyed<const AtomString> defaultName("other"_s);
-    return defaultName;
+    return otherAtom();
 }
 
 void CachedResourceRequest::updateForAccessControl(Document& document)
@@ -179,6 +179,7 @@ String CachedResourceRequest::acceptHeaderValueFromType(CachedResource::Type typ
 {
     switch (type) {
     case CachedResource::Type::MainResource:
+    case CachedResource::Type::MainResourcePrefetch:
         return "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"_s;
     case CachedResource::Type::ImageResource:
         return acceptHeaderValueForImageResource(usingSecureProtocol);
@@ -289,7 +290,7 @@ void CachedResourceRequest::updateReferrerAndOriginHeaders(FrameLoader& frameLoa
     // Implementing step 9 to 11 of https://fetch.spec.whatwg.org/#http-network-or-cache-fetch as of 16 March 2018
     URL outgoingReferrerURL;
     if (m_resourceRequest.hasHTTPReferrer())
-        outgoingReferrerURL = URL { m_resourceRequest.httpReferrer() };
+        outgoingReferrerURL = URL { m_resourceRequest.httpReferrer().impl() };
     else
         outgoingReferrerURL = frameLoader.outgoingReferrerURL();
     updateRequestReferrer(m_resourceRequest, m_options.referrerPolicy, outgoingReferrerURL, OriginAccessPatternsForWebProcess::singleton());

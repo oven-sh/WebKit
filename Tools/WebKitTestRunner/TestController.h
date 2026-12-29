@@ -168,7 +168,7 @@ public:
     void simulateWebNotificationClickForServiceWorkerNotifications();
 
     // Geolocation.
-    void setGeolocationPermission(bool);
+    void setGeolocationPermission(bool, bool approximate);
     void setMockGeolocationPosition(double latitude, double longitude, double accuracy, std::optional<double> altitude, std::optional<double> altitudeAccuracy, std::optional<double> heading, std::optional<double> speed, std::optional<double> floorLevel);
     void setMockGeolocationPositionUnavailableError(WKStringRef errorMessage);
     void handleGeolocationPermissionRequest(WKGeolocationPermissionRequestRef);
@@ -338,6 +338,7 @@ public:
     void setAppBoundDomains(WKArrayRef originURLs, CompletionHandler<void(WKTypeRef)>&&);
     void setManagedDomains(WKArrayRef originURLs, CompletionHandler<void(WKTypeRef)>&&);
     void statisticsResetToConsistentState();
+    void setStatisticsScriptWrittenStorageRemovalEnabled(bool);
 
     void removeAllCookies(CompletionHandler<void(WKTypeRef)>&&);
 
@@ -478,6 +479,7 @@ public:
     WKRetainPtr<WKStringRef> takeViewPortSnapshot();
 
     WKPreferencesRef platformPreferences() { return m_preferences.get(); }
+    bool siteIsolationEnabled() const;
 
     bool grantNotificationPermission(WKStringRef origin);
     bool denyNotificationPermission(WKStringRef origin);
@@ -608,6 +610,7 @@ private:
     void installUserScript(const TestInvocation&);
 
     void ensureViewSupportsOptionsForTest(const TestInvocation&);
+    void configureWebsiteDataStoreForTest(const TestInvocation&);
     TestOptions testOptionsForTest(const TestCommand&, TestFeatures testHeaderFeatures) const;
     TestFeatures platformSpecificFeatureDefaultsForTest(const TestCommand&) const;
     TestFeatures platformSpecificFeatureOverridesDefaultsForTest(const TestCommand&) const;
@@ -677,6 +680,10 @@ private:
     WKRetainPtr<WKTypeRef> handleAXCopyAttributeValueAsSize(WKDictionaryRef);
     WKRetainPtr<WKTypeRef> handleAXSearchPredicate(WKDictionaryRef);
     WKRetainPtr<WKTypeRef> handleAXElementAtPosition(WKDictionaryRef);
+    WKRetainPtr<WKTypeRef> handleAXCopyAttributeValue(WKDictionaryRef);
+    WKRetainPtr<WKTypeRef> handleAXCopyParameterizedAttributeValue(WKDictionaryRef);
+    WKRetainPtr<WKTypeRef> axAttributeValueToWK(CFTypeRef);
+    RetainPtr<CFTypeRef> axAttributeValueFromWK(WKTypeRef);
     void handleAXPerformAction(WKDictionaryRef);
     WKRetainPtr<WKTypeRef> handleAXAddNotificationListener();
     void handleAXRemoveNotificationListener();
@@ -721,8 +728,8 @@ private:
     void downloadDidWriteData(long long totalBytesWritten, long long totalBytesExpectedToWrite);
     static void downloadDidWriteData(WKDownloadRef, long long bytesWritten, long long totalBytesWritten, long long totalBytesExpectedToWrite, const void* clientInfo);
 
-    static void webProcessDidTerminate(WKPageRef,  WKProcessTerminationReason, const void* clientInfo);
-    void webProcessDidTerminate(WKProcessTerminationReason);
+    static void webProcessDidTerminate(WKPageRef, WKProcessID, WKProcessTerminationReason, const void* clientInfo);
+    void webProcessDidTerminate(WKProcessID, WKProcessTerminationReason);
 
     static void didBeginNavigationGesture(WKPageRef, const void*);
     static void willEndNavigationGesture(WKPageRef, WKBackForwardListItemRef, const void*);
@@ -870,6 +877,7 @@ private:
     Vector<WKRetainPtr<WKGeolocationPermissionRequestRef> > m_geolocationPermissionRequests;
     bool m_isGeolocationPermissionSet { false };
     bool m_isGeolocationPermissionAllowed { false };
+    bool m_isGeolocationPermissionApproximate { false };
     std::optional<bool> m_screenWakeLockPermission;
 
     typedef Vector<WKRetainPtr<WKUserMediaPermissionRequestRef>> PermissionRequestList;
@@ -920,6 +928,7 @@ private:
 
     std::unique_ptr<EventSenderProxy> m_eventSenderProxy;
     WKRetainPtr<WKWebsiteDataStoreRef> m_websiteDataStore;
+    std::optional<bool> m_scriptWrittenStorageRemovalEnabled;
 
     WorkQueueManager m_workQueueManager;
 

@@ -55,7 +55,7 @@ public:
     bool pdfViewerEnabled();
     bool cookieEnabled() const;
     bool javaEnabled() const { return false; }
-    const String& userAgent() const final;
+    const String& userAgent() const LIFETIME_BOUND final;
     String platform() const final;
     void userAgentChanged();
     bool onLine() const final;
@@ -69,7 +69,9 @@ public:
 
     NODELETE int maxTouchPoints() const;
 
-    WEBCORE_EXPORT GPU* gpu();
+#if ENABLE(WEBGPU)
+    WEBCORE_EXPORT GPU* gpu() LIFETIME_BOUND;
+#endif
 
     NODELETE Page* page();
 
@@ -93,6 +95,8 @@ private:
     mutable String m_userAgent;
     mutable String m_platform;
     mutable RefPtr<NavigatorUAData> m_navigatorUAData;
+#if ENABLE(WEBGPU)
     const RefPtr<GPU> m_gpuForWebGPU;
+#endif
 };
 }

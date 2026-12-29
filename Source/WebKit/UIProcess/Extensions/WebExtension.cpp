@@ -32,6 +32,7 @@
 #include "Logging.h"
 
 #include "WebExtensionConstants.h"
+#include "WebExtensionLocalizationUIProcess.h"
 #include "WebExtensionMessage.h"
 #include "WebExtensionPermission.h"
 #include "WebExtensionUtilities.h"
@@ -39,6 +40,7 @@
 #include <WebCore/MIMETypeRegistry.h>
 #include <WebCore/TextResourceDecoder.h>
 #include <ranges>
+#include <unicode/uloc.h>
 #include <wtf/Borrow.h>
 #include <wtf/FileHandle.h>
 #include <wtf/FileSystem.h>
@@ -167,7 +169,7 @@ static const size_t maximumNumberOfShortcutCommands = 4;
 WebExtension::DataResources WebExtension::toDataResources(const WebExtension::Resources& resources)
 {
     DataResources result;
-    for (auto& [key, value] : resources) {
+    for (auto& [key, value] : borrow(resources)) {
         if (auto* data = std::get_if<Ref<API::Data>>(&value))
             result.set(key, *data);
     }
@@ -177,7 +179,7 @@ WebExtension::DataResources WebExtension::toDataResources(const WebExtension::Re
 WebExtension::StringResources WebExtension::toStringResources(const WebExtension::Resources& resources)
 {
     StringResources result;
-    for (auto& [key, value] : resources) {
+    for (auto& [key, value] : borrow(resources)) {
         if (auto* string = std::get_if<String>(&value))
             result.set(key, *string);
     }
@@ -205,7 +207,7 @@ WebExtension::WebExtension(Resources&& resources)
 WebExtension::~WebExtension()
 {
     if (m_resourcesAreTemporary && !m_resourceBaseURL.isEmpty())
-        FileSystem::deleteNonEmptyDirectory(m_resourceBaseURL.fileSystemPath());
+        FileSystem::deleteNonEmptyDirectory(m_resourceBaseURL.fileSystemPath().get());
 }
 
 static String convertChromeExtensionToTemporaryZipFile(const String& inputFilePath)
@@ -214,7 +216,7 @@ static String convertChromeExtensionToTemporaryZipFile(const String& inputFilePa
     // and copying the contents starting from the ZIP signature ('PK\x03\x04'). Returns a null string if the signatures
     // are not found or any file operations fail.
 
-    auto inputFileHandle = FileSystem::openFile(inputFilePath, FileSystem::FileOpenMode::Read);
+    auto inputFileHandle = FileSystem::openFile(inputFilePath.impl(), FileSystem::FileOpenMode::Read);
     if (!inputFileHandle)
         return nullString();
 
@@ -274,7 +276,7 @@ static String convertChromeExtensionToTemporaryZipFile(const String& inputFilePa
             return nullString();
     }
 
-    return temporaryFilePath;
+    return temporaryFilePath.get();
 }
 
 String WebExtension::processFileAndExtractZipArchive(const String& path)
@@ -282,13 +284,13 @@ String WebExtension::processFileAndExtractZipArchive(const String& path)
     // Check if the file is a Chrome extension archive and extract it.
     auto temporaryZipFilePath = convertChromeExtensionToTemporaryZipFile(path);
     if (!temporaryZipFilePath.isNull()) {
-        auto temporaryDirectory = FileSystem::extractTemporaryZipArchive(temporaryZipFilePath);
-        FileSystem::deleteFile(temporaryZipFilePath);
+        auto temporaryDirectory = FileSystem::extractTemporaryZipArchive(temporaryZipFilePath.impl());
+        FileSystem::deleteFile(temporaryZipFilePath.impl());
         return temporaryDirectory;
     }
 
     // Assume the file is already a ZIP archive and try to extract it.
-    return FileSystem::extractTemporaryZipArchive(path);
+    return FileSystem::extractTemporaryZipArchive(path.impl());
 }
 
 bool WebExtension::parseManifest(StringView manifestString)
@@ -309,9 +311,9 @@ bool WebExtension::parseManifest(StringView manifestString)
     // This is needed for WebExtensionLocalization to properly get the defaultLocale() while we are mid-parse.
     m_manifestJSON = *manifestObject;
 
-    if (auto defaultLocale = manifestObject->getString(defaultLocaleManifestKey); !defaultLocale.isNull()) {
-        auto parsedLocale = parseLocale(manifestObject->getString(defaultLocaleManifestKey));
-        if (!parsedLocale.languageCode.isEmpty()) {
+    if (String defaultLocale = manifestObject->getString(defaultLocaleManifestKey); !defaultLocale.isNull()) {
+        auto parsedLocale = parseLocale(manifestObject->getString(defaultLocaleManifestKey).get());
+        if (!isEmpty(parsedLocale.languageCode)) {
             if (supportedLocales().contains(defaultLocale))
                 m_defaultLocale = defaultLocale;
             else
@@ -320,7 +322,7 @@ bool WebExtension::parseManifest(StringView manifestString)
             recordError(createError(Error::InvalidDefaultLocale));
     }
 
-    Ref localization = WebExtensionLocalization::create(*this);
+    Ref localization = makeWebExtensionLocalization(*this);
     m_localization = localization.copyRef();
 
     RefPtr localizedManifestObject = localization->localizedJSONforJSON(manifestObject);
@@ -452,7 +454,7 @@ void WebExtension::parseWebAccessibleResourcesVersion3()
                 RefPtr pathsArray = resourceObject->getArray(webAccessibleResourcesResourcesManifestKey);
                 if (pathsArray) {
                     pathsArray = filterObjects(*pathsArray, [](auto& value) {
-                        return !value.asString().isEmpty();
+                        return !isEmpty(value.asString());
                     });
                 } else {
                     errorOccured = true;
@@ -462,7 +464,7 @@ void WebExtension::parseWebAccessibleResourcesVersion3()
                 RefPtr matchesArray = resourceObject->getArray(webAccessibleResourcesMatchesManifestKey);
                 if (matchesArray) {
                     matchesArray = filterObjects(*matchesArray, [](auto& value) {
-                        return !value.asString().isEmpty();
+                        return !isEmpty(value.asString());
                     });
                 } else {
                     errorOccured = true;
@@ -505,7 +507,7 @@ void WebExtension::parseWebAccessibleResourcesVersion2()
 
     if (RefPtr resourcesArray = manifestObject->getArray(webAccessibleResourcesManifestKey)) {
         resourcesArray = filterObjects(*resourcesArray, [](auto& value) {
-            return !value.asString().isEmpty();
+            return !isEmpty(value.asString());
         });
 
         m_webAccessibleResources.append({ { }, makeStringVector(*resourcesArray) });
@@ -538,15 +540,15 @@ URL WebExtension::resourceFileURLForPath(const String& originalPath)
     if (!path.length() || m_resourceBaseURL.isEmpty())
         return { };
 
-    URL result { m_resourceBaseURL, path };
-    if (!FileSystem::fileExists(result.fileSystemPath()))
+    URL result { m_resourceBaseURL, path.impl() };
+    if (!FileSystem::fileExists(result.fileSystemPath().get()))
         return { };
 
     // Don't allow escaping the base URL with "../".
-    auto basePath = FileSystem::realPath(m_resourceBaseURL.fileSystemPath());
-    auto resourcePath = FileSystem::realPath(result.fileSystemPath());
+    String basePath = FileSystem::realPath(m_resourceBaseURL.fileSystemPath().get());
+    String resourcePath = FileSystem::realPath(result.fileSystemPath().get());
     if (!resourcePath.startsWith(basePath)) {
-        RELEASE_LOG_ERROR(Extensions, "Resource URL path escape attempt: %s", makeUTF8CString(resourcePath));
+        RELEASE_LOG_ERROR(Extensions, "Resource URL path escape attempt: %s", resourcePath);
         return { };
     }
 
@@ -556,7 +558,7 @@ URL WebExtension::resourceFileURLForPath(const String& originalPath)
 String WebExtension::resourceKeyForPath(const String& originalPath)
 {
     // Read the path as a URL, like resourceFileURLForPath(), so a query or fragment is dropped and percent-encoding is decoded.
-    auto path = URL { URL { "file:///"_s }, originalPath }.fileSystemPath();
+    String path = URL { URL { "file:///"_s }, originalPath.impl() }.fileSystemPath();
 
     // A path such as "data:" or "javascript:" has no file system path.
     if (path.isNull())
@@ -861,9 +863,11 @@ const Vector<String>& WebExtension::supportedLocales() LIFETIME_BOUND
         return m_supportedLocales;
 
     auto localesString = "_locales/"_s;
-    auto localeDirectoryPath = resourceFileURLForPath(localesString).fileSystemPath();
+    String localeDirectoryPath = resourceFileURLForPath(localesString).fileSystemPath();
     if (!localeDirectoryPath.isEmpty()) {
-        m_supportedLocales = FileSystem::listDirectory(localeDirectoryPath);
+        m_supportedLocales = WTF::map(FileSystem::listDirectory(localeDirectoryPath.impl()), [](auto&& locale) -> String {
+            return WTF::move(locale);
+        });
         return m_supportedLocales;
     }
 
@@ -882,13 +886,101 @@ const Vector<String>& WebExtension::supportedLocales() LIFETIME_BOUND
             m_supportedLocales.append(locale);
     };
 
-    for (auto& path : m_dataResources.keys())
+    for (auto& path : borrow(m_dataResources).keys())
         pathFunctor(path);
 
-    for (auto& path : m_stringResources.keys())
+    for (auto& path : borrow(m_stringResources).keys())
         pathFunctor(path);
 
     return m_supportedLocales;
+}
+
+// ICU returns the code itself with a default-used warning when it has no name for the language.
+static bool isKnownLanguageSubtag(const String& language)
+{
+    auto languageCString = makeASCIICString(language);
+
+    std::array<UChar, 128> displayName;
+    UErrorCode status = U_ZERO_ERROR;
+    uloc_getDisplayLanguage(languageCString.data(), "en", displayName.data(), displayName.size(), &status);
+
+    return status == U_ZERO_ERROR;
+}
+
+// Formats a locale folder name such as "zh_hant" as a BCP 47 tag ("zh-Hant"), or returns a null string when
+// the name is not a language tag or its language is not one ICU knows.
+static String languageTagForLocaleFolderName(const String& folderName)
+{
+    const auto subtags = makeStringByReplacingAll(folderName, '_', '-').splitAllowingEmptyEntries('-');
+
+    StringBuilder languageTag;
+    bool canBeScript = true;
+    bool canBeRegion = true;
+
+    for (size_t index = 0; index < subtags.size(); ++index) {
+        const auto& subtag = subtags[index];
+        if (subtag.isEmpty() || subtag.length() > 8 || !subtag.containsOnly<isASCIIAlphanumeric>())
+            return nullString();
+
+        bool isAlphabetic = subtag.containsOnly<isASCIIAlpha>();
+
+        if (!index) {
+            if (!isAlphabetic || subtag.length() < 2 || subtag.length() > 3)
+                return nullString();
+
+            auto language = subtag.convertToASCIILowercase();
+            if (!isKnownLanguageSubtag(language))
+                return nullString();
+
+            languageTag.append(language);
+            continue;
+        }
+
+        languageTag.append('-');
+
+        if (canBeScript && isAlphabetic && subtag.length() == 4) {
+            languageTag.append(subtag.left(1).convertToASCIIUppercase(), subtag.substring(1).convertToASCIILowercase());
+            canBeScript = false;
+            continue;
+        }
+
+        canBeScript = false;
+
+        if (canBeRegion && ((isAlphabetic && subtag.length() == 2) || (subtag.length() == 3 && subtag.containsOnly<isASCIIDigit>()))) {
+            languageTag.append(subtag.convertToASCIIUppercase());
+            canBeRegion = false;
+            continue;
+        }
+
+        canBeRegion = false;
+        languageTag.append(subtag.convertToASCIILowercase());
+    }
+
+    return languageTag.toString();
+}
+
+Vector<String> WebExtension::availableLanguages()
+{
+    if (defaultLocale().isEmpty())
+        return { };
+
+    Vector<String> languages;
+    for (auto& locale : supportedLocales()) {
+        if (!hasResourceForPath(makeString("_locales/"_s, locale, "/messages.json"_s)))
+            continue;
+
+        auto languageTag = languageTagForLocaleFolderName(locale);
+        if (languageTag.isNull())
+            continue;
+
+        languages.appendIfNotContains(languageTag);
+    }
+
+    std::ranges::sort(languages, [](const String& a, const String& b) {
+        return codePointCompareLessThan(a, b);
+    });
+
+    return languages;
 }
 
 const String& WebExtension::defaultLocale() LIFETIME_BOUND
@@ -908,21 +1000,23 @@ String WebExtension::bestMatchLocale()
     if (supportedLocales.size() == 1)
         return supportedLocales.first();
 
-    auto preferredLocale = defaultLanguage(ShouldMinimizeLanguages::No);
+    String preferredLocale = defaultLanguage(ShouldMinimizeLanguages::No);
 
     bool exactMatch = false;
-    auto bestMatchIndex = indexOfBestMatchingLanguageInList(preferredLocale, supportedLocales, exactMatch);
+    auto bestMatchIndex = indexOfBestMatchingLanguageInList(preferredLocale.impl(), WTF::map(supportedLocales, [](auto& language) -> RefPtr<StringImpl> {
+        return language.impl();
+    }), exactMatch);
     if (bestMatchIndex != notFound)
         return supportedLocales[bestMatchIndex];
 
 #if PLATFORM(COCOA)
-    auto preferredLocaleComponents = parseLocale(preferredLocale);
+    auto preferredLocaleComponents = parseLocale(preferredLocale.impl());
 
     // On Apple platforms, the best match search uses Foundation, which skips "zh" when the preferred locale is "zh-Hant",
     // likely assuming "zh" refers to simplified Chinese. However, web extensions expect the base language to be selected
     // if it is supported, regardless of specific variants.
     auto matchingLanguageIndex = supportedLocales.findIf([&](const auto& locale) {
-        return equalIgnoringASCIICase(locale, preferredLocaleComponents.languageCode);
+        return equalIgnoringASCIICase(locale.impl(), preferredLocaleComponents.languageCode.get());
     });
 
     if (matchingLanguageIndex != notFound)
@@ -1204,7 +1298,7 @@ void WebExtension::populateBackgroundPropertiesIfNeeded()
 
     if (RefPtr backgroundScriptPaths = backgroundManifestObject->getArray(backgroundScriptsManifestKey)) {
         backgroundScriptPaths = filterObjects(*backgroundScriptPaths, [](auto& value) {
-            return !value.asString().isEmpty();
+            return !isEmpty(value.asString());
         });
 
         m_backgroundScriptPaths = makeStringVector(*backgroundScriptPaths);
@@ -1213,7 +1307,7 @@ void WebExtension::populateBackgroundPropertiesIfNeeded()
     Vector<String> supportedEnvironments = { backgroundDocumentManifestKey, backgroundServiceWorkerManifestKey };
 
     Vector<String> preferredEnvironments;
-    if (auto environment = backgroundManifestObject->getString(backgroundPreferredEnvironmentManifestKey); !environment.isEmpty()) {
+    if (String environment = backgroundManifestObject->getString(backgroundPreferredEnvironmentManifestKey); !environment.isEmpty()) {
         if (supportedEnvironments.contains(environment))
             preferredEnvironments.append(environment);
     } else if (RefPtr environments = backgroundManifestObject->getArray(backgroundPreferredEnvironmentManifestKey); environments && environments->length()) {
@@ -1411,7 +1505,7 @@ bool WebExtension::hasStaticInjectedContentForURL(const URL& url)
     for (auto& injectedContent : borrow(m_staticInjectedContents)) {
         // FIXME: <https://webkit.org/b/246492> Add support for exclude globs.
         bool isExcluded = false;
-        for (auto& excludeMatchPattern : injectedContent.excludeMatchPatterns) {
+        for (Ref excludeMatchPattern : injectedContent.excludeMatchPatterns) {
             if (excludeMatchPattern->matchesURL(url)) {
                 isExcluded = true;
                 break;
@@ -1422,7 +1516,7 @@ bool WebExtension::hasStaticInjectedContentForURL(const URL& url)
             continue;
 
         // FIXME: <https://webkit.org/b/246492> Add support for include globs.
-        for (auto& includeMatchPattern : injectedContent.includeMatchPatterns) {
+        for (Ref includeMatchPattern : injectedContent.includeMatchPatterns) {
             if (includeMatchPattern->matchesURL(url))
                 return true;
         }
@@ -1440,13 +1534,13 @@ bool WebExtension::hasStaticInjectedContent()
 bool WebExtension::InjectedContentData::matchesURL(const URL& url) const
 {
     // FIXME: <https://webkit.org/b/246492> Add support for exclude globs.
-    for (auto& excludeMatchPattern : excludeMatchPatterns) {
+    for (Ref excludeMatchPattern : excludeMatchPatterns) {
         if (excludeMatchPattern->matchesURL(url))
             return false;
     }
 
     // FIXME: <https://webkit.org/b/246492> Add support for include globs.
-    for (auto& includeMatchPattern : includeMatchPatterns) {
+    for (Ref includeMatchPattern : includeMatchPatterns) {
         if (includeMatchPattern->matchesURL(url))
             return true;
     }
@@ -1458,7 +1552,7 @@ Vector<String> WebExtension::InjectedContentData::expandedIncludeMatchPatternStr
 {
     Vector<String> result;
 
-    for (auto& includeMatchPattern : includeMatchPatterns)
+    for (Ref includeMatchPattern : includeMatchPatterns)
         result.appendVector(includeMatchPattern->expandedStrings());
 
     return result;
@@ -1468,7 +1562,7 @@ Vector<String> WebExtension::InjectedContentData::expandedExcludeMatchPatternStr
 {
     Vector<String> result;
 
-    for (auto& excludeMatchPattern : excludeMatchPatterns)
+    for (Ref excludeMatchPattern : excludeMatchPatterns)
         result.appendVector(excludeMatchPattern->expandedStrings());
 
     return result;
@@ -1505,7 +1599,7 @@ void WebExtension::populateContentScriptPropertiesIfNeeded()
         }
 
         for (Ref matchPatternStringValue : *matchesArray) {
-            auto matchPatternString = matchPatternStringValue->asString();
+            String matchPatternString = matchPatternStringValue->asString();
 
             if (!matchPatternString)
                 continue;
@@ -1527,7 +1621,7 @@ void WebExtension::populateContentScriptPropertiesIfNeeded()
             scriptPaths = JSON::Array::create();
 
         scriptPaths = filterObjects(*scriptPaths, [](auto& value) {
-            return !value.asString().isEmpty();
+            return !isEmpty(value.asString());
         });
 
         // Optional. The list of CSS files to be injected into matching pages. These are injected in the order they appear in this array, before any DOM is constructed or displayed for the page.
@@ -1536,7 +1630,7 @@ void WebExtension::populateContentScriptPropertiesIfNeeded()
             styleSheetPaths = JSON::Array::create();
 
         styleSheetPaths = filterObjects(*styleSheetPaths, [](auto& value) {
-            return !value.asString().isEmpty();
+            return !isEmpty(value.asString());
         });
 
         if (!scriptPaths->length() && !styleSheetPaths->length()) {
@@ -1566,7 +1660,7 @@ void WebExtension::populateContentScriptPropertiesIfNeeded()
             excludeMatchesArray = JSON::Array::create();
 
         for (Ref matchPatternStringValue : *excludeMatchesArray) {
-            auto matchPatternString = matchPatternStringValue->asString();
+            String matchPatternString = matchPatternStringValue->asString();
 
             if (matchPatternString.isEmpty())
                 continue;
@@ -1583,7 +1677,7 @@ void WebExtension::populateContentScriptPropertiesIfNeeded()
             includeGlobPatternStrings = JSON::Array::create();
 
         includeGlobPatternStrings = filterObjects(*includeGlobPatternStrings, [](auto& value) {
-            return !!value.asString().isEmpty();
+            return !!isEmpty(value.asString());
         });
 
         // Optional. Applied after matches to exclude URLs that match this glob.
@@ -1592,7 +1686,7 @@ void WebExtension::populateContentScriptPropertiesIfNeeded()
             excludeGlobPatternStrings = JSON::Array::create();
 
         excludeGlobPatternStrings = filterObjects(*excludeGlobPatternStrings, [](auto& value) -> bool {
-            return !!value.asString().isEmpty();
+            return !!isEmpty(value.asString());
         });
 
         // Optional. The "all_frames" field allows the extension to specify if JavaScript and CSS files should be injected into all frames matching the specified URL requirements or only into the
@@ -1837,7 +1931,7 @@ void WebExtension::populateExternallyConnectableIfNeeded()
 
     if (RefPtr matchPatternStrings = externallyConnectableObject->getArray(externallyConnectableMatchesManifestKey)) {
         for (auto matchPatternStringValue : *matchPatternStrings) {
-            auto matchPatternString = matchPatternStringValue->asString();
+            String matchPatternString = matchPatternStringValue->asString();
             if (matchPatternString.isEmpty())
                 continue;
 
@@ -1857,7 +1951,7 @@ void WebExtension::populateExternallyConnectableIfNeeded()
     RefPtr extensionIDs = externallyConnectableObject->getArray(externallyConnectableIDsManifestKey);
     if (extensionIDs) {
         extensionIDs = filterObjects(*extensionIDs, [](auto& value) {
-            return !value.asString().isEmpty();
+            return !isEmpty(value.asString());
         });
     }
 
@@ -1881,7 +1975,7 @@ void WebExtension::populatePermissionsPropertiesIfNeeded()
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/manifest.json/permissions
     if (RefPtr permissionsManifestArray = manifestObject->getArray(permissionsManifestKey)) {
         for (Ref permissionObject : *permissionsManifestArray) {
-            auto permission = permissionObject->asString();
+            String permission = permissionObject->asString();
             if (permission.isEmpty())
                 continue;
 
@@ -1903,7 +1997,7 @@ void WebExtension::populatePermissionsPropertiesIfNeeded()
     if (!findMatchPatternsInPermissions) {
         if (RefPtr hostPermissionsManifestArray = manifestObject->getArray(hostPermissionsManifestKey)) {
             for (Ref permissionObject : *hostPermissionsManifestArray) {
-                auto permission = permissionObject->asString();
+                String permission = permissionObject->asString();
                 if (permission.isEmpty())
                     continue;
 
@@ -1919,7 +2013,7 @@ void WebExtension::populatePermissionsPropertiesIfNeeded()
 
     if (RefPtr optionalPermissionsManifestArray = manifestObject->getArray(optionalPermissionsManifestKey)) {
         for (Ref permissionObject : *optionalPermissionsManifestArray) {
-            auto permission = permissionObject->asString();
+            String permission = permissionObject->asString();
             if (permission.isEmpty())
                 continue;
 
@@ -1941,7 +2035,7 @@ void WebExtension::populatePermissionsPropertiesIfNeeded()
     if (!findMatchPatternsInPermissions) {
         if (RefPtr hostPermissionsManifestArray = manifestObject->getArray(optionalHostPermissionsManifestKey)) {
             for (Ref permissionObject : *hostPermissionsManifestArray) {
-                auto permission = permissionObject->asString();
+                String permission = permissionObject->asString();
                 if (permission.isEmpty())
                     continue;
 
@@ -1989,7 +2083,7 @@ void WebExtension::populateActionPropertiesIfNeeded()
     }
 
     // Look for the "default_icon" as a string, which is useful for SVG icons. Only supported by Firefox currently.
-    if (auto defaultIconPath = actionObject->getString(defaultIconManifestKey); !defaultIconPath.isEmpty()) {
+    if (String defaultIconPath = actionObject->getString(defaultIconManifestKey); !defaultIconPath.isEmpty()) {
         auto defaultIconResult = iconForPath(defaultIconPath);
         if (!defaultIconResult) {
             recordErrorIfNeeded(defaultIconResult.error());
@@ -2165,7 +2259,7 @@ RefPtr<WebCore::Icon> WebExtension::bestIconForManifestKey(const JSON::Object& o
     } else
         cacheLocation.set("scales"_s, IconCacheEntry(currentScales));
 
-    auto cacheKey = idealSize.toJSONString();
+    String cacheKey = idealSize.toJSONString();
     if (auto cacheResult = cacheLocation.getOptional(cacheKey))
         return *std::get_if<RefPtr<WebCore::Icon>>(&*cacheResult);
 
@@ -2217,9 +2311,9 @@ static OptionSet<WebExtension::ColorScheme> toColorSchemes(RefPtr<JSON::Value> v
         return { ColorScheme::Light, ColorScheme::Dark };
 
     for (Ref value : *array) {
-        if (value->asString() == lightManifestKey)
+        if (equal(value->asString(), lightManifestKey))
             result.add(ColorScheme::Light);
-        if (value->asString() == darkManifestKey)
+        if (equal(value->asString(), darkManifestKey))
             result.add(ColorScheme::Dark);
     }
 
@@ -2297,7 +2391,7 @@ RefPtr<WebCore::Icon> WebExtension::bestIconVariantForManifestKey(const JSON::Ob
     } else
         cacheLocation.set("scales"_s, IconCacheEntry(currentScales));
 
-    auto cacheKey = idealSize.toJSONString();
+    String cacheKey = idealSize.toJSONString();
     if (auto cacheResult = cacheLocation.getOptional(cacheKey))
         return *std::get_if<RefPtr<WebCore::Icon>>(&*cacheResult);
 
@@ -2457,7 +2551,7 @@ void WebExtension::populateCommandsIfNeeded()
         std::optional<String> error;
 
         for (auto commandIdentifier : commandsObject->keys()) {
-            if (commandIdentifier.isEmpty()) {
+            if (isEmpty(commandIdentifier)) {
                 error = WEB_UI_STRING("Empty or invalid identifier in the `commands` manifest entry.", "WKWebExtensionErrorInvalidManifestEntry description for invalid command identifier");
                 continue;
             }
@@ -2475,7 +2569,7 @@ void WebExtension::populateCommandsIfNeeded()
             }
 
             CommandData commandData;
-            commandData.identifier = commandIdentifier;
+            commandData.identifier = commandIdentifier.get();
             commandData.activationKey = emptyString();
             commandData.modifierFlags = { };
 
@@ -2483,7 +2577,7 @@ void WebExtension::populateCommandsIfNeeded()
                 hasActionCommand = true;
 
             // Descriptions are required for standard commands, but are optional for action commands.
-            auto description = commandObject->getString(commandsDescriptionKeyManifestKey);
+            String description = commandObject->getString(commandsDescriptionKeyManifestKey);
             if (description.isEmpty() && !isActionCommand) {
                 error = WEB_UI_STRING("Empty or invalid `description` in the `commands` manifest entry.", "WKWebExtensionErrorInvalidManifestEntry description for invalid command description");
                 continue;
@@ -2508,9 +2602,9 @@ void WebExtension::populateCommandsIfNeeded()
 
                 String platformShortcut;
 #if PLATFORM(MAC)
-                platformShortcut = !suggestedKeyObject->getString(macPlatform).isEmpty() ? suggestedKeyObject->getString(macPlatform) : suggestedKeyObject->getString(iosPlatform);
+                platformShortcut = !isEmpty(suggestedKeyObject->getString(macPlatform)) ? suggestedKeyObject->getString(macPlatform) : suggestedKeyObject->getString(iosPlatform);
 #elif PLATFORM(IOS_FAMILY)
-                platformShortcut = !suggestedKeyObject->getString(iosPlatform).isEmpty() ? suggestedKeyObject->getString(iosPlatform) : suggestedKeyObject->getString(macPlatform);
+                platformShortcut = !isEmpty(suggestedKeyObject->getString(iosPlatform)) ? suggestedKeyObject->getString(iosPlatform) : suggestedKeyObject->getString(macPlatform);
 #elif PLATFORM(GTK) || PLATFORM(WPE)
                 platformShortcut = suggestedKeyObject->getString(linuxPlatform);
 #endif
@@ -2556,12 +2650,12 @@ void WebExtension::populateCommandsIfNeeded()
 
 std::expected<WebExtension::DeclarativeNetRequestRulesetData, Ref<API::Error>> WebExtension::parseDeclarativeNetRequestRulesetObject(const JSON::Object& rulesetObject)
 {
-    auto rulesetID = rulesetObject.getString(declarativeNetRequestRulesetIDManifestKey);
+    String rulesetID = rulesetObject.getString(declarativeNetRequestRulesetIDManifestKey);
     if (rulesetID.isEmpty()) {
         return makeUnexpected(createError(Error::InvalidDeclarativeNetRequest, WEB_UI_STRING("Empty or invalid `id` in `declarative_net_request` manifest entry.", "WKWebExtensionErrorInvalidDeclarativeNetRequestEntry description for empty or invalid id in declarative_net_request manifest entry")));
     }
 
-    auto jsonPath = rulesetObject.getString(declarativeNetRequestRulePathManifestKey);
+    String jsonPath = rulesetObject.getString(declarativeNetRequestRulePathManifestKey);
     if (jsonPath.isEmpty()) {
         return makeUnexpected(createError(WebExtension::Error::InvalidDeclarativeNetRequest, WEB_UI_STRING("Empty or invalid `path` in `declarative_net_request` manifest entry.", "WKWebExtensionErrorInvalidDeclarativeNetRequestEntry description for empty or invalid path in declarative_net_request manifest entry")));
     }

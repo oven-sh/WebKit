@@ -42,7 +42,6 @@
 #include "AudioTrackPrivate.h"
 #include "BufferSource.h"
 #include "BufferedChangeEvent.h"
-#include "ContentTypeUtilities.h"
 #include "ContextDestructionObserverInlines.h"
 #include "Document.h"
 #include "Event.h"
@@ -52,6 +51,7 @@
 #include "InbandTextTrack.h"
 #include "InbandTextTrackPrivate.h"
 #include "Logging.h"
+#include "MIMETypeUtilities.h"
 #include "MediaDescription.h"
 #include "MediaSource.h"
 #include "ScriptExecutionContextInlines.h"
@@ -486,14 +486,16 @@ ExceptionOr<void> SourceBuffer::changeType(const String& type)
     // 4. If type contains a MIME type that is not supported or contains a MIME type that is not supported with
     // the types specified (currently or previously) of SourceBuffer objects in the sourceBuffers attribute of
     // the parent media source, then throw a NotSupportedError exception and abort these steps.
-    ContentType contentType(type);
+    auto mimeType = MIMEType::parse(type);
+    if (!mimeType)
+        return Exception { ExceptionCode::NotSupportedError };
 
     if (RefPtr document = dynamicDowncast<Document>(scriptExecutionContext())) {
-        if (!contentTypeMeetsContainerAndCodecTypeRequirements(contentType, document->settings().allowedMediaContainerTypes(), document->settings().allowedMediaCodecTypes()))
+        if (!mimeTypeMeetsContainerAndCodecTypeRequirements(*mimeType, document->settings().allowedMediaContainerTypes(), document->settings().allowedMediaCodecTypes()))
             return Exception { ExceptionCode::NotSupportedError };
     }
 
-    if (!m_private->canSwitchToType(contentType))
+    if (!m_private->canSwitchToType(*mimeType))
         return Exception { ExceptionCode::NotSupportedError };
 
     // 5. If the readyState attribute of the parent media source is in the "ended" state then run the following
@@ -507,7 +509,7 @@ ExceptionOr<void> SourceBuffer::changeType(const String& type)
 
     // 7. Update the generate timestamps flag on this SourceBuffer object to the value in the "Generate Timestamps
     // Flag" column of the byte stream format registry [MSE-REGISTRY] entry that is associated with type.
-    setShouldGenerateTimestamps(MediaSource::contentTypeShouldGenerateTimestamps(contentType));
+    setShouldGenerateTimestamps(MediaSource::mimeTypeShouldGenerateTimestamps(*mimeType));
 
     // ↳ If the generate timestamps flag equals true:
     // Set the mode attribute on this SourceBuffer object to "sequence", including running the associated steps
@@ -712,9 +714,11 @@ uint64_t SourceBuffer::maximumBufferSize() const
     if (platformMaximumBufferSize)
         return platformMaximumBufferSize;
 
-    // A good quality 1080p video uses 8,000 kbps and stereo audio uses 384 kbps, so assume 95% for video and 5% for audio.
-    const float bufferBudgetPercentageForVideo = .95;
-    const float bufferBudgetPercentageForAudio = .05;
+    // Modern video codecs such as AV1 and VP9 can deliver good quality
+    // 1080p video at 2,000 kbps, while high-quality stereo audio can use
+    // 192 kbps, so assume 90% for video and 10% for audio.
+    const float bufferBudgetPercentageForVideo = .9;
+    const float bufferBudgetPercentageForAudio = .1;
 
     size_t maximum = protect(scriptExecutionContext())->settingsValues().maximumSourceBufferSize;
 

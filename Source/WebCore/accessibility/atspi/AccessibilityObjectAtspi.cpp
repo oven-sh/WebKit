@@ -82,7 +82,8 @@ OptionSet<AccessibilityObjectAtspi::Interface> AccessibilityObjectAtspi::interfa
     else if (!coreObject.isWebArea()) {
         if (coreObject.role() != AccessibilityRole::Table) {
             interfaces.add(Interface::Hypertext);
-            if ((renderer && renderer->childrenInline()) || roleIsTextType(coreObject.role()) || coreObject.isMathToken())
+            // Buttons don't expose their label as text.
+            if ((renderer && renderer->childrenInline() && !renderer->isRenderButton()) || roleIsTextType(coreObject.role()) || coreObject.isMathToken())
                 interfaces.add(Interface::Text);
         }
     }
@@ -105,10 +106,7 @@ OptionSet<AccessibilityObjectAtspi::Interface> AccessibilityObjectAtspi::interfa
     if (coreObject.isTable())
         interfaces.add(Interface::Table);
 
-    if (coreObject.role() == AccessibilityRole::Cell
-        || coreObject.role() == AccessibilityRole::GridCell
-        || coreObject.role() == AccessibilityRole::ColumnHeader
-        || coreObject.role() == AccessibilityRole::RowHeader)
+    if (coreObject.isTableCell())
         interfaces.add(Interface::TableCell);
 
     if (coreObject.role() == AccessibilityRole::ListMarker && renderer) {
@@ -419,7 +417,7 @@ GDBusInterfaceVTable AccessibilityObjectAtspi::s_accessibleFunctions = {
         else if (!g_strcmp0(methodName, "GetChildAtIndex")) {
             int index;
             g_variant_get(parameters, "(i)", &index);
-            auto* wrapper = index >= 0 ? atspiObject->childAt(index) : nullptr;
+            RefPtr wrapper = index >= 0 ? atspiObject->childAt(index) : nullptr;
             g_dbus_method_invocation_return_value(invocation, g_variant_new("(@(so))", wrapper ? wrapper->reference() : AccessibilityAtspi::singleton().nullReference()));
         } else if (!g_strcmp0(methodName, "GetChildren")) {
             GVariantBuilder builder = G_VARIANT_BUILDER_INIT(G_VARIANT_TYPE("a(so)"));
@@ -583,7 +581,7 @@ unsigned AccessibilityObjectAtspi::childCount() const
     return m_coreObject ? m_coreObject->children().size() : 0;
 }
 
-AccessibilityObjectAtspi* AccessibilityObjectAtspi::childAt(unsigned index) const
+RefPtr<AccessibilityObjectAtspi> AccessibilityObjectAtspi::childAt(unsigned index) const
 {
     if (!m_coreObject)
         return nullptr;
@@ -727,7 +725,7 @@ static bool shouldIncludeOrientationState(const AXCoreObject& coreObject)
         || coreObject.isSlider();
 }
 
-AccessibilityObjectAtspi* AccessibilityObjectAtspi::focusableAncestor() const
+RefPtr<AccessibilityObjectAtspi> AccessibilityObjectAtspi::focusableAncestor() const
 {
     if (!m_coreObject)
         return nullptr;
@@ -736,7 +734,7 @@ AccessibilityObjectAtspi* AccessibilityObjectAtspi::focusableAncestor() const
     return ancestor ? ancestor->wrapper() : nullptr;
 }
 
-AccessibilityObjectAtspi* AccessibilityObjectAtspi::editableAncestor() const
+RefPtr<AccessibilityObjectAtspi> AccessibilityObjectAtspi::editableAncestor() const
 {
     if (!m_coreObject)
         return nullptr;
@@ -745,7 +743,7 @@ AccessibilityObjectAtspi* AccessibilityObjectAtspi::editableAncestor() const
     return ancestor ? ancestor->wrapper() : nullptr;
 }
 
-AccessibilityObjectAtspi* AccessibilityObjectAtspi::highestEditableAncestor() const
+RefPtr<AccessibilityObjectAtspi> AccessibilityObjectAtspi::highestEditableAncestor() const
 {
     if (!m_coreObject)
         return nullptr;
@@ -1224,8 +1222,8 @@ std::optional<Atspi::Role> AccessibilityObjectAtspi::effectiveRole() const
         return renderer && isImageListMarker(*renderer) ? Atspi::Role::Image : Atspi::Role::Text;
     }
     case AccessibilityRole::MathElement:
-        if (m_coreObject->isMathRow())
-            return Atspi::Role::Panel;
+        if (m_coreObject->isMathRow() || liveObject->isMathEmpty())
+            return Atspi::Role::Section;
         if (m_coreObject->isMathTable())
             return Atspi::Role::Table;
         if (m_coreObject->isMathTableRow())
@@ -1246,7 +1244,7 @@ std::optional<Atspi::Role> AccessibilityObjectAtspi::effectiveRole() const
             || liveObject->isMathMultiscriptObject(AccessibilityMathMultiscriptObjectType::PreSuperscript)
             || liveObject->isMathMultiscriptObject(AccessibilityMathMultiscriptObjectType::PostSuperscript)))
             return Atspi::Role::Superscript;
-        if (m_coreObject->isMathToken())
+        if (m_coreObject->isMathToken() || liveObject->isMathText())
             return Atspi::Role::Static;
         break;
     case AccessibilityRole::ListItem: {

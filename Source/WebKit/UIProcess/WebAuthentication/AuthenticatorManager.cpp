@@ -276,8 +276,9 @@ void AuthenticatorManager::clearState()
 #endif
 }
 
-void AuthenticatorManager::authenticatorAdded(Ref<Authenticator>&& authenticator)
+void AuthenticatorManager::authenticatorAdded(Ref<Authenticator>&& authenticatorMoveIn)
 {
+    Ref authenticator = WTF::move(authenticatorMoveIn);
     RELEASE_ASSERT(RunLoop::isMain());
     if (!m_pendingRequest || !m_pendingRequest->completionHandler)
         return;
@@ -301,6 +302,11 @@ void AuthenticatorManager::serviceStatusUpdated(WebAuthenticationStatus status)
     dispatchPanelClientCall([status] (const API::WebAuthenticationPanel& panel) {
         protect(panel.client())->updatePanel(status);
     });
+}
+
+bool AuthenticatorManager::isDiscovering(AuthenticatorTransport transport) const
+{
+    return getTransports().contains(transport);
 }
 
 void AuthenticatorManager::respondReceived(Respond&& respond)
@@ -632,7 +638,7 @@ void AuthenticatorManager::invokePendingCompletionHandler(Respond&& respond)
 
 void AuthenticatorManager::restartDiscovery()
 {
-    for (auto& service : borrow(m_services))
+    for (Ref service : borrow(m_services))
         service->restartDiscovery();
 }
 

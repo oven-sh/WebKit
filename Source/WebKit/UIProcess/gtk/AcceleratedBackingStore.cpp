@@ -48,6 +48,7 @@
 #include <WebCore/SharedMemory.h>
 #include <epoxy/egl.h>
 #include <gtk/gtk.h>
+#include <wtf/MainThread.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/glib/GUniquePtr.h>
 #include <wtf/glib/WTFGType.h>
@@ -161,7 +162,7 @@ Vector<RendererBufferFormat> AcceleratedBackingStore::preferredBufferFormats()
             format.drmDevice = drmMainDevice();
             uint32_t fourcc = fourcc_code(tokens[0][0], tokens[0][1], tokens[0].length() > 2 ? tokens[0][2] : ' ', tokens[0].length() > 3 ? tokens[0][3] : ' ');
             char* endptr = nullptr;
-            uint64_t modifier = tokens.size() > 1 ? g_ascii_strtoull(makeLossyASCIICString(tokens[1]).data(), &endptr, 16) : DRM_FORMAT_MOD_INVALID;
+            uint64_t modifier = tokens.size() > 1 ? g_ascii_strtoull(makeUTF8CString(tokens[1]).legacyCStringPointer(), &endptr, 16) : DRM_FORMAT_MOD_INVALID;
             if (!(modifier == G_MAXUINT64 && errno == ERANGE) && !(!modifier && !endptr)) {
                 format.formats.append({ fourcc, { modifier } });
                 return { WTF::move(format) };
@@ -248,6 +249,14 @@ void AcceleratedBackingStore::queuePendingDamageDraw()
 
 AcceleratedBackingStore::~AcceleratedBackingStore()
 {
+    // Buffers hold their texture and the texture holds the buffer until GTK disposes it; releasing breaks the cycle.
+    if (auto buffer = std::exchange(m_committedBuffer, nullptr))
+        buffer->release();
+#if USE(GTK4) && ASSERT_ENABLED
+    for (auto& buffer : m_buffers.values())
+        ASSERT(!buffer->texture());
+#endif
+
     if (m_surfaceID) {
         if (RefPtr legacyMainFrameProcess = m_legacyMainFrameProcess.get())
             legacyMainFrameProcess->removeMessageReceiver(Messages::AcceleratedBackingStore::messageReceiverName(), m_surfaceID);
@@ -259,6 +268,7 @@ AcceleratedBackingStore::~AcceleratedBackingStore()
 
 AcceleratedBackingStore::Buffer::Buffer(WebPageProxy& webPage, RendererBufferIdentifier id, uint64_t surfaceID, const IntSize& size, RendererBufferFormat::Usage usage)
     : m_webPage(webPage)
+    , m_legacyMainFrameProcess(webPage.legacyMainFrameProcess())
     , m_id(id)
     , m_surfaceID(surfaceID)
     , m_size(size)
@@ -328,10 +338,20 @@ void AcceleratedBackingStore::Buffer::paint(cairo_t* cr, const IntRect& clipRect
 
 void AcceleratedBackingStore::Buffer::didRelease() const
 {
-    if (!m_surfaceID || !m_webPage)
+    if (!m_surfaceID)
         return;
 
-    m_webPage->legacyMainFrameProcess().send(Messages::AcceleratedSurface::ReleaseBuffer(m_id, { }), m_surfaceID);
+    if (RefPtr legacyMainFrameProcess = m_legacyMainFrameProcess)
+        legacyMainFrameProcess->send(Messages::AcceleratedSurface::ReleaseBuffer(m_id, { }), m_surfaceID);
+}
+
+void AcceleratedBackingStore::Buffer::discard() const
+{
+    if (!m_surfaceID)
+        return;
+
+    if (RefPtr legacyMainFrameProcess = m_legacyMainFrameProcess)
+        legacyMainFrameProcess->send(Messages::AcceleratedSurface::DiscardBuffer(m_id), m_surfaceID);
 }
 
 #if USE(GTK4)
@@ -378,7 +398,7 @@ AcceleratedBackingStore::BufferDMABuf::BufferDMABuf(WebPageProxy& webPage, Rende
 {
 }
 
-void AcceleratedBackingStore::BufferDMABuf::didUpdateContents(Buffer* previousBuffer, const Rects& damageRects)
+bool AcceleratedBackingStore::BufferDMABuf::didUpdateContents(Buffer* previousBuffer, Rects&& damageRects)
 {
     if (!damageRects.isEmpty() && previousBuffer && previousBuffer->texture()) {
         gdk_dmabuf_texture_builder_set_update_texture(m_builder.get(), previousBuffer->texture());
@@ -388,15 +408,30 @@ void AcceleratedBackingStore::BufferDMABuf::didUpdateContents(Buffer* previousBu
             cairo_region_union_rectangle(region.get(), &cairoRect);
         }
         gdk_dmabuf_texture_builder_set_update_region(m_builder.get(), region.get());
-    } else {
-        gdk_dmabuf_texture_builder_set_update_texture(m_builder.get(), nullptr);
-        gdk_dmabuf_texture_builder_set_update_region(m_builder.get(), nullptr);
     }
 
+    ref();
     GUniqueOutPtr<GError> error;
-    m_texture = adoptGRef(gdk_dmabuf_texture_builder_build(m_builder.get(), nullptr, nullptr, &error.outPtr()));
-    if (!m_texture)
-        WTFLogAlways("Failed to create DMA-BUF texture of size %dx%d: %s", m_size.width(), m_size.height(), error->message);
+    m_texture = adoptGRef(gdk_dmabuf_texture_builder_build(m_builder.get(), +[](gpointer userData) {
+        ensureOnMainThread([userData] {
+            Ref buffer = adoptRef(*static_cast<BufferDMABuf*>(userData));
+            buffer->didRelease();
+        });
+    }, this, &error.outPtr()));
+
+    gdk_dmabuf_texture_builder_set_update_texture(m_builder.get(), nullptr);
+    gdk_dmabuf_texture_builder_set_update_region(m_builder.get(), nullptr);
+
+    if (!m_texture) {
+        WTFLogAlways("Failed to create DMA-BUF texture of size %dx%d: %s", m_size.width(), m_size.height(), error ? error->message : "unknown error"); // NOLINT
+
+        // When gdk_dmabuf_texture_builder_build fails the destroy notify isn't called, so we need to manually deref.
+        deref();
+
+        return false;
+    }
+
+    return true;
 }
 
 RendererBufferDescription AcceleratedBackingStore::BufferDMABuf::description() const
@@ -411,8 +446,8 @@ RefPtr<NativeImage> AcceleratedBackingStore::BufferDMABuf::asNativeImageForTesti
 
 void AcceleratedBackingStore::BufferDMABuf::release()
 {
+    // didRelease will be called by the texture destroy notify when GTK no longer needs it.
     m_texture = nullptr;
-    didRelease();
 }
 #endif
 
@@ -476,7 +511,7 @@ struct Texture {
 WEBKIT_DEFINE_ASYNC_DATA_STRUCT(Texture)
 #endif
 
-void AcceleratedBackingStore::BufferEGLImage::didUpdateContents(Buffer*, const Rects&)
+bool AcceleratedBackingStore::BufferEGLImage::didUpdateContents(Buffer*, Rects&&)
 {
 #if USE(GTK4)
     auto* texture = createTexture();
@@ -486,18 +521,18 @@ void AcceleratedBackingStore::BufferEGLImage::didUpdateContents(Buffer*, const R
         destroyTexture(static_cast<Texture*>(userData));
     }, texture));
 #else
-    if (m_textureID)
-        return;
-
-    m_gdkGLContext = gdk_gl_context_get_current();
-    glGenTextures(1, &m_textureID);
-    glBindTexture(GL_TEXTURE_2D, m_textureID);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, m_image);
+    if (!m_textureID) {
+        m_gdkGLContext = gdk_gl_context_get_current();
+        glGenTextures(1, &m_textureID);
+        glBindTexture(GL_TEXTURE_2D, m_textureID);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, m_image);
+    }
 #endif
+    return true;
 }
 
 RendererBufferDescription AcceleratedBackingStore::BufferEGLImage::description() const
@@ -566,13 +601,13 @@ AcceleratedBackingStore::BufferGBM::~BufferGBM()
     gbm_bo_destroy(m_buffer);
 }
 
-void AcceleratedBackingStore::BufferGBM::didUpdateContents(Buffer* previousBuffer, const Rects& damageRects)
+bool AcceleratedBackingStore::BufferGBM::didUpdateContents(Buffer* previousBuffer, Rects&& damageRects)
 {
     uint32_t mapStride = 0;
     void* mapData = nullptr;
     void* map = gbm_bo_map(m_buffer, 0, 0, static_cast<uint32_t>(m_size.width()), static_cast<uint32_t>(m_size.height()), GBM_BO_TRANSFER_READ, &mapStride, &mapData);
     if (!map)
-        return;
+        return false;
 
     struct BufferData {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(BufferData);
@@ -592,9 +627,6 @@ void AcceleratedBackingStore::BufferGBM::didUpdateContents(Buffer* previousBuffe
             cairo_region_union_rectangle(region.get(), &cairoRect);
         }
         gdk_memory_texture_builder_set_update_region(m_builder.get(), region.get());
-    } else {
-        gdk_memory_texture_builder_set_update_texture(m_builder.get(), nullptr);
-        gdk_memory_texture_builder_set_update_region(m_builder.get(), nullptr);
     }
 
     GRefPtr<GBytes> bytes = adoptGRef(g_bytes_new_with_free_func(map, mapStride * m_size.height(), [](void* userData) {
@@ -604,6 +636,9 @@ void AcceleratedBackingStore::BufferGBM::didUpdateContents(Buffer* previousBuffe
     gdk_memory_texture_builder_set_bytes(m_builder.get(), bytes.get());
 
     m_texture = adoptGRef(gdk_memory_texture_builder_build(m_builder.get()));
+
+    gdk_memory_texture_builder_set_update_texture(m_builder.get(), nullptr);
+    gdk_memory_texture_builder_set_update_region(m_builder.get(), nullptr);
 #else
     auto cairoFormat = gbm_bo_get_format(m_buffer) == DRM_FORMAT_ARGB8888 ? CAIRO_FORMAT_ARGB32 : CAIRO_FORMAT_RGB24;
     m_surface = adoptRef(cairo_image_surface_create_for_data(static_cast<unsigned char*>(map), cairoFormat, m_size.width(), m_size.height(), mapStride));
@@ -618,6 +653,7 @@ void AcceleratedBackingStore::BufferGBM::didUpdateContents(Buffer* previousBuffe
     UNUSED_PARAM(previousBuffer);
     UNUSED_PARAM(damageRects);
 #endif
+    return true;
 }
 
 RendererBufferDescription AcceleratedBackingStore::BufferGBM::description() const
@@ -681,7 +717,7 @@ AcceleratedBackingStore::BufferSHM::BufferSHM(WebPageProxy& webPage, RendererBuf
 #endif
 }
 
-void AcceleratedBackingStore::BufferSHM::didUpdateContents(Buffer* previousBuffer, const Rects& damageRects)
+bool AcceleratedBackingStore::BufferSHM::didUpdateContents(Buffer* previousBuffer, Rects&& damageRects)
 {
 #if GTK_CHECK_VERSION(4, 16, 0)
     if (!damageRects.isEmpty() && previousBuffer && previousBuffer->texture()) {
@@ -692,9 +728,6 @@ void AcceleratedBackingStore::BufferSHM::didUpdateContents(Buffer* previousBuffe
             cairo_region_union_rectangle(region.get(), &cairoRect);
         }
         gdk_memory_texture_builder_set_update_region(m_builder.get(), region.get());
-    } else {
-        gdk_memory_texture_builder_set_update_texture(m_builder.get(), nullptr);
-        gdk_memory_texture_builder_set_update_region(m_builder.get(), nullptr);
     }
 
     m_bitmap->ref();
@@ -704,6 +737,9 @@ void AcceleratedBackingStore::BufferSHM::didUpdateContents(Buffer* previousBuffe
     gdk_memory_texture_builder_set_bytes(m_builder.get(), bytes.get());
 
     m_texture = adoptGRef(gdk_memory_texture_builder_build(m_builder.get()));
+
+    gdk_memory_texture_builder_set_update_texture(m_builder.get(), nullptr);
+    gdk_memory_texture_builder_set_update_region(m_builder.get(), nullptr);
 #else
     m_surface = adoptRef(cairo_image_surface_create_for_data(m_bitmap->mutableSpan().data(), CAIRO_FORMAT_ARGB32, m_size.width(), m_size.height(), m_bitmap->bytesPerRow()));
     m_bitmap->ref();
@@ -716,6 +752,7 @@ void AcceleratedBackingStore::BufferSHM::didUpdateContents(Buffer* previousBuffe
     UNUSED_PARAM(previousBuffer);
     UNUSED_PARAM(damageRects);
 #endif
+    return true;
 }
 
 RendererBufferDescription AcceleratedBackingStore::BufferSHM::description() const
@@ -867,15 +904,14 @@ void AcceleratedBackingStore::update(const LayerTreeContext& context)
         return;
 
     if (m_surfaceID) {
-        if (m_pendingBuffer) {
-            frameDone();
-            m_pendingBuffer = nullptr;
+        if (auto buffer = std::exchange(m_pendingBuffer, nullptr)) {
+            buffer->discard();
             m_pendingDamageRects = { };
         }
 
         while (!m_buffers.isEmpty()) {
             auto buffer = m_buffers.takeFirst();
-            buffer->setSurfaceID(0);
+            buffer->invalidate();
         }
 
         if (RefPtr legacyMainFrameProcess = m_legacyMainFrameProcess.get())
@@ -889,17 +925,20 @@ void AcceleratedBackingStore::update(const LayerTreeContext& context)
     }
 }
 
-bool AcceleratedBackingStore::swapBuffersIfNeeded()
+bool AcceleratedBackingStore::swapBuffers()
 {
-    if (!m_pendingBuffer || m_fenceMonitor.hasFileDescriptor())
-        return false;
+    ASSERT(m_pendingBuffer && !m_fenceMonitor.hasFileDescriptor());
 
     if (m_pendingBuffer->type() == Buffer::Type::EglImage) {
         ensureGLContext();
         gdk_gl_context_make_current(m_gdkGLContext.get());
     }
-    m_pendingBuffer->didUpdateContents(m_committedBuffer.get(), m_pendingDamageRects);
-    m_pendingDamageRects = { };
+
+    if (!m_pendingBuffer->didUpdateContents(m_committedBuffer.get(), std::exchange(m_pendingDamageRects, { }))) {
+        m_pendingBuffer->discard();
+        m_pendingBuffer = nullptr;
+        return false;
+    }
 
     if (m_committedBuffer)
         m_committedBuffer->release();
@@ -911,28 +950,30 @@ bool AcceleratedBackingStore::swapBuffersIfNeeded()
 #if USE(GTK4)
 bool AcceleratedBackingStore::snapshot(GtkSnapshot* gtkSnapshot)
 {
-    bool didSwapBuffers = swapBuffersIfNeeded();
-    if (!m_committedBuffer)
-        return false;
+    bool hasPendingFrame = m_pendingBuffer && !m_fenceMonitor.hasFileDescriptor();
+    bool didSwapBuffers = hasPendingFrame && swapBuffers();
 
-    m_committedBuffer->snapshot(gtkSnapshot);
-    if (didSwapBuffers)
-        frameDone();
+    if (m_committedBuffer) {
+        m_committedBuffer->snapshot(gtkSnapshot);
+        if (didSwapBuffers)
+            frameDone();
+    }
 
-    return didSwapBuffers;
+    return hasPendingFrame;
 }
 #else
 bool AcceleratedBackingStore::paint(cairo_t* cr, const IntRect& clipRect)
 {
-    bool didSwapBuffers = swapBuffersIfNeeded();
-    if (!m_committedBuffer)
-        return false;
+    bool hasPendingFrame = m_pendingBuffer && !m_fenceMonitor.hasFileDescriptor();
+    bool didSwapBuffers = hasPendingFrame && swapBuffers();
 
-    m_committedBuffer->paint(cr, clipRect);
-    if (didSwapBuffers)
-        frameDone();
+    if (m_committedBuffer) {
+        m_committedBuffer->paint(cr, clipRect);
+        if (didSwapBuffers)
+            frameDone();
+    }
 
-    return didSwapBuffers;
+    return hasPendingFrame;
 }
 #endif
 

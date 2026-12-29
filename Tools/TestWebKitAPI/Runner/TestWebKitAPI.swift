@@ -30,9 +30,9 @@ private import AppKit
 
 @main
 struct TestWebKitAPI {
-    private static func forceSiteIsolationForTesting() {
+    private static func overrideDefaultSiteIsolation(enabled: Bool) {
         let theClass = NSClassFromString("WKPreferences") as? NSObject.Type
-        let sel = Selector(("_forceSiteIsolationAlwaysOnForTesting"))
+        let sel = Selector(enabled ? "_forceSiteIsolationAlwaysOnForTesting" : "_forceSiteIsolationAlwaysOffForTesting")
         if let theClass, theClass.responds(to: sel) {
             unsafe theClass.perform(sel)
         }
@@ -50,6 +50,8 @@ struct TestWebKitAPI {
 
     @MainActor
     private func configure() -> TestRunner.Configuration {
+        let configuration = TestRunner.Configuration(parsing: CommandLine.arguments)
+
         #if WTF_PLATFORM_MACCATALYST
         UINSApplicationInstantiate()
         #endif
@@ -64,8 +66,11 @@ struct TestWebKitAPI {
         handleArguments(&argumentDomain)
         #endif
 
-        if CommandLine.arguments.dropFirst().contains("--site-isolation-enabled-by-default") {
-            Self.forceSiteIsolationForTesting()
+        let arguments = CommandLine.arguments.dropFirst()
+        if arguments.contains("--site-isolation-enabled-by-default") {
+            Self.overrideDefaultSiteIsolation(enabled: true)
+        } else if arguments.contains("--site-isolation-disabled-by-default") {
+            Self.overrideDefaultSiteIsolation(enabled: false)
         }
 
         UserDefaults.standard.setVolatileDomain(argumentDomain, forName: UserDefaults.argumentDomain)
@@ -83,11 +88,15 @@ struct TestWebKitAPI {
         TestWebKitAPIEnableAllSDKAlignedBehaviors()
 
         #if WTF_PLATFORM_MAC
-        TestWebKitAPIIsolatePasteboards()
-        _ = NSApplication.shared
+        // Only tests that run need these, so don't make printing help or listing tests wait on them.
+        if !configuration.help && !configuration.listTests {
+            TestWebKitAPIIsolatePasteboards()
+            TestWebKitAPIEnableTextCheckerTestingMode()
+            _ = NSApplication.shared
+        }
         #endif
 
-        return TestRunner.Configuration(parsing: CommandLine.arguments)
+        return configuration
     }
 
     @MainActor
@@ -110,6 +119,25 @@ struct TestWebKitAPI {
         exit(googleTestsPassed && passed ? EXIT_SUCCESS : EXIT_FAILURE)
     }
 
+    #if WTF_PLATFORM_MAC
+    // Swift Testing suites whose tests synthesize HID events, which the system only delivers to an app with a running
+    // AppKit event loop (see `NSApplication.waitForActivation()`).
+    private static let suitesRequiringEventLoop = ["MacTouchSupportTests"]
+
+    // Running the AppKit event loop has `NSApplication` finish launching, which checks the process in with the window
+    // server and Launch Services. With many test processes doing that at once, it adds a second or more to every one of
+    // them, so only do it when the filter may select a test that needs the event loop.
+    private static func needsEventLoop(for configuration: TestRunner.Configuration) -> Bool {
+        if configuration.filter.isEmpty {
+            return true
+        }
+
+        return configuration.filter.contains { pattern in
+            suitesRequiringEventLoop.contains { pattern.contains($0) }
+        }
+    }
+    #endif
+
     static func main() async throws {
         let instance = TestWebKitAPI()
 
@@ -123,11 +151,11 @@ struct TestWebKitAPI {
         let (googleTestsPassed, didRunGoogleTests) = try await instance.runGoogleTests(with: configuration)
 
         #if WTF_PLATFORM_MAC
-        // Some tests synthesize HID events, which requires a running AppKit event loop. Only start it
-        // when we will actually run Swift tests: i.e. when running (not listing) tests and no
-        // GoogleTest tests have run. Tests that need the app to be frontmost activate it themselves
-        // (see `NSApplication.waitForActivation()`), so that other tests do not steal focus.
-        if !configuration.listTests && !didRunGoogleTests {
+        // Only start the AppKit event loop when we will actually run Swift tests that may need it: i.e. when running
+        // (not listing) tests, no GoogleTest tests have run, and the filter may select a test in
+        // `suitesRequiringEventLoop`. Tests that need the app to be frontmost activate it themselves (see
+        // `NSApplication.waitForActivation()`), so that other tests do not steal focus.
+        if !configuration.listTests && !didRunGoogleTests && Self.needsEventLoop(for: configuration) {
             let application = NSApplication.shared
 
             Task { @MainActor in
@@ -143,7 +171,8 @@ struct TestWebKitAPI {
         }
         #endif
 
-        // Non-macOS, or macOS when listing tests / after GoogleTest tests ran: no event loop needed.
+        // Non-macOS, or macOS when listing tests, after GoogleTest tests ran, or when no selected test needs the AppKit
+        // event loop; Swift concurrency's main executor still runs the main run loop.
         try await instance.runSwiftTests(with: configuration, googleTestsPassed: googleTestsPassed)
     }
 }

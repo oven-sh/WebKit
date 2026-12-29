@@ -53,7 +53,7 @@ public:
     ProposedDatabase(DatabaseManager&, SecurityOrigin&, const String& name, const String& displayName, unsigned long estimatedSize);
     ~ProposedDatabase();
 
-    NODELETE SecurityOrigin& origin() { return m_origin; }
+    NODELETE SecurityOrigin& origin() LIFETIME_BOUND { return m_origin; }
     NODELETE DatabaseDetails& details() { return m_details; }
 
 private:
@@ -198,8 +198,9 @@ void DatabaseManager::removeProposedDatabase(ProposedDatabase& database)
     m_proposedDatabases.remove(&database);
 }
 
-ExceptionOr<Ref<Database>> DatabaseManager::openDatabase(Document& document, const String& name, const String& expectedVersion, const String& displayName, unsigned estimatedSize, RefPtr<DatabaseCallback>&& creationCallback)
+ExceptionOr<Ref<Database>> DatabaseManager::openDatabase(Document& document, const String& name, const String& expectedVersion, const String& displayName, unsigned estimatedSize, RefPtr<DatabaseCallback>&& creationCallbackMoveIn)
 {
+    const RefPtr creationCallback = WTF::move(creationCallbackMoveIn);
     RELEASE_ASSERT(isMainThread());
 
     // FIXME: Remove this call to ScriptController::initializeMainThread(). The
@@ -220,7 +221,7 @@ ExceptionOr<Ref<Database>> DatabaseManager::openDatabase(Document& document, con
     if (database->isNew() && creationCallback.get()) {
         LOG(StorageAPI, "Scheduling DatabaseCreationCallbackTask for database %p\n", database.get());
         database->setHasPendingCreationEvent(true);
-        protect(protect(database->m_document)->eventLoop())->queueTask(TaskSource::Networking, [creationCallback, database] {
+        protect(database->m_document)->queueTask(TaskSource::Networking, [creationCallback, database] {
             creationCallback->invoke(*database);
             database->setHasPendingCreationEvent(false);
         });

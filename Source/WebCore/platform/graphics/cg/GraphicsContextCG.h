@@ -49,6 +49,10 @@ public:
     // Returns the platform context for any purpose, including draws. Conservative estimate.
     CGContextRef platformContext() const final { return contextForDraw(); }
 
+    // Applies any pending GraphicsContextState changes to the platform context. Use this when the CGContext is
+    // going to be used directly (for example, to stroke a path), without drawing through this GraphicsContext.
+    void updatePlatformContextStateIfNeeded() const;
+
     const ColorSpace& colorSpace() const final;
 
     void save(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) final;
@@ -167,9 +171,8 @@ public:
 #endif
 
 private:
-    // Applying the pending state does not change the observable state of the context, so this is
-    // usable from the const accessors.
-    void updatePlatformContextStateIfNeeded() const;
+    // Applying the pending state does not change the observable state of the context, so
+    // updatePlatformContextStateIfNeeded() is usable from the const accessors.
     void updatePlatformContextState();
 
     void setCGDropShadow(const std::optional<GraphicsDropShadow>&, bool shadowsIgnoreTransforms);
@@ -191,6 +194,9 @@ private:
 
     const RetainPtr<CGContextRef> m_cgContext;
     mutable std::optional<ColorSpace> m_colorSpace;
+#if HAVE(CGCONTEXT_STROKE_ARC)
+    Vector<bool, 8> m_hasLineDashStack;
+#endif
 #if HAVE(SUPPORT_HDR_DISPLAY)
     std::optional<float> m_maxEDRHeadroom;
 #endif
@@ -199,6 +205,8 @@ private:
 #if HAVE(CGCONTEXT_STROKE_ARC)
     // Whether the renderer draws a butt-capped stroked arc with exactly the coverage of filling its outline.
     const bool m_strokesArcsLikeFills : 1;
+    // Whether the gstate has a line dash set through setLineDash(). Some renderers ignore the dash in CGContextStrokeArc.
+    bool m_hasLineDash : 1 { false };
 #endif
     mutable bool m_userToDeviceTransformKnownToBeIdentity : 1 { false };
     // Flag for pending draws. Start with true because we do not know what commands have been scheduled to the context.

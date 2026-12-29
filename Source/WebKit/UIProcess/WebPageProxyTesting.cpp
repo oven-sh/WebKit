@@ -53,7 +53,7 @@
 #include "WebPhoneNumberPossessionCoordinatorProxy.h"
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
 #include "MediaCapability.h"
 #endif
 
@@ -110,6 +110,11 @@ void WebPageProxyTesting::isLayerTreeFrozen(FrameIdentifier frameID, CompletionH
 void WebPageProxyTesting::numberOfLiveDocuments(CompletionHandler<void(uint64_t)>&& completionHandler)
 {
     sendWithAsyncReply(Messages::WebPageTesting::NumberOfLiveDocuments(), WTF::move(completionHandler));
+}
+
+void WebPageProxyTesting::enabledJSCTiers(CompletionHandler<void(Vector<String>&&)>&& completionHandler)
+{
+    sendWithAsyncReply(Messages::WebPageTesting::EnabledJSCTiers(), WTF::move(completionHandler));
 }
 
 void WebPageProxyTesting::setDisplayForTesting(uint32_t displayID, unsigned nominalFramesPerSecond)
@@ -298,7 +303,7 @@ WebPageProxy* WebPageProxyTesting::tabPickedForGetDisplayMediaForTesting() const
 }
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
 bool WebPageProxyTesting::isDisplayCaptureCapabilityActive() const
 {
     Ref page = m_page;
@@ -377,9 +382,9 @@ static void dumpFrameState(const FrameState& frameState, size_t indent, bool isC
             builder.append(' ');
     }
 
-    URL url { frameState.urlString };
+    URL url { frameState.urlString.impl() };
     if (url.protocolIsFile()) {
-        size_t start = url.string().find(directoryName);
+        size_t start = find(url.string(), directoryName);
         if (start == notFound)
             start = 0;
         else
@@ -428,7 +433,7 @@ String WebPageProxyTesting::dumpBackForwardList(const String& directory)
         return protect(item->mainFrameItem())->copyFrameStateWithChildren();
     };
 
-    if (RefPtr frameState = frameStateAtIndex(begin); frameState && URL { frameState->urlString } == aboutBlankURL())
+    if (RefPtr frameState = frameStateAtIndex(begin); frameState && URL { frameState->urlString.impl() } == aboutBlankURL())
         ++begin;
 
     StringBuilder builder;
@@ -466,7 +471,7 @@ void WebPageProxyTesting::storageAreaMapCount(CompletionHandler<void(uint64_t)>&
     Ref callbackAggregator = CallbackAggregator::create([totalCount, completionHandler = WTF::move(completionHandler)]() mutable {
         completionHandler(totalCount->value);
     });
-    for (auto& process : processPool->processes()) {
+    for (Ref process : processPool->processes()) {
         if (!process->pageCount())
             continue;
         process->sendWithAsyncReply(Messages::WebProcess::GetStorageAreaMapCountForTesting(), [totalCount, callbackAggregator](uint64_t count) {

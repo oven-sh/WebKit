@@ -27,10 +27,13 @@
 #include "GridFormattingContext.h"
 
 #include "BaselineAlignmentResolver.h"
+#include "ContentAligner.h"
 #include "ExplicitGridResolver.h"
+#include "GridAreaSizes.h"
+#include "GridItemAligner.h"
 #include "GridItemPlacer.h"
 #include "GridItemRect.h"
-#include "GridLayout.h"
+#include "GridItemSizer.h"
 #include "GridLayoutState.h"
 #include "GridLayoutUtils.h"
 #include "GridSizer.h"
@@ -38,12 +41,14 @@
 #include "LayoutChildIterator.h"
 #include "NotImplemented.h"
 #include "PlacedGridItem.h"
+#include "RenderElementInlines.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleGapGutter.h"
 #include "StylePrimitiveNumeric.h"
 #include "TrackPositions.h"
 #include "TrackSizingFunctions.h"
 #include "UnplacedGridItem.h"
+#include "UsedStyle.h"
 #include "UsedTrackSizes.h"
 
 #include <wtf/Vector.h>
@@ -54,7 +59,6 @@ GridFormattingContext::GridFormattingContext(const ElementBox& gridBox, LayoutSt
     : m_gridBox(gridBox)
     , m_globalLayoutState(layoutState)
     , m_integrationUtils(layoutState)
-    , m_intrinsicWidthSizingPath(classifyIntrinsicWidthSizingPath())
 {
 }
 
@@ -320,28 +324,96 @@ static BitVector collapsedRowTracksList(const ExplicitGridTrackSizes& explicitGr
     return collapsedTracksList(explicitGridTrackSizes.rowAutoRepeatTracksIndexes, leadingImplicitTracks.rowsCount, rowSpans);
 }
 
-static TrackPositions computeTrackPositions(TrackSizes&& trackSizes, const BitVector& collapsedTracksList, LayoutUnit gap)
+// https://drafts.csswg.org/css-align-3/#valdef-justify-content-left
+static StyleContentAlignmentData contentAlignmentWithLogicalPosition(const StyleContentAlignmentData& resolvedContentAlignment, WritingMode writingMode)
 {
-    auto nonCollapsedTracksCount = trackSizes.size() - collapsedTracksList.bitCount();
-    Vector<LayoutUnit> trackStarts(ReserveCapacityTag { }, trackSizes.size());
-    LayoutUnit nextTrackStart;
-    size_t nonCollapsedTracksSoFar = 0;
-    for (auto [trackIndex, trackSize] : WTF::indexedRange(trackSizes)) {
-        trackStarts.append(nextTrackStart);
-        nextTrackStart += trackSize;
-        bool hasGutterAfterTrack = !collapsedTracksList.get(trackIndex) && ++nonCollapsedTracksSoFar < nonCollapsedTracksCount;
-        if (hasGutterAfterTrack)
-            nextTrackStart += gap;
-    }
-    return { WTF::move(trackSizes), WTF::move(trackStarts), { }, { } };
+    auto position = resolvedContentAlignment.position();
+    if (position != ContentPosition::Left && position != ContentPosition::Right)
+        return resolvedContentAlignment;
+    // FIXME: Grids with RTL direction or a vertical writing mode are not supported yet (GridHasRTLDirection, GridHasUnsupportedWritingMode).
+    if (!writingMode.isHorizontal() || !writingMode.isBidiLTR())
+        ASSERT_NOT_IMPLEMENTED_YET();
+    bool alignsToLineLeft = position == ContentPosition::Left;
+    auto logicalPosition = alignsToLineLeft == writingMode.isBidiLTR() ? ContentPosition::Start : ContentPosition::End;
+    return { logicalPosition, resolvedContentAlignment.distribution(), resolvedContentAlignment.overflow() };
 }
 
-static UsedTrackPositions computeUsedTrackPositions(UsedTrackSizes&& usedTrackSizes, const GridLayoutState& layoutState)
+// https://drafts.csswg.org/css-grid-2/#grid-align
+static UsedTrackPositions alignedTrackPositions(UsedTrackSizes&& usedTrackSizes, const GridLayoutState& layoutState,
+    LayoutUnit inlineAlignmentContainerSize, LayoutUnit blockAlignmentContainerSize)
 {
     return {
-        computeTrackPositions(WTF::move(usedTrackSizes.columnSizes), layoutState.collapsedColumnTracksList, layoutState.usedColumnGap),
-        computeTrackPositions(WTF::move(usedTrackSizes.rowSizes), layoutState.collapsedRowTracksList, layoutState.usedRowGap)
+        ContentAligner::alignTracks(WTF::move(usedTrackSizes.columnSizes), layoutState.collapsedColumnTracksList, layoutState.usedColumnGap, layoutState.usedJustifyContent, inlineAlignmentContainerSize),
+        ContentAligner::alignTracks(WTF::move(usedTrackSizes.rowSizes), layoutState.collapsedRowTracksList, layoutState.usedRowGap, layoutState.usedAlignContent, blockAlignmentContainerSize)
     };
+}
+
+static LayoutUnit usedGapValue(const Style::GapGutter& gap, const Style::ComputedStyle& style)
+{
+    if (gap.isNormal())
+        return { };
+
+    // Only handle fixed length gaps for now
+    if (auto fixedGap = gap.tryFixed())
+        return Style::evaluate<LayoutUnit>(*fixedGap, 0_lu, style.usedZoomForLength());
+
+    ASSERT_NOT_REACHED();
+    return { };
+}
+
+static GridItemRects computeGridItemRects(const PlacedGridItems& placedGridItems, const BorderBoxPositions& inlineAxisPositions,
+    const BorderBoxPositions& blockAxisPositions, const UsedInlineSizes& usedInlineSizes, const UsedBlockSizes& usedBlockSizes,
+    const Vector<UsedMargins>& usedInlineMargins, const Vector<UsedMargins>& usedBlockMargins)
+{
+    GridItemRects gridItemRects(ReserveCapacityTag { }, placedGridItems.size());
+
+    for (size_t gridItemIndex = 0; gridItemIndex < placedGridItems.size(); ++gridItemIndex) {
+        auto borderBoxRect = LayoutRect { inlineAxisPositions[gridItemIndex], blockAxisPositions[gridItemIndex],
+            usedInlineSizes[gridItemIndex], usedBlockSizes[gridItemIndex]
+        };
+
+        auto& gridItemInlineMargins = usedInlineMargins[gridItemIndex];
+        auto& gridItemBlockMargins = usedBlockMargins[gridItemIndex];
+        auto marginEdges = RectEdges<LayoutUnit> {
+            gridItemBlockMargins.marginStart,
+            gridItemInlineMargins.marginEnd,
+            gridItemBlockMargins.marginEnd,
+            gridItemInlineMargins.marginStart
+        };
+
+        auto& placedGridItem = placedGridItems[gridItemIndex];
+        gridItemRects.append({ borderBoxRect, marginEdges, placedGridItem.gridAreaLines(), placedGridItem.layoutBox() });
+    }
+    return gridItemRects;
+}
+
+static GridAreaSizes computeGridAreaSizes(const PlacedGridItems& gridItems, const UsedTrackPositions& usedTrackPositions)
+{
+    auto gridItemsCount = gridItems.size();
+    GridAreaSizes gridAreaSizes;
+    gridAreaSizes.inlineSizes.reserveInitialCapacity(gridItemsCount);
+    gridAreaSizes.blockSizes.reserveInitialCapacity(gridItemsCount);
+
+    for (auto& gridItem : gridItems) {
+        gridAreaSizes.inlineSizes.append(usedTrackPositions.columns.gridAreaSize(gridItem.columnStartLine(), gridItem.columnEndLine()));
+        gridAreaSizes.blockSizes.append(usedTrackPositions.rows.gridAreaSize(gridItem.rowStartLine(), gridItem.rowEndLine()));
+    }
+    return gridAreaSizes;
+}
+
+// https://www.w3.org/TR/CSS2/visudet.html#min-max-heights
+// "The tentative used height is calculated (without 'min-height' and 'max-height') following the rules under
+// "Calculating heights and margins" above. If this tentative height is greater than 'max-height', the rules above
+// are applied again, but this time using the value of 'max-height' as the computed value for 'height'. If the
+// resulting height is smaller than 'min-height', the rules above are applied again, but this time using the value
+// of 'min-height' as the computed value for 'height'."
+LayoutUnit GridFormattingContext::usedAutoBlockContentSize(LayoutUnit blockContentSize, const AxisConstraint& blockAxisConstraint)
+{
+    if (auto containerMaximumSize = blockAxisConstraint.containerMaximumSize())
+        blockContentSize = std::min(blockContentSize, *containerMaximumSize);
+    if (auto containerMinimumSize = blockAxisConstraint.containerMinimumSize())
+        blockContentSize = std::max(blockContentSize, *containerMinimumSize);
+    return blockContentSize;
 }
 
 GridLayoutResult GridFormattingContext::layout(GridLayoutConstraints layoutConstraints)
@@ -380,8 +452,8 @@ GridLayoutResult GridFormattingContext::layout(GridLayoutConstraints layoutConst
 
     GridDefinition gridDefinition { WTF::move(explicitGridTrackSizes), gridAutoColumns, gridAutoRows, autoFlowOptions, gridStyle->usedZoomForLength() };
 
-    auto usedJustifyContent = gridStyle->justifyContent().resolve();
-    auto usedAlignContent = gridStyle->alignContent().resolve();
+    auto usedJustifyContent = contentAlignmentWithLogicalPosition(root().usedStyle().justifyContent(), writingMode());
+    auto usedAlignContent = root().usedStyle().alignContent();
 
     // https://drafts.csswg.org/css-grid-1/#layout-algorithm
     // 1. Run the Grid Item Placement Algorithm to resolve the placement of all grid items in the grid.
@@ -399,7 +471,7 @@ GridLayoutResult GridFormattingContext::layout(GridLayoutConstraints layoutConst
     auto placedGridItems = constructPlacedGridItems(gridAreas);
     auto columnTrackSizingFunctionsList = trackSizingFunctions(gridItemPlacementResult.columnsCount, leadingImplicitTracks.columnsCount, gridDefinition.explicitGridTrackSizes.columnTrackSizes, gridDefinition.gridAutoColumns, collapsedColumnTracks, gridDefinition.zoom);
     auto rowTrackSizingFunctionsList = trackSizingFunctions(gridItemPlacementResult.rowsCount, leadingImplicitTracks.rowsCount, gridDefinition.explicitGridTrackSizes.rowTrackSizes, gridDefinition.gridAutoRows, collapsedRowTracks, gridDefinition.zoom);
-    auto baselineSharingGroups = BaselineAlignmentResolver::resolve(placedGridItems);
+    auto baselineSharingGroups = BaselineAlignmentResolver::resolve(placedGridItems, columnTrackSizingFunctionsList, rowTrackSizingFunctionsList, layoutConstraints);
     GridLayoutState layoutState { layoutConstraints, usedJustifyContent, usedAlignContent, usedColumnGap, usedRowGap, WTF::move(collapsedColumnTracks), WTF::move(collapsedRowTracks), WTF::move(baselineSharingGroups) };
 
     // 2. Find the size of the grid container.
@@ -411,11 +483,7 @@ GridLayoutResult GridFormattingContext::layout(GridLayoutConstraints layoutConst
 
         auto& rowSizes = usedTrackSizes.rowSizes;
         auto blockContentSize = std::reduce(rowSizes.begin(), rowSizes.end()) + GridLayoutUtils::totalGuttersSize(rowSizes.size(), layoutState.collapsedRowTracksList, layoutState.usedRowGap);
-        if (auto containerMaximumSize = blockAxisConstraint.containerMaximumSize())
-            blockContentSize = std::min(blockContentSize, *containerMaximumSize);
-        if (auto containerMinimumSize = blockAxisConstraint.containerMinimumSize())
-            blockContentSize = std::max(blockContentSize, *containerMinimumSize);
-        return blockContentSize;
+        return usedAutoBlockContentSize(blockContentSize, blockAxisConstraint);
     }();
 
     // 3. Given the resulting grid container size, run the Grid Sizing Algorithm to size the grid.
@@ -438,11 +506,15 @@ GridLayoutResult GridFormattingContext::layout(GridLayoutConstraints layoutConst
         rowTrackSizingFunctionsList = WTF::move(resolvedRowTrackSizingFunctionsList);
     }
 
-    auto usedTrackPositions = computeUsedTrackPositions(UsedTrackSizes { usedTrackSizes }, layoutState);
+    ASSERT(layoutConstraints.inlineAxis.scenario() == AxisConstraint::FreeSpaceScenario::Definite);
+    auto usedTrackPositions = alignedTrackPositions(WTF::move(usedTrackSizes), layoutState, layoutConstraints.inlineAxis.availableSpace(), usedBlockContentSize);
 
     // 4. Lay out the grid items into their respective containing blocks. Each grid area’s
     // width and height are considered definite for this purpose.
-    auto gridItemRects = GridLayout { *this }.layout(placedGridItems, columnTrackSizingFunctionsList, rowTrackSizingFunctionsList, usedTrackPositions, layoutState);
+    auto gridAreaSizes = computeGridAreaSizes(placedGridItems, usedTrackPositions);
+    auto [ usedInlineSizes, usedBlockSizes ] = GridItemSizer { *this }.sizeGridItems(placedGridItems, gridAreaSizes, columnTrackSizingFunctionsList, rowTrackSizingFunctionsList);
+    auto [ inlineAxisPositions, blockAxisPositions, usedInlineMargins, usedBlockMargins ] = GridItemAligner { *this, layoutState }.alignGridItems(placedGridItems, usedInlineSizes, usedBlockSizes, gridAreaSizes, usedTrackPositions);
+    auto gridItemRects = computeGridItemRects(placedGridItems, inlineAxisPositions, blockAxisPositions, usedInlineSizes, usedBlockSizes, usedInlineMargins, usedBlockMargins);
 
     // Grid layout positions each item within its containing block which is the grid area.
     // Here we translate it to the coordinate space of the grid.
@@ -458,12 +530,14 @@ GridLayoutResult GridFormattingContext::layout(GridLayoutConstraints layoutConst
     mapGridItemLocationsToGrid();
     setGridItemGeometries(gridItemRects);
 
+    auto baselines = computeGridContainerBaselines(placedGridItems, gridItemRects);
+
     auto autoRepeatColumnsCount = gridDefinition.explicitGridTrackSizes.columnAutoRepeatTracksIndexes.distance();
     auto autoRepeatRowsCount = gridDefinition.explicitGridTrackSizes.rowAutoRepeatTracksIndexes.distance();
-    return { WTF::move(usedTrackSizes), WTF::move(gridItemRects), usedBlockContentSize,
+    return { WTF::move(usedTrackPositions), WTF::move(gridItemRects), usedBlockContentSize,
         autoRepeatColumnsCount, autoRepeatRowsCount,
         leadingImplicitTracks.columnsCount, leadingImplicitTracks.rowsCount,
-        layoutState.collapsedColumnTracksList, layoutState.collapsedRowTracksList };
+        layoutState.collapsedColumnTracksList, layoutState.collapsedRowTracksList, baselines };
 }
 
 PlacedGridItems GridFormattingContext::constructPlacedGridItems(const GridAreas& gridAreas) const
@@ -493,7 +567,7 @@ BoxGeometry& GridFormattingContext::geometryForGridItem(const ElementBox& layout
 void GridFormattingContext::setGridItemGeometries(const GridItemRects& gridItemRects)
 {
     for (auto& gridItemRect : gridItemRects) {
-        auto& boxGeometry = geometryForGridItem(gridItemRect.layoutBox);
+        auto& boxGeometry = geometryForGridItem(protect(gridItemRect.layoutBox));
         auto& gridItemBorderBox = gridItemRect.borderBoxRect;
 
         auto& margins = gridItemRect.margins;
@@ -508,15 +582,28 @@ void GridFormattingContext::setGridItemGeometries(const GridItemRects& gridItemR
     }
 }
 
-IntrinsicWidthSizingPath GridFormattingContext::classifyIntrinsicWidthSizingPath() const
+// https://drafts.csswg.org/css-grid-2/#grid-baselines
+GridContainerBaselines GridFormattingContext::computeGridContainerBaselines(const PlacedGridItems& placedGridItems, const GridItemRects& gridItemRects) const
+{
+    ASSERT(gridItemRects.size() == placedGridItems.size());
+    auto gridItems = gridItemRects.map([](auto& gridItemRect) {
+        auto& borderBoxRect = gridItemRect.borderBoxRect;
+        return GridContainerBaselineItem { gridItemRect.lineNumbersForGridArea, borderBoxRect.y(), borderBoxRect.height() };
+    });
+
+    return GridContainerBaselineResolver::resolve(gridItems.span(), [&](size_t gridItemIndex, Style::BaselineAlignmentPreferenceKind baselineAlignmentPreference) {
+        auto& gridItem = placedGridItems[gridItemIndex];
+        return GridLayoutUtils::blockAxisBaselineForGridItem(gridItem.layoutBox(), gridItem.writingMode(), writingMode(), baselineAlignmentPreference, integrationUtils());
+    });
+}
+
+IntrinsicWidthSizingPath GridFormattingContext::classifyIntrinsicWidthSizingPath(const LogicalGridItems& logicalGridItems) const
 {
     auto containerWritingMode = writingMode();
 
     auto anyGridItemInlineContributionMayRequireFullSizingAlgorithm = [&] {
-        for (CheckedRef gridItem : childrenOfType<ElementBox>(m_gridBox)) {
-            if (gridItem->isOutOfFlowPositioned())
-                continue;
-            if (GridLayoutUtils::inlineContributionMayRequireFullSizingAlgorithmForIntrinsicWidth(gridItem, containerWritingMode))
+        for (CheckedRef gridItem : logicalGridItems) {
+            if (GridLayoutUtils::inlineContributionMayDependOnBlockAxisAvailableSpace(gridItem, containerWritingMode))
                 return true;
         }
         return false;
@@ -553,8 +640,8 @@ GridFormattingContext::IntrinsicWidths GridFormattingContext::computeIntrinsicWi
         gridStyle->usedZoomForLength(),
     };
 
-    auto usedJustifyContent = gridStyle->justifyContent().resolve();
-    auto usedAlignContent = gridStyle->alignContent().resolve();
+    auto usedJustifyContent = contentAlignmentWithLogicalPosition(root().usedStyle().justifyContent(), writingMode());
+    auto usedAlignContent = root().usedStyle().alignContent();
 
     auto logicalGridItems = constructLogicalGridItems(root());
     auto leadingImplicitTracks = computeLeadingImplicitTracks(logicalGridItems, gridDefinition.explicitGridTrackSizes);
@@ -575,8 +662,10 @@ GridFormattingContext::IntrinsicWidths GridFormattingContext::computeIntrinsicWi
     auto placedGridItems = constructPlacedGridItems(gridAreas);
     auto columnTrackSizingFunctionsList = trackSizingFunctions(gridItemPlacementResult.columnsCount, leadingImplicitTracks.columnsCount, gridDefinition.explicitGridTrackSizes.columnTrackSizes, gridDefinition.gridAutoColumns, collapsedColumnTracks, gridDefinition.zoom);
     auto rowTrackSizingFunctionsList = trackSizingFunctions(gridItemPlacementResult.rowsCount, leadingImplicitTracks.rowsCount, gridDefinition.explicitGridTrackSizes.rowTrackSizes, gridDefinition.gridAutoRows, collapsedRowTracks, gridDefinition.zoom);
-    auto baselineSharingGroups = BaselineAlignmentResolver::resolve(placedGridItems);
+    auto baselineSharingGroups = BaselineAlignmentResolver::resolve(placedGridItems, columnTrackSizingFunctionsList, rowTrackSizingFunctionsList,
+        { AxisConstraint::minContent(), AxisConstraint::minContent() });
 
+    auto intrinsicWidthSizingPath = classifyIntrinsicWidthSizingPath(logicalGridItems);
     auto columnSizesForConstraint = [&](AxisConstraint intrinsicConstraint) -> TrackSizes {
         GridLayoutConstraints layoutConstraints {
             .inlineAxis = intrinsicConstraint,
@@ -586,15 +675,11 @@ GridFormattingContext::IntrinsicWidths GridFormattingContext::computeIntrinsicWi
 
         // When no grid item's inline contribution depends on its own block size, the column sizes are
         // final after step 1 of the grid sizing algorithm, so run that step alone.
-        if (m_intrinsicWidthSizingPath == IntrinsicWidthSizingPath::ColumnsOnly)
+        if (intrinsicWidthSizingPath == IntrinsicWidthSizingPath::ColumnsOnly)
             return GridSizer { *this, layoutState }.sizeColumnsOnlyFastPath(placedGridItems, columnTrackSizingFunctionsList, rowTrackSizingFunctionsList);
 
         auto usedTrackSizes = GridSizer { *this, layoutState }.sizeGrid(placedGridItems, columnTrackSizingFunctionsList, rowTrackSizingFunctionsList);
-        auto usedTrackPositions = computeUsedTrackPositions(WTF::move(usedTrackSizes), layoutState);
-        // FIXME: Laying out the grid items cannot change the column sizes, so this is only here to
-        // preserve the side effects of laying them out during intrinsic sizing.
-        GridLayout { *this }.layout(placedGridItems, columnTrackSizingFunctionsList, rowTrackSizingFunctionsList, usedTrackPositions, layoutState);
-        return WTF::move(usedTrackPositions.columns).takeSizes();
+        return WTF::move(usedTrackSizes.columnSizes);
     };
 
     TrackSizes minContentColumnSizes = columnSizesForConstraint(AxisConstraint::minContent());

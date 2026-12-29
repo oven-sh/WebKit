@@ -238,8 +238,9 @@ EditAction ClearTextCommand::editingAction() const
     return EditAction::Delete;
 }
 
-void ClearTextCommand::CreateAndApply(Ref<Document>&& document)
+void ClearTextCommand::CreateAndApply(Ref<Document>&& documentMoveIn)
 {
+    Ref document = WTF::move(documentMoveIn);
     if (document->selection().isNone())
         return;
 
@@ -498,8 +499,10 @@ static Ref<DataTransfer> createDataTransferForClipboardEvent(Document& document,
 // Returns whether caller should continue with "the default processing", which is the same as
 // the event handler NOT setting the return value to false
 // https://w3c.github.io/clipboard-apis/#fire-a-clipboard-event
-bool Editor::dispatchClipboardEvent(RefPtr<Element>&& target, ClipboardEventKind kind, Ref<DataTransfer>&& dataTransfer)
+bool Editor::dispatchClipboardEvent(RefPtr<Element>&& targetMoveIn, ClipboardEventKind kind, Ref<DataTransfer>&& dataTransferMoveIn)
 {
+    const RefPtr target = WTF::move(targetMoveIn);
+    const Ref dataTransfer = WTF::move(dataTransferMoveIn);
     // FIXME: Move the target selection code here.
     if (!target)
         return true;
@@ -1034,8 +1037,9 @@ void Editor::applyStyle(StyleProperties* style, EditAction editingAction)
         applyStyle(EditingStyle::create(style), editingAction, ColorFilterMode::UseOriginalColor);
 }
 
-void Editor::applyStyle(RefPtr<EditingStyle>&& style, EditAction editingAction, ColorFilterMode colorFilterMode)
+void Editor::applyStyle(RefPtr<EditingStyle>&& styleMoveIn, EditAction editingAction, ColorFilterMode colorFilterMode)
 {
+    RefPtr style = WTF::move(styleMoveIn);
     if (!style)
         return;
 
@@ -1108,8 +1112,9 @@ void Editor::applyStyleToSelection(StyleProperties* style, EditAction editingAct
     applyStyle(style, editingAction);
 }
 
-void Editor::applyStyleToSelection(Ref<EditingStyle>&& style, EditAction editingAction, ColorFilterMode colorFilterMode)
+void Editor::applyStyleToSelection(Ref<EditingStyle>&& styleMoveIn, EditAction editingAction, ColorFilterMode colorFilterMode)
 {
+    Ref style = WTF::move(styleMoveIn);
     if (style->isEmpty() || !canEditRichly())
         return;
 
@@ -2277,7 +2282,7 @@ void Editor::setBaseWritingDirection(WritingDirection direction)
         if (direction == WritingDirection::Natural)
             return;
 
-        auto directionValue = direction == WritingDirection::LeftToRight ? "ltr"_s : "rtl"_s;
+        auto& directionValue = direction == WritingDirection::LeftToRight ? ltrAtom() : rtlAtom();
         auto writingDirectionInputTypeName = inputTypeNameForEditingAction(EditAction::SetBlockWritingDirection);
         if (!dispatchBeforeInputEvent(*focusedElement, writingDirectionInputTypeName, IsInputMethodComposing::No, directionValue))
             return;
@@ -4149,12 +4154,12 @@ std::optional<SimpleRange> Editor::findString(const String& target, FindOptions 
     return resultRange;
 }
 
-template<typename T> NODELETE static auto& start(T& range, FindOptions options)
+template<typename T> NODELETE static auto& start(T& range LIFETIME_BOUND, FindOptions options)
 {
     return options.contains(FindOption::Backwards) ? range.end : range.start;
 }
 
-template<typename T> NODELETE static auto& end(T& range, FindOptions options)
+template<typename T> NODELETE static auto& end(T& range LIFETIME_BOUND, FindOptions options)
 {
     return options.contains(FindOption::Backwards) ? range.start : range.end;
 }

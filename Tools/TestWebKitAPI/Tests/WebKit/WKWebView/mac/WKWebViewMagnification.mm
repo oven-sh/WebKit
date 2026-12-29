@@ -26,10 +26,37 @@
 #import "config.h"
 
 #import "Helpers/Test.h"
+#import "Helpers/Utilities.h"
 #import "Helpers/cocoa/TestNSBundleExtras.h"
 #import "Helpers/cocoa/TestWKWebView.h"
+#import <WebKit/WKWebViewPrivate.h>
 #import <WebKit/WKWebViewPrivateForTesting.h>
 #import <wtf/RetainPtr.h>
+
+@interface MagnificationUIDelegate : NSObject <WKUIDelegate>
+@property (nonatomic) unsigned beginCount;
+@property (nonatomic) unsigned endCount;
+@property (nonatomic) CGFloat magnificationAtBegin;
+@property (nonatomic) CGFloat endScale;
+@property (nonatomic) CGPoint endScrollPosition;
+@property (nonatomic) CGSize endContentSize;
+@end
+
+@implementation MagnificationUIDelegate
+- (void)_webViewWillBeginMagnification:(WKWebView *)webView
+{
+    _beginCount++;
+    _magnificationAtBegin = webView.magnification;
+}
+
+- (void)_webView:(WKWebView *)webView didEndMagnificationWithScale:(CGFloat)scale scrollPosition:(CGPoint)scrollPosition contentSize:(CGSize)contentSize
+{
+    _endCount++;
+    _endScale = scale;
+    _endScrollPosition = scrollPosition;
+    _endContentSize = contentSize;
+}
+@end
 
 namespace TestWebKitAPI {
 
@@ -123,6 +150,300 @@ TEST(WKWebViewMagnification, ConsecutivePinchesOverPDFInSubframe)
 
     double magnificationAfterSecondPinch = magnificationAfterPinch(webView);
     EXPECT_GT(magnificationAfterSecondPinch, magnificationAfterFirstPinch);
+}
+
+static void waitForMagnificationToSettle(TestWKWebView *webView)
+{
+    double lastMagnification = 0;
+    double lastPageScale = 0;
+    NSSize lastIntrinsicSize = NSZeroSize;
+    unsigned stableUpdates = 0;
+    for (unsigned i = 0; i < 180 && stableUpdates < 30; ++i) {
+        [webView waitForNextPresentationUpdate];
+        double magnification = [webView magnification];
+        double pageScale = [webView _pageScale];
+        NSSize intrinsicSize = [webView intrinsicContentSize];
+        bool unchanged = magnification == lastMagnification && pageScale == lastPageScale && NSEqualSizes(intrinsicSize, lastIntrinsicSize);
+        stableUpdates = unchanged ? stableUpdates + 1 : 0;
+        lastMagnification = magnification;
+        lastPageScale = pageScale;
+        lastIntrinsicSize = intrinsicSize;
+    }
+}
+
+static double pinchAndSettle(TestWKWebView *webView, CGFloat delta, unsigned steps)
+{
+    magnify(webView, NSEventPhaseBegan, 0);
+    for (unsigned i = 0; i < steps; ++i)
+        magnify(webView, NSEventPhaseChanged, delta);
+    magnify(webView, NSEventPhaseEnded, 0);
+    waitForMagnificationToSettle(webView);
+    return [webView magnification];
+}
+
+static double pinchToZoomAndSettle(TestWKWebView *webView)
+{
+    return pinchAndSettle(webView, 0.1, 10);
+}
+
+static RetainPtr<TestWKWebView> contentSizedWebViewWithMagnificationAllowed()
+{
+    RetainPtr webView = webViewWithMagnificationAllowed();
+    [webView _setMinimumLayoutWidth:600];
+    [webView synchronouslyLoadHTMLString:@"<!DOCTYPE html><body style='margin:0'><div style='width:600px;height:1000px'></div></body>"];
+    [webView waitForNextPresentationUpdate];
+    [webView waitForNextPresentationUpdate];
+    return webView;
+}
+
+TEST(WKWebViewMagnification, ContentSizedViewGrowsWithMagnification)
+{
+    RetainPtr webView = contentSizedWebViewWithMagnificationAllowed();
+    auto unscaledSize = [webView intrinsicContentSize];
+    EXPECT_NEAR(unscaledSize.height, 1000, 1);
+
+    double scale = pinchToZoomAndSettle(webView);
+    EXPECT_GT(scale, 1.5);
+
+    auto scaledSize = [webView intrinsicContentSize];
+    EXPECT_NEAR(scaledSize.width, unscaledSize.width * scale, 2);
+    EXPECT_NEAR(scaledSize.height, unscaledSize.height * scale, 2);
+}
+
+TEST(WKWebViewMagnification, ContentSizedViewExpandingToViewHeightKeepsItsSizeWhenMagnified)
+{
+    RetainPtr webView = contentSizedWebViewWithMagnificationAllowed();
+    [webView _setShouldExpandContentToViewHeightForAutoLayout:YES];
+    [webView setFrame:NSMakeRect(0, 0, 600, [webView intrinsicContentSize].height)];
+    [webView waitForNextPresentationUpdate];
+
+    double scale = pinchToZoomAndSettle(webView);
+    EXPECT_GT(scale, 1.5);
+
+    // The view's height is the minimum the content expands to, so it mustn't grow on each resize.
+    for (unsigned round = 0; round < 5; ++round) {
+        [webView setFrame:NSMakeRect(0, 0, [webView intrinsicContentSize].width, [webView intrinsicContentSize].height)];
+        for (unsigned i = 0; i < 3; ++i)
+            [webView waitForNextPresentationUpdate];
+    }
+    EXPECT_NEAR([webView intrinsicContentSize].height, 1000 * scale, 2);
+}
+
+TEST(WKWebViewMagnification, ContentSizedViewZoomedBackOutReturnsToItsUnscaledSizeAndLayout)
+{
+    RetainPtr webView = contentSizedWebViewWithMagnificationAllowed();
+    EXPECT_GT(pinchToZoomAndSettle(webView), 1.5);
+
+    EXPECT_EQ(pinchAndSettle(webView.get(), -0.1, 30), 1);
+    EXPECT_NEAR([webView intrinsicContentSize].width, 600, 1);
+    EXPECT_NEAR([webView intrinsicContentSize].height, 1000, 1);
+
+    [webView _setMinimumLayoutWidth:700];
+    waitForMagnificationToSettle(webView);
+    EXPECT_EQ([[webView objectByEvaluatingJavaScript:@"document.documentElement.clientWidth"] intValue], 700);
+}
+
+TEST(WKWebViewMagnification, ContentSizedViewDoesNotReflowWhenMagnified)
+{
+    RetainPtr webView = contentSizedWebViewWithMagnificationAllowed();
+    EXPECT_EQ([[webView objectByEvaluatingJavaScript:@"document.documentElement.clientWidth"] intValue], 600);
+
+    EXPECT_GT(pinchToZoomAndSettle(webView), 1.5);
+    EXPECT_EQ([[webView objectByEvaluatingJavaScript:@"document.documentElement.clientWidth"] intValue], 600);
+}
+
+static void runContentSizedViewWithPageZoomTest(double pageZoom)
+{
+    RetainPtr webView = webViewWithMagnificationAllowed();
+    [webView _setMinimumLayoutWidth:600];
+    [webView synchronouslyLoadHTMLString:
+        @"<!DOCTYPE html><body style='margin:0'>"
+        @"<div id='spacer' style='height:1000px'></div>"
+        @"<div id='vh' style='height:100vh'></div>"
+        @"</body>"];
+    [webView _setPageZoomFactor:pageZoom];
+    waitForMagnificationToSettle(webView);
+    int clientWidthBefore = [[webView objectByEvaluatingJavaScript:@"document.documentElement.clientWidth"] intValue];
+    double vhBefore = [[webView objectByEvaluatingJavaScript:@"document.getElementById('vh').getBoundingClientRect().height"] doubleValue];
+    RetainPtr mediaQuery = [NSString stringWithFormat:@"matchMedia('(min-width: %dpx) and (max-width: %dpx)').matches", clientWidthBefore, clientWidthBefore];
+    EXPECT_NEAR(clientWidthBefore, 600 / pageZoom, 1);
+    EXPECT_TRUE([[webView objectByEvaluatingJavaScript:mediaQuery.get()] boolValue]);
+
+    double scale = pinchToZoomAndSettle(webView);
+    EXPECT_GT(scale, 1.5);
+
+    int clientWidthAfter = [[webView objectByEvaluatingJavaScript:@"document.documentElement.clientWidth"] intValue];
+    double vhAfter = [[webView objectByEvaluatingJavaScript:@"document.getElementById('vh').getBoundingClientRect().height"] doubleValue];
+    EXPECT_EQ(clientWidthAfter, clientWidthBefore);
+    EXPECT_NEAR(vhAfter, vhBefore, 1);
+    EXPECT_TRUE([[webView objectByEvaluatingJavaScript:mediaQuery.get()] boolValue]);
+    auto intrinsicSize = [webView intrinsicContentSize];
+    EXPECT_NEAR(intrinsicSize.width, 600 * scale, 2);
+    [webView setFrame:NSMakeRect(0, 0, intrinsicSize.width, intrinsicSize.height)];
+    waitForMagnificationToSettle(webView);
+    [webView objectByEvaluatingJavaScript:@"window.scrollTo(100000, 0)"];
+    waitForMagnificationToSettle(webView);
+    EXPECT_EQ([[webView objectByEvaluatingJavaScript:@"window.scrollX"] intValue], 0);
+}
+
+TEST(WKWebViewMagnification, ContentSizedViewWithPageZoomDoesNotReflowWhenMagnified)
+{
+    runContentSizedViewWithPageZoomTest(1.25);
+}
+
+TEST(WKWebViewMagnification, ContentSizedViewWithUnevenPageZoomDoesNotReflowWhenMagnified)
+{
+    runContentSizedViewWithPageZoomTest(1.15);
+    runContentSizedViewWithPageZoomTest(1.75);
+}
+
+TEST(WKWebViewMagnification, EmptyContentSizedViewWithPageZoomDoesNotReflowWhenMagnified)
+{
+    RetainPtr webView = webViewWithMagnificationAllowed();
+    [webView _setMinimumLayoutWidth:600];
+    [webView synchronouslyLoadHTMLString:@"<!DOCTYPE html><body style='margin:0'></body>"];
+    [webView _setPageZoomFactor:1.25];
+    waitForMagnificationToSettle(webView);
+    int clientWidthBefore = [[webView objectByEvaluatingJavaScript:@"document.documentElement.clientWidth"] intValue];
+    EXPECT_EQ(clientWidthBefore, 480);
+    EXPECT_GT(pinchToZoomAndSettle(webView), 1.5);
+    EXPECT_EQ([[webView objectByEvaluatingJavaScript:@"document.documentElement.clientWidth"] intValue], clientWidthBefore);
+}
+
+TEST(WKWebViewMagnification, MagnifiedContentSizedViewResizedToItsContentDoesNotScrollInside)
+{
+    RetainPtr webView = contentSizedWebViewWithMagnificationAllowed();
+    EXPECT_GT(pinchToZoomAndSettle(webView), 1.5);
+
+    auto intrinsicSize = [webView intrinsicContentSize];
+    [webView setFrame:NSMakeRect(0, 0, intrinsicSize.width, intrinsicSize.height)];
+    waitForMagnificationToSettle(webView);
+    [webView objectByEvaluatingJavaScript:@"window.scrollTo(100000, 100000)"];
+    waitForMagnificationToSettle(webView);
+    EXPECT_EQ([[webView objectByEvaluatingJavaScript:@"window.scrollX"] intValue], 0);
+    EXPECT_EQ([[webView objectByEvaluatingJavaScript:@"window.scrollY"] intValue], 0);
+}
+
+TEST(WKWebViewMagnification, ContentSizedViewKeepsItsSizeWhenLaidOutDuringMagnification)
+{
+    RetainPtr webView = contentSizedWebViewWithMagnificationAllowed();
+
+    magnify(webView, NSEventPhaseBegan, 0);
+    for (unsigned i = 0; i < 10; ++i)
+        magnify(webView, NSEventPhaseChanged, 0.1);
+    for (unsigned i = 0; i < 5; ++i)
+        [webView waitForNextPresentationUpdate];
+    [webView objectByEvaluatingJavaScript:@"document.querySelector('div').style.height = '1100px'"];
+    for (unsigned i = 0; i < 5; ++i)
+        [webView waitForNextPresentationUpdate];
+    EXPECT_NEAR([webView intrinsicContentSize].width, 600, 1);
+    EXPECT_NEAR([webView intrinsicContentSize].height, 1100, 1);
+
+    magnify(webView, NSEventPhaseEnded, 0);
+    waitForMagnificationToSettle(webView.get());
+    EXPECT_NEAR([webView intrinsicContentSize].height, 1100 * [webView magnification], 2);
+}
+
+static NSPoint mainFrameScrollPositionInScrollingTree(TestWKWebView *webView)
+{
+    RetainPtr tree = [webView _scrollingTreeAsText];
+    NSRange range = [tree rangeOfString:@"(scroll position ("];
+    if (range.location == NSNotFound)
+        return NSZeroPoint; // A zero position isn't dumped.
+
+    RetainPtr scanner = [NSScanner scannerWithString:[tree substringFromIndex:NSMaxRange(range)]];
+    double x = 0;
+    double y = 0;
+    [scanner scanDouble:&x];
+    [scanner scanString:@"," intoString:nil];
+    [scanner scanDouble:&y];
+    return NSMakePoint(x, y);
+}
+
+TEST(WKWebViewMagnification, ResizingMagnifiedViewClampsScrollPositionRightAway)
+{
+    RetainPtr webView = webViewWithMagnificationAllowed();
+    [webView synchronouslyLoadHTMLString:@"<body style='margin:0;width:2000px;height:2000px'></body>"];
+    [webView waitForNextPresentationUpdate];
+
+    double scale = pinchToZoomAndSettle(webView.get());
+    EXPECT_GT(scale, 1.5);
+
+    auto beforeScrolling = mainFrameScrollPositionInScrollingTree(webView);
+    [webView objectByEvaluatingJavaScript:@"window.scrollTo(100000, 100000)"];
+    EXPECT_TRUE(Util::waitFor([&] {
+        return !NSEqualPoints(mainFrameScrollPositionInScrollingTree(webView), beforeScrolling);
+    }));
+    auto before = mainFrameScrollPositionInScrollingTree(webView);
+
+    [webView setFrame:NSMakeRect(0, 0, 1000, 800)];
+    auto rightAfterResize = mainFrameScrollPositionInScrollingTree(webView);
+    [webView waitForNextPresentationUpdate];
+    auto settled = mainFrameScrollPositionInScrollingTree(webView);
+
+    EXPECT_LT(settled.x, before.x - 50);
+    EXPECT_LT(settled.y, before.y - 50);
+    EXPECT_NEAR(rightAfterResize.x, settled.x, 1);
+    EXPECT_NEAR(rightAfterResize.y, settled.y, 1);
+}
+
+static void pinchAndWaitForEnd(TestWKWebView *webView, MagnificationUIDelegate *delegate, CGFloat delta, unsigned steps, std::optional<NSPoint> pointInWindow = std::nullopt)
+{
+    auto point = pointInWindow.value_or(NSMakePoint(NSMidX(webView.frame), NSMidY(webView.frame)));
+    unsigned endCountBefore = delegate.endCount;
+    [webView magnifyAtPoint:point phase:NSEventPhaseBegan magnification:0];
+    for (unsigned i = 0; i < steps; ++i)
+        [webView magnifyAtPoint:point phase:NSEventPhaseChanged magnification:delta];
+    [webView magnifyAtPoint:point phase:NSEventPhaseEnded magnification:0];
+    for (unsigned i = 0; i < 60 && delegate.endCount == endCountBefore; ++i)
+        [webView waitForNextPresentationUpdate];
+}
+
+TEST(WKWebViewMagnification, UIDelegateIsToldWhenMagnificationBeginsAndEnds)
+{
+    RetainPtr webView = webViewWithMagnificationAllowed();
+    RetainPtr delegate = adoptNS([[MagnificationUIDelegate alloc] init]);
+    [webView setUIDelegate:delegate];
+    [webView synchronouslyLoadHTMLString:@"<body style='margin:0;width:2000px;height:2000px'></body>"];
+    [webView waitForNextPresentationUpdate];
+
+    pinchAndWaitForEnd(webView, delegate, 0.1, 10);
+
+    EXPECT_EQ([delegate beginCount], 1u);
+    EXPECT_EQ([delegate endCount], 1u);
+    EXPECT_EQ([delegate magnificationAtBegin], 1);
+    EXPECT_GT([delegate endScale], 1.5);
+    EXPECT_NEAR([delegate endScale], [webView magnification], 0.001);
+}
+
+TEST(WKWebViewMagnification, UIDelegateIsToldContentSizeAtCommittedScale)
+{
+    RetainPtr webView = contentSizedWebViewWithMagnificationAllowed();
+    RetainPtr delegate = adoptNS([[MagnificationUIDelegate alloc] init]);
+    [webView setUIDelegate:delegate];
+
+    pinchAndWaitForEnd(webView, delegate, 0.1, 10);
+
+    ASSERT_EQ([delegate endCount], 1u);
+    EXPECT_NEAR([delegate endContentSize].width, 600 * [delegate endScale], 1);
+    EXPECT_NEAR([delegate endContentSize].height, 1000 * [delegate endScale], 1);
+}
+
+TEST(WKWebViewMagnification, UIDelegateIsToldScrollPositionPastDocumentAfterZoomingOut)
+{
+    RetainPtr webView = webViewWithMagnificationAllowed();
+    RetainPtr delegate = adoptNS([[MagnificationUIDelegate alloc] init]);
+    [webView setUIDelegate:delegate];
+    [webView synchronouslyLoadHTMLString:@"<body style='margin:0;width:2000px;height:2000px'></body>"];
+    [webView waitForNextPresentationUpdate];
+
+    pinchAndWaitForEnd(webView, delegate, 0.1, 10);
+    waitForMagnificationToSettle(webView);
+    pinchAndWaitForEnd(webView, delegate, -0.05, 14, NSMakePoint(560, 20));
+
+    ASSERT_EQ([delegate endCount], 2u);
+    EXPECT_LT([delegate endScrollPosition].x, -10);
+    EXPECT_LT([delegate endScrollPosition].y, -10);
 }
 
 } // namespace TestWebKitAPI

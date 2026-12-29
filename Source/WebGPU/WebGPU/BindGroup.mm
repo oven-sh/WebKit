@@ -35,6 +35,7 @@
 #import "RenderBundle.h"
 #import "Sampler.h"
 #import "TextureView.h"
+#import <dlfcn.h>
 #import <ranges>
 #import <wtf/Borrow.h>
 #import <wtf/EnumeratedArray.h>
@@ -55,6 +56,36 @@ enum {
     kCVPixelFormatType_AGX_420YpCbCr8BiPlanarFullRange = '&8f0',
 #endif
 };
+#endif
+
+#if HAVE(COREVIDEO_METAL_SUPPORT)
+#import <VideoToolbox/VTPixelTransferProperties.h>
+#import <VideoToolbox/VTPixelTransferSession.h>
+#import <VideoToolbox/VTSession.h>
+#import <wtf/SoftLinking.h>
+
+SOFT_LINK_FRAMEWORK_FOR_SOURCE(WebGPU, VideoToolbox)
+
+SOFT_LINK_FUNCTION_FOR_HEADER(WebGPU, VideoToolbox, VTPixelTransferSessionCreate, OSStatus, (CFAllocatorRef allocator, CF_RETURNS_RETAINED VTPixelTransferSessionRef* pixelTransferSessionOut), (allocator, pixelTransferSessionOut))
+SOFT_LINK_FUNCTION_FOR_SOURCE(WebGPU, VideoToolbox, VTPixelTransferSessionCreate, OSStatus, (CFAllocatorRef allocator, CF_RETURNS_RETAINED VTPixelTransferSessionRef* pixelTransferSessionOut), (allocator, pixelTransferSessionOut))
+#define VTPixelTransferSessionCreate WebGPU::softLink_VideoToolbox_VTPixelTransferSessionCreate
+
+SOFT_LINK_FUNCTION_FOR_HEADER(WebGPU, VideoToolbox, VTPixelTransferSessionTransferImage, OSStatus, (VTPixelTransferSessionRef session, CVPixelBufferRef sourceBuffer, CVPixelBufferRef destinationBuffer), (session, sourceBuffer, destinationBuffer))
+SOFT_LINK_FUNCTION_FOR_SOURCE(WebGPU, VideoToolbox, VTPixelTransferSessionTransferImage, OSStatus, (VTPixelTransferSessionRef session, CVPixelBufferRef sourceBuffer, CVPixelBufferRef destinationBuffer), (session, sourceBuffer, destinationBuffer))
+#define VTPixelTransferSessionTransferImage WebGPU::softLink_VideoToolbox_VTPixelTransferSessionTransferImage
+
+SOFT_LINK_FUNCTION_FOR_HEADER(WebGPU, VideoToolbox, VTSessionSetProperty, OSStatus, (VTSessionRef session, CFStringRef propertyKey, CFTypeRef propertyValue), (session, propertyKey, propertyValue))
+SOFT_LINK_FUNCTION_FOR_SOURCE(WebGPU, VideoToolbox, VTSessionSetProperty, OSStatus, (VTSessionRef session, CFStringRef propertyKey, CFTypeRef propertyValue), (session, propertyKey, propertyValue))
+#define VTSessionSetProperty WebGPU::softLink_VideoToolbox_VTSessionSetProperty
+
+SOFT_LINK_CONSTANT_FOR_SOURCE(WebGPU, VideoToolbox, kVTPixelTransferPropertyKey_RealTime, CFStringRef)
+#define kVTPixelTransferPropertyKey_RealTime WebGPU::get_VideoToolbox_kVTPixelTransferPropertyKey_RealTimeSingleton()
+
+SOFT_LINK_CONSTANT_FOR_SOURCE(WebGPU, VideoToolbox, kVTPixelTransferPropertyKey_ScalingMode, CFStringRef)
+#define kVTPixelTransferPropertyKey_ScalingMode WebGPU::get_VideoToolbox_kVTPixelTransferPropertyKey_ScalingModeSingleton()
+
+SOFT_LINK_CONSTANT_FOR_SOURCE(WebGPU, VideoToolbox, kVTScalingMode_Trim, CFStringRef)
+#define kVTScalingMode_Trim WebGPU::get_VideoToolbox_kVTScalingMode_TrimSingleton()
 #endif
 
 namespace WebGPU::Metal {
@@ -638,6 +669,75 @@ id<MTLTexture> Device::premultipliedAlphaTexture(id<MTLTexture> source, MTLPixel
     return destination;
 }
 
+#if HAVE(COREVIDEO_METAL_SUPPORT)
+// The two-plane Metal shader samples 4:2:0 chroma directly at fragment UVs without chroma-siting
+// offsets, whereas WebGPU external texture conformance compares against video rendering that
+// reconstructs 4:2:0 chroma using the buffer's chroma location and upsampling filter. Convert
+// 8-bit video-range 4:2:0 buffers with VideoToolbox's pixel transfer session, except when:
+// - a clean aperture attachment is present (handled via CVMetalTextureGetCleanTexCoords and uvRemappingMatrix), or
+// - the Y'CbCr matrix is SMPTE 240M (handled directly by colorSpaceConversionMatrixForPixelBuffer).
+RetainPtr<CVPixelBufferRef> Device::conformExternalTexturePixelBuffer(CVPixelBufferRef pixelBuffer) const
+{
+    if (!pixelBuffer || CVPixelBufferGetPixelFormatType(pixelBuffer) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        return nullptr;
+
+    if (adoptCF(CVBufferCopyAttachment(pixelBuffer, kCVImageBufferCleanApertureKey, nullptr)))
+        return nullptr;
+
+    if (RetainPtr yCbCrMatrix = adoptCF(CVBufferCopyAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, nullptr)); yCbCrMatrix && CFEqual(yCbCrMatrix.get(), kCVImageBufferYCbCrMatrix_SMPTE_240M_1995))
+        return nullptr;
+
+    RetainPtr session = m_pixelTransferSession;
+    if (!session) {
+        SUPPRESS_UNRETAINED_LOCAL VTPixelTransferSessionRef rawSession = nullptr;
+        if (VTPixelTransferSessionCreate(kCFAllocatorDefault, &rawSession) != noErr || !rawSession)
+            return nullptr;
+        RetainPtr createdSession = adoptCF(rawSession);
+        VTSessionSetProperty(createdSession.get(), kVTPixelTransferPropertyKey_ScalingMode, kVTScalingMode_Trim);
+        VTSessionSetProperty(createdSession.get(), kVTPixelTransferPropertyKey_RealTime, kCFBooleanTrue);
+        m_pixelTransferSession = createdSession;
+        session = WTF::move(createdSession);
+    }
+
+    size_t width = CVPixelBufferGetWidth(pixelBuffer);
+    size_t height = CVPixelBufferGetHeight(pixelBuffer);
+    bool usesIOSurface = !!CVPixelBufferGetIOSurface(pixelBuffer);
+    RetainPtr pool = m_pixelTransferBufferPool;
+    if (!pool || m_pixelTransferBufferPoolWidth != width || m_pixelTransferBufferPoolHeight != height || m_pixelTransferBufferPoolUsesIOSurface != usesIOSurface) {
+        m_pixelTransferBufferPool = nullptr;
+        NSDictionary *pixelBufferAttributes = usesIOSurface ? @{
+            (__bridge NSString *)kCVPixelBufferWidthKey : @(width),
+            (__bridge NSString *)kCVPixelBufferHeightKey : @(height),
+            (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
+            (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey : @{ },
+        } : @{
+            (__bridge NSString *)kCVPixelBufferWidthKey : @(width),
+            (__bridge NSString *)kCVPixelBufferHeightKey : @(height),
+            (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
+        };
+        SUPPRESS_UNRETAINED_LOCAL CVPixelBufferPoolRef rawPool = nullptr;
+        if (CVPixelBufferPoolCreate(kCFAllocatorDefault, nullptr, (__bridge CFDictionaryRef)pixelBufferAttributes, &rawPool) != kCVReturnSuccess || !rawPool)
+            return nullptr;
+        pool = adoptCF(rawPool);
+        m_pixelTransferBufferPool = pool;
+        m_pixelTransferBufferPoolWidth = width;
+        m_pixelTransferBufferPoolHeight = height;
+        m_pixelTransferBufferPoolUsesIOSurface = usesIOSurface;
+    }
+
+    SUPPRESS_UNRETAINED_LOCAL CVPixelBufferRef rawTarget = nullptr;
+    if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool.get(), &rawTarget) != kCVReturnSuccess || !rawTarget)
+        return nullptr;
+    RetainPtr targetBuffer = adoptCF(rawTarget);
+
+    if (VTPixelTransferSessionTransferImage(static_cast<VTPixelTransferSessionRef>(const_cast<void*>(session.get())), pixelBuffer, targetBuffer.get()) != noErr)
+        return nullptr;
+
+    CVBufferSetAttachment(targetBuffer.get(), kCVImageBufferAlphaChannelIsOpaque, kCFBooleanTrue, kCVAttachmentMode_ShouldPropagate);
+    return targetBuffer;
+}
+#endif
+
 // A single-plane frame has no chroma plane, so it gets a view of its own texture holding the two
 // channels the shader expects to find in a second plane, plus the frame's alpha in the channel a
 // real chroma plane leaves at 1. That gives the shader one way to reach a frame's alpha whether
@@ -650,7 +750,7 @@ static id<MTLTexture> gbTextureFromRGB(id<MTLTexture> texture, bool alphaFirst, 
     return [texture newTextureViewWithPixelFormat:texture.pixelFormat textureType:texture.textureType levels:NSMakeRange(0, texture.mipmapLevelCount) slices:NSMakeRange(0, texture.arrayLength) swizzle:swizzle];
 }
 
-Device::ExternalTextureData Device::createExternalTextureFromPixelBuffer(CVPixelBufferRef pixelBuffer, std::optional<WebGPU::PredefinedColorSpace> destinationColorSpace, float linearHeadroom, PremultiplyAlpha premultiplyAlpha) const
+Device::ExternalTextureData Device::createExternalTextureFromPixelBuffer(CVPixelBufferRef pixelBuffer, std::optional<WebGPU::PredefinedColorSpace> destinationColorSpace, float linearHDRHeadroom, PremultiplyAlpha premultiplyAlpha) const
 {
 #if HAVE(COREVIDEO_METAL_SUPPORT)
     // Only a shader which converts the frame's color itself needs the matrix, which is zero otherwise.
@@ -664,15 +764,19 @@ Device::ExternalTextureData Device::createExternalTextureFromPixelBuffer(CVPixel
         primariesConversionMatrix.columns[0].w = static_cast<float>(hdrTransferFunctionForPixelBuffer(pixelBuffer));
         bool destinationIsLinear = *destinationColorSpace == WebGPU::PredefinedColorSpace::SRGBLinear || *destinationColorSpace == WebGPU::PredefinedColorSpace::DisplayP3Linear;
         primariesConversionMatrix.columns[1].w = destinationIsLinear ? 1.f : 0.f;
-        primariesConversionMatrix.columns[2].w = shaderTargetHeadroom(linearHeadroom);
+        primariesConversionMatrix.columns[2].w = shaderTargetHeadroom(linearHDRHeadroom);
     }
 
     auto premultiplyParameters = premultiplyAlpha == PremultiplyAlpha::Yes ? premultiplyAlphaParameters(pixelBuffer) : PremultiplyAlphaParameters { };
 
+    RetainPtr conformedPixelBuffer = conformExternalTexturePixelBuffer(pixelBuffer);
+    if (conformedPixelBuffer)
+        pixelBuffer = conformedPixelBuffer.get();
+
     std::optional<MTLTextureSwizzleChannels> firstPlaneSwizzle, secondPlaneSwizzle;
 
     CVMetalTextureCacheFlush(m_coreVideoTextureCache.get(), 0);
-    const bool supportsExtendedFormats = [m_device supportsFamily:MTLGPUFamilyApple4];
+    const bool supportsExtendedFormats = supportsFamily(m_device, MTLGPUFamilyApple4);
     RetainPtr ioSurface = CVPixelBufferGetIOSurface(pixelBuffer);
     if (!ioSurface || isIntel()) {
         auto planeCount = std::max<size_t>(CVPixelBufferGetPlaneCount(pixelBuffer), 1);
@@ -786,7 +890,7 @@ Device::ExternalTextureData Device::createExternalTextureFromPixelBuffer(CVPixel
             mtlTexture1 = [mtlTexture1 newTextureViewWithPixelFormat:mtlTexture1.pixelFormat textureType:mtlTexture1.textureType levels:NSMakeRange(0, mtlTexture1.mipmapLevelCount) slices:NSMakeRange(0, mtlTexture1.arrayLength) swizzle:*secondPlaneSwizzle];
     }
 
-    protect(m_defaultQueue)->onSubmittedWorkDone(CompletionHandler<void(bool)> { [plane0 = adoptCF(plane0), plane1 = adoptCF(plane1)](bool) { } });
+    protect(m_defaultQueue)->onSubmittedWorkDone(CompletionHandler<void(bool)> { [plane0 = adoptCF(plane0), plane1 = adoptCF(plane1), conformedPixelBuffer](bool) { } });
 
     float Ax = 1.f / (upperRight[0] - lowerLeft[0]);
     float Bx = -Ax * lowerLeft[0];
@@ -806,7 +910,7 @@ Device::ExternalTextureData Device::createExternalTextureFromPixelBuffer(CVPixel
 #else
     UNUSED_PARAM(pixelBuffer);
     UNUSED_PARAM(destinationColorSpace);
-    UNUSED_PARAM(linearHeadroom);
+    UNUSED_PARAM(linearHDRHeadroom);
     UNUSED_PARAM(premultiplyAlpha);
     return { };
 #endif
@@ -850,9 +954,10 @@ static const ExpectedType* hasBinding(const BindGroupLayout::EntriesContainer& b
     return std::get_if<ExpectedType>(&it->value.bindingLayout);
 }
 
-static bool is32bppFloatFormat(id<MTLTexture> t)
+static bool is32bppFloatFormat(WebGPU::TextureFormat format)
 {
-    return t.pixelFormat == MTLPixelFormatR32Float || t.pixelFormat == MTLPixelFormatRG32Float || t.pixelFormat == MTLPixelFormatRGBA32Float;
+    auto pixelFormat = Texture::pixelFormat(format);
+    return pixelFormat == MTLPixelFormatR32Float || pixelFormat == MTLPixelFormatRG32Float || pixelFormat == MTLPixelFormatRGBA32Float;
 }
 
 NODELETE static bool valid32bppFloatSampleType(WebGPU::TextureSampleType sampleType)
@@ -1099,27 +1204,9 @@ static const NSString* sampleType(const auto& apiTextureView, const Device& devi
     return result;
 }
 
-static bool validateTextureViewDimension(const auto* textureEntry, const auto& apiTextureView)
+NODELETE static bool validateTextureViewDimension(const auto* textureEntry, const auto& apiTextureView)
 {
-    if (!textureEntry)
-        return true;
-
-    WebGPU::TextureViewDimension viewDimension = textureEntry->viewDimension;
-    auto textureType = apiTextureView->texture().textureType;
-    switch (viewDimension) {
-    case WebGPU::TextureViewDimension::_1d:
-        return textureType == MTLTextureType1D;
-    case WebGPU::TextureViewDimension::_2d:
-        return textureType == MTLTextureType2D || textureType == MTLTextureType2DMultisample;
-    case WebGPU::TextureViewDimension::_2dArray:
-        return textureType == MTLTextureType2DArray || textureType == MTLTextureType2DMultisampleArray;
-    case WebGPU::TextureViewDimension::Cube:
-        return textureType == MTLTextureTypeCube;
-    case WebGPU::TextureViewDimension::CubeArray:
-        return textureType == MTLTextureTypeCubeArray;
-    case WebGPU::TextureViewDimension::_3d:
-        return textureType == MTLTextureType3D;
-    }
+    return !textureEntry || textureEntry->viewDimension == apiTextureView->viewDimension();
 }
 
 NODELETE static bool validateStorageTextureViewFormat(const BindGroupLayout::StorageTextureBindingLayout* storageTexture, const auto& apiTextureView)
@@ -1196,7 +1283,7 @@ NODELETE static bool allowedExternalTextureFormat(WebGPU::TextureFormat format)
 }
 
 template <typename T>
-static std::optional<Ref<BindGroup>> validateTextureOrBindGroup(WebGPU::Metal::Device &object, const Ref<T> &apiTextureView, BindGroup::ShaderStageArray<id<MTLBuffer>> &argumentBuffer, BindGroup::ShaderStageArray<id<MTLArgumentEncoder>> &argumentEncoder, BindGroup::ShaderStageArray<BindGroupLayout::ArgumentIndices> &argumentIndices, const Ref<BindGroupLayout> &bindGroupLayout, const WebGPU::BindGroupEntry &entry, const BindGroupLayout::ExternalTextureBindingLayout *externalTextureEntry, NSUInteger index, MTLResourceUsage resourceUsage, ShaderStage stage, std::array<std::array<Vector<BindGroupEntryUsageData>, maxResourceUsageValue>, stagesPlusUndefinedCount> &stageResourceUsages, std::array<std::array<Vector<id<MTLResource>>, maxResourceUsageValue>, stagesPlusUndefinedCount> &stageResources, const BindGroupLayout::StorageTextureBindingLayout *storageTextureEntry, const BindGroupLayout::TextureBindingLayout *textureEntry)
+static std::optional<Ref<BindGroup>> validateTextureOrBindGroup(WebGPU::Metal::Device &object, const Ref<T> &apiTextureView, BindGroup::ShaderStageArray<BindGroup::ArgumentBufferAllocation> &argumentBuffer, BindGroup::ShaderStageArray<id<MTLArgumentEncoder>> &argumentEncoder, BindGroup::ShaderStageArray<BindGroupLayout::ArgumentIndices> &argumentIndices, const Ref<BindGroupLayout> &bindGroupLayout, const WebGPU::BindGroupEntry &entry, const BindGroupLayout::ExternalTextureBindingLayout *externalTextureEntry, NSUInteger index, MTLResourceUsage resourceUsage, ShaderStage stage, std::array<std::array<Vector<BindGroupEntryUsageData>, maxResourceUsageValue>, stagesPlusUndefinedCount> &stageResourceUsages, std::array<std::array<Vector<id<MTLResource>>, maxResourceUsageValue>, stagesPlusUndefinedCount> &stageResources, const BindGroupLayout::StorageTextureBindingLayout *storageTextureEntry, const BindGroupLayout::TextureBindingLayout *textureEntry)
 {
 #define INTERNAL_ERROR_STRING(x) [NSString stringWithFormat:@"GPUDevice.createBindGroup: %@", x]
 #define VALIDATION_ERROR(...) object.generateAValidationError(INTERNAL_ERROR_STRING((__VA_ARGS__)))
@@ -1204,72 +1291,71 @@ static std::optional<Ref<BindGroup>> validateTextureOrBindGroup(WebGPU::Metal::D
     object.getQueue()->clearTextureViewIfNeeded(apiTextureView);
 
     id<MTLTexture> texture = (textureEntry && !externalTextureEntry) ? apiTextureView->sampledTexture() : apiTextureView->texture();
-    if (!apiTextureView->isDestroyed()) {
-        if (!apiTextureView->isValid()) {
-            VALIDATION_ERROR(@"Underlying texture is not valid");
-            return BindGroup::createInvalid(object);
-        }
-        if (&apiTextureView->device() != &object) {
-            VALIDATION_ERROR(@"Underlying texture was created from a different device");
-            return BindGroup::createInvalid(object);
-        }
-        auto textureUsage = apiTextureView->usage();
-        if ((textureEntry && !textureUsage.contains(WebGPU::TextureUsage::TextureBinding)) || (storageTextureEntry && !textureUsage.contains(WebGPU::TextureUsage::StorageBinding))) {
-            VALIDATION_ERROR([NSString stringWithFormat:@"Storage texture usage(%llu) did not have storage usage or storage texture entry did not have storage binding", static_cast<unsigned long long>(textureUsage.toRaw())]);
-            return BindGroup::createInvalid(object);
-        }
-        if (textureEntry && (3 * (textureEntry->multisampled ? 1 : 0) + 1 != apiTextureView->sampleCount())) {
-            VALIDATION_ERROR([NSString stringWithFormat:@"Bind group entry multisampled(%d) state does not match underlying texture sample count(%d)", textureEntry->multisampled, apiTextureView->sampleCount()]);
-            return BindGroup::createInvalid(object);
-        }
-        if (!bindGroupLayout->isAutoGenerated() && !validateTextureSampleType(textureEntry, apiTextureView, object)) {
-            VALIDATION_ERROR([NSString stringWithFormat:@"Bind group entry sampleType(%@) does not match TextureView sampleType(%@) for texture format(%s)", sampleType(textureEntry), sampleType(apiTextureView, object), Texture::formatToString(apiTextureView->format()).characters()]);
-            return BindGroup::createInvalid(object);
-        }
-        if (!validateTextureViewDimension(textureEntry, apiTextureView) || !validateTextureViewDimension(storageTextureEntry, apiTextureView)) {
-            VALIDATION_ERROR(@"Bind group entry viewDimension does not match TextureView viewDimension");
-            return BindGroup::createInvalid(object);
-        }
-        if (!validateStorageTextureViewFormat(storageTextureEntry, apiTextureView)) {
-            VALIDATION_ERROR(@"Bind group storage texture entry format does not match TextureView format");
-            return BindGroup::createInvalid(object);
-        }
-        if (storageTextureEntry && apiTextureView->hasSwizzle()) {
-            VALIDATION_ERROR(@"Storage textures must be bound through a view whose swizzle is \"rgba\"");
-            return BindGroup::createInvalid(object);
-        }
-        if (storageTextureEntry && apiTextureView->texture().mipmapLevelCount != 1) {
-            VALIDATION_ERROR([NSString stringWithFormat:@"Storage textures must have a single mip level(%lu)", static_cast<unsigned long>(apiTextureView->texture().mipmapLevelCount)]);
-            return BindGroup::createInvalid(object);
-        }
+    if (!apiTextureView->isValid()) {
+        VALIDATION_ERROR(@"Underlying texture is not valid");
+        return BindGroup::createInvalid(object);
+    }
+    if (&apiTextureView->device() != &object) {
+        VALIDATION_ERROR(@"Underlying texture was created from a different device");
+        return BindGroup::createInvalid(object);
+    }
+    auto textureUsage = apiTextureView->usage();
+    if ((textureEntry && !textureUsage.contains(WebGPU::TextureUsage::TextureBinding)) || (storageTextureEntry && !textureUsage.contains(WebGPU::TextureUsage::StorageBinding))) {
+        VALIDATION_ERROR([NSString stringWithFormat:@"Storage texture usage(%llu) did not have storage usage or storage texture entry did not have storage binding", static_cast<unsigned long long>(textureUsage.toRaw())]);
+        return BindGroup::createInvalid(object);
+    }
+    if (textureEntry && (3 * (textureEntry->multisampled ? 1 : 0) + 1 != apiTextureView->sampleCount())) {
+        VALIDATION_ERROR([NSString stringWithFormat:@"Bind group entry multisampled(%d) state does not match underlying texture sample count(%d)", textureEntry->multisampled, apiTextureView->sampleCount()]);
+        return BindGroup::createInvalid(object);
+    }
+    if (!bindGroupLayout->isAutoGenerated() && !validateTextureSampleType(textureEntry, apiTextureView, object)) {
+        VALIDATION_ERROR([NSString stringWithFormat:@"Bind group entry sampleType(%@) does not match TextureView sampleType(%@) for texture format(%s)", sampleType(textureEntry), sampleType(apiTextureView, object), Texture::formatToString(apiTextureView->format()).characters()]);
+        return BindGroup::createInvalid(object);
+    }
+    if (!validateTextureViewDimension(textureEntry, apiTextureView) || !validateTextureViewDimension(storageTextureEntry, apiTextureView)) {
+        VALIDATION_ERROR(@"Bind group entry viewDimension does not match TextureView viewDimension");
+        return BindGroup::createInvalid(object);
+    }
+    if (!validateStorageTextureViewFormat(storageTextureEntry, apiTextureView)) {
+        VALIDATION_ERROR(@"Bind group storage texture entry format does not match TextureView format");
+        return BindGroup::createInvalid(object);
+    }
+    if (storageTextureEntry && apiTextureView->hasSwizzle()) {
+        VALIDATION_ERROR(@"Storage textures must be bound through a view whose swizzle is \"rgba\"");
+        return BindGroup::createInvalid(object);
+    }
+    if (storageTextureEntry && apiTextureView->mipLevelCount() != 1) {
+        VALIDATION_ERROR([NSString stringWithFormat:@"Storage textures must have a single mip level(%u)", apiTextureView->mipLevelCount()]);
+        return BindGroup::createInvalid(object);
+    }
 
-        if (textureEntry && is32bppFloatFormat(texture) && (!valid32bppFloatSampleType(textureEntry->sampleType) || (textureEntry->sampleType == WebGPU::TextureSampleType::Float && !object.hasFeature(WebGPU::FeatureName::Float32Filterable)))) {
-            VALIDATION_ERROR(@"Can not create bind group with filterable 32bpp floating point texture as float32-filterable feature is not enabled");
+    if (textureEntry && is32bppFloatFormat(apiTextureView->format()) && (!valid32bppFloatSampleType(textureEntry->sampleType) || (textureEntry->sampleType == WebGPU::TextureSampleType::Float && !object.hasFeature(WebGPU::FeatureName::Float32Filterable)))) {
+        VALIDATION_ERROR(@"Can not create bind group with filterable 32bpp floating point texture as float32-filterable feature is not enabled");
+        return BindGroup::createInvalid(object);
+    }
+    if (externalTextureEntry) {
+        if (!textureUsage.contains(WebGPU::TextureUsage::TextureBinding)) {
+            VALIDATION_ERROR(@"Can not create bind group with a texture view set to an external texture slot which does not have usage containing texture binding.");
             return BindGroup::createInvalid(object);
         }
-        if (externalTextureEntry) {
-            if (!textureUsage.contains(WebGPU::TextureUsage::TextureBinding)) {
-                VALIDATION_ERROR(@"Can not create bind group with a texture view set to an external texture slot which does not have usage containing texture binding.");
-                return BindGroup::createInvalid(object);
-            }
-            if (!apiTextureView->is2DTexture()) {
-                VALIDATION_ERROR(@"Can not create bind group with a texture view set to an external texture slot when the texture view is not a 2D texture.");
-                return BindGroup::createInvalid(object);
-            }
-            if (apiTextureView->mipLevelCount() != 1) {
-                VALIDATION_ERROR(@"Can not create bind group with a texture view set to an external texture slot when the texture view has more than 1 mip level");
-                return BindGroup::createInvalid(object);
-            }
-            if (!allowedExternalTextureFormat(apiTextureView->format())) {
-                VALIDATION_ERROR(@"Can not create bind group with a texture view set to an external texture which is not an allowed external texture format");
-                return BindGroup::createInvalid(object);
-            }
-            if (apiTextureView->sampleCount() != 1) {
-                VALIDATION_ERROR(@"Can not create bind group with a texture view set to an external texture which has a sample count greater than 1");
-                return BindGroup::createInvalid(object);
-            }
+        if (apiTextureView->viewDimension() != WebGPU::TextureViewDimension::_2d) {
+            VALIDATION_ERROR(@"Can not create bind group with a texture view set to an external texture slot when the texture view is not a 2D texture.");
+            return BindGroup::createInvalid(object);
         }
-    } else if (stage != ShaderStage::Undefined) {
+        if (apiTextureView->mipLevelCount() != 1) {
+            VALIDATION_ERROR(@"Can not create bind group with a texture view set to an external texture slot when the texture view has more than 1 mip level");
+            return BindGroup::createInvalid(object);
+        }
+        if (!allowedExternalTextureFormat(apiTextureView->format())) {
+            VALIDATION_ERROR(@"Can not create bind group with a texture view set to an external texture which is not an allowed external texture format");
+            return BindGroup::createInvalid(object);
+        }
+        if (apiTextureView->sampleCount() != 1) {
+            VALIDATION_ERROR(@"Can not create bind group with a texture view set to an external texture which has a sample count greater than 1");
+            return BindGroup::createInvalid(object);
+        }
+    }
+    if (apiTextureView->isDestroyed() && stage != ShaderStage::Undefined) {
         argumentEncoder[stage] = nil;
         argumentBuffer[stage] = { };
     }
@@ -1416,13 +1502,13 @@ RefPtr<WebGPU::BindGroup> Device::createBindGroup(const WebGPU::BindGroupDescrip
 
     BindGroup::ShaderStageArray<id<MTLArgumentEncoder>> argumentEncoder = std::array<id<MTLArgumentEncoder>, stageCount>({ bindGroupLayout->vertexArgumentEncoder(), bindGroupLayout->fragmentArgumentEncoder(), bindGroupLayout->computeArgumentEncoder() });
     BindGroup::ShaderStageArray<ExternalTextureIndices> externalTextureIndices = std::array<ExternalTextureIndices, stageCount>({ ExternalTextureIndices(), ExternalTextureIndices(), ExternalTextureIndices() });
-    BindGroup::ShaderStageArray<id<MTLBuffer>> argumentBuffer;
+    BindGroup::ShaderStageArray<BindGroup::ArgumentBufferAllocation> argumentBuffer;
     BindGroup::ShaderStageArray<BindGroupLayout::ArgumentIndices> argumentIndices;
     for (ShaderStage stage : stages) {
         auto encodedLength = bindGroupLayout->encodedLength(stage);
         if (encodedLength)
-            argumentBuffer[stage] = safeCreateBuffer(encodedLength, MTLStorageModeShared);
-        [argumentEncoder[stage] setArgumentBuffer:argumentBuffer[stage] offset:0];
+            argumentBuffer[stage] = suballocateArgumentBuffer(encodedLength, argumentEncoder[stage] ? argumentEncoder[stage].alignment : 256);
+        [argumentEncoder[stage] setArgumentBuffer:argumentBuffer[stage].buffer offset:argumentBuffer[stage].offset];
         argumentIndices[stage] = bindGroupLayout->argumentIndices(stage);
     }
 
@@ -1590,7 +1676,7 @@ RefPtr<WebGPU::BindGroup> Device::createBindGroup(const WebGPU::BindGroupDescrip
                     VALIDATION_ERROR(@"External texture was created from a different device");
                     return BindGroup::createInvalid(*this);
                 }
-                auto textureData = createExternalTextureFromPixelBuffer(protect(externalTexture->pixelBuffer()), externalTexture->colorSpace(), externalTexture->linearHeadroom(), PremultiplyAlpha::Yes);
+                auto textureData = createExternalTextureFromPixelBuffer(protect(externalTexture->pixelBuffer()), externalTexture->colorSpace(), externalTexture->linearHDRHeadroom(), PremultiplyAlpha::Yes);
                 id<MTLTexture> texture0 = textureData.texture0 ?: placeholderTexture(WebGPU::TextureFormat::Bgra8unorm);
                 auto metalStage = metalRenderStage(stage);
                 if (stage != ShaderStage::Undefined) {
@@ -1665,10 +1751,6 @@ RefPtr<WebGPU::BindGroup> Device::createBindGroup(const WebGPU::BindGroupDescrip
         }
     }
 
-    argumentBuffer[ShaderStage::Vertex].label = bindGroupLayout->vertexArgumentEncoder().label;
-    argumentBuffer[ShaderStage::Fragment].label = bindGroupLayout->fragmentArgumentEncoder().label;
-    argumentBuffer[ShaderStage::Compute].label = bindGroupLayout->computeArgumentEncoder().label;
-
     std::ranges::sort(dynamicBuffers, { }, &BindGroup::BufferAndType::bindingIndex);
 
     if (m_bindGroupId == std::numeric_limits<decltype(m_bindGroupId)>::max()) {
@@ -1688,7 +1770,7 @@ bool BindGroup::isValid() const
     return !!bindGroupLayout();
 }
 
-BindGroup::BindGroup(id<MTLBuffer> vertexArgumentBuffer, id<MTLBuffer> fragmentArgumentBuffer, id<MTLBuffer> computeArgumentBuffer, Vector<BindableResources>&& resources, const BindGroupLayout& bindGroupLayout, DynamicBuffersContainer&& dynamicBuffers, SamplersContainer&& samplers, ShaderStageArray<ExternalTextureIndices>&& externalTextureIndices, uint32_t uniqueIdentifier, Device& device)
+BindGroup::BindGroup(ArgumentBufferAllocation vertexArgumentBuffer, ArgumentBufferAllocation fragmentArgumentBuffer, ArgumentBufferAllocation computeArgumentBuffer, Vector<BindableResources>&& resources, const BindGroupLayout& bindGroupLayout, DynamicBuffersContainer&& dynamicBuffers, SamplersContainer&& samplers, ShaderStageArray<ExternalTextureIndices>&& externalTextureIndices, uint32_t uniqueIdentifier, Device& device)
     : m_vertexArgumentBuffer(vertexArgumentBuffer)
     , m_fragmentArgumentBuffer(fragmentArgumentBuffer)
     , m_computeArgumentBuffer(computeArgumentBuffer)
@@ -1727,12 +1809,9 @@ uint32_t BindGroup::dynamicOffset(uint32_t bindingIndex, const Vector<uint32_t>*
     return 0u;
 }
 
-void BindGroup::setLabel(String&& label)
+void BindGroup::setLabel(String&&)
 {
-    RetainPtr labelString = label.createNSString();
-    m_vertexArgumentBuffer.label = labelString.get();
-    m_fragmentArgumentBuffer.label = labelString.get();
-    m_computeArgumentBuffer.label = labelString.get();
+    // Argument buffers are suballocated from shared slabs, so individual bind group labels are not set on the shared MTLBuffer.
 }
 
 bool BindGroup::allowedUsage(const OptionSet<BindGroupEntryUsage>& allowedUsage)
@@ -1786,12 +1865,12 @@ uint64_t BindGroup::makeEntryMapKey(uint32_t baseMipLevel, uint32_t baseArrayLay
     return aspectBit | (static_cast<uint64_t>(baseMipLevel) << 1) | (static_cast<uint64_t>(baseArrayLayer) << 32);
 }
 
-[[nodiscard]] static bool setArgumentBuffer(id<MTLArgumentEncoder> encoder, id<MTLBuffer> buffer)
+[[nodiscard]] static bool setArgumentBuffer(id<MTLArgumentEncoder> encoder, const BindGroup::ArgumentBufferAllocation& allocation)
 {
-    if (!encoder || !buffer)
+    if (!encoder || !allocation.buffer)
         return false;
 
-    [encoder setArgumentBuffer:buffer offset:0];
+    [encoder setArgumentBuffer:allocation.buffer offset:allocation.offset];
     return true;
 }
 
@@ -1809,13 +1888,13 @@ bool BindGroup::rebindSamplersIfNeeded() const
         id<MTLSamplerState> samplerState = sampler->tryCacheSamplerState();
         if (!samplerState)
             return false;
-        if (shaderStageArray[ShaderStage::Vertex].has_value() && setArgumentBuffer(m_bindGroupLayout->vertexArgumentEncoder(), vertexArgumentBuffer()))
+        if (shaderStageArray[ShaderStage::Vertex].has_value() && setArgumentBuffer(m_bindGroupLayout->vertexArgumentEncoder(), m_vertexArgumentBuffer))
             [m_bindGroupLayout->vertexArgumentEncoder() setSamplerState:samplerState atIndex:*shaderStageArray[ShaderStage::Vertex]];
 
-        if (shaderStageArray[ShaderStage::Fragment].has_value() && setArgumentBuffer(m_bindGroupLayout->fragmentArgumentEncoder(), fragmentArgumentBuffer()))
+        if (shaderStageArray[ShaderStage::Fragment].has_value() && setArgumentBuffer(m_bindGroupLayout->fragmentArgumentEncoder(), m_fragmentArgumentBuffer))
             [m_bindGroupLayout->fragmentArgumentEncoder() setSamplerState:samplerState atIndex:*shaderStageArray[ShaderStage::Fragment]];
 
-        if (shaderStageArray[ShaderStage::Compute].has_value() && setArgumentBuffer(m_bindGroupLayout->computeArgumentEncoder(), computeArgumentBuffer()))
+        if (shaderStageArray[ShaderStage::Compute].has_value() && setArgumentBuffer(m_bindGroupLayout->computeArgumentEncoder(), m_computeArgumentBuffer))
             [m_bindGroupLayout->computeArgumentEncoder() setSamplerState:samplerState atIndex:*shaderStageArray[ShaderStage::Compute]];
     }
     return true;
@@ -1849,14 +1928,14 @@ bool BindGroup::updateExternalTextures(WebGPU::ExternalTexture& apiExternalTextu
         return false;
 
     Ref device = m_device;
-    auto textureData = device->createExternalTextureFromPixelBuffer(protect(externalTexture.pixelBuffer()), externalTexture.colorSpace(), externalTexture.linearHeadroom(), Device::PremultiplyAlpha::Yes);
+    auto textureData = device->createExternalTextureFromPixelBuffer(protect(externalTexture.pixelBuffer()), externalTexture.colorSpace(), externalTexture.linearHDRHeadroom(), Device::PremultiplyAlpha::Yes);
     id<MTLTexture> texture0 = textureData.texture0 ?: device->placeholderTexture(WebGPU::TextureFormat::Bgra8unorm);
     id<MTLTexture> texture1 = textureData.texture1 ?: device->placeholderTexture(WebGPU::TextureFormat::Bgra8unorm);
     externalTexture.updateExternalTextures(texture0, texture1);
     if (!texture0 || !texture1)
         return false;
 
-    BindGroup::ShaderStageArray<id<MTLBuffer>> argumentBuffers = std::array<id<MTLBuffer>, 3>({ vertexArgumentBuffer(), fragmentArgumentBuffer(), computeArgumentBuffer() });
+    BindGroup::ShaderStageArray<BindGroup::ArgumentBufferAllocation> argumentBuffers = std::array<BindGroup::ArgumentBufferAllocation, 3>({ m_vertexArgumentBuffer, m_fragmentArgumentBuffer, m_computeArgumentBuffer });
     BindGroup::ShaderStageArray<id<MTLArgumentEncoder>> argumentEncoders = std::array<id<MTLArgumentEncoder>, 3>({ m_bindGroupLayout->vertexArgumentEncoder(), m_bindGroupLayout->fragmentArgumentEncoder(), m_bindGroupLayout->computeArgumentEncoder() });
     for (ShaderStage stage : stages) {
         auto& indices = m_externalTextureIndices[stage];
@@ -1894,7 +1973,13 @@ bool BindGroup::updateExternalTextures(WebGPU::ExternalTexture& apiExternalTextu
 
 void BindGroup::releaseDestroyedResources()
 {
-    replaceDestroyedResourcesWithPlaceholders(m_resources);
+    if (!replaceDestroyedResourcesWithPlaceholders(m_resources))
+        return;
+
+    m_vertexArgumentBuffer = { };
+    m_fragmentArgumentBuffer = { };
+    m_computeArgumentBuffer = { };
+    m_validatedBindGroup.clear();
 }
 
 bool BindGroup::makeSubmitInvalid(ShaderStage stage, const BindGroupLayout* pipelineLayout) const

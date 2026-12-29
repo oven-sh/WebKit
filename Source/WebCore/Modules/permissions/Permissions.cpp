@@ -55,6 +55,7 @@
 #include "WorkerThread.h"
 #include <JavaScriptCore/HeapCellInlines.h>
 #include <optional>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/TypeCasts.h>
 #include <wtf/text/WTFString.h>
@@ -109,7 +110,7 @@ NavigatorBase* Permissions::navigator()
 Permissions::~Permissions()
 {
     auto queryPromises = std::exchange(m_queryPromises, { });
-    for (auto& promise : queryPromises.values())
+    for (auto& promise : borrow(queryPromises).values())
         promise->reject(ExceptionCode::AbortError, "Promise was rejected because the browsing context is going away"_s);
 }
 
@@ -197,8 +198,9 @@ static std::expected<PermissionState, Exception> processPermissionQueryResult(st
     return *permissionState;
 }
 
-void Permissions::query(JSC::Strong<JSC::JSObject> permissionDescriptorValue, Ref<DeferredPromise>&& promise)
+void Permissions::query(JSC::Strong<JSC::JSObject> permissionDescriptorValue, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     RefPtr context = m_navigator ? m_navigator->scriptExecutionContext() : nullptr;
     if (!context || !context->globalObject()) {
         promise->reject(Exception { ExceptionCode::InvalidStateError, "The context is invalid"_s });
@@ -237,7 +239,7 @@ void Permissions::query(JSC::Strong<JSC::JSObject> permissionDescriptorValue, Re
     auto promiseIdentifier = PromiseIdentifier::generate();
     m_queryPromises.add(promiseIdentifier, WTF::move(promise));
 
-    auto queryPermissionOnMainThread = [originData = WTF::move(originData).isolatedCopy(), topOriginData = WTF::move(topOriginData).isolatedCopy(), permissionDescriptor, contextIdentifier, source = *source, promiseIdentifier, weakThis = WeakPtr { *this }](ScriptExecutionContext& mainThreadContext) mutable {
+    auto queryPermissionOnMainThread = [originData = WTF::move(originData), topOriginData = WTF::move(topOriginData), permissionDescriptor, contextIdentifier, source = *source, promiseIdentifier, weakThis = WeakPtr { *this }](ScriptExecutionContext& mainThreadContext) mutable {
         RELEASE_ASSERT(isMainThread());
 
         Ref document = downcast<Document>(mainThreadContext);

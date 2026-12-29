@@ -69,6 +69,7 @@ public:
     }
 
     FloatRect localRect() const final;
+    FloatRect initialRelativeFrame() const final;
     bool isNonLayerSVGObject() const final;
 
     bool isAttachment() const final;
@@ -111,7 +112,7 @@ public:
     RenderObject* renderer() const final { return m_renderer.get(); }
     Document* document() const final;
 
-    URL url() const final;
+    URL url() const override;
     CharacterRange selectedTextRange() const final;
     int insertionPointLineNumber() const final;
     String stringValue() const override;
@@ -192,8 +193,9 @@ private:
     RefPtr<Element> rootEditableElementForPosition(const Position&) const;
     bool elementIsTextControl(const Element&) const;
     Path elementPath() const final;
+    bool supportsPath() const final;
 
-    AccessibilityObject* accessibilityImageMapHitTest(HTMLAreaElement&, const IntPoint&) const;
+    RefPtr<AccessibilityObject> accessibilityImageMapHitTest(HTMLAreaElement&, const IntPoint&) const;
     AccessibilityObject* associatedImageObject(HTMLMapElement&) const;
     RefPtr<AccessibilityObject> elementAccessibilityHitTest(const IntPoint&) const override;
 

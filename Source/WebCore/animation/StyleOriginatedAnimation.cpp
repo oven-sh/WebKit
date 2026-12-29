@@ -118,7 +118,9 @@ void StyleOriginatedAnimation::initialize(const Style::ComputedStyle* oldStyle, 
     setTimeline(&protect(owningElement->document())->timeline());
     effect->computeStyleOriginatedAnimationBlendingKeyframes(oldStyle, newStyle, resolutionContext);
     syncPropertiesWithBackingAnimation();
-    if (backingAnimationPlayState() == AnimationPlayState::Running)
+    if (isAwaitingTrigger())
+        holdAtStartForTrigger();
+    else if (backingAnimationPlayState() == AnimationPlayState::Running)
         play();
     else
         pause();
@@ -324,6 +326,9 @@ void StyleOriginatedAnimation::invalidateDOMEvents(WebAnimationTime cancelationT
         intervalStart = 0_s;
         intervalEnd = 0_s;
     }
+
+    if (isHeldAtStartByTrigger())
+        currentPhase = AnimationEffectPhase::Before;
 
     bool wasActive = m_previousPhase == AnimationEffectPhase::Active;
     bool wasAfter = m_previousPhase == AnimationEffectPhase::After;

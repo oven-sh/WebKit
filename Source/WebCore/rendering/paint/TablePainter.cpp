@@ -33,16 +33,17 @@
 #include "BorderPainter.h"
 #include "BoxDecorationPainter.h"
 #include "CollapsedBorderValue.h"
+#include "DisplayIteratorBox.h"
 #include "Document.h"
 #include "GraphicsContext.h"
 #include "MaskPainter.h"
+#include "OutlinePainter.h"
 #include "PaintContentsClip.h"
 #include "PaintDispatcher.h"
 #include "PaintInfo.h"
 #include "PaintInfoInlines.h"
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
-#include "RenderChildIterator.h"
 #include "RenderElementInlines.h"
 #include "RenderElementStyleInlines.h"
 #include "RenderObjectInlines.h"
@@ -63,10 +64,10 @@ namespace WebCore {
 namespace Paint {
 
 template<typename Function>
-void TablePainter::paintCollapsedBorderPasses(RenderTable& table, const PaintInfo& paintInfo, NOESCAPE const Function& paintPass)
+void TablePainter::paintCollapsedBorderPasses(const RenderTable& table, const PaintInfo& paintInfo, NOESCAPE const Function& paintPass)
 {
     ASSERT(table.collapseBorders());
-    table.recalcCollapsedBorders();
+    table.recalcCollapsedBordersForPainting();
 
     PaintInfo borderPaintInfo(paintInfo);
     borderPaintInfo.phase = PaintPhase::CollapsedTableBorders;
@@ -75,52 +76,51 @@ void TablePainter::paintCollapsedBorderPasses(RenderTable& table, const PaintInf
         paintPass(borderPaintInfo, border);
 }
 
-void TablePainter::paint(RenderTable& table, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void TablePainter::paintTable(const DisplayIterator::TableBox& box, PaintInfo& paintInfo, const LayoutPoint& origin)
 {
+    CheckedRef table = box.renderer();
     auto isSkippedContent = [&] {
-        if (table.style().usedContentVisibility() == ContentVisibility::Visible)
+        if (table->style().usedContentVisibility() == ContentVisibility::Visible)
             return false;
         // FIXME: Tables can never be skipped content roots. If a table is _inside_ a skipped subtree, we should have bailed out at the skipped root ancestor.
-        if (CheckedPtr containingBlock = table.containingBlock(); containingBlock && containingBlock->isAnonymousBlock() && !containingBlock->style().isSkippedRootOrSkippedContent())
+        if (CheckedPtr containingBlock = table->containingBlock(); containingBlock && containingBlock->isAnonymousBlock() && !containingBlock->style().isSkippedRootOrSkippedContent())
             return true;
         return false;
     };
     if (isSkippedContent())
         return;
 
-    LayoutPoint adjustedPaintOffset = paintOffset + table.location();
-
-    if (!table.isDocumentElementRenderer()) {
-        LayoutRect overflowBox = table.visualOverflowRect();
-        table.blockStartRelativeToPhysical(overflowBox);
-        overflowBox.moveBy(adjustedPaintOffset);
-        if (!overflowBox.intersects(paintInfo.rect))
+    if (!table->isDocumentElementRenderer()) {
+        auto overflowRect = box.visualOverflowRect();
+        overflowRect.moveBy(origin);
+        if (!overflowRect.intersects(paintInfo.rect))
             return;
     }
 
-    paintWithContentsClip(table, paintInfo, adjustedPaintOffset, [&](PaintInfo& paintInfo) {
-        paintContentsAndDecorations(table, paintInfo, adjustedPaintOffset);
+    paintWithContentsClip(box, paintInfo, origin, [&](PaintInfo& paintInfo) {
+        paintContentsAndDecorations(box, paintInfo, origin);
     });
 }
 
-void TablePainter::paintContentsAndDecorations(RenderTable& table, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void TablePainter::paintContentsAndDecorations(const DisplayIterator::TableBox& box, PaintInfo& paintInfo, const LayoutPoint& origin)
 {
+    CheckedRef table = box.renderer();
     PaintPhase paintPhase = paintInfo.phase;
-    if ((paintPhase == PaintPhase::BlockBackground || paintPhase == PaintPhase::ChildBlockBackground) && table.hasVisibleBoxDecorations() && table.usedStyle().visibility() == UsedVisibility::Visible)
-        BoxDecorationPainter { table, paintInfo, paintOffset }.paintBoxDecorations();
+    if ((paintPhase == PaintPhase::BlockBackground || paintPhase == PaintPhase::ChildBlockBackground) && table->hasVisibleBoxDecorations() && table->usedStyle().visibility() == UsedVisibility::Visible)
+        BoxDecorationPainter { box, paintInfo, origin }.paintBoxDecorations();
 
     if (paintPhase == PaintPhase::Mask) {
-        MaskPainter { table, paintInfo, paintOffset }.paintMask();
+        MaskPainter { box, paintInfo, origin }.paintMask();
         return;
     }
 
     if (paintPhase == PaintPhase::Accessibility)
-        protect(paintInfo.accessibilityRegionContext())->takeBounds(table, paintOffset);
+        protect(paintInfo.accessibilityRegionContext())->takeBounds(table, origin);
 
 #if ENABLE(ADAPTIVE_DARK_MODE)
     if (paintPhase == PaintPhase::AXCustomColorCollectBackgrounds) {
-        LayoutRect rect(paintOffset, table.borderBoxSize());
-        table.adjustBorderBoxRectForPainting(rect);
+        LayoutRect rect(origin, box.borderBoxSize());
+        table->adjustBorderBoxRectForPainting(rect);
         protect(paintInfo.axCustomColorBackdropContext())->recordBackdrop(table, FloatRect { rect }, paintInfo.paintBehavior);
     }
 #endif
@@ -135,37 +135,37 @@ void TablePainter::paintContentsAndDecorations(RenderTable& table, PaintInfo& pa
 
     PaintInfo info(paintInfo);
     info.phase = paintPhase;
-    info.updateSubtreePaintRootForChildren(&table);
+    info.updateSubtreePaintRootForChildren(table.ptr());
 
-    for (CheckedRef box : childrenOfType<RenderBox>(table)) {
-        if (!box->hasSelfPaintingLayer() && (box->isRenderTableSection() || box->isRenderTableCaption())) {
-            LayoutPoint childPoint = table.blockStartRelativeToPhysicalForChild(box, paintOffset);
-            Paint::paint(box.get(), info, childPoint);
+    for (auto child = DisplayIterator::firstChildFor(table); child; child.traverseNextSibling()) {
+        CheckedRef childRenderer = child->renderer();
+        if (!childRenderer->hasSelfPaintingLayer() && (childRenderer->isRenderTableSection() || childRenderer->isRenderTableCaption())) {
+            Paint::paint(*child, info, origin + child->offsetInParent());
         }
     }
 
-    if (table.collapseBorders() && paintPhase == PaintPhase::ChildBlockBackground && table.usedStyle().visibility() == UsedVisibility::Visible) {
+    if (table->collapseBorders() && paintPhase == PaintPhase::ChildBlockBackground && table->usedStyle().visibility() == UsedVisibility::Visible) {
         paintCollapsedBorderPasses(table, info, [&](PaintInfo& borderPaintInfo, const CollapsedBorderValue& currentBorder) {
-            for (CheckedPtr section = table.bottomSection(); section; section = table.sectionAbove(section)) {
-                LayoutPoint childPoint = table.blockStartRelativeToPhysicalForChild(*section, paintOffset);
-                paintSection(*section, borderPaintInfo, childPoint, &currentBorder);
+            for (CheckedPtr section = table->bottomSection(); section; section = table->sectionAbove(section)) {
+                auto sectionBox = DisplayIterator::boxFor(*section);
+                paintSection(*sectionBox, borderPaintInfo, origin + sectionBox->offsetInParent(), &currentBorder);
             }
         });
     }
 
     // Paint outline.
-    if ((paintPhase == PaintPhase::Outline || paintPhase == PaintPhase::SelfOutline) && table.hasOutline() && table.usedStyle().visibility() == UsedVisibility::Visible)
-        table.paintOutline(paintInfo, LayoutRect(paintOffset, table.borderBoxSize()));
+    if ((paintPhase == PaintPhase::Outline || paintPhase == PaintPhase::SelfOutline) && table->hasOutline() && table->usedStyle().visibility() == UsedVisibility::Visible)
+        OutlinePainter { paintInfo }.paintOutline(table, LayoutRect(origin, box.borderBoxSize()));
 }
 
-void TablePainter::paintCollapsedBordersForRow(RenderTable& table, PaintInfo& paintInfo, RenderTableRow& row, const LayoutPoint& paintOffset)
+void TablePainter::paintCollapsedBordersForRow(const RenderTable& table, PaintInfo& paintInfo, const RenderTableRow& row, const LayoutPoint& origin)
 {
     paintCollapsedBorderPasses(table, paintInfo, [&](PaintInfo& borderPaintInfo, const CollapsedBorderValue& currentBorder) {
-        for (CheckedPtr cell = row.firstCell(); cell; cell = cell->nextCell()) {
-            if (!cell->hasSelfPaintingLayer()) {
-                auto cellPoint = row.blockStartRelativeToPhysicalForChild(*cell, paintOffset);
-                paintCollapsedBorders(*cell, borderPaintInfo, cellPoint, currentBorder);
-            }
+        for (auto child = DisplayIterator::firstChildFor(row); child; child.traverseNextSibling()) {
+            CheckedPtr cell = dynamicDowncast<RenderTableCell>(child->renderer());
+            if (!cell || cell->hasSelfPaintingLayer())
+                continue;
+            paintCollapsedBorders(downcast<DisplayIterator::TableCellBox>(*child), borderPaintInfo, origin + child->offsetInParent(), currentBorder);
         }
     });
 }
@@ -185,41 +185,35 @@ NODELETE static inline bool compareCellPositionsWithOverflowingCells(const Singl
     return elem1->col() < elem2->col();
 }
 
-void TablePainter::paint(RenderTableSection& section, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void TablePainter::paintSection(const DisplayIterator::TableSectionBox& box, PaintInfo& paintInfo, const LayoutPoint& origin, const CollapsedBorderValue* currentBorder)
 {
-    paintSection(section, paintInfo, paintOffset, nullptr);
-}
-
-void TablePainter::paintSection(RenderTableSection& section, PaintInfo& paintInfo, const LayoutPoint& paintOffset, const CollapsedBorderValue* currentBorder)
-{
-    ASSERT(!section.needsLayout());
+    CheckedRef section = box.renderer();
+    ASSERT(!section->needsLayout());
     // avoid crashing on bugs that cause us to paint with dirty layout
-    if (section.needsLayout())
+    if (section->needsLayout())
         return;
 
-    unsigned totalRows = section.m_grid.size();
-    unsigned totalCols = section.table()->columns().size();
+    unsigned totalRows = section->m_grid.size();
+    unsigned totalCols = section->table()->columns().size();
 
     if (!totalRows || !totalCols)
         return;
 
-    LayoutPoint adjustedPaintOffset = paintOffset + section.location();
-
     PaintPhase phase = paintInfo.phase;
-    paintWithContentsClip(section, paintInfo, adjustedPaintOffset, [&](PaintInfo& paintInfo) {
-        paintContents(section, paintInfo, adjustedPaintOffset, currentBorder);
+    paintWithContentsClip(box, paintInfo, origin, [&](PaintInfo& paintInfo) {
+        paintContents(box, paintInfo, origin, currentBorder);
     });
 
-    if ((phase == PaintPhase::Outline || phase == PaintPhase::SelfOutline) && section.usedStyle().visibility() == UsedVisibility::Visible)
-        section.paintOutline(paintInfo, LayoutRect(adjustedPaintOffset, section.borderBoxSize()));
+    if ((phase == PaintPhase::Outline || phase == PaintPhase::SelfOutline) && section->usedStyle().visibility() == UsedVisibility::Visible)
+        OutlinePainter { paintInfo }.paintOutline(section, LayoutRect(origin, box.borderBoxSize()));
 }
 
-void TablePainter::paintCell(RenderTableSection& section, RenderTableCell& cell, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void TablePainter::paintCell(const RenderTableSection& section, const RenderTableCell& cell, PaintInfo& paintInfo, const LayoutPoint& origin)
 {
     CheckedRef row = downcast<RenderTableRow>(*cell.parent());
-    auto rowBackgroundPaintOffset = section.blockStartRelativeToPhysicalForChild(row, paintOffset);
-    auto rowPaintOffset = rowBackgroundPaintOffset + row->location();
-    auto cellPoint = row->blockStartRelativeToPhysicalForChild(cell, rowPaintOffset);
+    auto rowOrigin = origin + DisplayIterator::boxFor(row)->offsetInParent();
+    auto cellBox = DisplayIterator::boxFor(cell);
+    auto cellOrigin = rowOrigin + cellBox->offsetInParent();
     PaintPhase paintPhase = paintInfo.phase;
 
     if (paintPhase == PaintPhase::BlockBackground || paintPhase == PaintPhase::ChildBlockBackground) {
@@ -233,20 +227,20 @@ void TablePainter::paintCell(RenderTableSection& section, RenderTableCell& cell,
         // cell.
         if (CheckedPtr column = protect(section.table())->colElement(cell.col())) {
             if (CheckedPtr columnGroup = column->enclosingColumnGroup())
-                paintBackgroundsBehindCell(cell, paintInfo, cellPoint, *columnGroup, cellPoint);
-            paintBackgroundsBehindCell(cell, paintInfo, cellPoint, *column, cellPoint);
+                paintBackgroundsBehindCell(*cellBox, paintInfo, cellOrigin, *columnGroup, cellOrigin);
+            paintBackgroundsBehindCell(*cellBox, paintInfo, cellOrigin, *column, cellOrigin);
         }
 
         // Paint the row group next.
-        paintBackgroundsBehindCell(cell, paintInfo, cellPoint, section, paintOffset);
+        paintBackgroundsBehindCell(*cellBox, paintInfo, cellOrigin, section, origin);
 
         // Paint the row next, but only if it doesn't have a layer. If a row has a layer, it will be responsible for
         // painting the row background for the cell.
         if (!row->hasSelfPaintingLayer())
-            paintBackgroundsBehindCell(cell, paintInfo, cellPoint, row, rowBackgroundPaintOffset);
+            paintBackgroundsBehindCell(*cellBox, paintInfo, cellOrigin, row, rowOrigin);
     }
     if ((!cell.hasSelfPaintingLayer() && !row->hasSelfPaintingLayer()))
-        Paint::paint(cell, paintInfo, cellPoint);
+        Paint::paint(*cellBox, paintInfo, cellOrigin);
 }
 
 NODELETE static BoxSide physicalBorderForDirection(const WritingMode writingMode, CollapsedBorderSide side)
@@ -274,27 +268,28 @@ NODELETE static BoxSide physicalBorderForDirection(const WritingMode writingMode
     return BoxSide::Left;
 }
 
-void TablePainter::paintRowGroupBorder(RenderTableSection& section, const PaintInfo& paintInfo, bool antialias, LayoutRect rect, BoxSide side, CSSPropertyID borderColor, BorderStyle borderStyle, BorderStyle tableBorderStyle)
+void TablePainter::paintRowGroupBorder(const RenderTableSection& section, const PaintInfo& paintInfo, bool antialias, LayoutRect rect, BoxSide side, CSSPropertyID borderColor, BorderStyle borderStyle, BorderStyle tableBorderStyle)
 {
     if (tableBorderStyle == BorderStyle::Hidden)
         return;
     rect.intersect(paintInfo.rect);
     if (rect.isEmpty())
         return;
-    BorderPainter::drawLineForBoxSide(paintInfo.context(), protect(section.document()), rect, side, section.rowGroupBorderColor(borderColor), borderStyle, 0, 0, antialias);
+    BorderPainter::drawLineForBoxSide(paintInfo.context(), section.documentState().deviceScaleFactor, rect, side, section.rowGroupBorderColor(borderColor), borderStyle, 0, 0, antialias);
 }
 
-void TablePainter::paintRowGroupBorderIfRequired(RenderTableSection& section, const PaintInfo& paintInfo, const LayoutPoint& paintOffset, unsigned row, unsigned column, BoxSide borderSide, const CollapsedBorderValue& currentBorder, RenderTableCell* cell)
+void TablePainter::paintRowGroupBorderIfRequired(const DisplayIterator::TableSectionBox& sectionBox, const PaintInfo& paintInfo, const LayoutPoint& origin, unsigned row, unsigned column, BoxSide borderSide, const CollapsedBorderValue& currentBorder, const RenderTableCell* cell)
 {
+    CheckedRef section = sectionBox.renderer();
     if (currentBorder.precedence() > BorderPrecedence::RowGroup)
         return;
     if (paintInfo.context().paintingDisabled())
         return;
 
-    CheckedRef style = section.style();
+    CheckedRef style = section->style();
     bool antialias = BorderPainter::shouldAntialiasLines(paintInfo.context());
-    LayoutRect rowGroupRect = LayoutRect(paintOffset, section.borderBoxSize());
-    rowGroupRect.moveBy(-LayoutPoint(section.outerBorderLeft(section.table()->writingMode()), (borderSide == BoxSide::Right) ? 0_lu : section.outerBorderTop(section.table()->writingMode())));
+    LayoutRect rowGroupRect = LayoutRect(origin, sectionBox.borderBoxSize());
+    rowGroupRect.moveBy(-LayoutPoint(section->outerBorderLeft(section->table()->writingMode()), (borderSide == BoxSide::Right) ? 0_lu : section->outerBorderTop(section->table()->writingMode())));
 
     switch (borderSide) {
     case BoxSide::Top:
@@ -303,15 +298,15 @@ void TablePainter::paintRowGroupBorderIfRequired(RenderTableSection& section, co
             paintInfo,
             antialias,
             LayoutRect {
-                paintOffset.x() + section.offsetLeftForRowGroupBorder(cell, rowGroupRect, row),
+                origin.x() + section->offsetLeftForRowGroupBorder(cell, rowGroupRect, row),
                 rowGroupRect.y(),
-                section.horizontalRowGroupBorderWidth(cell, rowGroupRect, row, column),
-                Style::evaluate<LayoutUnit>(style->borderTop().width, style->usedZoomForLength(), section.document().deviceScaleFactor()),
+                section->horizontalRowGroupBorderWidth(cell, rowGroupRect, row, column),
+                Style::evaluate<LayoutUnit>(style->borderTop().width, style->usedZoomForLength(), section->documentState().deviceScaleFactor),
             },
             BoxSide::Top,
             CSSPropertyID::BorderTopColor,
             style->borderTopStyle(),
-            section.table()->style().borderTopStyle()
+            section->table()->style().borderTopStyle()
         );
         break;
     case BoxSide::Bottom:
@@ -320,15 +315,15 @@ void TablePainter::paintRowGroupBorderIfRequired(RenderTableSection& section, co
             paintInfo,
             antialias,
             LayoutRect {
-                paintOffset.x() + section.offsetLeftForRowGroupBorder(cell, rowGroupRect, row),
+                origin.x() + section->offsetLeftForRowGroupBorder(cell, rowGroupRect, row),
                 rowGroupRect.y() + rowGroupRect.height(),
-                section.horizontalRowGroupBorderWidth(cell, rowGroupRect, row, column),
-                Style::evaluate<LayoutUnit>(style->borderBottom().width, style->usedZoomForLength(), section.document().deviceScaleFactor()),
+                section->horizontalRowGroupBorderWidth(cell, rowGroupRect, row, column),
+                Style::evaluate<LayoutUnit>(style->borderBottom().width, style->usedZoomForLength(), section->documentState().deviceScaleFactor),
             },
             BoxSide::Bottom,
             CSSPropertyID::BorderBottomColor,
             style->borderBottomStyle(),
-            section.table()->style().borderBottomStyle()
+            section->table()->style().borderBottomStyle()
         );
         break;
     case BoxSide::Left:
@@ -338,14 +333,14 @@ void TablePainter::paintRowGroupBorderIfRequired(RenderTableSection& section, co
             antialias,
             LayoutRect {
                 rowGroupRect.x(),
-                rowGroupRect.y() + section.offsetTopForRowGroupBorder(cell, borderSide, row),
-                Style::evaluate<LayoutUnit>(style->borderLeft().width, style->usedZoomForLength(), section.document().deviceScaleFactor()),
-                section.verticalRowGroupBorderHeight(cell, rowGroupRect, row),
+                rowGroupRect.y() + section->offsetTopForRowGroupBorder(cell, borderSide, row),
+                Style::evaluate<LayoutUnit>(style->borderLeft().width, style->usedZoomForLength(), section->documentState().deviceScaleFactor),
+                section->verticalRowGroupBorderHeight(cell, rowGroupRect, row),
             },
             BoxSide::Left,
             CSSPropertyID::BorderLeftColor,
             style->borderLeftStyle(),
-            section.table()->style().borderLeftStyle()
+            section->table()->style().borderLeftStyle()
         );
         break;
     case BoxSide::Right:
@@ -355,14 +350,14 @@ void TablePainter::paintRowGroupBorderIfRequired(RenderTableSection& section, co
             antialias,
             LayoutRect {
                 rowGroupRect.x() + rowGroupRect.width(),
-                rowGroupRect.y() + section.offsetTopForRowGroupBorder(cell, borderSide, row),
-                Style::evaluate<LayoutUnit>(style->borderRight().width, style->usedZoomForLength(), section.document().deviceScaleFactor()),
-                section.verticalRowGroupBorderHeight(cell, rowGroupRect, row),
+                rowGroupRect.y() + section->offsetTopForRowGroupBorder(cell, borderSide, row),
+                Style::evaluate<LayoutUnit>(style->borderRight().width, style->usedZoomForLength(), section->documentState().deviceScaleFactor),
+                section->verticalRowGroupBorderHeight(cell, rowGroupRect, row),
             },
             BoxSide::Right,
             CSSPropertyID::BorderRightColor,
             style->borderRightStyle(),
-            section.table()->style().borderRightStyle()
+            section->table()->style().borderRightStyle()
         );
         break;
     default:
@@ -370,33 +365,34 @@ void TablePainter::paintRowGroupBorderIfRequired(RenderTableSection& section, co
     }
 }
 
-void TablePainter::paintContents(RenderTableSection& section, PaintInfo& paintInfo, const LayoutPoint& paintOffset, const CollapsedBorderValue* currentBorder)
+void TablePainter::paintContents(const DisplayIterator::TableSectionBox& sectionBox, PaintInfo& paintInfo, const LayoutPoint& origin, const CollapsedBorderValue* currentBorder)
 {
+    CheckedRef section = sectionBox.renderer();
     ASSERT(!currentBorder == (paintInfo.phase != PaintPhase::CollapsedTableBorders));
 
     if (paintInfo.phase == PaintPhase::Accessibility) {
         if (CheckedPtr context = paintInfo.accessibilityRegionContext()) {
-            context->takeBounds(section, paintOffset);
-            for (auto& rowStruct : borrow(section.m_grid)) {
+            context->takeBounds(section, origin);
+            for (auto& rowStruct : borrow(section->m_grid)) {
                 if (CheckedPtr row = rowStruct.rowRenderer; row && !row->hasSelfPaintingLayer())
-                    context->takeBounds(*row, paintOffset + row->location());
+                    context->takeBounds(*row, origin + row->location());
             }
         }
     }
 
     auto localRepaintRect = paintInfo.rect;
-    localRepaintRect.moveBy(-paintOffset);
+    localRepaintRect.moveBy(-origin);
 
     CellSpan dirtiedRows { 0, 0 };
     CellSpan dirtiedColumns { 0, 0 };
 
-    if (localRepaintRect.contains(section.borderBoxRectInContainer())) {
-        dirtiedRows = section.fullTableRowSpan();
-        dirtiedColumns = section.fullTableColumnSpan();
+    if (localRepaintRect.contains(section->borderBoxRectInContainer())) {
+        dirtiedRows = section->fullTableRowSpan();
+        dirtiedColumns = section->fullTableColumnSpan();
     } else {
-        auto tableAlignedRect = section.logicalRectForWritingModeAndDirection(localRepaintRect);
-        dirtiedRows = section.dirtiedRows(tableAlignedRect);
-        dirtiedColumns = section.dirtiedColumns(tableAlignedRect);
+        auto tableAlignedRect = section->logicalRectForWritingModeAndDirection(localRepaintRect);
+        dirtiedRows = section->dirtiedRows(tableAlignedRect);
+        dirtiedColumns = section->dirtiedColumns(tableAlignedRect);
     }
 
     if (dirtiedColumns.start == dirtiedColumns.end)
@@ -406,18 +402,22 @@ void TablePainter::paintContents(RenderTableSection& section, PaintInfo& paintIn
         if (phase != PaintPhase::Outline && phase != PaintPhase::SelfOutline)
             return;
 
-        CheckedPtr row = section.m_grid[rowIndex].rowRenderer;
-        if (row && !row->hasSelfPaintingLayer() && row->hasOutline())
-            paintRowOutline(*row, paintInfo, paintOffset);
+        CheckedPtr row = section->m_grid[rowIndex].rowRenderer;
+        if (row && !row->hasSelfPaintingLayer() && row->hasOutline()) {
+            auto rowBox = DisplayIterator::boxFor(*row);
+            paintRowOutline(*rowBox, paintInfo, origin + rowBox->offsetInParent());
+        }
     };
 
     auto paintShadowForRow = [&](unsigned rowIndex, PaintPhase phase) {
         if (phase != PaintPhase::BlockBackground && phase != PaintPhase::ChildBlockBackground)
             return;
 
-        CheckedPtr row = section.m_grid[rowIndex].rowRenderer;
-        if (row && !row->hasSelfPaintingLayer() && !row->style().boxShadow().isNone())
-            paintRowShadow(*row, paintInfo, paintOffset);
+        CheckedPtr row = section->m_grid[rowIndex].rowRenderer;
+        if (row && !row->hasSelfPaintingLayer() && !row->style().boxShadow().isNone()) {
+            auto rowBox = DisplayIterator::boxFor(*row);
+            paintRowShadow(*rowBox, paintInfo, origin + rowBox->offsetInParent());
+        }
     };
 
 #if ENABLE(ADAPTIVE_DARK_MODE)
@@ -425,12 +425,12 @@ void TablePainter::paintContents(RenderTableSection& section, PaintInfo& paintIn
         if (phase != PaintPhase::AXCustomColorCollectBackgrounds)
             return;
 
-        CheckedPtr row = section.m_grid[rowIndex].rowRenderer;
+        CheckedPtr row = section->m_grid[rowIndex].rowRenderer;
         if (!row || row->hasSelfPaintingLayer())
             return;
 
-        auto rowPaintOffset = section.blockStartRelativeToPhysicalForChild(*row, paintOffset) + row->location();
-        auto rowBorderRect = FloatRect { LayoutRect(rowPaintOffset, row->borderBoxSize()) };
+        auto rowBox = DisplayIterator::boxFor(*row);
+        auto rowBorderRect = FloatRect { LayoutRect(origin + rowBox->offsetInParent(), rowBox->borderBoxSize()) };
         protect(paintInfo.axCustomColorBackdropContext())->recordBackdrop(*row, rowBorderRect, paintInfo.paintBehavior);
     };
 #endif
@@ -445,11 +445,11 @@ void TablePainter::paintContents(RenderTableSection& section, PaintInfo& paintIn
 #endif
 
             for (unsigned c = dirtiedColumns.start; c < dirtiedColumns.end; c++) {
-                RenderTableSection::CellStruct& current = section.cellAt(r, c);
+                const RenderTableSection::CellStruct& current = section->cellAt(r, c);
                 CheckedPtr cell = current.primaryCell();
-                if (!cell || (r > dirtiedRows.start && section.primaryCellAt(r - 1, c) == cell) || (c > dirtiedColumns.start && section.primaryCellAt(r, c - 1) == cell))
+                if (!cell || (r > dirtiedRows.start && section->primaryCellAt(r - 1, c) == cell) || (c > dirtiedColumns.start && section->primaryCellAt(r, c - 1) == cell))
                     continue;
-                paintCell(section, *cell, paintInfo, paintOffset);
+                paintCell(section, *cell, paintInfo, origin);
             }
         }
     };
@@ -464,36 +464,36 @@ void TablePainter::paintContents(RenderTableSection& section, PaintInfo& paintIn
             bool shouldPaintRowGroupBorder = false;
             for (unsigned c = dirtiedColumns.end; c > dirtiedColumns.start; c--) {
                 unsigned col = c - 1;
-                RenderTableSection::CellStruct& current = section.cellAt(row, col);
+                const RenderTableSection::CellStruct& current = section->cellAt(row, col);
                 CheckedPtr cell = current.primaryCell();
                 if (!cell) {
                     if (!c)
-                        paintRowGroupBorderIfRequired(section, paintInfo, paintOffset, row, col, physicalBorderForDirection(section.table()->writingMode(), CollapsedBorderSide::Start), *currentBorder);
-                    else if (c == section.table()->numEffCols())
-                        paintRowGroupBorderIfRequired(section, paintInfo, paintOffset, row, col, physicalBorderForDirection(section.table()->writingMode(), CollapsedBorderSide::End), *currentBorder);
+                        paintRowGroupBorderIfRequired(sectionBox, paintInfo, origin, row, col, physicalBorderForDirection(section->table()->writingMode(), CollapsedBorderSide::Start), *currentBorder);
+                    else if (c == section->table()->numEffCols())
+                        paintRowGroupBorderIfRequired(sectionBox, paintInfo, origin, row, col, physicalBorderForDirection(section->table()->writingMode(), CollapsedBorderSide::End), *currentBorder);
 
                     shouldPaintRowGroupBorder = true;
                     continue;
                 }
 
-                if ((row > dirtiedRows.start && section.primaryCellAt(row - 1, col) == cell) || (col > dirtiedColumns.start && section.primaryCellAt(row, col - 1) == cell))
+                if ((row > dirtiedRows.start && section->primaryCellAt(row - 1, col) == cell) || (col > dirtiedColumns.start && section->primaryCellAt(row, col - 1) == cell))
                     continue;
 
                 // If we had a run of null cells paint their corresponding section of the row group's border if necessary. Note that
                 // this will only happen once within a row as the null cells will always be clustered together on one end of the row.
                 if (shouldPaintRowGroupBorder) {
-                    if (r == section.m_grid.size())
-                        paintRowGroupBorderIfRequired(section, paintInfo, paintOffset, row, col, physicalBorderForDirection(section.table()->writingMode(), CollapsedBorderSide::After), *currentBorder, cell);
-                    else if (!row && !protect(section.table())->sectionAbove(&section))
-                        paintRowGroupBorderIfRequired(section, paintInfo, paintOffset, row, col, physicalBorderForDirection(section.table()->writingMode(), CollapsedBorderSide::Before), *currentBorder, cell);
+                    if (r == section->m_grid.size())
+                        paintRowGroupBorderIfRequired(sectionBox, paintInfo, origin, row, col, physicalBorderForDirection(section->table()->writingMode(), CollapsedBorderSide::After), *currentBorder, cell);
+                    else if (!row && !protect(section->table())->sectionAbove(section.ptr()))
+                        paintRowGroupBorderIfRequired(sectionBox, paintInfo, origin, row, col, physicalBorderForDirection(section->table()->writingMode(), CollapsedBorderSide::Before), *currentBorder, cell);
 
                     shouldPaintRowGroupBorder = false;
                 }
 
                 CheckedRef row = downcast<RenderTableRow>(*cell->parent());
-                auto rowPaintOffset = section.blockStartRelativeToPhysicalForChild(row, paintOffset) + row->location();
-                auto cellPoint = row->blockStartRelativeToPhysicalForChild(*cell, rowPaintOffset);
-                paintCollapsedBorders(*cell, paintInfo, cellPoint, *currentBorder);
+                auto rowOrigin = origin + DisplayIterator::boxFor(row)->offsetInParent();
+                auto cellBox = DisplayIterator::boxFor(*cell);
+                paintCollapsedBorders(*cellBox, paintInfo, rowOrigin + cellBox->offsetInParent(), *currentBorder);
             }
         }
     };
@@ -501,15 +501,15 @@ void TablePainter::paintContents(RenderTableSection& section, PaintInfo& paintIn
     auto paintDirtyCells = [&] {
         // The overflowing cells should be scarce to avoid adding a lot of cells to the HashSet.
 #if ASSERT_ENABLED
-        unsigned totalRows = section.m_grid.size();
-        unsigned totalCols = section.table()->columns().size();
-        ASSERT(section.m_overflowingCells.computeSize() < totalRows * totalCols * RenderTableSection::maxAllowedOverflowingCellRatioForFastPaintPath);
+        unsigned totalRows = section->m_grid.size();
+        unsigned totalCols = section->table()->columns().size();
+        ASSERT(section->m_overflowingCells.computeSize() < totalRows * totalCols * RenderTableSection::maxAllowedOverflowingCellRatioForFastPaintPath);
 #endif
 
         // To make sure we properly repaint the section, we repaint all the overflowing cells that we collected.
-        auto cells = copyToVector(section.m_overflowingCells);
+        auto cells = copyToVector(section->m_overflowingCells);
 
-        HashSet<CheckedPtr<RenderTableCell>> spanningCells;
+        HashSet<CheckedPtr<const RenderTableCell>> spanningCells;
 
         for (unsigned r = dirtiedRows.start; r < dirtiedRows.end; r++) {
             paintOutlineForRow(r, paintInfo.phase);
@@ -518,13 +518,13 @@ void TablePainter::paintContents(RenderTableSection& section, PaintInfo& paintIn
 #endif
 
             for (unsigned c = dirtiedColumns.start; c < dirtiedColumns.end; c++) {
-                RenderTableSection::CellStruct& current = section.cellAt(r, c);
+                const RenderTableSection::CellStruct& current = section->cellAt(r, c);
                 if (!current.hasCells())
                     continue;
 
                 for (unsigned i = 0; i < current.cells.size(); ++i) {
                     CheckedPtr cell = current.cells[i];
-                    if (section.m_overflowingCells.contains(*cell))
+                    if (section->m_overflowingCells.contains(*cell))
                         continue;
 
                     if (cell->rowSpan() > 1 || cell->colSpan() > 1) {
@@ -538,7 +538,7 @@ void TablePainter::paintContents(RenderTableSection& section, PaintInfo& paintIn
         }
 
         // Sort the dirty cells by paint order.
-        if (section.m_overflowingCells.computeIsEmpty())
+        if (section->m_overflowingCells.computeIsEmpty())
             std::ranges::stable_sort(cells, compareCellPositions);
         else
             std::ranges::sort(cells, compareCellPositionsWithOverflowingCells);
@@ -547,19 +547,19 @@ void TablePainter::paintContents(RenderTableSection& section, PaintInfo& paintIn
             for (unsigned i = cells.size(); i > 0; --i) {
                 CheckedRef cell = *cells[i - 1];
                 CheckedRef row = downcast<RenderTableRow>(*cell->parent());
-                auto rowPaintOffset = section.blockStartRelativeToPhysicalForChild(row, paintOffset) + row->location();
-                auto cellPoint = row->blockStartRelativeToPhysicalForChild(cell, rowPaintOffset);
-                paintCollapsedBorders(cell, paintInfo, cellPoint, *currentBorder);
+                auto rowOrigin = origin + DisplayIterator::boxFor(row)->offsetInParent();
+                auto cellBox = DisplayIterator::boxFor(cell);
+                paintCollapsedBorders(*cellBox, paintInfo, rowOrigin + cellBox->offsetInParent(), *currentBorder);
             }
         } else {
             for (unsigned i = 0; i < cells.size(); ++i) {
                 CheckedRef cell = *cells[i];
-                paintCell(section, cell, paintInfo, paintOffset);
+                paintCell(section, cell, paintInfo, origin);
             }
         }
     };
 
-    if (!section.m_hasMultipleCellLevels && section.m_overflowingCells.computeIsEmpty()) {
+    if (!section->m_hasMultipleCellLevels && section->m_overflowingCells.computeIsEmpty()) {
         if (paintInfo.phase == PaintPhase::CollapsedTableBorders)
             paintContiguousCellsWithCollapsedBorders();
         else
@@ -597,7 +597,7 @@ public:
         }
     }
 
-    NODELETE CollapsedBorder* nextBorder()
+    NODELETE CollapsedBorder* nextBorder() LIFETIME_BOUND
     {
         for (unsigned i = 0; i < m_count; i++) {
             if (m_borders[i].borderValue.exists() && m_borders[i].shouldPaint) {
@@ -615,7 +615,7 @@ public:
 
 NODELETE static LayoutRect backgroundRectForRow(const RenderBox& tableRow, const RenderTable& table)
 {
-    LayoutRect rect = { tableRow.location(), tableRow.borderBoxSize() };
+    LayoutRect rect = { { }, tableRow.borderBoxSize() };
     if (!table.collapseBorders()) {
         // Row border boxes include unwanted hSpacing on both inline ends.
         auto hSpacing = table.hBorderSpacing();
@@ -649,80 +649,81 @@ NODELETE static LayoutRect backgroundRectForSection(const RenderTableSection& ta
     return rect;
 }
 
-void TablePainter::paintRowOutline(RenderTableRow& row, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void TablePainter::paintRowOutline(const DisplayIterator::TableRowBox& box, PaintInfo& paintInfo, const LayoutPoint& origin)
 {
+    CheckedRef row = box.renderer();
     PaintPhase paintPhase = paintInfo.phase;
-    if ((paintPhase == PaintPhase::Outline || paintPhase == PaintPhase::SelfOutline) && row.usedStyle().visibility() == UsedVisibility::Visible) {
-        auto adjustedPaintOffset = paintOffset + row.location();
-        row.paintOutline(paintInfo, LayoutRect(adjustedPaintOffset, row.borderBoxSize()));
-    }
+    if ((paintPhase == PaintPhase::Outline || paintPhase == PaintPhase::SelfOutline) && row->usedStyle().visibility() == UsedVisibility::Visible)
+        OutlinePainter { paintInfo }.paintOutline(row, LayoutRect(origin, box.borderBoxSize()));
 }
 
-void TablePainter::paintRowShadow(RenderTableRow& row, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void TablePainter::paintRowShadow(const DisplayIterator::TableRowBox& box, PaintInfo& paintInfo, const LayoutPoint& origin)
 {
+    CheckedRef row = box.renderer();
     if (paintInfo.phase != PaintPhase::BlockBackground && paintInfo.phase != PaintPhase::ChildBlockBackground)
         return;
 
-    auto adjustedPaintOffset = paintOffset + row.location();
-    LayoutRect rect(adjustedPaintOffset, row.borderBoxSize());
-    row.adjustBorderBoxRectForPainting(rect);
+    LayoutRect rect(origin, box.borderBoxSize());
+    row->adjustBorderBoxRectForPainting(rect);
 
     BackgroundPainter backgroundPainter { row, paintInfo };
-    backgroundPainter.paintBoxShadow(rect, row.usedStyle(), Style::ShadowStyle::Normal);
+    backgroundPainter.paintBoxShadow(rect, row->usedStyle(), Style::ShadowStyle::Normal);
 }
 
-void TablePainter::paint(RenderTableRow& row, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void TablePainter::paintRow(const DisplayIterator::TableRowBox& box, PaintInfo& paintInfo, const LayoutPoint& origin)
 {
-    ASSERT(row.hasSelfPaintingLayer());
-
-    auto adjustedPaintOffset = paintOffset + row.location();
+    CheckedRef row = box.renderer();
+    ASSERT(row->hasSelfPaintingLayer());
 
     if (paintInfo.phase == PaintPhase::Accessibility) {
         if (CheckedPtr context = paintInfo.accessibilityRegionContext())
-            context->takeBounds(row, adjustedPaintOffset);
+            context->takeBounds(row, origin);
     }
 
-    paintRowOutline(row, paintInfo, paintOffset);
-    for (CheckedPtr cell = row.firstCell(); cell; cell = cell->nextCell()) {
+    paintRowOutline(box, paintInfo, origin);
+    for (CheckedPtr cell = row->firstCell(); cell; cell = cell->nextCell()) {
+        auto cellBox = DisplayIterator::boxFor(*cell);
+        auto cellOrigin = origin + cellBox->offsetInParent();
         // Paint the row background behind the cell.
         if (paintInfo.phase == PaintPhase::BlockBackground || paintInfo.phase == PaintPhase::ChildBlockBackground)
-            paintBackgroundsBehindCell(*cell, paintInfo, adjustedPaintOffset, row, paintOffset);
+            paintBackgroundsBehindCell(*cellBox, paintInfo, cellOrigin, row, origin);
         if (!cell->hasSelfPaintingLayer())
-            Paint::paint(*cell, paintInfo, adjustedPaintOffset);
+            Paint::paint(*cellBox, paintInfo, cellOrigin);
     }
 
     // When the row has a self-painting layer (position: relative), collapsed
     // borders must be painted here after cell backgrounds. Otherwise the cell
     // background (in this layer) covers the inner half of the border (painted
     // by the table's layer).
-    if (CheckedPtr table = row.table(); table && table->collapseBorders() && paintInfo.phase == PaintPhase::ChildBlockBackgrounds)
-        paintCollapsedBordersForRow(*table, paintInfo, row, adjustedPaintOffset);
+    if (CheckedPtr table = row->table(); table && table->collapseBorders() && paintInfo.phase == PaintPhase::ChildBlockBackgrounds)
+        paintCollapsedBordersForRow(*table, paintInfo, row, origin);
 }
 
-void TablePainter::paintCollapsedBorders(RenderTableCell& cell, PaintInfo& paintInfo, const LayoutPoint& paintOffset, const CollapsedBorderValue& currentBorder)
+void TablePainter::paintCollapsedBorders(const DisplayIterator::TableCellBox& box, PaintInfo& paintInfo, const LayoutPoint& origin, const CollapsedBorderValue& currentBorder)
 {
+    CheckedRef cell = box.renderer();
     ASSERT(paintInfo.phase == PaintPhase::CollapsedTableBorders);
 
-    if (!paintInfo.shouldPaintWithinRoot(cell) || cell.usedStyle().visibility() != UsedVisibility::Visible)
+    if (!paintInfo.shouldPaintWithinRoot(cell) || cell->usedStyle().visibility() != UsedVisibility::Visible)
         return;
 
     LayoutRect localRepaintRect = paintInfo.rect;
-    LayoutRect paintRect = LayoutRect(paintOffset + cell.location(), cell.borderBoxSize());
-    if (paintRect.y() - protect(cell.table())->outerBorderTop() >= localRepaintRect.maxY())
+    LayoutRect paintRect = LayoutRect(origin, box.borderBoxSize());
+    if (paintRect.y() - protect(cell->table())->outerBorderTop() >= localRepaintRect.maxY())
         return;
 
-    if (paintRect.maxY() + protect(cell.table())->outerBorderBottom() <= localRepaintRect.y())
+    if (paintRect.maxY() + protect(cell->table())->outerBorderBottom() <= localRepaintRect.y())
         return;
 
     GraphicsContext& graphicsContext = paintInfo.context();
     if (graphicsContext.paintingDisabled())
         return;
 
-    WritingMode writingMode = cell.tableWritingMode();
-    CollapsedBorderValue leftVal = cell.cachedCollapsedLeftBorder(writingMode);
-    CollapsedBorderValue rightVal = cell.cachedCollapsedRightBorder(writingMode);
-    CollapsedBorderValue topVal = cell.cachedCollapsedTopBorder(writingMode);
-    CollapsedBorderValue bottomVal = cell.cachedCollapsedBottomBorder(writingMode);
+    WritingMode writingMode = cell->tableWritingMode();
+    CollapsedBorderValue leftVal = cell->cachedCollapsedLeftBorder(writingMode);
+    CollapsedBorderValue rightVal = cell->cachedCollapsedRightBorder(writingMode);
+    CollapsedBorderValue topVal = cell->cachedCollapsedTopBorder(writingMode);
+    CollapsedBorderValue bottomVal = cell->cachedCollapsedBottomBorder(writingMode);
 
     // Adjust our x/y/width/height so that we paint the collapsed borders at the correct location.
     LayoutUnit topWidth = topVal.width();
@@ -730,7 +731,7 @@ void TablePainter::paintCollapsedBorders(RenderTableCell& cell, PaintInfo& paint
     LayoutUnit leftWidth = leftVal.width();
     LayoutUnit rightWidth = rightVal.width();
 
-    float deviceScaleFactor = cell.document().deviceScaleFactor();
+    float deviceScaleFactor = cell->documentState().deviceScaleFactor;
     LayoutUnit leftHalfCollapsedBorder = CollapsedBorderValue::adjustedCollapsedBorderWidth(leftWidth, deviceScaleFactor, false);
     LayoutUnit topHalfCollapsedBorder = CollapsedBorderValue::adjustedCollapsedBorderWidth(topWidth, deviceScaleFactor, false);
     LayoutUnit rightHalfCollapsedBorder = CollapsedBorderValue::adjustedCollapsedBorderWidth(rightWidth, deviceScaleFactor, true);
@@ -764,24 +765,25 @@ void TablePainter::paintCollapsedBorders(RenderTableCell& cell, PaintInfo& paint
     for (CollapsedBorder* border = borders.nextBorder(); border; border = borders.nextBorder()) {
         if (!border->borderValue.isSameIgnoringColor(currentBorder))
             continue;
-        BorderPainter::drawLineForBoxSide(graphicsContext, protect(cell.document()), LayoutRect(LayoutPoint(border->x1, border->y1), LayoutPoint(border->x2, border->y2)), border->side, border->borderValue.color(), border->style, 0, 0, antialias);
+        BorderPainter::drawLineForBoxSide(graphicsContext, cell->documentState().deviceScaleFactor, LayoutRect(LayoutPoint(border->x1, border->y1), LayoutPoint(border->x2, border->y2)), border->side, border->borderValue.color(), border->style, 0, 0, antialias);
     }
 }
 
-void TablePainter::paintBackgroundsBehindCell(RenderTableCell& cell, PaintInfo& paintInfo, LayoutPoint paintOffset, RenderBox& backgroundObjectReference, LayoutPoint backgroundPaintOffset)
+void TablePainter::paintBackgroundsBehindCell(const DisplayIterator::TableCellBox& cellBox, PaintInfo& paintInfo, const LayoutPoint& cellOrigin, const RenderBox& backgroundObjectReference, const LayoutPoint& backgroundObjectOrigin)
 {
+    CheckedRef cell = cellBox.renderer();
     CheckedPtr backgroundObject = &backgroundObjectReference;
 
     if (!paintInfo.shouldPaintWithinRoot(cell))
         return;
 
-    if (cell.usedStyle().visibility() != UsedVisibility::Visible)
+    if (cell->usedStyle().visibility() != UsedVisibility::Visible)
         return;
 
-    if (cell.isHiddenEmptyCell())
+    if (cell->isHiddenEmptyCell())
         return;
 
-    CheckedPtr tableElt = cell.table();
+    CheckedPtr tableElt = cell->table();
     CheckedRef style = backgroundObject->style();
     auto& bgLayers = style->backgroundLayers();
 
@@ -792,24 +794,20 @@ void TablePainter::paintBackgroundsBehindCell(RenderTableCell& cell, PaintInfo& 
     Style::ColorResolver colorResolver { style.get() };
     color = colorResolver.colorApplyingColorFilter(color);
 
-    LayoutPoint adjustedPaintOffset = paintOffset;
-    if (backgroundObject != &cell)
-        adjustedPaintOffset.moveBy(cell.location());
-
     // Background images attached to the row or row group must span the row
     // or row group. Draw them at the backgroundObject's dimensions, but
     // clipped to this cell.
     // FIXME: This should also apply to columns and column groups.
-    bool paintBackgroundObject = backgroundObject != &cell && Style::hasImageInAnyLayer(bgLayers) && !is<RenderTableCol>(backgroundObject);
+    bool paintBackgroundObject = backgroundObject != cell.ptr() && Style::hasImageInAnyLayer(bgLayers) && !is<RenderTableCol>(backgroundObject);
     // We have to clip here because the background would paint
     // on top of the borders otherwise. This only matters for cells and rows.
-    bool shouldClip = paintBackgroundObject || (backgroundObject->hasLayer() && (backgroundObject == &cell || backgroundObject == cell.parent()) && tableElt->collapseBorders());
+    bool shouldClip = paintBackgroundObject || (backgroundObject->hasLayer() && (backgroundObject == cell.ptr() || backgroundObject == cell->parent()) && tableElt->collapseBorders());
     GraphicsContextStateSaver stateSaver(paintInfo.context(), shouldClip);
     if (paintBackgroundObject)
-        paintInfo.context().clip({ adjustedPaintOffset, cell.borderBoxSize() });
+        paintInfo.context().clip({ cellOrigin, cellBox.borderBoxSize() });
     else if (shouldClip) {
-        LayoutRect clipRect(adjustedPaintOffset.x() + cell.borderLeft(), adjustedPaintOffset.y() + cell.borderTop(),
-            cell.borderBoxWidth() - cell.borderLeft() - cell.borderRight(), cell.borderBoxHeight() - cell.borderTop() - cell.borderBottom());
+        LayoutRect clipRect { cellOrigin, cellBox.borderBoxSize() };
+        clipRect.contract(cellBox.borderWidths());
         paintInfo.context().clip(clipRect);
     }
     LayoutRect fillRect;
@@ -818,9 +816,9 @@ void TablePainter::paintBackgroundsBehindCell(RenderTableCell& cell, PaintInfo& 
             fillRect = backgroundRectForSection(*tableSectionRenderer, *tableElt);
         else
             fillRect = backgroundRectForRow(*backgroundObject, *tableElt);
-        fillRect.moveBy(backgroundPaintOffset);
+        fillRect.moveBy(backgroundObjectOrigin);
     } else
-        fillRect = LayoutRect { adjustedPaintOffset, cell.borderBoxSize() };
+        fillRect = LayoutRect { cellOrigin, cellBox.borderBoxSize() };
 
     // When painting a cell's own background with collapsed borders, inset the
     // fill rect at the table's outer edges to match this cell's collapsed
@@ -829,12 +827,12 @@ void TablePainter::paintBackgroundsBehindCell(RenderTableCell& cell, PaintInfo& 
     // this cell has narrower borders at the table edge, its background should
     // not paint into that extra space. Interior column edges are not adjusted
     // so that cell backgrounds remain continuous across the row.
-    if (backgroundObject == &cell && tableElt->collapseBorders()) {
-        bool isFirstColumn = !tableElt->colToEffCol(cell.col());
-        bool isLastColumn = tableElt->colToEffCol(cell.col() + cell.colSpan() - 1) == tableElt->numEffCols() - 1;
+    if (backgroundObject == cell.ptr() && tableElt->collapseBorders()) {
+        bool isFirstColumn = !tableElt->colToEffCol(cell->col());
+        bool isLastColumn = tableElt->colToEffCol(cell->col() + cell->colSpan() - 1) == tableElt->numEffCols() - 1;
 
-        LayoutUnit leftInset = isFirstColumn ? tableElt->maxCollapsedInnerBorderHalfForFirstColumn() - cell.borderHalfLeft(false) : 0_lu;
-        LayoutUnit rightInset = isLastColumn ? tableElt->maxCollapsedInnerBorderHalfForLastColumn() - cell.borderHalfRight(false) : 0_lu;
+        LayoutUnit leftInset = isFirstColumn ? tableElt->maxCollapsedInnerBorderHalfForFirstColumn() - cell->borderHalfLeft(false) : 0_lu;
+        LayoutUnit rightInset = isLastColumn ? tableElt->maxCollapsedInnerBorderHalfForLastColumn() - cell->borderHalfRight(false) : 0_lu;
 
         if (leftInset || rightInset) {
             fillRect.shiftXEdgeBy(leftInset);
@@ -842,7 +840,7 @@ void TablePainter::paintBackgroundsBehindCell(RenderTableCell& cell, PaintInfo& 
         }
     }
 
-    auto compositeOp = protect(cell.document())->compositeOperatorForBackgroundColor(color, cell);
+    auto compositeOp = protect(cell->document())->compositeOperatorForBackgroundColor(color, cell);
 
     BackgroundPainter painter { cell, paintInfo };
 
@@ -852,7 +850,7 @@ void TablePainter::paintBackgroundsBehindCell(RenderTableCell& cell, PaintInfo& 
             hasBackgroundClipText = true;
     }
 
-    if (backgroundObject != &cell && !hasBackgroundClipText) {
+    if (backgroundObject != cell.ptr() && !hasBackgroundClipText) {
         painter.setOverrideClip(FillBox::BorderBox);
         painter.setOverrideOrigin(FillBox::BorderBox);
     }

@@ -46,13 +46,12 @@
 #import "HTMLOptionElement.h"
 #import "HTMLSelectElement.h"
 #import "ImageBuffer.h"
-#import "LocalizedDateCache.h"
+#import "LocalizedDateWidthCache.h"
 #import "NodeRenderStyle.h"
 #import "Page.h"
 #import "PlatformRenderTheme.h"
 #import "RenderBoxInlines.h"
 #import "RenderBoxModelObjectInlines.h"
-#import "RenderButton.h"
 #import "RenderElementInlines.h"
 #import "RenderMenuList.h"
 #import "RenderMeter.h"
@@ -61,6 +60,7 @@
 #import "RenderSlider.h"
 #import "StyleComputedStyle+SettersInlines.h"
 #import "RenderText.h"
+#import "RenderTextControlSingleLine.h"
 #import "Settings.h"
 #import "SpringSolver.h"
 #import "StyleLengthResolution.h"
@@ -72,6 +72,7 @@
 #import "UserAgentStyleSheets.h"
 #import <CoreGraphics/CoreGraphics.h>
 #import <algorithm>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CoreTextSPI.h>
 #import <pal/spi/cocoa/FeatureFlagsSPI.h>
 #import <pal/system/ios/UserInterfaceIdiom.h>
@@ -114,7 +115,7 @@ static constexpr auto switchCornerRadiusFraction = 0.f;
 
 NODELETE static bool formControlRefreshEnabled(const RenderObject& renderer)
 {
-    return renderer.settings().formControlRefreshEnabled();
+    return renderer.pageSettings().formControlRefreshEnabled;
 }
 
 NODELETE static bool formControlRefreshEnabled(const Element* element)
@@ -145,7 +146,7 @@ static void drawFocusRingForPathForVectorBasedControls(const RenderObject& box, 
 
     // macOS controls have never honored outline offset.
 #if PLATFORM(IOS_FAMILY)
-    auto deviceScaleFactor = box.document().deviceScaleFactor();
+    auto deviceScaleFactor = box.documentState().deviceScaleFactor;
     auto outlineOffset = Style::evaluate<float>(Style::effectiveOutlineOffset(protect(box.style())), box.style().usedZoomForLength(), deviceScaleFactor);
 
     if (outlineOffset > 0) {
@@ -934,7 +935,7 @@ void RenderThemeCocoa::adjustApplePayButtonStyle(Style::ComputedStyle& style, co
     style.setMinHeight(Style::MinimumSize::Fixed { applePayButtonMinimumHeight });
 
     if (!style.hasExplicitlySetBorderRadius()) {
-        auto radius = Style::LengthPercentage<CSS::Nonnegative>::Dimension { static_cast<float>(PKApplePayButtonDefaultCornerRadius) };
+        auto radius = Style::LengthPercentage<CSS::Nonnegative>::Dimension { static_cast<float>(PAL::PKApplePayButtonDefaultCornerRadius) };
         style.setBorderRadius({ radius, radius });
     }
 }
@@ -1550,7 +1551,7 @@ bool RenderThemeCocoa::canCreateControlPartForRendererForVectorBasedControls(con
         || type == StyleAppearance::TextArea
         || type == StyleAppearance::TextField
         || type == StyleAppearance::ListButton) {
-        return !renderer.settings().formControlRefreshEnabled();
+        return !renderer.pageSettings().formControlRefreshEnabled;
     }
 
 #if ENABLE(APPLE_PAY)
@@ -1572,7 +1573,7 @@ bool RenderThemeCocoa::canCreateControlPartForBorderOnlyForVectorBasedControls(c
 
     if (appearance == StyleAppearance::TextArea
         || appearance == StyleAppearance::TextField) {
-        return !renderer.settings().formControlRefreshEnabled();
+        return !renderer.pageSettings().formControlRefreshEnabled;
     }
 
     return appearance == StyleAppearance::Listbox;
@@ -1952,7 +1953,7 @@ static constexpr auto defaultCornerRadiusForTextBasedControls = 5.f;
 
 static RoundedShape shapeForSliderThumb(const RenderElement& box, const FloatRect& rect, ShouldComputePath computePath = ShouldComputePath::Yes)
 {
-    const auto deviceScaleFactor = box.document().deviceScaleFactor();
+    const auto deviceScaleFactor = box.documentState().deviceScaleFactor;
 
     const auto snappedRect = snapRectToDevicePixels(LayoutRect(rect), deviceScaleFactor);
     const auto cornerRadius = std::min(snappedRect.width(), snappedRect.height()) / 2.f;
@@ -1992,7 +1993,7 @@ bool RenderThemeCocoa::paintCheckboxForVectorBasedControls(const RenderElement& 
     GraphicsContextStateSaver stateSaver { context };
 
     auto controlStates = RenderTheme::singleton().extractControlStyleStatesForRenderer(box);
-    auto deviceScaleFactor = box.document().deviceScaleFactor();
+    auto deviceScaleFactor = box.documentState().deviceScaleFactor;
     auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
     auto usedZoom = box.style().usedZoom();
 
@@ -2110,7 +2111,7 @@ bool RenderThemeCocoa::paintRadioForVectorBasedControls(const RenderElement& box
     const auto paintRect = radioShape.boundingRect;
 
     const auto controlStates = RenderTheme::singleton().extractControlStyleStatesForRenderer(box);
-    const auto deviceScaleFactor = box.document().deviceScaleFactor();
+    const auto deviceScaleFactor = box.documentState().deviceScaleFactor;
     const auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
     const auto usedZoom = box.style().usedZoom();
 
@@ -2172,7 +2173,7 @@ bool RenderThemeCocoa::paintButtonForVectorBasedControls(const RenderElement& bo
         return false;
 
     CheckedRef style = box.style();
-    const auto deviceScaleFactor = protect(box.document())->deviceScaleFactor();
+    const auto deviceScaleFactor = box.documentState().deviceScaleFactor;
     const auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
 
     const auto zoomScale = style->usedZoom();
@@ -3104,7 +3105,7 @@ static bool paintTextAreaOrTextField(const RenderElement& box, const PaintInfo& 
     Path path;
     path.addContinuousRoundedRect(rect, cornerRadius, cornerRadius);
 
-    const auto deviceScaleFactor = box.document().deviceScaleFactor();
+    const auto deviceScaleFactor = box.documentState().deviceScaleFactor;
     drawShapeWithBorder(context, deviceScaleFactor, path, rect, backgroundColor, borderThicknessForTextBasedControl * usedZoom, borderColor);
 
     if (controlIsFocusedWithOutlineStyleAutoForVectorBasedControls(box))
@@ -3161,26 +3162,6 @@ static void applyCommonButtonPaddingToStyleForVectorBasedControls(Style::Compute
     applyPaddingIfNotExplicitlySet(style, paddingBox);
 }
 
-// FIXME: This is a copy of RenderThemeMeasureTextClient from RenderThemeIOS. Refactor to remove duplicate code.
-class RenderThemeMeasureTextClientForVectorBasedControls : public MeasureTextClient {
-    // Stack-only: holds a reference to a FontCascade that must outlive it.
-    WTF_FORBID_HEAP_ALLOCATION;
-public:
-    RenderThemeMeasureTextClientForVectorBasedControls(const FontCascade& font, const Style::ComputedStyle& style)
-        : m_font(font)
-        , m_style(style)
-    {
-    }
-    float measureText(const String& string) const override
-    {
-        TextRun run = RenderBlock::constructTextRun(string, m_style);
-        return m_font.width(run);
-    }
-private:
-    const FontCascade& m_font;
-    const CheckedRef<const Style::ComputedStyle> m_style;
-};
-
 static void adjustInputElementButtonStyleForVectorBasedControls(Style::ComputedStyle& style, const HTMLInputElement& inputElement)
 {
     // FIXME: This is a copy of adjustInputElementButtonStyle(...) from RenderThemeIOS. Refactor to remove duplicate code.
@@ -3202,9 +3183,7 @@ static void adjustInputElementButtonStyleForVectorBasedControls(Style::ComputedS
 #endif
 
     // Enforce the width and set the box-sizing to content-box to not conflict with the padding.
-    FontCascade font { style.fontCascade() };
-
-    float estimatedMaximumWidth = localizedDateCache().estimatedMaximumWidthForDateType(dateType, font, RenderThemeMeasureTextClientForVectorBasedControls(font, style));
+    float estimatedMaximumWidth = LocalizedDateWidthCache::singleton().estimatedMaximumWidthForDateType(dateType, style);
 
     ASSERT(estimatedMaximumWidth >= 0);
 
@@ -3443,7 +3422,8 @@ bool RenderThemeCocoa::paintMenuListButtonDecorationsForVectorBasedControls(cons
     FloatSize glyphSize;
 
 #if PLATFORM(IOS_FAMILY)
-    bool paintsEllipsis = box.isRenderMenuList() && downcast<HTMLSelectElement>(element)->multiple();
+    CheckedPtr menuList = dynamicDowncast<RenderMenuList>(box);
+    bool paintsEllipsis = menuList && menuList->isMultiple();
 #else
     bool paintsEllipsis = false;
 #endif
@@ -3507,7 +3487,7 @@ bool RenderThemeCocoa::paintMenuListButtonDecorationsForVectorBasedControls(cons
     glyphOrigin.setY(logicalRect.center().y() - glyphBlockSize / 2.0f);
 
     auto zoom = style->usedZoomForLength();
-    auto deviceScaleFactor = box.document().deviceScaleFactor();
+    auto deviceScaleFactor = box.documentState().deviceScaleFactor;
 
     auto glyphPaddingEnd = logicalRect.width();
     if (auto fixedPaddingEnd = style->paddingEnd().tryFixed())
@@ -3556,7 +3536,7 @@ bool RenderThemeCocoa::paintMeterForVectorBasedControls(const RenderElement& ren
     if (!renderMeter)
         return true;
 
-    RefPtr element = renderMeter->meterElement();
+    auto& meterValues = renderMeter->values();
 
     auto& context = paintInfo.context();
     GraphicsContextStateSaver stateSaver(context);
@@ -3584,7 +3564,7 @@ bool RenderThemeCocoa::paintMeterForVectorBasedControls(const RenderElement& ren
     FloatRect fillRect(roundedFillRect.rect());
 
     auto fillRectInlineSize = isHorizontalWritingMode ? fillRect.width() : fillRect.height();
-    FloatSize gaugeRegionPosition(fillRectInlineSize * (element->valueRatio() - 1), 0);
+    FloatSize gaugeRegionPosition(fillRectInlineSize * (meterValues.valueRatio - 1), 0);
 
     if (!isHorizontalWritingMode)
         gaugeRegionPosition = gaugeRegionPosition.transposedSize();
@@ -3596,14 +3576,14 @@ bool RenderThemeCocoa::paintMeterForVectorBasedControls(const RenderElement& ren
     roundedFillRect.setRect(fillRect);
 
     auto colorCSSValueID = CSSValueID::Invalid;
-    switch (element->gaugeRegion()) {
-    case HTMLMeterElement::GaugeRegion::Optimum:
+    switch (meterValues.gaugeRegion) {
+    case MeterPart::GaugeRegion::Optimum:
         colorCSSValueID = CSSValueID::AppleSystemGreen;
         break;
-    case HTMLMeterElement::GaugeRegion::Suboptimal:
+    case MeterPart::GaugeRegion::Suboptimal:
         colorCSSValueID = CSSValueID::AppleSystemYellow;
         break;
-    case HTMLMeterElement::GaugeRegion::EvenLessGood:
+    case MeterPart::GaugeRegion::EvenLessGood:
         colorCSSValueID = CSSValueID::AppleSystemRed;
         break;
     }
@@ -3971,7 +3951,7 @@ static void paintSliderTicksForVectorBasedControls(const RenderElement& box, con
 
             // Snap the tick to device pixels along the sliding axis so that it lines up with the slider thumb,
             // but keep the width and height equal so that it remains a circle.
-            const auto deviceScaleFactor = box.document().deviceScaleFactor();
+            const auto deviceScaleFactor = box.documentState().deviceScaleFactor;
             tickRect = snapRectToDevicePixels(LayoutRect(tickRect), deviceScaleFactor);
 
             if (isHorizontal)
@@ -4681,10 +4661,10 @@ bool RenderThemeCocoa::adjustTextControlInnerTextStyleForVectorBasedControls(Sty
 Color RenderThemeCocoa::submitButtonTextColor(const RenderText& textRenderer) const
 {
     auto isEnabled = true;
-    if (CheckedPtr controlRenderer = textRenderer.parent()) {
-        if ((controlRenderer = controlRenderer->parent())) {
-            const auto states = extractControlStyleStatesForRenderer(*controlRenderer.get());
-            isEnabled = states.contains(ControlStyle::State::Enabled);
+    for (CheckedPtr ancestor = textRenderer.parent(); ancestor; ancestor = ancestor->parent()) {
+        if (ancestor->isFormControlElementRenderer()) {
+            isEnabled = extractControlStyleStatesForRenderer(*ancestor).contains(ControlStyle::State::Enabled);
+            break;
         }
     }
 
@@ -4794,30 +4774,31 @@ FloatSize RenderThemeCocoa::inflateRectForInteractionRegion(const RenderElement&
     return { 0, 0 };
 }
 
-float RenderThemeCocoa::adjustedMaximumLogicalWidthForControl([[maybe_unused]] const Style::ComputedStyle& style, [[maybe_unused]] const Element& element, float maximumLogicalWidth) const
+float RenderThemeCocoa::adjustedMaximumLogicalWidthForControl([[maybe_unused]] const RenderTextControl& renderer, float maximumLogicalWidth) const
 {
 #if PLATFORM(MAC)
-    if (!formControlRefreshEnabled(&element) || !style.hasUsedAppearance() || style.nativeAppearanceDisabled())
+    const CheckedRef<const Style::ComputedStyle> style = renderer.style();
+    if (!formControlRefreshEnabled(renderer) || !style->hasUsedAppearance() || style->nativeAppearanceDisabled())
         return maximumLogicalWidth;
 
-    const auto writingMode = style.writingMode();
+    const auto writingMode = style->writingMode();
 
     const auto inlineEndPaddingExplicitlySet = [&] {
         const auto isInlineFlipped = writingMode.isInlineFlipped();
         if (writingMode.isHorizontal())
-            return isInlineFlipped ? style.hasExplicitlySetPaddingLeft() : style.hasExplicitlySetPaddingRight();
+            return isInlineFlipped ? style->hasExplicitlySetPaddingLeft() : style->hasExplicitlySetPaddingRight();
 
-        return isInlineFlipped ? style.hasExplicitlySetPaddingTop() : style.hasExplicitlySetPaddingBottom();
+        return isInlineFlipped ? style->hasExplicitlySetPaddingTop() : style->hasExplicitlySetPaddingBottom();
     };
 
-    if (RefPtr input = dynamicDowncast<HTMLInputElement>(element); input && input->isNumberField() && !inlineEndPaddingExplicitlySet()) {
-        const auto paddingBox = paddingBoxForNumberField(style);
+    if (CheckedPtr textField = dynamicDowncast<RenderTextControlSingleLine>(renderer); textField && textField->isNumberField() && !inlineEndPaddingExplicitlySet()) {
+        const auto paddingBox = paddingBoxForNumberField(style.get());
         const auto paddingEdgeInlineStart = paddingBox.start(writingMode);
         const auto paddingEdgeInlineEnd = paddingBox.end(writingMode);
 
         if (auto paddingEdgeInlineStartFixed = paddingEdgeInlineStart.tryFixed()) {
             if (auto paddingEdgeInlineEndFixed = paddingEdgeInlineEnd.tryFixed()) {
-                auto usedZoom = style.usedZoomForLength();
+                auto usedZoom = style->usedZoomForLength();
                 maximumLogicalWidth += Style::evaluate<float>(*paddingEdgeInlineStartFixed, usedZoom) - Style::evaluate<float>(*paddingEdgeInlineEndFixed, usedZoom);
             }
         }
@@ -5345,7 +5326,7 @@ bool RenderThemeCocoa::paintSwitch(const RenderElement& renderer, const PaintInf
 #if PLATFORM(MAC)
     bool useDefaultImplementation = true;
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (renderer.settings().formControlRefreshEnabled())
+    if (renderer.pageSettings().formControlRefreshEnabled)
         useDefaultImplementation = false;
 #endif
     if (useDefaultImplementation)
@@ -5376,7 +5357,7 @@ void RenderThemeCocoa::paintPlatformResizerFrame(const RenderLayerModelObject& r
 bool RenderThemeCocoa::supportsFocusRing(const RenderElement& renderer, const Style::ComputedStyle& style) const
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    auto tryFocusRingForVectorBasedControls = renderer.settings().formControlRefreshEnabled();
+    auto tryFocusRingForVectorBasedControls = renderer.pageSettings().formControlRefreshEnabled;
     if (tryFocusRingForVectorBasedControls)
         return supportsFocusRingForVectorBasedControls(renderer, style);
 #endif

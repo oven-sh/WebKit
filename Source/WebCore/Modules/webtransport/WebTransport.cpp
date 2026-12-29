@@ -80,7 +80,7 @@ namespace WebCore {
 
 ExceptionOr<Ref<WebTransport>> WebTransport::create(ScriptExecutionContext& context, String&& url, WebTransportOptions&& options)
 {
-    URL parsedURL(WTF::move(url));
+    URL parsedURL(WTF::move(url).releaseImpl());
     if (!parsedURL.isValid() || !parsedURL.protocolIs("https"_s) || parsedURL.hasFragmentIdentifier())
         return Exception { ExceptionCode::SyntaxError };
 
@@ -377,8 +377,9 @@ void WebTransport::streamSendError(WebTransportStreamIdentifier identifier, uint
     }
 }
 
-void WebTransport::getStats(ScriptExecutionContext& context, Ref<DeferredPromise>&& promise)
+void WebTransport::getStats(ScriptExecutionContext& context, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (m_state == State::Failed)
         return promise->reject(ExceptionCode::InvalidStateError);
 
@@ -389,8 +390,9 @@ void WebTransport::getStats(ScriptExecutionContext& context, Ref<DeferredPromise
     });
 }
 
-void WebTransport::exportKeyingMaterial(ScriptExecutionContext& scriptExecutionContext, BufferSource&& label, BufferSource&& context, uint32_t outputLength, Ref<DeferredPromise>&& promise)
+void WebTransport::exportKeyingMaterial(ScriptExecutionContext& scriptExecutionContext, BufferSource&& label, BufferSource&& context, uint32_t outputLength, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     // https://www.w3.org/TR/webtransport/#dom-webtransport-exportkeyingmaterial
     size_t labelLength = label.byteLength();
     if (labelLength > 255)
@@ -527,8 +529,9 @@ void WebTransport::close(WebTransportCloseInfo&& closeInfo)
     cleanup(DOMException::create(ExceptionCode::AbortError), WTF::move(closeInfo));
 }
 
-void WebTransport::cleanup(Ref<DOMException>&& exception, std::optional<WebTransportCloseInfo>&& closeInfo)
+void WebTransport::cleanup(Ref<DOMException>&& exceptionMoveIn, std::optional<WebTransportCloseInfo>&& closeInfo)
 {
+    const Ref exception = WTF::move(exceptionMoveIn);
     RefPtr context = scriptExecutionContext();
     if (!context)
         return;
@@ -549,12 +552,12 @@ void WebTransport::cleanup(Ref<DOMException>&& exception, std::optional<WebTrans
 
     std::exchange(m_sendStreams, { });
     auto sendStreamSinks = std::exchange(m_sendStreamSinks, { });
-    for (auto& sink : sendStreamSinks.values())
+    for (auto& sink : borrow(sendStreamSinks).values())
         sink->sendError(jsDOMGlobalObject, jsException);
 
     std::exchange(m_receiveStreams, { });
     auto readStreamSources = std::exchange(m_readStreamSources, { });
-    for (auto& source : readStreamSources.values())
+    for (auto& source : borrow(readStreamSources).values())
         source->receiveError(jsDOMGlobalObject, jsException);
 
     if (closeInfo) {
@@ -562,9 +565,12 @@ void WebTransport::cleanup(Ref<DOMException>&& exception, std::optional<WebTrans
         // FIXME: The six Safer CPP warnings here and elsewhere in this file are due to the lack of
         // support for const std::pair holding const smart pointers: rdar://155857105.
         protect(m_closed.second)->resolve<IDLDictionary<WebTransportCloseInfo>>(*closeInfo);
-        protect(m_incomingBidirectionalStreams)->close();
-        protect(m_incomingUnidirectionalStreams)->close();
-        m_datagrams->readable().close();
+        if (protect(m_incomingBidirectionalStreams)->state() == ReadableStream::State::Readable)
+            m_bidirectionalStreamSource->close();
+        if (protect(m_incomingUnidirectionalStreams)->state() == ReadableStream::State::Readable)
+            m_receiveStreamSource->close();
+        if (m_datagrams->readable().state() == ReadableStream::State::Readable)
+            m_datagramSource->close();
         for (Ref datagramsWritable : std::exchange(m_datagramsWritables, { }))
             datagramsWritable->closeIfPossible();
     } else {
@@ -593,8 +599,9 @@ WebTransportDatagramDuplexStream& WebTransport::datagrams()
     return m_datagrams.get();
 }
 
-void WebTransport::createBidirectionalStream(ScriptExecutionContext& context, WebTransportSendStreamOptions&& options, Ref<DeferredPromise>&& promise)
+void WebTransport::createBidirectionalStream(ScriptExecutionContext& context, WebTransportSendStreamOptions&& options, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     // https://www.w3.org/TR/webtransport/#dom-webtransport-createbidirectionalstream
     if (m_state == State::Closed || m_state == State::Failed)
         return promise->reject(ExceptionCode::InvalidStateError);
@@ -637,8 +644,9 @@ ReadableStream& WebTransport::incomingBidirectionalStreams()
     return m_incomingBidirectionalStreams.get();
 }
 
-void WebTransport::createUnidirectionalStream(ScriptExecutionContext& context, WebTransportSendStreamOptions&& options, Ref<DeferredPromise>&& promise)
+void WebTransport::createUnidirectionalStream(ScriptExecutionContext& context, WebTransportSendStreamOptions&& options, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     // https://www.w3.org/TR/webtransport/#dom-webtransport-createunidirectionalstream
     if (m_state == State::Closed || m_state == State::Failed)
         return promise->reject(ExceptionCode::InvalidStateError);

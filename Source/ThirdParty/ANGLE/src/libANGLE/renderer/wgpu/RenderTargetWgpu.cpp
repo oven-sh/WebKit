@@ -9,6 +9,8 @@
 
 #include "libANGLE/renderer/wgpu/RenderTargetWgpu.h"
 
+#include "libANGLE/renderer/wgpu/ContextWgpu.h"
+
 namespace rx
 {
 RenderTargetWgpu::RenderTargetWgpu() {}
@@ -23,7 +25,8 @@ RenderTargetWgpu::RenderTargetWgpu(RenderTargetWgpu &&other)
       mTextureView(std::move(other.mTextureView)),
       mLevelIndex(other.mLevelIndex),
       mLayerIndex(other.mLayerIndex),
-      mFormat(other.mFormat)
+      mFormat(other.mFormat),
+      mResolveTarget(other.mResolveTarget)
 {}
 
 void RenderTargetWgpu::set(webgpu::ImageHelper *image,
@@ -41,19 +44,48 @@ void RenderTargetWgpu::set(webgpu::ImageHelper *image,
 
 void RenderTargetWgpu::reset()
 {
-    mTextureView = nullptr;
-    mLevelIndex  = webgpu::LevelIndex(0);
-    mLayerIndex  = 0;
-    mFormat      = WGPUTextureFormat_Undefined;
+    mTextureView   = nullptr;
+    mLevelIndex    = webgpu::LevelIndex(0);
+    mLayerIndex    = 0;
+    mFormat        = WGPUTextureFormat_Undefined;
+    mResolveTarget = nullptr;
 }
 
-angle::Result RenderTargetWgpu::flushImageStagedUpdates(ContextWgpu *contextWgpu,
-                                                        webgpu::ClearValuesArray *deferredClears,
-                                                        uint32_t deferredClearIndex)
+angle::Result RenderTargetWgpu::flushImageStagedUpdates(ContextWgpu *contextWgpu)
 {
     gl::LevelIndex targetLevel = mImage->toGlLevel(mLevelIndex);
-    ANGLE_TRY(mImage->flushSingleLevelUpdates(contextWgpu, targetLevel, deferredClears,
-                                              deferredClearIndex));
+    ANGLE_TRY(mImage->flushSingleLevelUpdates(contextWgpu, targetLevel));
     return angle::Result::Continue;
+}
+
+angle::Result RenderTargetWgpu::flushImageStagedUpdatesForRenderPass(
+    ContextWgpu *contextWgpu,
+    bool renderPassHasDepth,
+    bool renderPassHasStencil,
+    std::optional<webgpu::ClearUpdate> *loadOpClearOut)
+{
+    return mImage->flushSingleSubresourceStagedUpdates(contextWgpu, getGlLevel(), mLayerIndex,
+                                                       renderPassHasDepth, renderPassHasStencil,
+                                                       loadOpClearOut);
+}
+
+void RenderTargetWgpu::removeImageStagedUpdatesSupersededByClear(bool clearDepth, bool clearStencil)
+{
+    mImage->removeStagedUpdatesSupersededByClearOfLayer(getGlLevel(), mLayerIndex, clearDepth,
+                                                        clearStencil);
+}
+
+bool RenderTargetWgpu::hasImageStagedUpdates() const
+{
+    return mImage->hasStagedUpdatesInLevel(getGlLevel());
+}
+
+angle::Result RenderTargetWgpu::resolve(ContextWgpu *contextWgpu)
+{
+    ASSERT(mResolveTarget != nullptr);
+    ANGLE_TRY(flushImageStagedUpdates(contextWgpu));
+    mResolveTarget->removeImageStagedUpdatesSupersededByClear(false, false);
+    return contextWgpu->getUtils()->resolveColor(contextWgpu, mTextureView,
+                                                 mResolveTarget->getTextureView());
 }
 }  // namespace rx

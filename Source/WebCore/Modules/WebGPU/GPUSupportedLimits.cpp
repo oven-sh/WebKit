@@ -26,6 +26,8 @@
 #include "config.h"
 #include "GPUSupportedLimits.h"
 
+#if ENABLE(WEBGPU)
+
 namespace WebCore {
 
 uint32_t GPUSupportedLimits::maxTextureDimension1D() const
@@ -203,4 +205,11 @@ uint32_t GPUSupportedLimits::maxStorageTexturesInVertexStage() const
     return m_backing->maxStorageTexturesInVertexStage();
 }
 
+uint32_t GPUSupportedLimits::maxImmediateSize() const
+{
+    return m_backing->maxImmediateSize();
 }
+
+}
+
+#endif // ENABLE(WEBGPU)

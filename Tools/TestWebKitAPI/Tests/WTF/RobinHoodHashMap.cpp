@@ -32,6 +32,7 @@
 #include "RefLogger.h"
 #include "Helpers/Test.h"
 #include <string>
+#include <wtf/Borrow.h>
 #include <wtf/Function.h>
 #include <wtf/Ref.h>
 #include <wtf/RobinHoodHashMap.h>
@@ -1225,14 +1226,14 @@ TEST(WTF_RobinHoodHashMap, AddAndIdentity)
         auto string = String::number(index);
         auto result = map.set(string.impl(), index);
         EXPECT_TRUE(result.isNewEntry);
-        EXPECT_EQ(result.iterator->key, string.impl());
+        EXPECT_EQ(result.iterator->key.get(), string.impl());
     }
     for (unsigned index = 0; index < 1e3; ++index) {
         auto string = String::number(index);
         auto result = map.add(string.impl(), index + 1);
         EXPECT_FALSE(result.isNewEntry);
         EXPECT_EQ(result.iterator->value, index);
-        EXPECT_NE(result.iterator->key, string.impl());
+        EXPECT_NE(result.iterator->key.get(), string.impl());
     }
 }
 
@@ -1339,6 +1340,29 @@ TEST(WTF_RobinHoodHashMap, RemoveIfLarge)
     }));
     EXPECT_TRUE(map.isEmpty());
     EXPECT_EQ(8u, map.capacity());
+}
+
+TEST(WTF_RobinHoodHashMapBorrow, ReadWhileBorrowedThenMutateAfter)
+{
+    IntHashMap map;
+    map.add(1, 1);
+    {
+        auto borrowed = borrow(map);
+        EXPECT_EQ(borrowed->get(1), 1);
+    }
+    map.add(2, 2);
+    EXPECT_EQ(map.size(), 2u);
+}
+
+TEST(WTF_RobinHoodHashMapBorrowDeathTest, AddWhileBorrowedCrashes)
+{
+    auto shouldCrash = [] {
+        IntHashMap map;
+        map.add(1, 1);
+        auto borrowed = borrow(map);
+        map.add(2, 2);
+    };
+    ASSERT_DEATH_IF_SUPPORTED(shouldCrash(), "");
 }
 
 } // namespace TestWebKitAPI

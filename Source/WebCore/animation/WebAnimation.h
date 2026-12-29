@@ -28,6 +28,7 @@
 #include <WebCore/ActiveDOMObject.h>
 #include <WebCore/AnimationFrameRate.h>
 #include <WebCore/AnimationFrameRatePreset.h>
+#include <WebCore/AnimationTriggerAction.h>
 #include <WebCore/CSSNumericValue.h>
 #include <WebCore/CSSOMKeywordValue.h>
 #include <WebCore/EventTarget.h>
@@ -52,6 +53,7 @@ class AnimationEffect;
 class AnimationEventBase;
 class AnimationTimeline;
 class AnimationTrigger;
+enum class AnimationTriggerTransition : bool;
 class Document;
 class KeyframeEffect;
 
@@ -161,6 +163,14 @@ public:
 
     AnimationTrigger* trigger() const { return m_trigger.get(); }
     void setTrigger(RefPtr<AnimationTrigger>&&);
+    virtual std::pair<AnimationTriggerAction, AnimationTriggerAction> triggerActions() const { return m_triggerActions; }
+    void setTriggerActions(AnimationTriggerAction activateAction, AnimationTriggerAction deactivateAction) { m_triggerActions = { activateAction, deactivateAction }; }
+
+    virtual bool isAwaitingTrigger() const { return m_trigger && !m_hasBeenTriggered; }
+    bool hasBeenTriggered() const { return m_hasBeenTriggered; }
+    bool isHeldAtStartByTrigger() const { return m_isHeldAtStartByTrigger; }
+    bool isTriggerDisarmed() const { return m_isTriggerDisarmed; }
+    void triggerDidTransition(AnimationTriggerTransition);
 
     bool needsTick() const;
     enum class ShouldDispatchProgressEvent : bool { No, Yes };
@@ -207,6 +217,8 @@ protected:
     enum class AutoRewind : bool { No, Yes };
     ExceptionOr<void> play(AutoRewind);
 
+    void holdAtStartForTrigger();
+
 private:
     enum class DidSeek : bool { No, Yes };
     enum class SynchronouslyNotify : bool { No, Yes };
@@ -234,6 +246,7 @@ private:
     void applyPendingPlaybackRate();
     void setEffectiveFrameRate(std::optional<FramesPerSecond>);
     void autoAlignStartTime();
+    void runTriggerAction(AnimationTriggerAction);
     void maybeMarkAsReady();
     NODELETE bool isTimeValid(const std::optional<WebAnimationTime>&) const;
 
@@ -270,6 +283,9 @@ private:
     bool m_shouldSkipUpdatingFinishedStateWhenResolving { false };
     bool m_hasScheduledEventsDuringTick { false };
     bool m_autoAlignStartTime { false };
+    bool m_hasBeenTriggered { false };
+    bool m_isTriggerDisarmed { false };
+    bool m_isHeldAtStartByTrigger { false };
     TimeToRunPendingTask m_timeToRunPendingPlayTask { TimeToRunPendingTask::NotScheduled };
     TimeToRunPendingTask m_timeToRunPendingPauseTask { TimeToRunPendingTask::NotScheduled };
     ReplaceState m_replaceState { ReplaceState::Active };
@@ -277,6 +293,7 @@ private:
 
     ResolvableTimelineRange m_timelineRange;
     RefPtr<AnimationTrigger> m_trigger;
+    std::pair<AnimationTriggerAction, AnimationTriggerAction> m_triggerActions { AnimationTriggerAction::None, AnimationTriggerAction::None };
 };
 
 } // namespace WebCore

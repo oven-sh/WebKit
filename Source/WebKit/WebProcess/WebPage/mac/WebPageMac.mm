@@ -47,7 +47,7 @@
 #import "WebEventConversion.h"
 #import "WebEventPhase.h"
 #import "WebFrame.h"
-#import "WebHitTestResultData.h"
+#import "WebHitTestResultDataWebProcess.h"
 #import "WebImage.h"
 #import "WebInspectorBackend.h"
 #import "WebKeyboardEvent.h"
@@ -77,6 +77,7 @@
 #import <WebCore/EventHandler.h>
 #import <WebCore/FocusController.h>
 #import <WebCore/FrameDestructionObserverInlines.h>
+#import <WebCore/FrameInspectorController.h>
 #import <WebCore/FrameLoader.h>
 #import <WebCore/FrameLoaderTypes.h>
 #import <WebCore/GraphicsContext.h>
@@ -97,6 +98,7 @@
 #import <WebCore/NodeHTMLConverter.h>
 #import <WebCore/NodeRenderStyle.h>
 #import <WebCore/Page.h>
+#import <WebCore/PageInspectorController.h>
 #import <WebCore/PageOverlayController.h>
 #import <WebCore/PlatformKeyboardEvent.h>
 #import <WebCore/PlatformRenderTheme.h>
@@ -238,6 +240,8 @@ void WebPage::platformDetach()
 void WebPage::getPlatformEditorState(LocalFrame& frame, EditorState& result) const
 {
     getPlatformEditorStateCommon(frame, result);
+    if (result.hasPostLayoutAndVisualData() && !frame.selection().selection().isNone())
+        clipAndMapSelectionClipRectsForSubframe(frame, result);
 
     result.canEnableAutomaticSpellingCorrection = result.isContentEditable && protect(frame.editor())->canEnableAutomaticSpellingCorrection();
     RefPtr document = frame.document();
@@ -643,9 +647,9 @@ static std::optional<RemoteUserInputEventData> remoteUserInputEventDataForHitInR
     return RemoteUserInputEventData { remoteFrame->frameID(), remoteFrameView->convertFromRootView(flooredIntPoint(event.position())) };
 }
 
-void WebPage::shouldDelayWindowOrderingEvent(std::optional<FrameIdentifier> frameID, Ref<WebKit::WebMouseEvent>&& eventRef, CompletionHandler<void(Variant<bool, RemoteUserInputEventData>&&)>&& completionHandler)
+void WebPage::shouldDelayWindowOrderingEvent(std::optional<FrameIdentifier> frameID, Ref<WebKit::WebMouseEvent>&& eventRefMoveIn, CompletionHandler<void(Variant<bool, RemoteUserInputEventData>&&)>&& completionHandler)
 {
-    const auto& event = eventRef.get();
+    const Ref event = WTF::move(eventRefMoveIn);
     RefPtr frame = frameForFirstMouseHitTest(*protect(m_page), frameID);
     if (!frame)
         return completionHandler({ });
@@ -653,7 +657,7 @@ void WebPage::shouldDelayWindowOrderingEvent(std::optional<FrameIdentifier> fram
     bool result = false;
 #if ENABLE(DRAG_SUPPORT)
     constexpr OptionSet<HitTestRequest::Type> hitType { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::Active, HitTestRequest::Type::AllowChildFrameContent };
-    HitTestResult hitResult = frame->eventHandler().hitTestResultAtPoint(protect(frame->view())->windowToContents(flooredIntPoint(event.position())), hitType);
+    HitTestResult hitResult = frame->eventHandler().hitTestResultAtPoint(protect(frame->view())->windowToContents(flooredIntPoint(event->position())), hitType);
     if (auto remoteUserInputEventData = remoteUserInputEventDataForHitInRemoteFrame(hitResult, event))
         return completionHandler(WTF::move(*remoteUserInputEventData));
     if (hitResult.isSelected())
@@ -662,9 +666,9 @@ void WebPage::shouldDelayWindowOrderingEvent(std::optional<FrameIdentifier> fram
     completionHandler(result);
 }
 
-void WebPage::requestAcceptsFirstMouse(std::optional<FrameIdentifier> frameID, int eventNumber, Ref<WebKit::WebMouseEvent>&& eventRef)
+void WebPage::requestAcceptsFirstMouse(std::optional<FrameIdentifier> frameID, int eventNumber, Ref<WebKit::WebMouseEvent>&& eventRefMoveIn)
 {
-    const auto& event = eventRef.get();
+    const Ref event = WTF::move(eventRefMoveIn);
     if (WebProcess::singleton().parentProcessConnection()->inSendSync()) {
         // In case we're already inside a sendSync message, it's possible that the page is in a
         // transitionary state, so any hit-testing could cause crashes  so we just return early in that case.
@@ -677,7 +681,7 @@ void WebPage::requestAcceptsFirstMouse(std::optional<FrameIdentifier> frameID, i
         return;
 
     constexpr OptionSet<HitTestRequest::Type> hitType { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::Active, HitTestRequest::Type::AllowChildFrameContent };
-    HitTestResult hitResult = frame->eventHandler().hitTestResultAtPoint(protect(frame->view())->windowToContents(flooredIntPoint(event.position())), hitType);
+    HitTestResult hitResult = frame->eventHandler().hitTestResultAtPoint(protect(frame->view())->windowToContents(flooredIntPoint(event->position())), hitType);
     frame->eventHandler().setActivationEventNumber(eventNumber);
     if (auto remoteUserInputEventData = remoteUserInputEventDataForHitInRemoteFrame(hitResult, event)) {
         send(Messages::WebPageProxy::HandleAcceptsFirstMouse(WTF::move(*remoteUserInputEventData)));
@@ -869,7 +873,7 @@ void WebPage::performImmediateActionHitTestAtLocation(WebCore::FrameIdentifier f
         HitTestRequest::Type::AllowChildFrameContent,
     });
 
-    WebHitTestResultData immediateActionResult(hitTestResult, { });
+    auto immediateActionResult = makeWebHitTestResultData(hitTestResult, false);
 
     // The UI process will hit-test again in the remote frame's process, so this one must not act on the hit test.
     auto subframe = EventHandler::subframeForTargetNode(protect(hitTestResult.targetNode()).get());
@@ -1198,8 +1202,7 @@ void WebPage::openPDFWithPreview(PDFPluginIdentifier identifier, CompletionHandl
 
 void WebPage::createPDFHUD(PDFPluginBase& plugin, WebCore::FrameIdentifier frameID, const IntRect& boundingBox)
 {
-    auto addResult = m_pdfPlugInsWithHUD.add(plugin.identifier(), plugin);
-    if (!addResult.isNewEntry)
+    if (!m_pdfPlugInsWithHUD.add(plugin.identifier(), plugin).isNewEntry)
         return;
 
     send(Messages::WebPageProxy::CreatePDFHUD(plugin.identifier(), frameID, boundingBox));
@@ -1248,6 +1251,82 @@ void WebPage::updatePDFHUDLocationsAfterRemoteFrameGeometryChange()
 }
 
 #endif // ENABLE(PDF_PLUGIN)
+
+void WebPage::frameInspectorHighlightNeedsUpdate(LocalFrame& frame)
+{
+    m_frameInspectorHighlightsNeedingUpdate.add(frame.frameID());
+    protect(corePage())->scheduleRenderingUpdate(RenderingUpdateStep::LayerFlush);
+}
+
+void WebPage::frameInspectorHighlightsNeedUpdate()
+{
+    if (m_frameInspectorHighlights.isEmpty())
+        return;
+
+    for (auto frameID : m_frameInspectorHighlights.keys())
+        m_frameInspectorHighlightsNeedingUpdate.add(frameID);
+    protect(corePage())->scheduleRenderingUpdate(RenderingUpdateStep::LayerFlush);
+}
+
+// A node without a renderer, such as <head> or one with display: none, is highlighted with no quads, which draws nothing.
+static bool hasContentToDraw(const InspectorOverlay::Highlight& highlight)
+{
+    return !highlight.quads.isEmpty() || !highlight.gridHighlightOverlays.isEmpty() || !highlight.flexHighlightOverlays.isEmpty()
+        || std::ranges::any_of(highlight.nodeInfos, [](auto& nodeInfo) {
+            return !nodeInfo.quads.isEmpty() || nodeInfo.gridHighlightOverlay || nodeInfo.flexHighlightOverlay;
+        });
+}
+
+void WebPage::hideFrameInspectorHighlight(FrameIdentifier frameID)
+{
+    m_frameInspectorHighlightsNeedingUpdate.remove(frameID);
+    if (auto highlight { m_frameInspectorHighlights.take(frameID) }; highlight && hasContentToDraw(*highlight))
+        send(Messages::WebPageProxy::HideFrameInspectorHighlight(frameID));
+}
+
+void WebPage::setInspectorRulerBarsSuppressed(bool suppressed)
+{
+    if (RefPtr page = corePage())
+        protect(page->inspectorController())->setRulerBarsSuppressed(suppressed);
+}
+
+// After layout, so the highlight matches what this rendering update commits. Layout, scrolls and style changes
+// ask for an update whether or not they move the highlight, so only a highlight that changed is sent.
+void WebPage::sendFrameInspectorHighlights()
+{
+    for (auto frameID : std::exchange(m_frameInspectorHighlightsNeedingUpdate, { })) {
+        RefPtr webFrame { WebProcess::singleton().webFrame(frameID) };
+        RefPtr frame { webFrame ? webFrame->coreLocalFrame() : nullptr };
+        if (!frame)
+            continue;
+
+        InspectorOverlay::Highlight highlight;
+        frame->inspectorController().getHighlight(highlight, InspectorOverlay::CoordinateSystem::MainFrameView);
+
+        // NaN never compares equal, so a highlight with NaN geometry would be resent, and rejected by the
+        // UI process, on every update. Treat it as nothing to draw.
+        if (!(highlight == highlight))
+            highlight = { };
+
+        // Kept while it draws nothing, so the frame is still updated and shows it once its node renders.
+        bool wasShown { false };
+        auto result { m_frameInspectorHighlights.ensure(frameID, [&] {
+            return makeUniqueRef<InspectorOverlay::Highlight>(highlight);
+        }) };
+        if (!result.isNewEntry) {
+            auto& shownHighlight { result.iterator->value.get() };
+            if (shownHighlight == highlight)
+                continue;
+            wasShown = hasContentToDraw(shownHighlight);
+            shownHighlight = highlight;
+        }
+
+        if (hasContentToDraw(highlight))
+            send(Messages::WebPageProxy::ShowFrameInspectorHighlight(frameID, highlight));
+        else if (wasShown)
+            send(Messages::WebPageProxy::HideFrameInspectorHighlight(frameID));
+    }
+}
 
 void WebPage::dispatchTrackedPointerEvent(std::optional<FrameIdentifier> frameID, WebEventPhase phase, FloatPoint locationInRootView, OptionSet<WebEventModifier> modifiers, CompletionHandler<void(bool, std::optional<RemoteUserInputEventData>)>&& completionHandler)
 {

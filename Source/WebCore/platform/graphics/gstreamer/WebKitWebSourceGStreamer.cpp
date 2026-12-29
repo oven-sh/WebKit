@@ -26,6 +26,7 @@
 #include "GStreamerCommon.h"
 #include "GUniquePtrGStreamer.h"
 #include "HTTPHeaderNames.h"
+#include "LegacySchemeRegistry.h"
 #include "MediaPlayerPrivateGStreamer.h"
 #include "PlatformMediaResourceLoader.h"
 #include "PolicyChecker.h"
@@ -34,6 +35,7 @@
 #include "ResourceResponse.h"
 #include "SecurityOrigin.h"
 #include <WebCore/HTTPStatusCodes.h>
+#include <algorithm>
 #include <cstdint>
 #include <wtf/Condition.h>
 #include <wtf/DataMutex.h>
@@ -89,6 +91,7 @@ struct WebKitWebSrcPrivate {
         bool didPassAccessControlCheck { false };
         std::optional<uint64_t> size;
         bool isSeekable { false };
+        uint64_t bytesToSkip { 0 };
         GRefPtr<GstCaps> pendingCaps;
         GRefPtr<GstMessage> pendingHttpHeadersMessage; // Set from MT, sent from create().
         GRefPtr<GstEvent> pendingHttpHeadersEvent; // Set from MT, sent from create().
@@ -278,6 +281,7 @@ static void webkitWebSrcReset([[maybe_unused]] WebKitWebSrc* src, DataMutexLocke
     members->totalDownloadedBytes = 0; // Resetted for each request, used to estimate download speed.
     members->pendingHttpHeadersMessage = nullptr;
     members->pendingHttpHeadersEvent = nullptr;
+    members->bytesToSkip = 0;
 
     // After a flush, we have to emit a segment again.
     members->isDurationSet = false;
@@ -491,6 +495,16 @@ static GstFlowReturn webKitWebSrcCreate(GstPushSrc* pushSrc, GstBuffer** buffer)
     GST_TRACE_OBJECT(src, "readPosition = %" G_GUINT64_FORMAT " requestedPosition = %" G_GUINT64_FORMAT, members->readPosition, members->requestedPosition);
 
     if (members->isRequestPending) {
+        uint64_t position = members->isSeekable ? baseSrc->segment.position : members->requestedPosition;
+        if (position != members->requestedPosition)
+            GST_DEBUG_OBJECT(src, "Resuming at %" G_GUINT64_FORMAT " after a flush without seek", position);
+        members->requestedPosition = members->readPosition = position;
+        if (position >= members->stopPosition || (members->size && position >= *members->size)) {
+            GST_DEBUG_OBJECT(src, "Nothing left to request, signalling EOS");
+            gst_element_post_message(GST_ELEMENT_CAST(src), gst_message_new_element(GST_OBJECT_CAST(src),
+                gst_structure_new_empty("webkit-web-src-has-eos")));
+            return GST_FLOW_EOS;
+        }
         members->isRequestPending = false;
         webKitWebSrcMakeRequest(src, members);
     }
@@ -589,7 +603,7 @@ static bool webKitWebSrcSetExtraHeader(const String& field, const GValue* value,
             fieldContent = GMallocString::unsafeAdoptFromUTF8(g_value_dup_string(&dest));
     }
 
-    GST_DEBUG("Appending extra header: \"%s: %s\"", makeLossyASCIICString(field).data(), fieldContent.utf8());
+    GST_DEBUG("Appending extra header: \"%s: %s\"", field, fieldContent.utf8());
     request.setHTTPHeaderField(field, fieldContent.span());
     return true;
 }
@@ -622,7 +636,7 @@ static void webKitWebSrcMakeRequest(WebKitWebSrc* src, DataMutexLocker<WebKitWeb
     ASSERT(members->requestedPosition != members->stopPosition);
 
     GST_DEBUG_OBJECT(src, "Posting task to request R%u %s requestedPosition=%" G_GUINT64_FORMAT " stopPosition=%" G_GUINT64_FORMAT, members->requestNumber, priv->originalURI, members->requestedPosition, members->stopPosition);
-    URL url { String(priv->originalURI.span()) };
+    URL url { String(priv->originalURI.span()).releaseImpl() };
 
     ResourceRequest request(WTF::move(url));
     request.setAllowCookies(true);
@@ -871,7 +885,7 @@ static gboolean webKitWebSrcUnLockStop(GstBaseSrc* baseSrc)
 
 static bool urlHasSupportedProtocol(const URL& url)
 {
-    return url.isValid() && url.protocolIsInHTTPFamilyOrBlob();
+    return url.isValid() && (url.protocolIsInHTTPFamilyOrBlob() || LegacySchemeRegistry::schemeIsHandledBySchemeHandler(url.protocol()));
 }
 
 // uri handler interface
@@ -881,15 +895,32 @@ static GstURIType webKitWebSrcUriGetType(GType)
     return GST_URI_SRC;
 }
 
+static Lock protocolsLock;
+static uint64_t cachedSchemesGeneration WTF_GUARDED_BY_LOCK(protocolsLock);
+static GPtrArray* cachedProtocols WTF_GUARDED_BY_LOCK(protocolsLock);
+
 const gchar* const* webKitWebSrcGetProtocols(GType)
 {
-    static std::array<const char*, 4> protocols { "http", "https", "blob" };
-    return protocols.data();
+    // GStreamer hands out the returned array uncopied, so it is cached and replaced ones are leaked.
+    auto generation = LegacySchemeRegistry::urlSchemesHandledBySchemeHandlerGeneration();
+    Locker locker { protocolsLock };
+    if (!cachedProtocols || generation != cachedSchemesGeneration) {
+        auto schemes = LegacySchemeRegistry::allURLSchemesRegisteredAsHandledBySchemeHandler();
+        cachedProtocols = g_ptr_array_sized_new(schemes.size() + 4);
+        g_ptr_array_add(cachedProtocols, const_cast<char*>("http"));
+        g_ptr_array_add(cachedProtocols, const_cast<char*>("https"));
+        g_ptr_array_add(cachedProtocols, const_cast<char*>("blob"));
+        for (auto& scheme : schemes)
+            g_ptr_array_add(cachedProtocols, gStrdup(makeUTF8CString(scheme)));
+        g_ptr_array_add(cachedProtocols, nullptr);
+        cachedSchemesGeneration = generation;
+    }
+    return reinterpret_cast<const gchar* const*>(cachedProtocols->pdata);
 }
 
 static URL convertPlaybinURI(String&& uriString)
 {
-    return URL { WTF::move(uriString) };
+    return URL { WTF::move(uriString).releaseImpl() };
 }
 
 static gchar* webKitWebSrcGetUri(GstURIHandler* handler)
@@ -1083,7 +1114,14 @@ void CachedResourceStreamingClient::responseReceived(PlatformMediaResource&, con
 
     if (members->requestedPosition) {
         // Seeking ... we expect a 206 == PARTIAL_CONTENT
-        if (response.httpStatusCode() != httpStatus206PartialContent) {
+        if (response.httpStatusCode() == httpStatus206PartialContent)
+            GST_DEBUG_OBJECT(src.get(), "R%u: Range request succeeded", m_requestNumber);
+        else if (response.httpStatusCode() == httpStatus200OK && LegacySchemeRegistry::schemeIsHandledBySchemeHandler(m_request.url().protocol())) {
+            // A URI scheme handler has no way to advertise range request support, so one that lacks it answers
+            // with the whole resource.
+            GST_WARNING_OBJECT(src.get(), "R%u: Scheme handler answered the range request with 200, skipping the first %" G_GUINT64_FORMAT " bytes", m_requestNumber, members->requestedPosition);
+            members->bytesToSkip = members->requestedPosition;
+        } else {
             // Range request completely failed.
             GST_ELEMENT_ERROR(src.get(), RESOURCE, READ, ("R%u: Received unexpected %d HTTP status code for range request", m_requestNumber, response.httpStatusCode()), (nullptr));
             members->doesHaveEOS = true;
@@ -1091,7 +1129,6 @@ void CachedResourceStreamingClient::responseReceived(PlatformMediaResource&, con
             completionHandler(ShouldContinuePolicyCheck::No);
             return;
         }
-        GST_DEBUG_OBJECT(src.get(), "R%u: Range request succeeded", m_requestNumber);
     }
 
     members->isSeekable = length > 0 && g_ascii_strcasecmp("none", makeUTF8CString(response.httpHeaderField(HTTPHeaderName::AcceptRanges)).legacyCStringPointer());
@@ -1108,7 +1145,7 @@ void CachedResourceStreamingClient::responseReceived(PlatformMediaResource&, con
         caps = adoptGRef(gst_caps_new_simple("application/x-icy", "metadata-interval", G_TYPE_INT, *metadataInterval, nullptr));
 
         String contentType = response.httpHeaderField(HTTPHeaderName::ContentType);
-        GST_DEBUG_OBJECT(src.get(), "R%u: Response ContentType: %s", m_requestNumber, makeUTF8CString(contentType));
+        GST_DEBUG_OBJECT(src.get(), "R%u: Response ContentType: %s", m_requestNumber, contentType);
         gst_caps_set_simple(caps.get(), "content-type", G_TYPE_STRING, makeUTF8CString(contentType).legacyCStringPointer(), nullptr);
     }
     if (caps) {
@@ -1192,8 +1229,18 @@ void CachedResourceStreamingClient::dataReceived(PlatformMediaResource&, const S
         members->downloadStartTime = WallTime::now();
     }
 
-    int length = data.size();
-    GST_LOG_OBJECT(src.get(), "R%u: Have %d bytes of data", m_requestNumber, length);
+    uint64_t length = data.size();
+    GST_LOG_OBJECT(src.get(), "R%u: Have %" G_GUINT64_FORMAT " bytes of data", m_requestNumber, length);
+
+    auto dataSpan = data.span();
+    if (members->bytesToSkip) {
+        uint64_t toSkip = std::min(members->bytesToSkip, static_cast<uint64_t>(dataSpan.size()));
+        members->bytesToSkip -= toSkip;
+        dataSpan = dataSpan.subspan(static_cast<size_t>(toSkip));
+        length -= toSkip;
+        if (dataSpan.empty())
+            return;
+    }
 
     members->readPosition += length;
     ASSERT(!members->size || members->readPosition <= *members->size);
@@ -1202,7 +1249,6 @@ void CachedResourceStreamingClient::dataReceived(PlatformMediaResource&, const S
         gst_structure_new("webkit-network-statistics", "read-position", G_TYPE_UINT64, members->readPosition, "size", G_TYPE_UINT64, members->size.value_or(0), nullptr)));
 
     checkUpdateBlocksize(length);
-    auto dataSpan = data.span();
     GstBuffer* buffer = gstBufferNewWrappedFast(fastMemDup(dataSpan.data(), dataSpan.size()), length);
     gst_adapter_push(members->adapter.get(), buffer);
 
@@ -1238,10 +1284,10 @@ void CachedResourceStreamingClient::loadFailed(PlatformMediaResource&, const Res
         return;
 
     if (!error.isCancellation()) {
-        GST_ERROR_OBJECT(src.get(), "R%u: Have failure: %s", m_requestNumber, makeUTF8CString(error.localizedDescription()));
+        GST_ERROR_OBJECT(src.get(), "R%u: Have failure: %s", m_requestNumber, error.localizedDescription());
         GST_ELEMENT_ERROR(src.get(), RESOURCE, FAILED, ("R%u: %s", m_requestNumber, makeUTF8CString(error.localizedDescription()).legacyCStringPointer()), (nullptr));
     } else
-        GST_LOG_OBJECT(src.get(), "R%u: Request cancelled: %s", m_requestNumber, makeUTF8CString(error.localizedDescription()));
+        GST_LOG_OBJECT(src.get(), "R%u: Request cancelled: %s", m_requestNumber, error.localizedDescription());
 
     members->doesHaveEOS = true;
     members->responseCondition.notifyOne();
@@ -1279,6 +1325,15 @@ bool webKitSrcIsCrossOrigin(WebKitWebSrc* src, const SecurityOrigin& origin)
 bool webKitSrcIsSeekable(WebKitWebSrc* src)
 {
     return webKitWebSrcIsSeekable(GST_BASE_SRC(src));
+}
+
+void webKitWebSrcRefreshUriProtocols()
+{
+    // The factory's URI protocols are a snapshot from its creation, and gst_element_register()
+    // keeps an existing static factory as-is.
+    if (GRefPtr factory = adoptGRef(gst_element_factory_find("webkitwebsrc")))
+        gst_registry_remove_feature(gst_registry_get(), GST_PLUGIN_FEATURE_CAST(factory.get()));
+    gst_element_register(nullptr, "webkitwebsrc", GST_RANK_PRIMARY + 100, WEBKIT_TYPE_WEB_SRC);
 }
 
 void webKitWebSrcSetPlayer(WebKitWebSrc* src, ThreadSafeWeakPtr<WebCore::MediaPlayerPrivateGStreamer>&& player)

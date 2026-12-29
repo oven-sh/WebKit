@@ -34,7 +34,6 @@
 #include <atomic>
 #include <wtf/Markable.h>
 #include <wtf/TZoneMalloc.h>
-#include <wtf/WeakPtr.h>
 
 namespace WebCore {
 
@@ -42,8 +41,8 @@ class GraphicsLayerAsyncContentsDisplayDelegate;
 class PlaceholderRenderingContext;
 enum class ContentsFormat : uint8_t;
 
-// What a placeholder's compositor layer shows. Shared with a source in the same process, so that it
-// can update the layer straight from the OffscreenCanvas's thread.
+// What a placeholder's compositor layer shows. Shared with the source, so that it can update the
+// layer straight from the OffscreenCanvas's thread.
 class PlaceholderLayerContents final : public ThreadSafeRefCounted<PlaceholderLayerContents> {
     WTF_MAKE_TZONE_ALLOCATED(PlaceholderLayerContents);
 public:
@@ -63,11 +62,7 @@ public:
     void setNeedsFrameNotifications(bool);
     void requestFrameBuffers();
     void setRecommitHandler(Function<void()>&&);
-    // Like copyFrame(), for a buffer that nothing will draw into again. It reaches the compositor
-    // with the next rendering update. On the main thread.
-    void setFrameForNextDisplay(ImageBuffer&, bool opaque, PlaceholderFrameIdentifier);
-    // Returns the layer that frames from another process can be applied to directly, if there is one.
-    // On the main thread.
+    // Returns the identifier of the layer, if the platform has one. On the main thread.
     std::optional<PlatformLayerIdentifier> attach(GraphicsLayer&, ImageBuffer*, bool opaque, PlaceholderFrameIdentifier);
 
 private:
@@ -81,59 +76,19 @@ private:
     Function<void()> m_recommitHandler WTF_GUARDED_BY_LOCK(m_lock);
 };
 
-// The source for an OffscreenCanvas in the same process as its placeholder, on any thread. Only the
-// OffscreenCanvas holds it, so it goes away once the canvas leaves the process, and a source there
-// takes over.
-class LocalPlaceholderRenderingContextSource final : public PlaceholderRenderingContextSource {
-    WTF_MAKE_TZONE_ALLOCATED(LocalPlaceholderRenderingContextSource);
-public:
-    NODELETE static Ref<LocalPlaceholderRenderingContextSource> create(PlaceholderRenderingContext&);
-
-    void setPlaceholderBuffer(ImageBuffer&, bool originClean, bool opaque, const std::optional<IntRect>& dirtyRect) final;
-#if PLATFORM(COCOA)
-    bool setPlaceholderSurface(const MachSendRight&, ContentsFormat, const IntSize&, bool originClean, bool opaque) final;
-#elif USE(COORDINATED_GRAPHICS)
-    void prepareContentsDisplayDelegate(GraphicsLayerContentsDisplayDelegate&) final;
-    bool acceptsDisplayBuffer() const final;
-    bool setPlaceholderDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&, const IntSize&, bool originClean, bool opaque, const std::optional<IntRect>& dirtyRect) final;
-#endif
-    void setRecommitHandler(Function<void()>&&) final;
-
-private:
-    explicit LocalPlaceholderRenderingContextSource(PlaceholderRenderingContext&);
-
-    void setPlaceholderFrameWithoutBuffer(const IntSize&, PlaceholderFrameIdentifier, bool originClean, bool opaque);
-
-    WeakPtr<PlaceholderRenderingContext> m_placeholder; // For main thread use.
-    const Ref<PlaceholderLayerContents> m_layerContents;
-    PlaceholderFrameIdentifier m_lastFrame; // For OffscreenCanvas holder thread use (main or worker).
-    struct PlaceholderState {
-        IntSize size;
-        bool originClean { true };
-        bool opaque { false };
-
-        friend bool operator==(const PlaceholderState&, const PlaceholderState&) = default;
-    };
-    std::optional<PlaceholderState> m_lastPlaceholderState;
-};
-
 class PlaceholderRenderingContext final : public CanvasRenderingContext {
     WTF_MAKE_TZONE_ALLOCATED(PlaceholderRenderingContext);
 public:
     static std::unique_ptr<PlaceholderRenderingContext> create(HTMLCanvasElement&);
-    NODELETE static PlaceholderRenderingContext* fromIdentifier(PlaceholderRenderingContextIdentifier);
 
     ~PlaceholderRenderingContext();
 
     NODELETE HTMLCanvasElement& canvas() const;
     NODELETE IntSize size() const;
     void setPlaceholderBuffer(Ref<ImageBuffer>&&, PlaceholderFrameIdentifier, bool originClean, bool opaque);
-    // A frame from a source in another process, whose buffer nothing will draw into again.
-    void setPlaceholderBufferFromAnotherProcess(Ref<ImageBuffer>&&, PlaceholderFrameIdentifier, bool originClean, bool opaque);
     void setPlaceholderFrameWithoutBuffer(const IntSize&, PlaceholderFrameIdentifier, bool originClean, bool opaque);
     void updateNeedsFrameNotifications();
 
-    PlaceholderRenderingContextIdentifier identifier() const { return m_identifier; }
     PlaceholderLayerContents& layerContents() const LIFETIME_BOUND { return m_layerContents; }
 
     RefPtr<ImageBuffer> surfaceBufferToImageBuffer(SurfaceBuffer) final;
@@ -150,10 +105,9 @@ private:
     void updateCanvasForFrame(const IntSize&, bool originClean);
     void requestFrameBuffersIfStale();
 
-    const PlaceholderRenderingContextIdentifier m_identifier;
     const Ref<PlaceholderLayerContents> m_layerContents;
     PlaceholderFrameIdentifier m_frame;
-    Markable<PlatformLayerIdentifier> m_reportedLayerID;
+    Markable<PlatformLayerIdentifier> m_layerID;
     RefPtr<ImageBuffer> m_buffer; // Temporary until content is provided as NativeImage.
     RefPtr<NativeImage> m_bufferNativeImage;
     bool m_opaque { false };

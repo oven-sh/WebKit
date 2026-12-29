@@ -362,6 +362,9 @@ std::unique_ptr<AudioFileReaderData> AudioFileReader::demuxAVFData(std::span<con
     if (mimeType == "application/ogg"_s)
         mimeType = "audio/ogg"_s;
 
+    if (mimeType == "audio/audible"_s || mimeType == "audio/vnd.audible.aax"_s)
+        return nullptr;
+
     // Create a custom URL scheme for in-memory data
     RetainPtr url = adoptNS([[NSURL alloc] initWithString:@"custom-audiofilereader://audio"]);
 
@@ -388,7 +391,7 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     RetainPtr audioTracks = [asset tracksWithMediaType:AVMediaTypeAudio];
 ALLOW_DEPRECATED_DECLARATIONS_END
     if (!audioTracks || ![audioTracks count]) {
-        RELEASE_LOG_FAULT(WebAudio, "AudioFileReader: No audio tracks found for '%s' type", makeUTF8CString(mimeType));
+        RELEASE_LOG_FAULT(WebAudio, "AudioFileReader: No audio tracks found for '%s' type", mimeType);
         return nullptr;
     }
 

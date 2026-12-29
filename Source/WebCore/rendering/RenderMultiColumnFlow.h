@@ -50,6 +50,12 @@ public:
     NODELETE static RenderBox* previousColumnSetOrSpannerSiblingOf(const RenderBox*);
 
     NODELETE RenderMultiColumnSpannerPlaceholder* findColumnSpannerPlaceholder(const RenderBox& spanner) const;
+    NODELETE bool isAfterDiscardedOverflowColumns(const RenderBox& columnSetOrSpanner) const;
+    // The number of line boxes in the block formatting context through the one that gets the block ellipsis at the discarded overflow columns.
+    std::optional<size_t> blockEllipsisLineCount() const { return m_blockEllipsisLineCount; }
+    static bool isStaticPositionInDiscardedOverflowColumns(const RenderBox& outOfFlowBox);
+    // Returns whether the content discarded with the overflow columns changed, and needs to be laid out again.
+    bool updateDiscardedContent();
 
     void layout() override;
 
@@ -76,14 +82,14 @@ public:
     bool progressionIsReversed() const { return m_progressionIsReversed; }
     void setProgressionIsReversed(bool reversed) { m_progressionIsReversed = reversed; }
 
-    RenderFragmentContainer* mapFromFlowToFragment(TransformState&) const final;
+    CheckedPtr<RenderFragmentContainer> mapFromFlowToFragment(TransformState&) const final;
 
     // This method takes a logical offset and returns a physical translation that can be applied to map
     // a physical point (corresponding to the logical offset) into the fragment's physical coordinate space.
     LayoutSize physicalTranslationOffsetFromFlowToFragment(const RenderFragmentContainer*, const LayoutUnit) const;
     
     // The point is physical, and the result is a physical location within the fragment.
-    RenderFragmentContainer* physicalTranslationFromFlowToFragment(LayoutPoint&) const;
+    CheckedPtr<RenderFragmentContainer> physicalTranslationFromFlowToFragment(LayoutPoint&) const;
     
     // This method is the inverse of the previous method and goes from fragment to flow.
     LayoutSize physicalTranslationFromFragmentToFlow(const RenderMultiColumnSet*, const LayoutPoint&) const;
@@ -102,6 +108,7 @@ private:
     ASCIILiteral renderName() const override;
     void addFragmentToThread(RenderFragmentContainer*) override;
     void willBeRemovedFromTree() override;
+    void discardOverflowColumnsIfNeeded();
     void fragmentedFlowDescendantBoxLaidOut(RenderBox*) override;
     LogicalExtentComputedValues computeLogicalHeight(LayoutUnit logicalHeight, LayoutUnit logicalTop) const override;
     LayoutUnit initialLogicalWidth() const override;
@@ -111,7 +118,7 @@ private:
     void setPageBreak(const RenderBlock*, LayoutUnit offset, LayoutUnit spaceShortage) override;
     void updateMinimumPageHeight(const RenderBlock*, LayoutUnit offset, LayoutUnit minHeight) override;
     void updateSpaceShortageForSizeContainment(const RenderBlock*, LayoutUnit offset, LayoutUnit shortage) override;
-    RenderFragmentContainer* fragmentAtBlockOffset(const RenderBox*, LayoutUnit, bool extendLastFragment = false) const override;
+    CheckedPtr<RenderFragmentContainer> fragmentAtBlockOffset(const RenderBox*, LayoutUnit, bool extendLastFragment = false) const override;
     void setFragmentRangeForBox(const RenderBox&, RenderFragmentContainer*, RenderFragmentContainer*) override;
     bool addForcedFragmentBreak(const RenderBlock*, LayoutUnit, RenderBox* breakChild, bool isBefore, LayoutUnit* offsetBreakAdjustment = 0) override;
     bool isPageLogicalHeightKnown() const override;
@@ -131,6 +138,8 @@ private:
     bool m_inLayout { false }; // Set while we're laying out the flow thread, during which colum set heights are unknown.
     bool m_inBalancingPass { false }; // Guard to avoid re-entering column balancing.
     bool m_needsHeightsRecalculation { false };
+    std::optional<LayoutUnit> m_discardedOverflowColumnsLogicalTop;
+    std::optional<size_t> m_blockEllipsisLineCount;
     
     bool m_progressionIsInline { false };
     bool m_progressionIsReversed { false };

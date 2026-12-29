@@ -73,6 +73,8 @@ bool WorkerNavigator::onLine() const
     return m_isOnline;
 }
 
+#if ENABLE(WEBGPU)
+
 #if HAVE(WEBGPU_IMPLEMENTATION)
 // Used both for the first backing of navigator.gpu and for each one that replaces a lost backing.
 static RefPtr<WebGPUIntegration> createGPUForWebGPU(WorkerGlobalScope& context)
@@ -107,8 +109,11 @@ GPU* WorkerNavigator::gpu()
 #endif
 }
 
-void WorkerNavigator::setAppBadge(ScriptExecutionContext&, std::optional<unsigned long long> badge, Ref<DeferredPromise>&& promise)
+#endif // ENABLE(WEBGPU)
+
+void WorkerNavigator::setAppBadge(ScriptExecutionContext&, std::optional<unsigned long long> badge, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    const Ref promise = WTF::move(promiseMoveIn);
 #if ENABLE(DECLARATIVE_WEB_PUSH)
     if (auto* context = dynamicDowncast<ServiceWorkerGlobalScope>(scriptExecutionContext())) {
         if (auto* declarativePushEvent = context->declarativePushEvent()) {

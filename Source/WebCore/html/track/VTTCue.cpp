@@ -606,7 +606,7 @@ const String& VTTCue::regionId()
 
 int VTTCue::calculateComputedLinePosition() const
 {
-    // http://www.whatwg.org/specs/web-apps/current-work/multipage/the-video-element.html#text-track-cue-computed-line-position
+    // https://w3c.github.io/webvtt/#cue-computed-line
     // A WebVTT cue has a computed line whose value is that returned by the following
     // algorithm, which is defined in terms of the other aspects of the cue:
 
@@ -616,7 +616,7 @@ int VTTCue::calculateComputedLinePosition() const
     // (Although the WebVTT parser will not set the line to a number outside the
     // range 0..100 and also set the WebVTT cue snap-to-lines flag to false, this
     // can happen when using the DOM API’s snapToLines and line attributes.)
-    if (m_snapToLines && m_linePosition && (*m_linePosition < 0 && *m_linePosition > 100))
+    if (!m_snapToLines && m_linePosition && (*m_linePosition < 0 || *m_linePosition > 100))
         return 100;
 
     // 2. If the line is numeric, return the value of the WebVTT cue line and abort
@@ -1020,10 +1020,6 @@ void VTTCue::markFutureAndPastNodes(ContainerNode* root, const MediaTime& previo
         
         if (auto* childElement = dynamicDowncast<WebVTTElement>(*child))
             childElement->setIsPastNode(isPastNode);
-
-        // Make an element id match a cue id for style matching purposes.
-        if (RefPtr childElement = dynamicDowncast<Element>(*child); !id().isEmpty() && childElement)
-            childElement->setIdAttribute(id());
     }
 }
 
@@ -1390,19 +1386,19 @@ void VTTCue::toJSON(JSON::Object& object) const
 {
     TextTrackCue::toJSON(object);
 
-    object.setString("text"_s, text());
-    object.setString("vertical"_s, convertEnumerationToString(vertical()));
+    object.setString("text"_s, text().impl());
+    object.setString("vertical"_s, convertEnumerationToString(vertical()).releaseImpl());
     object.setBoolean("snapToLines"_s, snapToLines());
     if (m_linePosition)
         object.setDouble("line"_s, *m_linePosition);
     else
-        object.setString("line"_s, autoAtom());
+        object.setString("line"_s, autoAtom().impl());
     if (m_textPosition)
         object.setDouble("position"_s, *m_textPosition);
     else
-        object.setString("position"_s, autoAtom());
+        object.setString("position"_s, autoAtom().impl());
     object.setInteger("size"_s, m_cueSize);
-    object.setString("align"_s, convertEnumerationToString(align()));
+    object.setString("align"_s, convertEnumerationToString(align()).releaseImpl());
 }
 
 #if ENABLE(SPEECH_SYNTHESIS)

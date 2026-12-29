@@ -26,6 +26,7 @@
 #pragma once
 
 #include "PropertyCascade.h"
+#include "ScriptDisallowedScope.h"
 #include "StyleBuilderState.h"
 #include <wtf/TZoneMalloc.h>
 
@@ -68,7 +69,7 @@ public:
     std::optional<CustomPropertyOrKeyword> resolveFunctionResult();
     std::optional<CustomPropertyOrKeyword> computeCustomPropertyValueForSyntax(const AtomString&, const CSSCustomPropertySyntax&, const CSSVariableData&);
 
-    BuilderState& state() { return m_state; }
+    BuilderState& state() LIFETIME_BOUND { return m_state; }
     const MatchResult& matchResult() const { return m_cascade.matchResult(); }
 
     ValueOrReference<HashSet<AnimatableCSSProperty>> overriddenAnimatedProperties() const { return m_cascade.overriddenAnimatedProperties(); }
@@ -102,6 +103,9 @@ private:
     using RollbackCascadeKey = std::tuple<const PropertyCascade*, unsigned, unsigned, unsigned, bool>;
     NODELETE RollbackCascadeKey makeRollbackCascadeKey(const PropertyCascade& parentCascade, PropertyCascade::Origin, ScopeOrdinal = ScopeOrdinal::Element, CascadeLayerPriority = 0);
     NODELETE RollbackCascadeKey makeRollbackCascadeKeyForRevertRule(const PropertyCascade& parentCascade);
+
+    // The cascade holds raw pointers to values in mutable declarations.
+    ScriptDisallowedScope::InMainThread m_scriptDisallowedScope;
 
     const PropertyCascade m_cascade;
     // Rollback cascades are build on demand to resolve 'revert' and 'revert-layer' keywords.

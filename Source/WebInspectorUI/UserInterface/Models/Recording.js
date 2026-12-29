@@ -958,6 +958,47 @@ WI.Recording = class Recording extends WI.Object
                     break;
                 }
 
+                case WI.Recording.Swizzle.StackTrace: {
+                    let stackTrace = null;
+                    let uncachedEntries = [];
+                    let visitedIndices = new Set;
+                    let currentIndex = index;
+                    while (currentIndex != null) {
+                        let swizzledTypes = this._swizzle[currentIndex];
+                        if (swizzledTypes && type in swizzledTypes) {
+                            stackTrace = swizzledTypes[type];
+                            break;
+                        }
+
+                        // A bad trace can point a parent at one of its own ancestors.
+                        if (visitedIndices.has(currentIndex))
+                            break;
+                        visitedIndices.add(currentIndex);
+
+                        let array = await this.swizzle(this._data[currentIndex], WI.Recording.Swizzle.JSON);
+                        uncachedEntries.push([currentIndex, array]);
+                        currentIndex = array.length > 3 ? array[3] : undefined;
+                    }
+
+                    // Cache each stack trace so that actions with the same parent share it.
+                    for (let i = uncachedEntries.length - 1; i >= 0; --i) {
+                        let [visitedIndex, array] = uncachedEntries[i];
+                        let callFrames = await Promise.all(array[0].map((item) => this.swizzle(item, WI.Recording.Swizzle.CallFramePayload)));
+                        stackTrace = new WI.StackTrace(callFrames.map((x) => WI.CallFrame.fromPayload(WI.assumingMainTarget(), x)), {
+                            topCallFrameIsBoundary: array.length > 1 ? await this.swizzle(array[1], WI.Recording.Swizzle.Boolean) : undefined,
+                            truncated: array.length > 2 ? await this.swizzle(array[2], WI.Recording.Swizzle.Boolean) : undefined,
+                            parentStackTrace: stackTrace,
+                        });
+
+                        if (typeof this._swizzle[visitedIndex] !== "object")
+                            this._swizzle[visitedIndex] = {};
+                        this._swizzle[visitedIndex][type] = stackTrace;
+                    }
+
+                    this._swizzle[index][type] = stackTrace;
+                    break;
+                }
+
                 case WI.Recording.Swizzle.CallStack: {
                     let array = await this.swizzle(data, WI.Recording.Swizzle.JSON);
                     if (typeof array[0] === "number") {
@@ -983,7 +1024,7 @@ WI.Recording = class Recording extends WI.Object
                         promises.push(this.swizzle(array[3], WI.Recording.Swizzle.StackTrace));
 
                     let [callFrames, topCallFrameIsBoundary, truncated, parentStackTrace] = await Promise.all(promises);
-                    this._swizzle[index][type] = WI.StackTrace.fromPayload(WI.assumingMainTarget(), {callFrames, topCallFrameIsBoundary, truncated, parentStackTrace});
+                    this._swizzle[index][type] = new WI.StackTrace(callFrames.map((x) => WI.CallFrame.fromPayload(WI.assumingMainTarget(), x)), {topCallFrameIsBoundary, truncated, parentStackTrace});
                     break;
                 }
 
@@ -1094,15 +1135,20 @@ WI.Recording = class Recording extends WI.Object
         }
 
         function processValue(value) {
-            if (typeof value === "object" && !Array.isArray(value))
+            if (value !== null && typeof value === "object" && !Array.isArray(value))
                 return processObject(value);
-            return JSON.stringify(value);
+            return stringifyForScript(value);
         }
 
         function escapeHTML(s) {
             return s.replace(/[^0-9A-Za-z ]/g, (c) => {
                 return `&#${c.charCodeAt(0)};`;
             });
+        }
+
+        function stringifyForScript(value) {
+            // The escapes still evaluate to the same characters, but cannot close the inline script or end a commented-out line.
+            return JSON.stringify(value)?.replace(/[<\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
         }
 
         lines.push(`<!DOCTYPE html>`);
@@ -1131,12 +1177,14 @@ WI.Recording = class Recording extends WI.Object
         lines.push(``);
 
         lines.push(`let canvas = document.body.appendChild(document.createElement("canvas"));`);
-        for (let [attribute, value] of Object.entries(this._initialState.attributes))
-            lines.push(`canvas.${attribute} = ${JSON.stringify(value)};`);
+        for (let attribute of ["width", "height"]) {
+            if (attribute in this._initialState.attributes)
+                lines.push(`canvas.${attribute} = ${stringifyForScript(this._initialState.attributes[attribute])};`);
+        }
 
         lines.push(``);
 
-        let parametersString = this._initialState.parameters.map(processValue).join(`, `);
+        let parametersString = this._initialState.parameters.map(stringifyForScript).join(`, `);
         lines.push(`let context = canvas.getContext("2d"${parametersString ? ", " + parametersString : ""});`);
 
         lines.push(``);
@@ -1151,7 +1199,7 @@ WI.Recording = class Recording extends WI.Object
             lines.push(``);
         }
         for (let state of this._actions[0].states) {
-            for (let [name, value] of state) {
+            for (let [name, value] of state.orderedEntries()) {
                 if (name === "getPath" || name === "currentX" || name === "currentY")
                     continue;
 
@@ -1167,7 +1215,7 @@ WI.Recording = class Recording extends WI.Object
                 else
                     callString = ` = ${processValue(value)}`;
 
-                lines.push(`        ${contextString}.${name}${callString};`);
+                lines.push(`        ${contextString}.${name === "transform" ? "setTransform" : name}${callString};`);
             }
 
             if (state !== this._actions[0].states.lastValue) {
@@ -1179,7 +1227,7 @@ WI.Recording = class Recording extends WI.Object
 
         lines.push(`    function startRecording() {`);
         lines.push(`        if (typeof console.record === "function")`);
-        lines.push(`            console.record(context, {name: ${JSON.stringify(this._displayName)}});`);
+        lines.push(`            console.record(context, {name: ${stringifyForScript(this._displayName)}});`);
         lines.push(`    },`);
 
         for (let i = 0; i < this._frames.length; ++i) {
@@ -1197,7 +1245,7 @@ WI.Recording = class Recording extends WI.Object
                 else if (!action.isGetter)
                     callString += ` = ` + processValue(action.parameters[0]);
 
-                lines.push(`        ${contextString}.${action.name}${callString};`);
+                lines.push(`        ${contextString}.${stringifyForScript(action.name).slice(1, -1)}${callString};`);
             }
 
             lines.push(`    },`);
@@ -1297,37 +1345,37 @@ WI.Recording = class Recording extends WI.Object
 
             for (let {object, index} of objects) {
                 if (object instanceof CanvasGradient) {
-                    lines.push(`rebuildCanvasGradient(${index}, ${JSON.stringify(object.__data)});`);
+                    lines.push(`rebuildCanvasGradient(${index}, ${stringifyForScript(object.__data)});`);
                     continue;
                 }
 
                 if (object instanceof CanvasPattern) {
-                    lines.push(`rebuildCanvasPattern(${index}, ${JSON.stringify(object.__data)});`);
+                    lines.push(`rebuildCanvasPattern(${index}, ${stringifyForScript(object.__data)});`);
                     continue;
                 }
 
                 if (object instanceof DOMMatrix) {
-                    lines.push(`rebuildDOMMatrix(${index}, ${JSON.stringify(object.toString())});`)
+                    lines.push(`rebuildDOMMatrix(${index}, ${stringifyForScript(object.toString())});`)
                     continue;
                 }
 
                 if (object instanceof Image) {
-                    lines.push(`rebuildImage(${index}, ${JSON.stringify(object.__data)});`)
+                    lines.push(`rebuildImage(${index}, ${stringifyForScript(object.__data)});`)
                     continue;
                 }
 
                 if (object instanceof ImageBitmap) {
-                    lines.push(`rebuildImageBitmap(${index}, ${JSON.stringify(object.__data)});`)
+                    lines.push(`rebuildImageBitmap(${index}, ${stringifyForScript(object.__data)});`)
                     continue;
                 }
 
                 if (object instanceof ImageData) {
-                    lines.push(`rebuildImageData(${index}, ${JSON.stringify(object.__data)});`);
+                    lines.push(`rebuildImageData(${index}, ${stringifyForScript(object.__data)});`);
                     continue;
                 }
 
                 if (object instanceof Path2D) {
-                    lines.push(`rebuildPath2D(${index}, ${JSON.stringify(object.__data || "")});`)
+                    lines.push(`rebuildPath2D(${index}, ${stringifyForScript(object.__data || "")});`)
                     continue;
                 }
             }
@@ -1585,4 +1633,5 @@ WI.Recording.Swizzle = {
     // Special frontend-only swizzle types.
     CallStack: Symbol("CallStack"),
     CallFramePayload: Symbol("CallFramePayload"),
+    StackTrace: Symbol("StackTrace"),
 };

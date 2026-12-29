@@ -51,8 +51,8 @@
 #include <WebCore/ShouldRelaxThirdPartyCookieBlocking.h>
 #include <WebCore/SoupNetworkSession.h>
 #include <WebCore/TimingAllowOrigin.h>
-#include <pal/text/TextEncoding.h>
 #include <wtf/MainThread.h>
+#include <wtf/URLEscapeSequences.h>
 #include <wtf/glib/GLibExtras.h>
 #include <wtf/glib/GMallocString.h>
 #include <wtf/glib/RunLoopSourcePriority.h>
@@ -79,8 +79,8 @@ NetworkDataTaskSoup::NetworkDataTaskSoup(NetworkSession& session, NetworkDataTas
     if (request.url().protocolIsInHTTPFamily()) {
         auto url = request.url();
         if (m_storedCredentialsPolicy == StoredCredentialsPolicy::Use) {
-            m_user = url.user();
-            m_password = url.password();
+            m_user = url.decodedUsername();
+            m_password = url.decodedPassword();
             request.removeCredentials();
 
             if (m_user.isEmpty() && m_password.isEmpty())
@@ -107,7 +107,7 @@ String NetworkDataTaskSoup::suggestedFilename() const
     if (!suggestedFilename.isEmpty())
         return suggestedFilename;
 
-    return PAL::decodeURLEscapeSequences(m_response.url().lastPathComponent());
+    return decodeURLEscapeSequences(m_response.url().lastPathComponent());
 }
 
 void NetworkDataTaskSoup::setPriority(ResourceLoadPriority priority)
@@ -851,7 +851,7 @@ void NetworkDataTaskSoup::continueHTTPRedirection()
     m_networkLoadMetrics.redirectCount = m_currentRequest.redirectCount();
 
     ResourceRequest request = m_currentRequest;
-    URL redirectedURL = URL(m_response.url(), m_response.httpHeaderField(HTTPHeaderName::Location));
+    URL redirectedURL = URL(m_response.url(), m_response.httpHeaderField(HTTPHeaderName::Location).impl());
     if (!redirectedURL.hasFragmentIdentifier() && request.url().hasFragmentIdentifier())
         redirectedURL.setFragmentIdentifier(request.url().fragmentIdentifier());
     request.setURL(WTF::move(redirectedURL));
@@ -888,8 +888,8 @@ void NetworkDataTaskSoup::continueHTTPRedirection()
     }
 
     const auto& url = request.url();
-    m_user = url.user();
-    m_password = url.password();
+    m_user = url.decodedUsername();
+    m_password = url.decodedPassword();
     m_lastHTTPMethod = request.httpMethod();
     request.removeCredentials();
 
@@ -1584,9 +1584,9 @@ void NetworkDataTaskSoup::didGetFileInfo(GFileInfo* info)
         auto contentType = String::fromLatin1(g_file_info_get_content_type(info));
         auto mimeTypeFromExtension = MIMETypeRegistry::mimeTypeForPath(m_response.url().path());
         auto mimeTypeFromContent = extractMIMETypeFromMediaType(contentType);
-        // If an application calls g_app_info_get_default_for_type($ext) then Glib will return "application/x-extension-$ext" in mimeTypeFromExtension which WebKit doesn't know how to handle.
-        // So, only prefer mimeTypeFromExtension if that is a mimeType that WebKit recognizes internally. See: https://gitlab.gnome.org/GNOME/glib/-/issues/2511
-        if (MIMETypeRegistry::canShowMIMEType(mimeTypeFromExtension) || mimeTypeFromContent.isEmpty())
+        // Prefer the MIME type from the extension, and use the one from the content only if the extension is unknown.
+        // Don't check MIMETypeRegistry::canShowMIMEType() here: it calls into the platform MediaPlayer, which must not run in the NetworkProcess.
+        if (mimeTypeFromExtension != defaultMIMEType() || mimeTypeFromContent.isEmpty())
             m_response.setMimeType(WTF::move(mimeTypeFromExtension));
         else
             m_response.setMimeType(WTF::move(mimeTypeFromContent));

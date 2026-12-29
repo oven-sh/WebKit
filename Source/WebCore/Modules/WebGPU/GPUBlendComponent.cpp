@@ -26,6 +26,8 @@
 #include "config.h"
 #include "GPUBlendComponent.h"
 
+#if ENABLE(WEBGPU)
+
 #include "JSGPUBlendFactor.h"
 #include "JSGPUBlendOperation.h"
 #include <wtf/JSONValues.h>
@@ -35,10 +37,12 @@ namespace WebCore {
 Ref<JSON::Object> GPUBlendComponent::toJSON() const
 {
     Ref json = JSON::Object::create();
-    json->setString("operation"_s, convertEnumerationToString(operation));
-    json->setString("srcFactor"_s, convertEnumerationToString(srcFactor));
-    json->setString("dstFactor"_s, convertEnumerationToString(dstFactor));
+    json->setString("operation"_s, convertEnumerationToString(operation).releaseImpl());
+    json->setString("srcFactor"_s, convertEnumerationToString(srcFactor).releaseImpl());
+    json->setString("dstFactor"_s, convertEnumerationToString(dstFactor).releaseImpl());
     return json;
 }
 
 } // namespace WebCore
+
+#endif // ENABLE(WEBGPU)

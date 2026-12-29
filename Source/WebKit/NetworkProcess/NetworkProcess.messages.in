@@ -32,6 +32,9 @@ messages -> NetworkProcess : AuxiliaryProcess WantsAsyncDispatchMessage {
     SharedPreferencesForWebProcessDidChange(WebCore::ProcessIdentifier processIdentifier, struct WebKit::SharedPreferencesForWebProcess sharedPreferencesForWebProcess) -> ()
     SecurityFlagsDidChange(struct WebKit::SecurityFlags::Storage securityFlags)
     IsSecurityFlagEnabledForTesting(String flagName) -> (std::optional<bool> enabled)
+#if HAVE(SECURITY_OVERRIDES) && defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
+    SetSecurityOverridesForTesting(std::optional<HashMap<String, String>> overrides) -> ()
+#endif
 
     AddAllowedFirstPartyForCookies(WebCore::ProcessIdentifier processIdentifier, WebCore::Site firstPartyForCookies, enum:bool WebKit::LoadedWebArchive loadedWebArchive) -> ()
     AddAllowedWebPageProxyIdentifier(WebCore::ProcessIdentifier processIdentifier, WebKit::WebPageProxyIdentifier pageID) -> ()
@@ -179,10 +182,12 @@ messages -> NetworkProcess : AuxiliaryProcess WantsAsyncDispatchMessage {
     SetThirdPartyCookieBlockingMode(PAL::SessionID sessionID, enum:uint8_t WebCore::ThirdPartyCookieBlockingMode blockingMode) -> ()
     SetShouldEnbleSameSiteStrictEnforcementForTesting(PAL::SessionID sessionID, enum:bool WebCore::SameSiteStrictEnforcementEnabled enabled) -> ()
     SetFirstPartyWebsiteDataRemovalModeForTesting(PAL::SessionID sessionID, enum:uint8_t WebCore::FirstPartyWebsiteDataRemovalMode mode) -> ()
+    SetScriptWrittenStorageRemovalEnabled(PAL::SessionID sessionID, bool enabled) -> ()
     SetExemptAllowlistedCookiesFromITP(PAL::SessionID sessionID, bool exempt) -> ()
     SetToSameSiteStrictCookiesForTesting(PAL::SessionID sessionID, WebCore::RegistrableDomain domain) -> ()
     SetFirstPartyHostCNAMEDomainForTesting(PAL::SessionID sessionID, String firstPartyHost, WebCore::RegistrableDomain cnameDomain) -> ()
     SetThirdPartyCNAMEDomainForTesting(PAL::SessionID sessionID, WebCore::RegistrableDomain domain) -> ()
+    SetResolvedCNAMEChainForTesting(PAL::SessionID sessionID, String host, Vector<String> chain) -> ()
 
     SetPrivateClickMeasurementDebugMode(PAL::SessionID sessionID, bool debugMode)
     SetPrivateClickMeasurementPrivateRelayEnforcement(PAL::SessionID sessionID, bool enabled)
@@ -268,11 +273,14 @@ messages -> NetworkProcess : AuxiliaryProcess WantsAsyncDispatchMessage {
     TerminateRemoteWorkerContextConnectionWhenPossible(enum:uint8_t WebKit::RemoteWorkerType workerType, PAL::SessionID sessionID,  WebCore::RegistrableDomain registrableDomain, WebCore::ProcessIdentifier processIdentifier);
     RunningOrTerminatingServiceWorkerCountForTesting(PAL::SessionID sessionID) -> (unsigned count)
     LoadersAwaitingWebProcessTransferCountForTesting(PAL::SessionID sessionID) -> (uint64_t count)
+    WebProcessConnectionCountForTesting(PAL::SessionID sessionID) -> (uint64_t count)
 
     GetPendingPushMessage(PAL::SessionID sessionID) -> (struct std::optional<WebKit::WebPushMessage> message)
     GetPendingPushMessages(PAL::SessionID sessionID) -> (Vector<WebKit::WebPushMessage> messages)
+    GetPendingNotificationClicks(PAL::SessionID sessionID) -> (Vector<WebCore::NotificationData> notifications)
     ProcessPushMessage(PAL::SessionID sessionID, struct WebKit::WebPushMessage pushMessage, enum:uint8_t WebCore::PushPermissionState pushPermissionState, bool builtInNotificationsEnabled) -> (bool didSucceed, std::optional<WebCore::NotificationPayload> displayPayload)
     ProcessNotificationEvent(struct WebCore::NotificationData data, enum:bool WebCore::NotificationEventType eventType) -> (bool didSucceed)
+    ShowDeclarativePushNotification(PAL::SessionID sessionID, struct WebCore::NotificationData notificationData) -> ()
 
     GetAllBackgroundFetchIdentifiers(PAL::SessionID sessionID) -> (Vector<String> fetches);
     GetBackgroundFetchState(PAL::SessionID sessionID, String identifier) -> (struct std::optional<WebKit::BackgroundFetchState> state);
@@ -320,5 +328,12 @@ messages -> NetworkProcess : AuxiliaryProcess WantsAsyncDispatchMessage {
 
 #if HAVE(ENHANCED_SECURITY_LINKS)
     IsEnhancedSecurityLink(URL url) -> (bool isEnhancedSecurityLink)
+#endif
+
+#if ENABLE(SCRIPT_SOURCE_PROFILING)
+    ShouldEnableScriptSourceProfiling() -> (std::optional<bool> shouldEnable)
+#if ENABLE(IPC_TESTING_API)
+    SetScriptSourceProfilingAlwaysProfileForTesting(bool alwaysProfile) -> (bool wantsScripts)
+#endif
 #endif
 }

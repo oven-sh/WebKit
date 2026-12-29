@@ -21,16 +21,24 @@ window.waitForExpressionInTarget = async function waitForExpressionInTarget(targ
 
 // Evaluate document.location.href in each frame target and return a Map of {url => target}.
 // Useful for identifying which frame target corresponds to a particular nested frame.
+// Targets destroyed before they answer are left out: a frame that is being added can replace its first target,
+// for example when a cross-origin iframe moves to another process.
 window.fetchDocumentURLsForTargets = async function fetchDocumentURLsForTargets(targets) {
     let entries = await Promise.all(targets.map(async function (target) {
-        let { result } = await target.RuntimeAgent.evaluate.invoke({
-            expression: "document.location.href",
-            objectGroup: "test",
-            returnByValue: true,
-        });
-        return [result.value, target];
+        try {
+            let { result } = await target.RuntimeAgent.evaluate.invoke({
+                expression: "document.location.href",
+                objectGroup: "test",
+                returnByValue: true,
+            });
+            return [result.value, target];
+        } catch (e) {
+            if (!target.isDestroyed)
+                throw e;
+            return null;
+        }
     }));
-    return new Map(entries);
+    return new Map(entries.filter(Boolean));
 };
 
 // Find the frame target whose document URL contains `substring`. Useful for
@@ -46,17 +54,55 @@ window.frameTargetForURLContaining = async function frameTargetForURLContaining(
     return null;
 };
 
-// Wait for the frame target whose document URL contains `substring`, resolving a provisional target
-// to the committed one. Polls because a same-process frame keeps its target when its URL changes.
-window.waitForFrameTargetForURLContaining = async function waitForFrameTargetForURLContaining(substring, timeout = 5000) {
+// Wait for a committed frame target whose document URL contains `substring`.
+// Polls because a same-process frame keeps its target when its URL changes, and skips provisional targets
+// whose replies are held until commit. Each target evaluation has a timeout, so a dead or stuck target
+// cannot hold the loop. Accepts either a timeout in milliseconds or `{timeout, excluding}`.
+window.waitForFrameTargetForURLContaining = async function waitForFrameTargetForURLContaining(substring, timeoutOrOptions = 5000) {
+    let {timeout = 5000, excluding = null} = typeof timeoutOrOptions === "number" ? {timeout: timeoutOrOptions} : (timeoutOrOptions || {});
     let deadline = Date.now() + timeout;
+    const attemptTimeout = 1000;
+
+    async function raceWithTimeout(promise, onTimeout) {
+        let timer;
+        try {
+            return await Promise.race([
+                promise,
+                new Promise((resolve) => {
+                    timer = setTimeout(() => resolve(onTimeout()), attemptTimeout);
+                }),
+            ]);
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     do {
-        let target = await frameTargetForURLContaining(substring);
-        if (target) {
-            if (target.isProvisional)
-                target = (await WI.targetManager.awaitEvent(WI.TargetManager.Event.DidCommitProvisionalTarget)).data.target;
-            await target.ensureTargetExecutionContext();
-            return target;
+        let frameTargets = WI.targets.filter((t) => t.type === WI.TargetType.Frame && !t.isProvisional && t !== excluding);
+        let entries = await Promise.all(frameTargets.map(async (target) => {
+            let timedOut = false;
+            let evaluatePromise = target.RuntimeAgent.evaluate.invoke({
+                expression: "document.location.href",
+                objectGroup: "test",
+                returnByValue: true,
+            }).catch((e) => {
+                if (timedOut || target.isDestroyed)
+                    return null;
+                throw e;
+            });
+            let response = await raceWithTimeout(evaluatePromise, () => {
+                timedOut = true;
+                return null;
+            });
+            return typeof response?.result?.value === "string" ? [response.result.value, target] : null;
+        }));
+
+        for (let [url, target] of entries.filter(Boolean)) {
+            if (!url.includes(substring) || target.isProvisional || target.isDestroyed)
+                continue;
+            let hasContext = await raceWithTimeout(target.ensureTargetExecutionContext().then(() => true, () => false), () => false);
+            if (hasContext && !target.isDestroyed)
+                return target;
         }
         await new Promise((resolve) => setTimeout(resolve, 100));
     } while (Date.now() < deadline);

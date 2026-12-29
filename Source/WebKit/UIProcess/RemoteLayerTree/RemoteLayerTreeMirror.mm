@@ -89,7 +89,7 @@ void RemoteLayerTreeMirror::didReceiveFullState(const IPC::Connection& connectio
             [m_mirrorRootLayer setSublayers:@[ rootLayer.get() ]];
     }
 
-    updateLayerFrom(primaryHost);
+    updateGeometry(primaryHost);
 }
 
 void RemoteLayerTreeMirror::didCommitTransactionToPrimaryTree(const IPC::Connection& connection, const RemoteLayerTreeTransaction& transaction, const std::optional<MainFrameData>& mainFrameData, const TransactionID& transactionID, const RemoteLayerTreeHost& primaryHost)
@@ -106,8 +106,6 @@ void RemoteLayerTreeMirror::didCommitTransactionToPrimaryTree(const IPC::Connect
         if (properties->changedProperties.contains(LayerChange::AnimationsChanged))
             copyPresentationModifiersFromPrimaryLayer(layerID, primaryHost);
     }
-
-    updateLayerFrom(primaryHost);
 }
 
 void RemoteLayerTreeMirror::didSetLayerContentsInPrimaryTree(WebCore::PlatformLayerIdentifier layerID, const RemoteLayerTreeHost& primaryHost)
@@ -159,6 +157,27 @@ void RemoteLayerTreeMirror::copyAnimationsFromPrimaryTree(const RemoteLayerTreeH
         copyAnimationsFromPrimaryLayer(layerID, primaryHost);
 }
 
+void RemoteLayerTreeMirror::updateGeometry(const RemoteLayerTreeHost& primaryHost)
+{
+    for (auto& [layerID, node] : m_host.nodes()) {
+        RetainPtr primaryLayer = primaryHost.layerForID(layerID);
+        if (!primaryLayer)
+            continue;
+
+        RetainPtr mirrorLayer = node->layer();
+
+        auto position = [primaryLayer position];
+        if (!CGPointEqualToPoint(position, [mirrorLayer position]))
+            [mirrorLayer setPosition:position];
+
+        auto bounds = [primaryLayer bounds];
+        if (!CGRectEqualToRect(bounds, [mirrorLayer bounds]))
+            [mirrorLayer setBounds:bounds];
+    }
+
+    updateLayerFrom(primaryHost);
+}
+
 void RemoteLayerTreeMirror::updateLayerFrom(const RemoteLayerTreeHost& primaryHost)
 {
     // Use the coordinate space of the primary root layer, so that the mirror root keeps the same geometry.
@@ -169,11 +188,6 @@ void RemoteLayerTreeMirror::updateLayerFrom(const RemoteLayerTreeHost& primaryHo
     auto bounds = [primaryRootSuperlayer bounds];
     if (!CGRectEqualToRect(bounds, [m_mirrorRootLayer bounds]))
         [m_mirrorRootLayer setBounds:bounds];
-
-    // The primary root superlayer may inherit its flipping from an ancestor, like the web view layer on macOS. We flip it relative to its superlayer.
-    bool isGeometryFlipped = [primaryRootSuperlayer contentsAreFlipped] != [[m_mirrorRootLayer superlayer] contentsAreFlipped];
-    if (isGeometryFlipped != [m_mirrorRootLayer isGeometryFlipped])
-        [m_mirrorRootLayer setGeometryFlipped:isGeometryFlipped];
 
     auto sublayerTransform = [primaryRootSuperlayer sublayerTransform];
     if (!CATransform3DEqualToTransform(sublayerTransform, [m_mirrorRootLayer sublayerTransform]))

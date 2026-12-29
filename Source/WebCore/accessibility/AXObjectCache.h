@@ -35,6 +35,7 @@
 #include <WebCore/StyleChange.h>
 #include <WebCore/Timer.h>
 #include <WebCore/VisibleUnits.h>
+#include <wtf/Borrow.h>
 #include <wtf/CheckedRef.h>
 #include <wtf/Deque.h>
 #include <wtf/HashMap.h>
@@ -84,6 +85,7 @@ class HTMLMediaElement;
 class HTMLSelectElement;
 class HTMLTableElement;
 class HTMLTextFormControlElement;
+class LocalFrameView;
 class Node;
 class Page;
 class RemoteFrame;
@@ -128,9 +130,9 @@ struct AXTreeData {
 
     void dumpToStderr() const
     {
-        for (const String& warning : warnings)
-            SAFE_FPRINTF(stderr, "WARNING: %s\n", makeUTF8CString(warning));
-        SAFE_FPRINTF(stderr, "==AX Trees (PID %d)==\n%s\n%s\n", getpid(), makeUTF8CString(liveTree), makeUTF8CString(isolatedTree));
+        for (const String& warning : borrow(warnings))
+            SAFE_FPRINTF(stderr, "WARNING: %s\n", warning);
+        SAFE_FPRINTF(stderr, "==AX Trees (PID %d)==\n%s\n%s\n", getpid(), liveTree, isolatedTree);
     }
 };
 
@@ -156,7 +158,7 @@ struct PossibleFormValidationErrorData {
 
     String debugDescription() const
     {
-        return makeString("PossibleFormValidationErrorData { unannouncedText: ["_s, makeStringByJoining(unannouncedText, ", "_s),
+        return makeString("PossibleFormValidationErrorData { unannouncedText: ["_s, makeStringByJoining(borrow(unannouncedText).get(), ", "_s),
             "], errorFieldCount: "_s, errorFieldCount, ", targetIsSubmitter: "_s, targetIsSubmitter, " }"_s);
     }
 };
@@ -394,8 +396,10 @@ public:
     void onRemoteFrameGainedFocus(RemoteFrame&);
     void onScrollbarFrameRectChange(const Scrollbar&);
     void onSelectedOptionChanged(Element&);
+    void onOptGroupLabelChanged(Element&);
     void onSelectedOptionChanged(HTMLSelectElement&, int optionIndex);
     void onSelectPickerStyleChange(HTMLSelectElement&);
+    void onSelectButtonContentChanged(HTMLSelectElement&);
     void onSelectedTextChanged(const VisiblePositionRange&, AccessibilityObject* = nullptr);
 #if PLATFORM(MAC)
     // Posts AXSelectedTextChanged on this cache's root web area for a selection change in a cross-site frame, relayed
@@ -527,6 +531,8 @@ public:
     Node* modalNode();
 
     void deferAttributeChangeIfNeeded(Element&, const QualifiedName&, const AtomString&, const AtomString&);
+    // Called by element reflection setters (e.g. ariaActiveDescendantElement) once the elements are stored.
+    void handleReflectedElementAttributeChange(Element&, const QualifiedName&, const AtomString& oldValue);
 
     // True for the attributes in relationAttributes() (aria-labelledby, aria-owns, etc.).
     NODELETE static bool isRelationAttribute(const QualifiedName&);
@@ -684,6 +690,7 @@ public:
 #if PLATFORM(IOS_FAMILY)
     // Tells assistive technology which captions or subtitles are currently displayed for a media element.
     void postCaptionsDisplayedNotification(const Vector<String>&);
+    void onValidationMessageShown(Element&, const String& message);
 #endif
 #if PLATFORM(COCOA)
     void postLiveRegionNotification(AccessibilityObject&, LiveRegionStatus, const AttributedString&);
@@ -744,6 +751,11 @@ public:
 
     NODELETE RefPtr<Page> page() const;
     WEBCORE_EXPORT IntPoint mapScreenPointToPagePoint(const IntPoint&) const;
+    // Converts a screen point to the contents coordinates of a frame in this process.
+    static IntPoint mapScreenPointToContentsPoint(LocalFrameView&, const IntPoint&);
+#if PLATFORM(MAC)
+    static IntRect mapScreenRectToContentsRect(LocalFrameView&, const IntRect&);
+#endif
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
     std::optional<IntPoint> mapScreenPointToContentPointUsingFrameGeometry(const IntPoint&) const;
 #endif
@@ -810,11 +822,15 @@ public:
     enum class UpdateRelations : bool { No, Yes };
     // Returns the IDs of the objects that relate to the given object with the specified relationship.
     std::optional<OrderedHashSet<AXID>> relatedObjectIDsFor(const AXCoreObject&, AXRelation, UpdateRelations = UpdateRelations::Yes);
+    // Returns the aria-owns owner of the given object, if any. Unlike relatedObjectIDsFor, this does not copy
+    // the relation set, making it suitable for hot paths like parentObject().
+    AccessibilityObject* ownerForObject(const AXCoreObject&);
     void updateRelations(Element&, const QualifiedName&);
     bool hasAriaOwnsRelations() const { return m_relationsNeedUpdate || m_hasAriaOwnsRelations; }
 
 #if PLATFORM(IOS_FAMILY)
     void relayNotification(String&&, RetainPtr<NSData>&&);
+    void announceFocusedElementNameChangeIfNeeded(AccessibilityObject&);
 
     void setWillPresentDatePopover(bool willPresent) { m_willPresentDatePopover = willPresent; }
     bool willPresentDatePopover() const { return m_willPresentDatePopover; }
@@ -901,7 +917,10 @@ protected:
 #endif
 
     void frameLoadingEventPlatformNotification(RenderView*, AXLoadingEvent);
-    void handleLabelChanged(AccessibilityObject*);
+    enum class UpdateLabelRelations : bool { No, Yes };
+    void handleLabelChanged(AccessibilityObject*, UpdateLabelRelations = UpdateLabelRelations::Yes);
+    // Notifies the objects that this object labels or describes that their name or description may have changed.
+    void handleNameOrDescriptionSourceChanged(AccessibilityObject&, UpdateLabelRelations);
 
     // CharacterOffset functions.
     enum TraverseOption { TraverseOptionDefault = 1 << 0, TraverseOptionToNodeEnd = 1 << 1, TraverseOptionIncludeStart = 1 << 2, TraverseOptionValidateOffset = 1 << 3, TraverseOptionDoNotEnterTextControls = 1 << 4 };
@@ -1005,6 +1024,7 @@ private:
     RefPtr<AccessibilityObject> localFrameLeadingToFocusedFrame();
 #endif
     void handleMenuListValueChanged(Element&);
+    void handleSelectButtonContentChange(Element&);
     void handleTextChanged(AccessibilityObject*);
     void handleRecomputeCellSlots(AccessibilityNodeObject&);
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
@@ -1220,6 +1240,10 @@ private:
     bool m_performingDeferredCacheUpdate { false };
     // True while remove(AXID) is tearing down an object.
     bool m_isRemovingNode { false };
+    // True while getOrCreate(RenderObject&) is creating and initializing an object for a renderer.
+    // That renderer has to stay alive for the rest of the call, so getOrCreateSlow() skips resolving
+    // style while this is set.
+    bool m_isCreatingObjectForRenderer { false };
     double m_loadingProgress { 0 };
 
     // Tracks focus landing inside an aria-hidden region. After one rendering update
@@ -1232,6 +1256,8 @@ private:
 
 #if PLATFORM(IOS_FAMILY)
     bool m_willPresentDatePopover;
+    Markable<AXID> m_focusedObjectIDForNameChanges;
+    String m_focusedObjectName;
 #endif
 
     // Relationships between objects.

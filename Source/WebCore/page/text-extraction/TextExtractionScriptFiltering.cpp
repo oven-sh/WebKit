@@ -93,7 +93,7 @@ void applyScriptFilteringRules(const String& input, const URL& documentURL, cons
         completion(WTF::move(shortestFilteredString));
     });
 
-    auto urlString = documentURL.string();
+    String urlString = documentURL.string();
     Ref world = mainThreadNormalWorldSingleton();
 
     for (auto& [name, urlPattern, source] : borrow(rules)) {
@@ -110,7 +110,7 @@ void applyScriptFilteringRules(const String& input, const URL& documentURL, cons
         argumentMap.reserveInitialCapacity(1);
         argumentMap.add("input"_s, [input](auto& lexicalGlobalObject) {
             JSLockHolder lock { &lexicalGlobalObject };
-            return JSValue { jsString(commonVM(), input) };
+            return JSValue { jsString(commonVM(), input.impl()) };
         });
 
         RunJavaScriptParameters parameters {

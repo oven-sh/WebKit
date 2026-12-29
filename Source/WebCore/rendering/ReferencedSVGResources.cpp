@@ -90,7 +90,7 @@ void CSSSVGResourceElementClient::resourceChanged(SVGElement& element)
         }
     }
 
-    if (!m_clientRenderer->document().settings().layerBasedSVGEngineEnabled()) {
+    if (!m_clientRenderer->pageSettings().layerBasedSVGEngineEnabled) {
         m_clientRenderer->repaint();
         return;
     }
@@ -107,6 +107,8 @@ void CSSSVGResourceElementClient::resourceChanged(SVGElement& element)
 
     if (m_clientRenderer->needsLayout())
         return;
+
+    m_clientRenderer->repaintClientsOfEnclosingSVGResourceContainer();
 
     CheckedPtr clientLayerModelObject = dynamicDowncast<RenderLayerModelObject>(m_clientRenderer);
 
@@ -276,7 +278,7 @@ void ReferencedSVGResources::updateReferencedResources(TreeScope& treeScope, con
         RefPtr element = elementForResourceIDs(treeScope, targetID, tagNames);
         if (!element) {
             // The resource may be parsed or inserted later. Mark the reference as pending, so this renderer becomes its client.
-            if (m_renderer->document().settings().layerBasedSVGEngineEnabled()) {
+            if (m_renderer->pageSettings().layerBasedSVGEngineEnabled) {
                 if (RefPtr clientElement = dynamicDowncast<SVGElement>(m_renderer->element()))
                     treeScope.addPendingSVGResource(targetID, *clientElement);
             }

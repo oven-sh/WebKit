@@ -75,66 +75,39 @@ templates:
       device: 'Mac16,11'
       xcode: Xcode 27.0-27A266a
       fleet: air-cloud
-  gtk-linux-x86_64:
+  linux-x86_64:
     worker:
-      platform: '*'
       os: Linux
       architecture: x86_64
-  gtk-linux-perf:
+  linux-x86_64-hetzner:
     worker:
-      platform: '*'
       os: Linux
       architecture: x86_64
-  gtk-linux-debian-stable:
+      fleet: hetzner
+  linux-arm64:
     worker:
-      platform: '*'
-      os: Debian Stable
-      architecture: x86_64
-  gtk-linux-ubuntu-2204:
-    worker:
-      platform: '*'
-      os: Ubuntu 22.04
-      architecture: x86_64
-  gtk-linux-ubuntu-lts:
-    worker:
-      platform: '*'
-      os: Ubuntu LTS
-      architecture: x86_64
-  wpe-linux-x86_64:
-    worker:
-      platform: '*'
-      os: Linux
-      architecture: x86_64
-  wpe-linux-ubuntu-2204:
-    worker:
-      platform: '*'
-      os: Ubuntu 22.04
-      architecture: x86_64
-  wpe-linux-ubuntu-lts:
-    worker:
-      platform: '*'
-      os: Ubuntu LTS
-      architecture: x86_64
-  wpe-linux-arm64:
-    worker:
-      platform: '*'
       os: Linux
       architecture: arm64
-  wpe-rpi4-cross-build:
+  ubuntu-2204-x86_64:
     worker:
-      platform: '*'
-      os: Linux
-  wpe-rpi4:
+      os: Ubuntu 22.04
+      architecture: x86_64
+  ubuntu-lts-x86_64:
     worker:
-      platform: '*'
+      os: Ubuntu LTS
+      architecture: x86_64
+  debian-stable-x86_64:
+    worker:
+      os: Debian Stable
+      architecture: x86_64
+  rpi4:
+    worker:
       os: Linux
       architecture: arm64
       device: Raspberry Pi 4
-  wpe-android-cross-build:
+  rpi4-cross-build:
     worker:
-      platform: '*'
       os: Linux
-      architecture: x86_64
   playstation:
     worker:
       platform: '*'
@@ -161,7 +134,6 @@ workers:
       - {name: bot674, template: golden-gate-m2pro}
       - {name: bot687, template: golden-gate-m2pro}
       - {name: bot688, template: golden-gate-m2pro}
-      - {name: bot105, template: golden-gate-m1}
 
       - {name: bot611, template: disconnected}
       - {name: bot612, template: disconnected}
@@ -205,7 +177,7 @@ workers:
       - {name: bot185, template: sequoia-m1}
       - {name: bot198, template: golden-gate-m1}
       - {name: bot279, template: golden-gate-m1}
-      - {name: bot600, template: tahoe-m2pro}
+      - {name: bot600, template: golden-gate-m2pro, tag: safer-cpp-m2pro}
       - {name: bot614, template: disconnected}
       - {name: bot1021, template: sequoia-macmini-intel}
       - {name: bot1025, template: sequoia-macmini-intel}
@@ -219,7 +191,7 @@ workers:
 
       - {name: bot304, template: tahoe-m1}
       - {name: bot2004, template: tahoe-m4pro}
-      - {name: bot2005, template: tahoe-m4pro}
+      - {name: bot2005, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
       - {name: bot305, template: golden-gate-m1}
       - {name: bot306, template: golden-gate-m1}
       - {name: bot307, template: golden-gate-m1}
@@ -229,7 +201,7 @@ workers:
       - {name: bot653, template: golden-gate-m2pro}
       - {name: bot667, template: golden-gate-m2pro}
       - {name: bot664, template: golden-gate-m2pro}
-      - {name: bot2002, template: tahoe-m4pro}
+      - {name: bot2002, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
       - {name: bot2003, template: golden-gate-m4pro}
 
       - {name: bot134, template: golden-gate-m1}
@@ -252,77 +224,70 @@ workers:
       - {name: bot10003, template: mac-tahoe-aircloud, platform: mac-tahoe}
       - {name: bot10004, template: mac-golden-gate-aws, platform: mac-tahoe}
       - {name: bot10015, template: disconnected, platform: mac-tahoe}
-      - {name: bot10005, template: mac-tahoe-aircloud, platform: mac-tahoe}
-      - {name: bot10006, template: mac-tahoe-aircloud, platform: mac-tahoe}
-      - {template: mac-sequoia-aircloud, prefix: bot, first: 10100, count: 4, platform: mac-sequoia}
+      - {name: bot10005, template: mac-golden-gate-aircloud, platform: mac-golden-gate, tag: safer-cpp-aircloud}
+      - {name: bot10006, template: mac-golden-gate-aircloud, platform: mac-golden-gate, tag: safer-cpp-aircloud}
+      - {template: mac-sequoia-aircloud, prefix: bot, first: 10100, count: 3, platform: mac-sequoia}
+      - {name: bot10103, template: mac-golden-gate-aircloud, platform: mac-golden-gate}
       - {template: mac-golden-gate-aircloud, prefix: bot, first: 10200, count: 4, platform: mac-golden-gate}
 
       - {name: win-build-bot-001, template: win-build, tag: win-debug}
       - {name: win-build-bot-002, template: win-build, tag: win-release}
+      - {name: win-build-bot-003, template: win-build, tag: win-release}
+      - {name: win-build-bot-004, template: win-build, tag: win-debug}
 
       - {name: playstation-release-build-01, template: playstation}
       - {name: playstation-debug-build-01, template: playstation}
 
-      - {name: gtk-linux-bot-1, template: disconnected}
-      - {name: gtk-linux-bot-2, template: gtk-linux-x86_64}
-      - {name: gtk-linux-bot-3, template: gtk-linux-perf}
-      - {name: gtk-linux-bot-5, template: disconnected}
-      - {name: gtk-linux-bot-6, template: gtk-linux-x86_64}
-      - {name: gtk-linux-bot-7, template: gtk-linux-x86_64}
-      - {name: gtk-linux-bot-8, template: gtk-linux-perf}
-      - {name: gtk-linux-bot-9, template: disconnected}
-      - {name: gtk-linux-bot-10, template: disconnected}
-      - {name: gtk-linux-bot-11, template: gtk-linux-ubuntu-2204}
-      - {name: gtk-linux-bot-12, template: gtk-linux-x86_64}
-      - {name: gtk-linux-bot-14, template: gtk-linux-x86_64}
-      - {name: gtk-linux-bot-17, template: gtk-linux-x86_64}
-      - {name: gtk-linux-bot-18, template: gtk-linux-x86_64}
-      - {name: gtk-linux-bot-19, template: disconnected}
-      - {name: gtk-linux-bot-20, template: gtk-linux-x86_64}
-      - {name: gtk-linux-bot-21, template: gtk-linux-ubuntu-lts}
-      - {name: gtk-linux-bot-22, template: gtk-linux-debian-stable}
-      - {name: gtk-linux-bot-23, template: disconnected}
-      - {name: gtk-linux-bot-25, template: gtk-linux-x86_64}
+      - {name: igalia-bot101, template: linux-x86_64-hetzner, tag: gtk-linux-64-bit-release-build, platform: gtk}
+      - {name: igalia-bot102, template: linux-x86_64-hetzner, tag: gtk-linux-64-bit-release-perf-build, platform: gtk-perf}
+      - {name: igalia-bot103, template: linux-x86_64-hetzner, tag: gtk-linux-64-bit-release-gtk3-build, platform: gtk-3}
+      - {name: igalia-bot104, template: linux-x86_64-hetzner, tag: gtk-linux-64-bit-release-gcc-build, platform: gtk}
+      - {name: igalia-bot105, template: linux-x86_64-hetzner, tag: gtk-linux-64bit-release-packaging-nightly, platform: gtk}
+      - {name: igalia-bot106, template: linux-x86_64-hetzner, tag: gtk-linux-64-bit-release-tests, platform: gtk}
+      - {name: igalia-bot107, template: linux-x86_64-hetzner, tag: gtk-linux-64-bit-debug-tests, platform: gtk}
+      - {name: igalia-bot108, template: linux-x86_64-hetzner, tag: gtk-linux-64-bit-release-js-tests, platform: gtk}
+      - {name: igalia-bot109, template: linux-x86_64-hetzner, tag: gtk-linux-64-bit-release-webdriver-tests, platform: gtk}
+      - {name: igalia-bot110, template: linux-x86_64-hetzner, tag: gtk-linux-64-bit-release-mvt-tests, platform: gtk}
 
-      - {name: wpe-linux-bot-1, template: wpe-linux-x86_64}
-      - {name: wpe-linux-bot-2, template: wpe-linux-x86_64}
-      - {name: wpe-linux-bot-3, template: wpe-linux-arm64}
-      - {name: wpe-linux-bot-4, template: wpe-linux-x86_64}
-      - {name: wpe-linux-bot-5, template: wpe-linux-x86_64}
-      - {name: wpe-linux-bot-7, template: disconnected}
-      - {name: wpe-linux-bot-8, template: wpe-linux-x86_64}
-      - {name: wpe-linux-bot-9, template: wpe-linux-x86_64}
-      - {name: wpe-linux-bot-10, template: wpe-linux-ubuntu-2204}
-      - {name: wpe-linux-bot-11, template: wpe-linux-ubuntu-lts}
-      - {name: wpe-linux-bot-12, template: wpe-linux-x86_64}
-      - {name: wpe-linux-bot-13, template: wpe-linux-x86_64}
-      - {name: wpe-linux-bot-17, template: wpe-rpi4-cross-build}
-      - {name: wpe-linux-bot-18, template: wpe-rpi4-cross-build}
-      - {name: wpe-linux-bot-19, template: wpe-rpi4}
-      - {name: wpe-linux-bot-20, template: wpe-rpi4}
-      - {name: wpe-linux-bot-21, template: wpe-rpi4}
-      - {name: wpe-linux-bot-22, template: wpe-rpi4}
-      - {name: wpe-linux-bot-23, template: wpe-rpi4}
-      - {name: wpe-linux-bot-24, template: wpe-rpi4}
-      - {name: wpe-linux-bot-25, template: wpe-rpi4}
-      - {name: wpe-linux-bot-26, template: wpe-rpi4}
-      - {name: wpe-linux-bot-27, template: wpe-rpi4}
-      - {name: wpe-linux-bot-28, template: wpe-rpi4}
-      - {name: wpe-linux-bot-29, template: wpe-rpi4}
-      - {name: wpe-linux-bot-30, template: wpe-rpi4}
-      - {name: wpe-linux-bot-31, template: wpe-rpi4}
-      - {name: wpe-linux-bot-32, template: wpe-rpi4}
-      - {name: wpe-linux-bot-33, template: wpe-rpi4}
-      - {name: wpe-linux-bot-34, template: wpe-rpi4}
-      - {name: wpe-linux-bot-36, template: wpe-linux-x86_64}
-      - {name: wpe-linux-bot-37, template: wpe-linux-x86_64}
-      - {name: wpe-linux-bot-38, template: wpe-linux-arm64}
-      - {name: wpe-linux-bot-39, template: wpe-linux-arm64}
-      - {name: wpe-linux-bot-40, template: wpe-linux-arm64}
-      - {name: wpe-linux-bot-41, template: wpe-linux-arm64}
-      - {name: wpe-linux-bot-42, template: wpe-rpi4-cross-build}
-      - {name: wpe-linux-bot-gpu-1, template: wpe-linux-x86_64, tag: wpe-linux-x86_64-gpu}
-      - {name: wpe-android-bot-1, template: wpe-android-cross-build}
+      - {name: igalia-bot201, template: linux-x86_64-hetzner, tag: wpe-linux-64-bit-release-build, platform: wpe}
+      - {name: igalia-bot202, template: linux-x86_64-hetzner, tag: wpe-linux-64-bit-release-gcc-build, platform: wpe}
+      - {name: igalia-bot203, template: linux-x86_64-hetzner, tag: wpe-linux-64-bit-release-non-unified-build, platform: wpe}
+      - {name: igalia-bot204, template: linux-x86_64-hetzner, tag: wpe-linux-64bit-release-packaging-nightly, platform: wpe}
+      - {name: igalia-bot205, template: linux-x86_64-hetzner, tag: wpe-linux-64-bit-release-tests, platform: wpe}
+      - {name: igalia-bot206, template: linux-x86_64-hetzner, tag: wpe-linux-64-bit-release-tests-gpu, platform: wpe}
+      - {name: igalia-bot207, template: linux-x86_64-hetzner, tag: wpe-linux-64-bit-release-tests-skia-gpu, platform: wpe}
+      - {name: igalia-bot208, template: linux-x86_64-hetzner, tag: wpe-linux-64-bit-debug-tests, platform: wpe}
+      - {name: igalia-bot209, template: linux-x86_64-hetzner, tag: wpe-linux-64-bit-release-js-tests, platform: wpe}
+      - {name: igalia-bot210, template: linux-x86_64-hetzner, tag: wpe-linux-64-bit-release-webdriver-tests, platform: wpe}
+      - {name: igalia-bot211, template: linux-x86_64-hetzner, tag: wpe-linux-64-bit-release-mvt-tests, platform: wpe}
+      - {name: igalia-bot212, template: linux-x86_64-hetzner, tag: wpe-linux-64-bit-release-legacy-api-tests, platform: wpe}
+
+      - {name: igalia-bot301, template: linux-x86_64-hetzner, tag: wpe-android-arm64-bit-release-build, platform: wpe-android}
+
+      # FIXME: Rename these workers in a follow-up step.
+      - {name: gtk-linux-bot-8, template: linux-x86_64, tag: gtk-linux-64-bit-release-perf, platform: gtk-perf}
+      - {name: gtk-linux-bot-11, template: ubuntu-2204-x86_64, tag: gtk-linux-64-bit-release-ubuntu-2204-build, platform: gtk}
+      - {name: gtk-linux-bot-21, template: ubuntu-lts-x86_64, tag: gtk-linux-64-bit-release-ubuntu-lts-build, platform: gtk}
+      - {name: gtk-linux-bot-22, template: debian-stable-x86_64, tag: gtk-linux-64-bit-release-debian-stable-build, platform: gtk}
+
+      # FIXME: Rename these workers in a follow-up step.
+      - {name: wpe-linux-bot-10, template: ubuntu-2204-x86_64, tag: wpe-linux-64-bit-release-ubuntu-2204-build, platform: wpe}
+      - {name: wpe-linux-bot-11, template: ubuntu-lts-x86_64, tag: wpe-linux-64-bit-release-ubuntu-lts-build, platform: wpe}
+
+      # FIXME: Rename these workers in a follow-up step.
+      - {name: wpe-linux-bot-3, template: linux-arm64, tag: wpe-linux-arm64-bit-release-build, platform: wpe}
+      - {name: wpe-linux-bot-38, template: linux-arm64, tag: wpe-linux-arm64-bit-release-tests, platform: wpe}
+      - {name: wpe-linux-bot-39, template: linux-arm64, tag: wpe-linux-arm64-bit-release-js-tests, platform: wpe}
+      - {name: wpe-linux-bot-40, template: linux-arm64, tag: wpe-linux-arm64-bit-release-v252-buildandtest, platform: wpe}
+      - {name: wpe-linux-bot-41, template: linux-arm64, tag: wpe-linux-arm64-bit-release-v254-buildandtest, platform: wpe}
+
+      # FIXME: Rename these workers in a follow-up step.
+      - {name: wpe-linux-bot-17, template: rpi4-cross-build, tag: wpe-linux-rpi4-64bits-mesa-release-v252-perf-build, platform: wpe-rpi4-64bits-mesa-v252}
+      - {name: wpe-linux-bot-18, template: rpi4-cross-build, tag: wpe-linux-rpi4-64bits-mesa-release-perf-build, platform: wpe-rpi4-64bits-mesa}
+      - {name: wpe-linux-bot-42, template: rpi4-cross-build, tag: wpe-linux-rpi4-64bits-mesa-release-v254-perf-build, platform: wpe-rpi4-64bits-mesa-v254}
+      - {name: wpe-linux-bot-19, template: rpi4, tag: wpe-linux-rpi4-64bits-mesa-release-v252-perf-tests, platform: wpe-rpi4-64bits-mesa-v252}
+      - {name: wpe-linux-bot-20, template: rpi4, tag: wpe-linux-rpi4-64bits-mesa-release-v254-perf-tests, platform: wpe-rpi4-64bits-mesa-v254}
+      - {template: rpi4, prefix: wpe-linux-bot-, first: 21, count: 14, tag: wpe-linux-rpi4-64bits-mesa-release-perf-tests, platform: wpe-rpi4-64bits-mesa}
     each(w):
       $if: "'template' in w"
       then:
@@ -406,7 +371,7 @@ builders:
     platform: mac-golden-gate
     configuration: debug
     architectures: [arm64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'golden-gate-m1'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'mac-golden-gate-aircloud'\").name"}}
   - name: Apple-Golden-Gate-Debug-WK2-Site-Isolation-Tree-Tests
     factory: TestAllButJSCFactory
     platform: mac-golden-gate
@@ -487,15 +452,15 @@ builders:
     architectures: [x86_64, arm64]
     additionalArguments: ['--site-isolation']
     workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"name == 'bot10015'\").name"}}
-  - name: Apple-Tahoe-Safer-CPP-Checks
+  - name: Apple-Golden-Gate-Safer-CPP-Checks
     factory: SaferCPPStaticAnalyzerFactory
-    platform: mac-tahoe
+    platform: mac-golden-gate
     configuration: release
     architectures: [arm64]
     workernames:
       $flatten:
-        - {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'tahoe-m2pro'\").name"}}
-        - {$map: {$eval: "range(0, 2)"}, each(i): {$eval: "pop(workers, \"tag == 'mac-tahoe-aircloud'\").name"}}
+        - {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'safer-cpp-m2pro'\").name"}}
+        - {$map: {$eval: "range(0, 2)"}, each(i): {$eval: "pop(workers, \"tag == 'safer-cpp-aircloud'\").name"}}
   - name: Apple-Sequoia-Release-Build
     factory: BuildFactory
     platform: mac-sequoia
@@ -510,7 +475,7 @@ builders:
     configuration: release
     architectures: [x86_64, arm64]
     additionalArguments: ['--no-retry-failures', '--site-isolation-enabled-by-default']
-    workernames: {$map: {$eval: "range(0, 4)"}, each(i): {$eval: "pop(workers, \"tag == 'mac-sequoia-aircloud'\").name"}}
+    workernames: {$map: {$eval: "range(0, 3)"}, each(i): {$eval: "pop(workers, \"tag == 'mac-sequoia-aircloud'\").name"}}
   - name: Apple-Sequoia-Release-AppleSilicon-WK2-Tests
     factory: TestAllButJSCFactory
     platform: mac-sequoia
@@ -641,12 +606,12 @@ builders:
     device_model: ipad
     additionalArguments: ['--no-retry-failures', '--no-sample-on-timeout', '--child-processes=6']
     workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'golden-gate-m2pro'\").name"}}
-  - name: Apple-iOS-26-Safer-CPP-Checks
+  - name: Apple-iOS-27-Safer-CPP-Checks
     factory: SaferCPPStaticAnalyzerFactory
-    platform: ios-26
+    platform: ios-27
     configuration: release
     architectures: [arm64]
-    workernames: {$map: {$eval: "range(0, 2)"}, each(i): {$eval: "pop(workers, \"tag == 'tahoe-m4pro'\").name"}}
+    workernames: {$map: {$eval: "range(0, 2)"}, each(i): {$eval: "pop(workers, \"tag == 'safer-cpp-m4pro'\").name"}}
   - name: Apple-visionOS-27-Release-Build
     factory: BuildFactory
     platform: visionos-27
@@ -713,90 +678,90 @@ builders:
     configuration: release
     architectures: [x86_64]
     triggers: [gtk-linux-64-release-tests, gtk-linux-64-release-tests-js, gtk-linux-64-release-tests-webdriver, gtk-linux-64-release-tests-mvt]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-64-bit-release-build'\").name"}}
   - name: GTK-Linux-64-bit-Release-Perf-Build
     factory: BuildFactory
     platform: gtk-perf
     configuration: release
     architectures: [x86_64]
     triggers: [gtk-linux-64-release-perf-tests]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-perf'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-64-bit-release-perf-build'\").name"}}
   - name: GTK-Linux-64-bit-Release-Tests
     factory: TestAllButJSCFactory
     platform: gtk
     configuration: release
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-64-bit-release-tests'\").name"}}
   - name: GTK-Linux-64-bit-Release-JS-Tests
     factory: TestJSFactory
     platform: gtk
     configuration: release
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-64-bit-release-js-tests'\").name"}}
   - name: GTK-Linux-64-bit-Release-WebDriver-Tests
     factory: TestWebDriverFactory
     platform: gtk
     configuration: release
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-64-bit-release-webdriver-tests'\").name"}}
   - name: GTK-Linux-64-bit-Debug-Tests
     factory: BuildAndTestAllButJSCFactory
     platform: gtk
     configuration: debug
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-64-bit-debug-tests'\").name"}}
   - name: GTK-Linux-64-bit-Release-Perf
     factory: DownloadAndPerfTestFactory
     platform: gtk-perf
     configuration: release
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-perf'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-64-bit-release-perf'\").name"}}
   - name: GTK-Linux-64-bit-Release-Debian-Stable-Build
     factory: NoInstallDependenciesBuildFactory
     platform: gtk
     configuration: release
     architectures: [x86_64]
     additionalArguments: ['--no-experimental-features']
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-debian-stable'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-64-bit-release-debian-stable-build'\").name"}}
   - name: GTK-Linux-64-bit-Release-Ubuntu-2204-Build
     factory: NoInstallDependenciesBuildFactory
     platform: gtk
     configuration: release
     architectures: [x86_64]
     additionalArguments: ['--no-experimental-features']
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-ubuntu-2204'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-64-bit-release-ubuntu-2204-build'\").name"}}
   - name: GTK-Linux-64-bit-Release-Ubuntu-LTS-Build
     factory: NoInstallDependenciesBuildFactory
     platform: gtk
     configuration: release
     architectures: [x86_64]
     additionalArguments: ['--no-experimental-features']
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-ubuntu-lts'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-64-bit-release-ubuntu-lts-build'\").name"}}
   - name: GTK-Linux-64bit-Release-Packaging-Nightly
     factory: BuildAndGenerateMiniBrowserJSCBundleFactory
     platform: gtk
     configuration: release
     architectures: [x86_64]
     additionalArguments: ['--no-bubblewrap-sandbox']
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-64bit-release-packaging-nightly'\").name"}}
   - name: GTK-Linux-64-bit-Release-GTK3-Build
     factory: BuildFactory
     platform: gtk-3
     configuration: release
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-64-bit-release-gtk3-build'\").name"}}
   - name: GTK-Linux-64-bit-Release-GCC-Build
     factory: BuildFactory
     platform: gtk
     configuration: release
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-64-bit-release-gcc-build'\").name"}}
   - name: GTK-Linux-64-bit-Release-MVT-Tests
     factory: TestMVTFactory
     platform: gtk
     configuration: release
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-linux-64-bit-release-mvt-tests'\").name"}}
   - name: Windows-64-bit-Release-Build
     factory: BuildFactory
     platform: win
@@ -810,7 +775,7 @@ builders:
     platform: win
     configuration: release
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'win-release'\").name"}}
+    workernames: {$map: {$eval: "range(0, 2)"}, each(i): {$eval: "pop(workers, \"tag == 'win-release'\").name"}}
   - name: Windows-64-bit-Debug-Build
     factory: BuildFactory
     platform: win
@@ -824,7 +789,7 @@ builders:
     platform: win
     configuration: debug
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'win-debug'\").name"}}
+    workernames: {$map: {$eval: "range(0, 2)"}, each(i): {$eval: "pop(workers, \"tag == 'win-debug'\").name"}}
   - name: PlayStation-Debug-Build
     factory: BuildFactory
     platform: playstation
@@ -842,73 +807,80 @@ builders:
     platform: wpe
     configuration: release
     architectures: [x86_64]
-    triggers: [wpe-linux-64-release-tests, wpe-linux-64-release-tests-gpu, wpe-linux-64-release-tests-js, wpe-linux-64-release-tests-webdriver, wpe-linux-64-release-tests-mvt, wpe-linux-64-release-legacy-api-tests]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-x86_64'\").name"}}
+    triggers: [wpe-linux-64-release-tests, wpe-linux-64-release-tests-gpu, wpe-linux-64-release-tests-skia-gpu, wpe-linux-64-release-tests-js, wpe-linux-64-release-tests-webdriver, wpe-linux-64-release-tests-mvt, wpe-linux-64-release-legacy-api-tests]
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-64-bit-release-build'\").name"}}
   - name: WPE-Linux-64-bit-Release-Tests
     factory: TestAllButJSCFactory
     platform: wpe
     configuration: release
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-64-bit-release-tests'\").name"}}
   - name: WPE-Linux-64-bit-Release-Tests-GPU
     factory: TestLayoutFactory
     platform: wpe
     configuration: release
     architectures: [x86_64]
     additionalArguments: ['--gl-rendering-backend=gpu']
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-x86_64-gpu'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-64-bit-release-tests-gpu'\").name"}}
+  - name: WPE-Linux-64-bit-Release-Tests-Skia-GPU
+    factory: TestLayoutFactory
+    platform: wpe
+    configuration: release
+    architectures: [x86_64]
+    additionalArguments: ['--gl-rendering-backend=gpu', '--skia-rendering-backend=gpu']
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-64-bit-release-tests-skia-gpu'\").name"}}
   - name: WPE-Linux-64-bit-Release-JS-Tests
     factory: TestJSFactory
     platform: wpe
     configuration: release
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-64-bit-release-js-tests'\").name"}}
   - name: WPE-Linux-64-bit-Debug-Tests
     factory: BuildAndTestAllButJSCFactory
     platform: wpe
     configuration: debug
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-64-bit-debug-tests'\").name"}}
   - name: WPE-Linux-64bit-Release-Packaging-Nightly
     factory: BuildAndGenerateMiniBrowserBundleFactory
     platform: wpe
     configuration: release
     architectures: [x86_64]
     additionalArguments: ['--no-bubblewrap-sandbox']
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-64bit-release-packaging-nightly'\").name"}}
   - name: WPE-Linux-64-bit-Release-Non-Unified-Build
     factory: BuildFactory
     platform: wpe
     configuration: release
     architectures: [x86_64]
     additionalArguments: ['--cmakeargs=-DENABLE_UNIFIED_BUILDS=OFF']
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-64-bit-release-non-unified-build'\").name"}}
   - name: WPE-Linux-64-bit-Release-Ubuntu-2204-Build
     factory: NoInstallDependenciesBuildFactory
     platform: wpe
     configuration: release
     architectures: [x86_64]
     additionalArguments: ['--no-experimental-features']
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-ubuntu-2204'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-64-bit-release-ubuntu-2204-build'\").name"}}
   - name: WPE-Linux-64-bit-Release-Ubuntu-LTS-Build
     factory: NoInstallDependenciesBuildFactory
     platform: wpe
     configuration: release
     architectures: [x86_64]
     additionalArguments: ['--no-experimental-features']
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-ubuntu-lts'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-64-bit-release-ubuntu-lts-build'\").name"}}
   - name: WPE-Linux-64-bit-Release-GCC-Build
     factory: BuildFactory
     platform: wpe
     configuration: release
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-64-bit-release-gcc-build'\").name"}}
   - name: WPE-Linux-64-bit-Release-WebDriver-Tests
     factory: TestWebDriverFactory
     platform: wpe
     configuration: release
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-64-bit-release-webdriver-tests'\").name"}}
   - name: WPE-Linux-RPi4-64bits-Mesa-Release-v252-Perf-Build
     factory: CrossTargetBuildFactory
     platform: wpe-rpi4-64bits-mesa-v252
@@ -916,7 +888,7 @@ builders:
     architectures: [arm64]
     additionalArguments: ['--cross-target=rpi4-64bits-mesa']
     triggers: [wpe-linux-rpi4-64-mesa-release-v252-perf-tests]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-rpi4-cross-build'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-rpi4-64bits-mesa-release-v252-perf-build'\").name"}}
   - name: WPE-Linux-RPi4-64bits-Mesa-Release-v254-Perf-Build
     factory: CrossTargetBuildFactory
     platform: wpe-rpi4-64bits-mesa-v254
@@ -924,7 +896,7 @@ builders:
     architectures: [arm64]
     additionalArguments: ['--cross-target=rpi4-64bits-mesa']
     triggers: [wpe-linux-rpi4-64-mesa-release-v254-perf-tests]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-rpi4-cross-build'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-rpi4-64bits-mesa-release-v254-perf-build'\").name"}}
   - name: WPE-Linux-RPi4-64bits-Mesa-Release-Perf-Build
     factory: CrossTargetBuildFactory
     platform: wpe-rpi4-64bits-mesa
@@ -932,76 +904,76 @@ builders:
     architectures: [arm64]
     additionalArguments: ['--cross-target=rpi4-64bits-mesa']
     triggers: [wpe-linux-rpi4-64-mesa-release-perf-tests]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-rpi4-cross-build'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-rpi4-64bits-mesa-release-perf-build'\").name"}}
   - name: WPE-Linux-RPi4-64bits-Mesa-Release-v252-Perf-Tests
     factory: CrossTargetDownloadAndPerfTestFactory
     platform: wpe-rpi4-64bits-mesa-v252
     configuration: release
     architectures: [arm64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-rpi4'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-rpi4-64bits-mesa-release-v252-perf-tests'\").name"}}
   - name: WPE-Linux-RPi4-64bits-Mesa-Release-v254-Perf-Tests
     factory: CrossTargetDownloadAndPerfTestFactory
     platform: wpe-rpi4-64bits-mesa-v254
     configuration: release
     architectures: [arm64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-rpi4'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-rpi4-64bits-mesa-release-v254-perf-tests'\").name"}}
   - name: WPE-Linux-RPi4-64bits-Mesa-Release-Perf-Tests
     factory: CrossTargetDownloadAndPerfTestFactory
     platform: wpe-rpi4-64bits-mesa
     configuration: release
     architectures: [arm64]
-    workernames: {$map: {$eval: "range(0, 14)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-rpi4'\").name"}}
+    workernames: {$map: {$eval: "range(0, 14)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-rpi4-64bits-mesa-release-perf-tests'\").name"}}
   - name: WPE-Linux-64-bit-Release-MVT-Tests
     factory: TestMVTFactory
     platform: wpe
     configuration: release
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-64-bit-release-mvt-tests'\").name"}}
   - name: WPE-Linux-64-bit-Release-Legacy-API-Tests
     factory: TestLayoutAndAPIOnlyFactory
     platform: wpe
     configuration: release
     architectures: [x86_64]
     additionalArguments: ['--wpe-legacy-api']
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-x86_64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-64-bit-release-legacy-api-tests'\").name"}}
   - name: WPE-Linux-ARM64-bit-Release-Build
     factory: BuildFactory
     platform: wpe
     configuration: release
     architectures: [arm64]
     triggers: [wpe-linux-arm64-release-tests, wpe-linux-arm64-release-tests-js]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-arm64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-arm64-bit-release-build'\").name"}}
   - name: WPE-Linux-ARM64-bit-Release-Tests
     factory: TestAllButJSCFactory
     platform: wpe
     configuration: release
     architectures: [arm64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-arm64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-arm64-bit-release-tests'\").name"}}
   - name: WPE-Linux-ARM64-bit-Release-JS-Tests
     factory: TestJSFactory
     platform: wpe
     configuration: release
     architectures: [arm64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-arm64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-arm64-bit-release-js-tests'\").name"}}
   - name: WPE-Linux-ARM64-bit-Release-v252-BuildAndTest
     factory: BuildAndTestAllPlusTest262WebDriverMVTFactory
     platform: wpe
     configuration: release
     architectures: [arm64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-arm64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-arm64-bit-release-v252-buildandtest'\").name"}}
   - name: WPE-Linux-ARM64-bit-Release-v254-BuildAndTest
     factory: BuildAndTestAllPlusTest262WebDriverMVTFactory
     platform: wpe
     configuration: release
     architectures: [arm64]
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-arm64'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-linux-arm64-bit-release-v254-buildandtest'\").name"}}
   - name: WPE-Android-ARM64-bit-Release-Build
     factory: BuildFactory
     platform: wpe-android
     configuration: release
     architectures: [arm64]
     additionalArguments: ['--android', '--asserts']
-    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-android-cross-build'\").name"}}
+    workernames: {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-android-arm64-bit-release-build'\").name"}}
 
 unusedWorkers:
   $map: {$eval: workers}
@@ -1027,7 +999,7 @@ schedulers:
     platform: mac-golden-gate
     branch: main
     treeStableTimer: 45.0
-    builderNames: [Apple-Golden-Gate-Release-Build, Apple-Golden-Gate-Debug-Build, Apple-Golden-Gate-LLINT-CLoop-BuildAndTest, Apple-Golden-Gate-AppleSilicon-O3-Debug-JSC-BuildAndTest]
+    builderNames: [Apple-Golden-Gate-Release-Build, Apple-Golden-Gate-Debug-Build, Apple-Golden-Gate-LLINT-CLoop-BuildAndTest, Apple-Golden-Gate-AppleSilicon-O3-Debug-JSC-BuildAndTest, Apple-Golden-Gate-Safer-CPP-Checks]
   - type: Triggerable
     name: golden-gate-release-applesilicon-tests-wk2
     builderNames: [Apple-Golden-Gate-Release-AppleSilicon-WK2-Tests]
@@ -1053,7 +1025,7 @@ schedulers:
     platform: mac-tahoe
     branch: main
     treeStableTimer: 45.0
-    builderNames: [Apple-Tahoe-Release-Build, Apple-Tahoe-Debug-Build, Apple-Tahoe-Safer-CPP-Checks]
+    builderNames: [Apple-Tahoe-Release-Build, Apple-Tahoe-Debug-Build]
   - type: Triggerable
     name: tahoe-release-tests-wk2
     builderNames: [Apple-Tahoe-Release-WK2-Tests]
@@ -1108,7 +1080,12 @@ schedulers:
     platform: ios-26
     branch: main
     treeStableTimer: 45.0
-    builderNames: [Apple-iOS-26-Release-Build, Apple-iOS-26-Safer-CPP-Checks]
+    builderNames: [Apple-iOS-26-Release-Build]
+  - type: PlatformSpecificScheduler
+    platform: ios-27
+    branch: main
+    treeStableTimer: 45.0
+    builderNames: [Apple-iOS-27-Safer-CPP-Checks]
   - type: PlatformSpecificScheduler
     platform: ios-simulator-27
     branch: main
@@ -1192,6 +1169,9 @@ schedulers:
   - type: Triggerable
     name: wpe-linux-64-release-tests-gpu
     builderNames: [WPE-Linux-64-bit-Release-Tests-GPU]
+  - type: Triggerable
+    name: wpe-linux-64-release-tests-skia-gpu
+    builderNames: [WPE-Linux-64-bit-Release-Tests-Skia-GPU]
   - type: Triggerable
     name: wpe-linux-64-release-legacy-api-tests
     builderNames: [WPE-Linux-64-bit-Release-Legacy-API-Tests]

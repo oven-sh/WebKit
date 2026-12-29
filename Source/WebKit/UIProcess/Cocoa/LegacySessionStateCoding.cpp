@@ -319,7 +319,7 @@ static void encodeFrameStateNode(HistoryEntryDataEncoder& encoder, const FrameSt
 {
     encoder << static_cast<uint64_t>(frameState.children.size());
 
-    for (auto& childFrameState : borrow(frameState.children)) {
+    for (Ref childFrameState : borrow(frameState.children)) {
         encoder << childFrameState->originalURLString;
         encoder << childFrameState->urlString;
 
@@ -450,7 +450,7 @@ static RetainPtr<CFDictionaryRef> encodeSessionHistory(const BackForwardListStat
         }).get()));
 
         // We allow the first item to be unlimited in size. We refrain from serializing the data for subsequent items if they would cause us to trip over the maximumSessionStateDataSize limit.
-        if (auto data = totalDataSize <= maximumSessionStateDataSize ? encodeSessionHistoryEntryData(frameState) : nullptr) {
+        if (auto data = totalDataSize <= maximumSessionStateDataSize ? encodeSessionHistoryEntryData(protect(frameState)) : nullptr) {
             totalDataSize += CFDataGetLength(data.get());
             if (totalDataSize <= maximumSessionStateDataSize || !CFArrayGetCount(entries.get()))
                 CFDictionarySetValue(entryDictionary.get(), sessionHistoryEntryDataKey, data.get());
@@ -474,7 +474,7 @@ static RetainPtr<CFDictionaryRef> encodeSessionHistory(const BackForwardListStat
 RefPtr<API::Data> encodeLegacySessionState(const SessionState& sessionState)
 {
     auto sessionHistoryDictionary = encodeSessionHistory(sessionState.backForwardListState);
-    auto provisionalURLString = sessionState.provisionalURL.isNull() ? nullptr : sessionState.provisionalURL.string().createCFString();
+    auto provisionalURLString = sessionState.provisionalURL.isNull() ? nullptr : createCFString(sessionState.provisionalURL.string());
     RetainPtr<CFNumberRef> renderTreeSizeNumber(adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &sessionState.renderTreeSize)));
     RetainPtr<CFBooleanRef> isAppInitiated = sessionState.isAppInitiated ? kCFBooleanTrue : kCFBooleanFalse;
 
@@ -1155,7 +1155,7 @@ bool decodeLegacySessionState(std::span<const uint8_t> data, SessionState& sessi
     }
 
     if (RetainPtr provisionalURLString = dynamic_cf_cast<CFStringRef>(CFDictionaryGetValue(sessionStateDictionary.get(), provisionalURLKey))) {
-        sessionState.provisionalURL = URL { provisionalURLString.get() };
+        sessionState.provisionalURL = URL { StringImpl::create(provisionalURLString.get()) };
         if (!sessionState.provisionalURL.isValid())
             return false;
     }

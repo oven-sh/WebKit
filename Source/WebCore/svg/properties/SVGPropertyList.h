@@ -56,7 +56,7 @@ protected:
 
     void detachItems() override
     {
-        for (auto& item : m_items)
+        for (Ref item : m_items)
             item->detach();
     }
 
@@ -74,8 +74,9 @@ protected:
         return m_items.at(index).copyRef();
     }
 
-    Ref<PropertyType> insertAt(unsigned index, Ref<PropertyType>&& newItem) override
+    Ref<PropertyType> insertAt(unsigned index, Ref<PropertyType>&& newItemMoveIn) override
     {
+        Ref newItem = WTF::move(newItemMoveIn);
         ASSERT(index <= size());
 
         // Spec: if newItem is not a detached object, then set newItem to be
@@ -89,13 +90,14 @@ protected:
         return at(index);
     }
 
-    Ref<PropertyType> replaceAt(unsigned index, Ref<PropertyType>&& newItem) override
+    Ref<PropertyType> replaceAt(unsigned index, Ref<PropertyType>&& newItemMoveIn) override
     {
+        Ref newItem = WTF::move(newItemMoveIn);
         ASSERT(index < size());
         Ref<PropertyType>& item = m_items[index];
 
         // Spec: Detach item.
-        item->detach();
+        protect(item)->detach();
 
         // Spec: if newItem is not a detached object, then set newItem to be
         // a clone object of newItem.
@@ -105,7 +107,7 @@ protected:
             item = WTF::move(newItem);
 
         // Spec: Attach newItem to the list object.
-        item->attach(this, m_access);
+        protect(item)->attach(this, m_access);
         return at(index);
     }
 
@@ -120,8 +122,9 @@ protected:
         return item;
     }
 
-    Ref<PropertyType> append(Ref<PropertyType>&& newItem) override
+    Ref<PropertyType> append(Ref<PropertyType>&& newItemMoveIn) override
     {
+        Ref newItem = WTF::move(newItemMoveIn);
         // Spec: if newItem is not a detached object, then set newItem to be
         // a clone object of newItem.
         if (newItem->isAttached())

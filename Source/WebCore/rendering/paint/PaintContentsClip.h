@@ -30,7 +30,9 @@
 
 namespace WebCore {
 
-class RenderBox;
+namespace DisplayIterator {
+class UnfragmentedBox;
+}
 
 namespace Paint {
 
@@ -54,14 +56,21 @@ constexpr ContentsClipPhases contentsClipPhases(PaintPhase phase)
     }
 }
 
+// Painting leaves an overflow clip to the box's self-painting layer, the event region ignores the control clip, and hit
+// testing includes the overlay scrollbars.
+enum class ContentsClipUse : uint8_t { Painting, EventRegion, HitTesting };
+
+bool clipsContents(const DisplayIterator::UnfragmentedBox&, ContentsClipUse);
+LayoutRect contentsClipRect(const DisplayIterator::UnfragmentedBox&, const LayoutPoint& origin, ContentsClipUse, PaintPhase = PaintPhase::BlockBackground);
+
 // Whether the box clips its contents in the phase.
-bool hasContentsClip(const RenderBox&, PaintPhase);
-void pushContentsClip(const RenderBox&, PaintInfo&, const LayoutPoint& paintOffset);
-void popContentsClip(const RenderBox&, PaintInfo&);
+bool hasContentsClip(const DisplayIterator::UnfragmentedBox&, PaintPhase);
+void pushContentsClip(const DisplayIterator::UnfragmentedBox&, PaintInfo&, const LayoutPoint& origin);
+void popContentsClip(const DisplayIterator::UnfragmentedBox&, PaintInfo&);
 
 // Calls paintPhase(paintInfo) for each part of the current phase, with the box's contents clip around the clipped part.
 template<typename PaintPhaseFunction>
-void paintWithContentsClip(const RenderBox& box, PaintInfo& paintInfo, const LayoutPoint& paintOffset, NOESCAPE const PaintPhaseFunction& paintPhase)
+void paintWithContentsClip(const DisplayIterator::UnfragmentedBox& box, PaintInfo& paintInfo, const LayoutPoint& origin, NOESCAPE const PaintPhaseFunction& paintPhase)
 {
     auto phase = paintInfo.phase;
     if (!hasContentsClip(box, phase)) {
@@ -74,7 +83,7 @@ void paintWithContentsClip(const RenderBox& box, PaintInfo& paintInfo, const Lay
         paintPhase(paintInfo);
     }
     paintInfo.phase = phases.clipped;
-    pushContentsClip(box, paintInfo, paintOffset);
+    pushContentsClip(box, paintInfo, origin);
     paintPhase(paintInfo);
     popContentsClip(box, paintInfo);
     if (phases.unclippedAfter) {

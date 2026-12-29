@@ -21,9 +21,10 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 // THE POSSIBILITY OF SUCH DAMAGE.
 
+import CoreGraphics
 import Metal
 import OSLog
-import WebKit
+@_spi(WebKitSwift) import WebKit
 import simd
 
 typealias NodeIdentifier = UInt64
@@ -486,6 +487,7 @@ private let portalQuadCoplanarDistanceTolerance: Float = 2e-6
 private struct PortalQuadInstance {
     let index: Int
     let instance: LowLevelMeshInstance
+    let meshResourceIdentifier: WKBridgeTypedResourceId
     let contentTextureIdentifier: WKBridgeTypedResourceId
 }
 
@@ -518,7 +520,14 @@ private func portalQuadInstances(
 
         for entry in entries {
             if let index = indexByInstance[ObjectIdentifier(entry.instance)] {
-                portalQuads.append(PortalQuadInstance(index: index, instance: entry.instance, contentTextureIdentifier: textureIdentifier))
+                portalQuads.append(
+                    PortalQuadInstance(
+                        index: index,
+                        instance: entry.instance,
+                        meshResourceIdentifier: identifier,
+                        contentTextureIdentifier: textureIdentifier
+                    )
+                )
             }
         }
     }
@@ -803,6 +812,16 @@ extension WKBridgeUSDConfiguration {
     }
 }
 
+private final class CachedEnvironmentMap {
+    let diffuse: LowLevelTextureResource
+    let specular: LowLevelTextureResource
+
+    init(diffuse: LowLevelTextureResource, specular: LowLevelTextureResource) {
+        self.diffuse = diffuse
+        self.specular = specular
+    }
+}
+
 @objc
 @implementation
 extension WKBridgeReceiver {
@@ -826,7 +845,13 @@ extension WKBridgeReceiver {
     @nonobjc
     fileprivate let lightingArguments: LowLevelArgumentTable
     @nonobjc
-    fileprivate var lightingArgumentBuffer: LowLevelArgumentTable?
+    fileprivate var currentDiffuseTexture: LowLevelTextureResource?
+    @nonobjc
+    fileprivate var currentSpecularTexture: LowLevelTextureResource?
+    @nonobjc
+    fileprivate let cachedEnvironmentMaps: NSCache<NSString, CachedEnvironmentMap>
+    @nonobjc
+    fileprivate var lastRenderCommandBuffer: (any MTLCommandBuffer)?
 
     @nonobjc
     fileprivate final var renderTarget: LowLevelRenderTarget.Descriptor {
@@ -876,9 +901,18 @@ extension WKBridgeReceiver {
 
     @nonobjc
     fileprivate var portalContentRanks: [WKBridgeTypedResourceId: Int] = [:]
+    @nonobjc
+    fileprivate var selectedPortalContentTextures: [WKBridgeTypedResourceId] = []
+    @nonobjc
+    fileprivate var transparentDepthSeedTexture: LowLevelTextureResource?
+    @nonobjc
+    fileprivate var depthSeedPlaneState:
+        (meshIdentifier: WKBridgeTypedResourceId, instance: LowLevelMeshInstance, array: LowLevelMeshInstanceArray)?
 
     @nonobjc
     fileprivate var textureHashesAndResources: [WKBridgeTypedResourceId: (String, LowLevelTextureResource)] = [:]
+    @nonobjc
+    fileprivate var pendingPortalContentConversions: [WKBridgeTypedResourceId: (texture: any MTLTexture, forceOpaque: Bool)] = [:]
 
     @nonobjc
     fileprivate var dontCaptureAgain: Bool = false
@@ -929,6 +963,9 @@ extension WKBridgeReceiver {
         self.device = configuration.device
         self.skyboxGenerator = SkyboxGenerator(device: configuration.device)
         self.imageBasedLightTextureGenerator = ImageBasedLightTextureGenerator(device: configuration.device)
+        let cachedEnvironmentMaps = NSCache<NSString, CachedEnvironmentMap>()
+        cachedEnvironmentMaps.countLimit = 4
+        self.cachedEnvironmentMaps = cachedEnvironmentMaps
         self.commandQueue = configuration.commandQueue
         self.deformationContext = try LowLevelDeformationContext(configuration.device)
         let residencyDescriptor = MTLResidencySetDescriptor()
@@ -1001,6 +1038,38 @@ extension WKBridgeReceiver {
 
     @objc(renderWithTexture:commandBuffer:)
     func render(with texture: any MTLTexture, commandBuffer: any MTLCommandBuffer) {
+        render(with: texture, selectionMaskTexture: nil, commandBuffer: commandBuffer)
+    }
+
+    @nonobjc
+    private final func flushPendingPortalContentConversions(commandBuffer: any MTLCommandBuffer) {
+        guard !pendingPortalContentConversions.isEmpty else {
+            return
+        }
+        let conversions = pendingPortalContentConversions
+        pendingPortalContentConversions.removeAll(keepingCapacity: true)
+        for (identifier, conversion) in conversions {
+            guard let textureResource = textureHashesAndResources[identifier]?.1 else {
+                continue
+            }
+            let outTexture = textureResource.replace(commandBuffer: commandBuffer, memoryOwner: memoryOwner)
+            do {
+                try appRenderer.convertPortalContent(
+                    source: conversion.texture,
+                    destination: outTexture,
+                    isOpaque: conversion.forceOpaque,
+                    commandBuffer: commandBuffer
+                )
+            } catch {
+                logError("could not convert the portal content texture: \(error)")
+            }
+        }
+    }
+
+    @objc(renderWithTexture:selectionMaskTexture:commandBuffer:)
+    func render(with texture: any MTLTexture, selectionMaskTexture: (any MTLTexture)?, commandBuffer: any MTLCommandBuffer) {
+        flushPendingPortalContentConversions(commandBuffer: commandBuffer)
+
         // Apply the latest model transform and the mesh's node transform to every
         // mesh instance, composed with each instance's original USD-space transform.
         for (identifier, entries) in meshToMeshInstances {
@@ -1067,14 +1136,40 @@ extension WKBridgeReceiver {
             portalContentRanks: portalContentRanks
         )
 
+        var primarySelectedQuadIndex: Int?
+        var depthSeedMeshInstances: LowLevelMeshInstanceArray?
+        var selectedQuadIndices: Set<Int> = []
+        if selectionMaskTexture != nil, !selectedPortalContentTextures.isEmpty {
+            let selectedSet = Set(selectedPortalContentTextures)
+            var primaryQuad: PortalQuadInstance?
+            for quad in portalQuads where selectedSet.contains(quad.contentTextureIdentifier) {
+                selectedQuadIndices.insert(quad.index)
+                if primaryQuad == nil, quad.contentTextureIdentifier == selectedPortalContentTextures[0] {
+                    primaryQuad = quad
+                }
+            }
+            if primaryQuad == nil {
+                primaryQuad = portalQuads.first(where: { selectedSet.contains($0.contentTextureIdentifier) })
+            }
+            if let primaryQuad {
+                primarySelectedQuadIndex = primaryQuad.index
+                depthSeedMeshInstances = ensureDepthSeedMeshInstances(for: primaryQuad)
+            }
+        }
+
         do {
             try appRenderer.render(
                 meshInstances: meshInstancePool.meshInstances,
                 texture: texture,
+                selectionMaskTexture: selectionMaskTexture,
                 commandBuffer: commandBuffer,
                 portalQuads: Set(portalQuads.map(\.index)),
-                coplanarGroups: orderCoplanarPortalQuads(portalQuads, portalContentRanks: portalContentRanks)
+                coplanarGroups: orderCoplanarPortalQuads(portalQuads, portalContentRanks: portalContentRanks),
+                primarySelectedQuadIndex: primarySelectedQuadIndex,
+                depthSeedMeshInstances: depthSeedMeshInstances,
+                selectedPortalQuads: selectedQuadIndices
             )
+            lastRenderCommandBuffer = commandBuffer
         } catch {
             logError("failed to render \(error)")
         }
@@ -1188,6 +1283,86 @@ extension WKBridgeReceiver {
         portalContentRanks = ranks
     }
 
+    @objc(setSelectedPortalContentTextures:)
+    func setSelectedPortalContentTextures(_ identifiers: [WKBridgeTypedResourceId]) {
+        selectedPortalContentTextures = identifiers
+    }
+
+    @nonobjc
+    private final func ensureDepthSeedMeshInstances(for quad: PortalQuadInstance) -> LowLevelMeshInstanceArray? {
+        guard let meshResource = meshResources[quad.meshResourceIdentifier] else {
+            return nil
+        }
+
+        var planeTransform = quad.instance.transform
+        planeTransform.columns.0 *= 16
+        planeTransform.columns.1 *= 16
+
+        if let existing = depthSeedPlaneState, existing.meshIdentifier == quad.meshResourceIdentifier {
+            existing.instance.transform = planeTransform
+            return existing.array
+        }
+
+        do {
+            let transparentTexture: LowLevelTextureResource
+            if let cached = transparentDepthSeedTexture {
+                transparentTexture = cached
+            } else {
+                let created = makeSolidColorTextureResource(
+                    renderContext,
+                    commandQueue: commandQueue,
+                    device: device,
+                    memoryOwner: memoryOwner,
+                    pixel: [0, 0, 0, 0]
+                )
+                transparentDepthSeedTexture = created
+                transparentTexture = created
+            }
+
+            let material = try makePortalChildQuadMaterial(
+                renderContext: renderContext,
+                contentTextureIdentifier: nil,
+                textureHashesAndResources: [:],
+                fallbackTexture: transparentTexture
+            )
+            let pipeline = try renderContext.makeRenderPipelineState(
+                descriptor: .init(
+                    mesh: meshResource.descriptor,
+                    material: material.resource,
+                    renderTargets: [renderTarget],
+                    blending: .sourceOver
+                )
+            )
+            let meshPart = try renderContext.makeMeshPart(
+                resource: meshResource,
+                indexOffset: 0,
+                indexCount: 12,
+                primitive: .triangle,
+                windingOrder: .counterClockwise,
+                bounds: .init(
+                    boxMin: [-0.5, -0.5, -0.01],
+                    boxMax: [0.5, 0.5, 0.01]
+                )
+            )
+            let instance = try renderContext.makeMeshInstance(
+                meshPart: meshPart,
+                pipeline: pipeline,
+                geometryArguments: material.geometryArguments,
+                surfaceArguments: material.surfaceArguments,
+                lightingArguments: material.lightingArguments ?? lightingArguments,
+                transform: planeTransform,
+                sortCategory: .transparent
+            )
+            let array = try renderContext.makeMeshInstanceArray(renderTargets: .init([renderTarget]), count: 1)
+            try array.setMeshInstance(instance, index: 0)
+            depthSeedPlaneState = (quad.meshResourceIdentifier, instance, array)
+            return array
+        } catch {
+            logError("failed to create depth seed mesh instance \(error)")
+            return nil
+        }
+    }
+
     @objc(updatePortalContentTexture:texture:forceOpaque:)
     func updatePortalContentTexture(_ identifier: WKBridgeTypedResourceId, texture: any MTLTexture, forceOpaque: Bool) -> Bool {
         var resourceDescriptor = LowLevelTextureResource.Descriptor.from(
@@ -1208,27 +1383,10 @@ extension WKBridgeReceiver {
             return false
         }
 
-        guard let commandBuffer = commandQueue.makeCommandBuffer() else {
-            logError("could not create the portal content command buffer")
-            return false
-        }
+        // Defer encoding convertPortalContent onto the render commandBuffer so compute writes
+        // and LowLevelRenderer fragment reads execute strictly ordered in the same command buffer.
+        pendingPortalContentConversions[identifier] = (texture: texture, forceOpaque: forceOpaque)
 
-        let outTexture = textureResource.replace(commandBuffer: commandBuffer, memoryOwner: memoryOwner)
-        var didConvert = true
-        do {
-            try appRenderer.convertPortalContent(
-                source: texture,
-                destination: outTexture,
-                isOpaque: forceOpaque,
-                commandBuffer: commandBuffer
-            )
-        } catch {
-            logError("could not convert the portal content texture: \(error)")
-            didConvert = false
-        }
-        commandBuffer.commit()
-
-        guard didConvert else { return false }
         guard needsNewTexture else { return true }
 
         textureHashesAndResources[identifier] = (WKBridgePortalChildQuadGraphName, textureResource)
@@ -1268,6 +1426,9 @@ extension WKBridgeReceiver {
                 meshNodes.removeValue(forKey: meshId)
                 meshResourceToMaterials.removeValue(forKey: meshId)
                 meshResourceToDeformationContext.removeValue(forKey: meshId)
+                if depthSeedPlaneState?.meshIdentifier == meshId {
+                    depthSeedPlaneState = nil
+                }
             }
 
             for materialId in materialRemovals {
@@ -1278,6 +1439,7 @@ extension WKBridgeReceiver {
             for textureId in textureRemovals {
                 logInfo("texture destroyed: \(textureId)")
                 textureHashesAndResources.removeValue(forKey: textureId)
+                pendingPortalContentConversions.removeValue(forKey: textureId)
             }
         } catch {
             logError("\(error)")
@@ -1458,14 +1620,36 @@ extension WKBridgeReceiver {
     func setPlaying(_ play: Bool) {
     }
 
+    @nonobjc
+    private final func applyLightingTextures(
+        diffuse: LowLevelTextureResource,
+        specular: LowLevelTextureResource,
+        waitForLastRender: Bool
+    ) throws {
+        if waitForLastRender {
+            lastRenderCommandBuffer?.waitUntilCompleted()
+            lastRenderCommandBuffer = nil
+        }
+        currentDiffuseTexture = diffuse
+        currentSpecularTexture = specular
+        try lightingArguments.setTexture(diffuse, at: 0)
+        try lightingArguments.setTexture(specular, at: 1)
+    }
+
     func setEnvironmentMap(_ textureData: WKBridgeUpdateTexture) {
         do {
+            let cacheKey = textureData.hashString as NSString
+            if cacheKey.length > 0, let cached = cachedEnvironmentMaps.object(forKey: cacheKey) {
+                try applyLightingTextures(diffuse: cached.diffuse, specular: cached.specular, waitForLastRender: true)
+                return
+            }
+
             let imageAsset = textureData.imageAsset
             guard
                 let (mtlTextureEquirectangular, _) = makeMTLTextureFromImageAsset(
                     imageAsset,
                     device: device,
-                    generateMips: true,
+                    generateMips: false,
                     memoryOwner: self.memoryOwner,
                     layout: textureData.layout
                 )
@@ -1518,10 +1702,21 @@ extension WKBridgeReceiver {
                 into: specularMTLTexture
             )
 
-            try self.lightingArguments.setTexture(diffuseTexture, at: 0)
-            try self.lightingArguments.setTexture(specularTexture, at: 1)
-
+            // Wait for GPU IBL generation (which is queued after any in-flight render on
+            // commandQueue) before mutating shared lightingArguments so in-flight frames
+            // never sample unpopulated black IBL textures.
             commandBuffer.commit()
+            commandBuffer.waitUntilCompleted()
+            lastRenderCommandBuffer = nil
+
+            try applyLightingTextures(diffuse: diffuseTexture, specular: specularTexture, waitForLastRender: false)
+
+            if cacheKey.length > 0 {
+                cachedEnvironmentMaps.setObject(
+                    CachedEnvironmentMap(diffuse: diffuseTexture, specular: specularTexture),
+                    forKey: cacheKey
+                )
+            }
         } catch {
             fatalError("Could not set the environment map: \(error)")
         }
@@ -1529,8 +1724,7 @@ extension WKBridgeReceiver {
 
     func setDefaultEnvironmentMap() {
         do {
-            try lightingArguments.setTexture(defaultDiffuseTexture, at: 0)
-            try lightingArguments.setTexture(defaultSpecularTexture, at: 1)
+            try applyLightingTextures(diffuse: defaultDiffuseTexture, specular: defaultSpecularTexture, waitForLastRender: true)
         } catch {
             logError("Could not restore the default environment map: \(error.localizedDescription)")
         }
@@ -1543,8 +1737,7 @@ extension WKBridgeReceiver {
         }
 
         do {
-            try lightingArguments.setTexture(emptyEnvironmentTexture, at: 0)
-            try lightingArguments.setTexture(emptyEnvironmentTexture, at: 1)
+            try applyLightingTextures(diffuse: emptyEnvironmentTexture, specular: emptyEnvironmentTexture, waitForLastRender: true)
         } catch {
             logError("Could not remove the environment map: \(error.localizedDescription)")
         }
@@ -2622,19 +2815,6 @@ private func fromWKBridgeConstant(_ constant: WKBridgeConstantContainer) -> Shad
     }
 }
 
-private func usdStageType(forMIMEType mimeType: String) -> UTType {
-    switch mimeType {
-    case "model/vnd.usdz+zip":
-        return .usdz
-    case "model/usd", "model/vnd.pixar.usd":
-        return .usd
-    case "model/stl":
-        return UTType(filenameExtension: "stl") ?? .data
-    default:
-        return UTType(mimeType: mimeType) ?? .usdz
-    }
-}
-
 final class USDModelLoader {
     fileprivate var usdPlayer: USDPlayer?
     fileprivate var stage: USDStage?
@@ -2705,10 +2885,10 @@ final class USDModelLoader {
         textureIdToPath.removeAll()
     }
 
-    func loadModel(data: Foundation.Data, mimeType: String) -> Bool {
+    func loadModel(data: Foundation.Data, mimeType: String, surfaceColor: CGColor?) -> Bool {
         resetLoaderState()
         do {
-            self.stage = try USDStage(data, type: usdStageType(forMIMEType: mimeType))
+            self.stage = try USDStage(modelData: data, mimeType: mimeType, surfaceColor: surfaceColor)
             guard let stage = self.stage else {
                 logError("model data is corrupted")
                 return false
@@ -2822,7 +3002,7 @@ final class USDModelLoader {
 
     private func processFrameUpdate(_ frameUpdate: inout USDPlayer.FrameUpdate) {
         for error in frameUpdate.errors {
-            logError("USD render error: \(error.localizedDescription)")
+            logError("USD render error: \(error.errorDescription ?? "unknown error")")
         }
 
         // ===== Phase 1: take deformation data =====
@@ -3114,8 +3294,8 @@ extension WKBridgeModelLoader {
         self.processRemovalsCallback = processRemovalsCallback
     }
 
-    func loadModel(_ data: Foundation.Data, mimeType: String) -> Bool {
-        self.loader?.loadModel(data: data, mimeType: mimeType) ?? false
+    func loadModel(_ data: Foundation.Data, mimeType: String, surfaceColor: CGColor?) -> Bool {
+        self.loader?.loadModel(data: data, mimeType: mimeType, surfaceColor: surfaceColor) ?? false
     }
 
     func loadEnvironmentMap(_ data: Foundation.Data) -> WKBridgeUpdateTexture? {
@@ -3203,7 +3383,22 @@ private func makeFallBackTextureResource(
     device: any MTLDevice,
     memoryOwner: task_id_token_t
 ) -> LowLevelTextureResource {
-    // Create 1x1 white fallback texture
+    makeSolidColorTextureResource(
+        renderContext,
+        commandQueue: commandQueue,
+        device: device,
+        memoryOwner: memoryOwner,
+        pixel: [255, 255, 255, 255]
+    )
+}
+
+private func makeSolidColorTextureResource(
+    _ renderContext: any LowLevelRenderContext,
+    commandQueue: any MTLCommandQueue,
+    device: any MTLDevice,
+    memoryOwner: task_id_token_t,
+    pixel: [UInt8]
+) -> LowLevelTextureResource {
     let fallbackDescriptor = LowLevelTextureResource.Descriptor(
         textureType: .type2D,
         pixelFormat: .rgba8Unorm,
@@ -3216,19 +3411,14 @@ private func makeFallBackTextureResource(
     do {
         fallbackTexture = try renderContext.makeTextureResource(descriptor: fallbackDescriptor)
     } catch {
-        fatalError("Failed to make the fallback texture: \(error)")
+        fatalError("Failed to make the solid color texture: \(error)")
     }
 
-    // White color: RGBA = (255, 255, 255, 255)
-    let whitePixel: [UInt8] = [255, 255, 255, 255]
+    let stagingBuffer = device.makeBuffer(fromSpan: pixel.span, length: pixel.count, memoryOwner: memoryOwner)
 
-    let stagingBuffer = device.makeBuffer(fromSpan: whitePixel.span, length: whitePixel.count, memoryOwner: memoryOwner)
-
-    // Create command buffer to upload white pixel data
     let fallbackCommandBuffer = commandQueue.requiredCommandBuffer()
     let fallbackMTLTexture = fallbackTexture.replace(commandBuffer: fallbackCommandBuffer, memoryOwner: memoryOwner)
 
-    // Use blit encoder to copy from buffer to texture
     let blitEncoder = fallbackCommandBuffer.requiredBlitCommandEncoder()
     blitEncoder.copy(
         from: stagingBuffer,
@@ -3336,6 +3526,10 @@ extension WKBridgeReceiver {
     func render(with texture: any MTLTexture, commandBuffer: any MTLCommandBuffer) {
     }
 
+    @objc(renderWithTexture:selectionMaskTexture:commandBuffer:)
+    func render(with texture: any MTLTexture, selectionMaskTexture: (any MTLTexture)?, commandBuffer: any MTLCommandBuffer) {
+    }
+
     @objc(updateTexture:)
     func updateTexture(_ data: [WKBridgeUpdateTexture]) {
     }
@@ -3347,6 +3541,10 @@ extension WKBridgeReceiver {
 
     @objc(setPortalContentOrder:)
     func setPortalContentOrder(_ identifiers: [WKBridgeTypedResourceId]) {
+    }
+
+    @objc(setSelectedPortalContentTextures:)
+    func setSelectedPortalContentTextures(_ identifiers: [WKBridgeTypedResourceId]) {
     }
 
     @objc(updateMaterial:)
@@ -3416,7 +3614,7 @@ extension WKBridgeModelLoader {
     ) {
     }
 
-    func loadModel(_ data: Foundation.Data, mimeType: String) -> Bool {
+    func loadModel(_ data: Foundation.Data, mimeType: String, surfaceColor: CGColor?) -> Bool {
         false
     }
 

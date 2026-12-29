@@ -32,49 +32,6 @@
 
 namespace WebCore::Style {
 
-StyleContentAlignmentData AlignContent::resolve(std::optional<StyleContentAlignmentData> valueForNormal) const
-{
-    auto resolveOverflowPosition = [&](auto contentPosition) -> StyleContentAlignmentData {
-        switch (overflowPosition()) {
-        case OverflowPositionKind::None:
-            return { contentPosition, ContentDistribution::Default };
-        case OverflowPositionKind::Unsafe:
-            return { contentPosition, ContentDistribution::Default, OverflowAlignment::Unsafe };
-        case OverflowPositionKind::Safe:
-            return { contentPosition, ContentDistribution::Default, OverflowAlignment::Safe };
-        }
-        RELEASE_ASSERT_NOT_REACHED();
-    };
-
-    switch (primary()) {
-    case PrimaryKind::Normal:
-        return valueForNormal.value_or(ContentPosition::Normal);
-    case PrimaryKind::Baseline:
-        if (baselineAlignmentPreference() == BaselineAlignmentPreferenceKind::Last)
-            return { ContentPosition::LastBaseline, ContentDistribution::Default };
-        return { ContentPosition::Baseline, ContentDistribution::Default };
-    case PrimaryKind::SpaceBetween:
-        return { ContentPosition::Normal, ContentDistribution::SpaceBetween };
-    case PrimaryKind::SpaceAround:
-        return { ContentPosition::Normal, ContentDistribution::SpaceAround };
-    case PrimaryKind::SpaceEvenly:
-        return { ContentPosition::Normal, ContentDistribution::SpaceEvenly };
-    case PrimaryKind::Stretch:
-        return { ContentPosition::Normal, ContentDistribution::Stretch };
-    case PrimaryKind::Center:
-        return resolveOverflowPosition(ContentPosition::Center);
-    case PrimaryKind::Start:
-        return resolveOverflowPosition(ContentPosition::Start);
-    case PrimaryKind::End:
-        return resolveOverflowPosition(ContentPosition::End);
-    case PrimaryKind::FlexStart:
-        return resolveOverflowPosition(ContentPosition::FlexStart);
-    case PrimaryKind::FlexEnd:
-        return resolveOverflowPosition(ContentPosition::FlexEnd);
-    }
-    RELEASE_ASSERT_NOT_REACHED();
-}
-
 // MARK: - Conversion
 
 auto CSSValueConversion<AlignContent>::operator()(BuilderState& state, const CSSValue& value) -> AlignContent
@@ -84,9 +41,6 @@ auto CSSValueConversion<AlignContent>::operator()(BuilderState& state, const CSS
         // <normal>
         case CSSValueID::Normal:
             return CSS::Keyword::Normal { };
-        // <baseline-position>
-        case CSSValueID::Baseline:
-            return CSS::Keyword::Baseline { };
         // <content-distribution>
         case CSSValueID::SpaceBetween:
             return CSS::Keyword::SpaceBetween { };
@@ -117,16 +71,6 @@ auto CSSValueConversion<AlignContent>::operator()(BuilderState& state, const CSS
     if (!pair)
         return CSS::Keyword::Normal { };
 
-    auto consumeAfterBaselinePositionPreference = [&](auto baselinePositionPreference, auto secondValueID) -> AlignContent {
-        switch (secondValueID) {
-        case CSSValueID::Baseline:
-            return { CSS::Keyword::Baseline { }, { baselinePositionPreference } };
-        default:
-            state.setCurrentPropertyInvalidAtComputedValueTime();
-            return CSS::Keyword::Normal { };
-        }
-    };
-
     auto consumeAfterOverflowPosition = [&](auto overflowPosition, auto secondValueID) -> AlignContent {
         switch (secondValueID) {
         case CSSValueID::Start:
@@ -146,11 +90,6 @@ auto CSSValueConversion<AlignContent>::operator()(BuilderState& state, const CSS
     };
 
     switch (pair->first->valueID()) {
-    // <baseline-position>
-    case CSSValueID::First:
-        return consumeAfterBaselinePositionPreference(CSS::Keyword::First { }, pair->second->valueID());
-    case CSSValueID::Last:
-        return consumeAfterBaselinePositionPreference(CSS::Keyword::Last { }, pair->second->valueID());
     // <overflow-position>? <content-position>
     case CSSValueID::Unsafe:
         return consumeAfterOverflowPosition(CSS::Keyword::Unsafe { }, pair->second->valueID());

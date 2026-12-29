@@ -171,7 +171,7 @@ void RemoteScrollingCoordinatorProxyMac::scrollingTreeNodeDidEndScrollSnapping(S
 
 void RemoteScrollingCoordinatorProxyMac::connectStateNodeLayers(ScrollingStateTree& stateTree, const RemoteLayerTreeHost& layerTreeHost)
 {
-    for (auto& currNode : stateTree.nodeMap().values()) {
+    for (Ref currNode : stateTree.nodeMap().values()) {
         if (currNode->hasChangedProperty(ScrollingStateNode::Property::Layer))
             currNode->setLayer(layerTreeHost.layerForID(currNode->layer().layerID()).get());
 
@@ -333,6 +333,11 @@ RefPtr<const RemoteAnimationTimeline> RemoteScrollingCoordinatorProxyMac::timeli
 bool RemoteScrollingCoordinatorProxyMac::hasVisibleMonotonicAnimations() const
 {
     return m_eventDispatcher->hasVisibleMonotonicAnimations();
+}
+
+bool RemoteScrollingCoordinatorProxyMac::monotonicAnimationsWantHighFrameRate() const
+{
+    return m_eventDispatcher->visibleMonotonicAnimationsWantHighFrameRate();
 }
 
 String RemoteScrollingCoordinatorProxyMac::animationStackJSONForNodeWithIDForTesting(WebCore::PlatformLayerIdentifier layerID) const

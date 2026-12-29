@@ -247,6 +247,11 @@ class Port(object):
     def should_retry_crashes(self):
         return False
 
+    def should_report_crashes_passing_on_retry_as_flaky(self):
+        """Whether a test that crashed unexpectedly but then passed when retried is reported as flaky.
+        By default it is still a regression, since even an intermittent crash can be a real bug."""
+        return False
+
     def default_child_processes(self, **kwargs):
         """Return the number of DumpRenderTree instances to use for this port."""
         return self._executive.cpu_count()
@@ -1413,9 +1418,11 @@ class Port(object):
         if hasattr(self, 'architecture') and self.architecture():
             config['architecture'] = self.architecture()
 
+        # No hyphen: an interior '-' would be parsed as a version specifier rather than a flavor.
         if self.get_option('site_isolation_enabled_by_default'):
-            # No hyphen: an interior '-' would be parsed as a version specifier rather than a flavor.
             config['flavor'] = 'siteisolation'
+        elif self.get_option('site_isolation_disabled_by_default'):
+            config['flavor'] = 'nositeisolation'
 
         return config
 

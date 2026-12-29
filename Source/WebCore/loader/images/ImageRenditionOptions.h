@@ -32,10 +32,16 @@
 #include <WebCore/PlatformDynamicRangeLimit.h>
 #include <WebCore/StyleLinkParameters.h>
 #include <wtf/URL.h>
+#include <wtf/text/ASCIILiteral.h>
 
 namespace WebCore {
 
 class Document;
+struct CSSParserContext;
+
+namespace Style {
+class ComputedStyle;
+}
 
 // The parts of an ImageDrawDescriptor that change what an image draws, rather than where or how it is
 // composited. Caches of an image's output are keyed on these.
@@ -55,9 +61,19 @@ struct ImageRenditionOptions {
     InvertContent invertContent { InvertContent::FromResource };
 #endif
 
+    // Used to create an ImageRenditionOptions when there is no associated URL available. This should be rare, so callers must pass a reason string documenting why it's needed.
+    static ImageRenditionOptions withoutURL(ASCIILiteral) { return { }; }
+
     // Fills in the appearance and settings of the document drawing the image.
     static ImageRenditionOptions forDocument(const Document&);
     WEBCORE_EXPORT static ImageRenditionOptions forDocument(const Document&, ImageRenditionOptions);
+
+    // Like forDocument(), but resolves the appearance from the color-scheme used by the style of the element drawing the image, when there is one.
+    WEBCORE_EXPORT static ImageRenditionOptions forStyle(const Document&, const Style::ComputedStyle*);
+
+    // Sets fragmentURL and linkParameters from the URL of the image being drawn, its param() modifiers and the link-parameters property of the element drawing it.
+    WEBCORE_EXPORT void setImageURL(const Document&, URL, std::span<const CSS::ParamFunction> urlLinkParameters = { }, const Style::LinkParameters& linkParametersProperty = CSS::Keyword::None { });
+    WEBCORE_EXPORT void setImageURL(const CSSParserContext&, URL, std::span<const CSS::ParamFunction> urlLinkParameters = { }, const Style::LinkParameters& linkParametersProperty = CSS::Keyword::None { });
 
     bool operator==(const ImageRenditionOptions&) const = default;
 };

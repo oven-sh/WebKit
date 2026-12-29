@@ -26,6 +26,8 @@
 #include "config.h"
 #include "GPUTextureDescriptor.h"
 
+#if ENABLE(WEBGPU)
+
 #include "JSGPUTextureDimension.h"
 #include "JSGPUTextureFormat.h"
 #include <wtf/JSONValues.h>
@@ -45,15 +47,17 @@ Ref<JSON::Object> GPUTextureDescriptor::toJSON() const
     });
     json->setDouble("mipLevelCount"_s, mipLevelCount);
     json->setDouble("sampleCount"_s, sampleCount);
-    json->setString("dimension"_s, convertEnumerationToString(dimension));
-    json->setString("format"_s, convertEnumerationToString(format));
+    json->setString("dimension"_s, convertEnumerationToString(dimension).releaseImpl());
+    json->setString("format"_s, convertEnumerationToString(format).releaseImpl());
     json->setDouble("usage"_s, usage);
 
     auto viewFormatsJSON = JSON::ArrayOf<String>::create();
     for (auto viewFormat : viewFormats)
-        viewFormatsJSON->addItem(convertEnumerationToString(viewFormat));
+        viewFormatsJSON->addItem(convertEnumerationToString(viewFormat).releaseImpl());
     json->setArray("viewFormats"_s, WTF::move(viewFormatsJSON));
     return json;
 }
 
 } // namespace WebCore
+
+#endif // ENABLE(WEBGPU)

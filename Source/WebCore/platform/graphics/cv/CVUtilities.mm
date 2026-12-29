@@ -37,10 +37,12 @@
 #import "PlanarImageConverterCV.h"
 #import "RealtimeVideoUtilities.h"
 #import "VideoFrame.h"
+#import <Accelerate/Accelerate.h>
 #import <array>
 #import <pal/spi/cf/CoreVideoSPI.h>
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #import <wtf/CheckedArithmetic.h>
+#import <wtf/Scope.h>
 #import <wtf/StdLibExtras.h>
 #import <wtf/cf/TypeCastsCF.h>
 
@@ -212,6 +214,14 @@ std::optional<PlatformVideoColorSpace> videoColorSpaceForRGBContents(const Color
     if (colorSpace == ColorSpace::LinearDisplayP3())
         return rgbColorSpace(PlatformVideoColorPrimaries::SmpteEg432, PlatformVideoTransferCharacteristics::Linear);
 #endif
+#if ENABLE(PREDEFINED_COLOR_SPACE_REC2100)
+    if (colorSpace == ColorSpace::Rec2100PQ())
+        return rgbColorSpace(PlatformVideoColorPrimaries::Bt2020, PlatformVideoTransferCharacteristics::SmpteSt2084);
+    if (colorSpace == ColorSpace::Rec2100HLG())
+        return rgbColorSpace(PlatformVideoColorPrimaries::Bt2020, PlatformVideoTransferCharacteristics::AribStdB67Hlg);
+    if (colorSpace == ColorSpace::LinearRec2020())
+        return rgbColorSpace(PlatformVideoColorPrimaries::Bt2020, PlatformVideoTransferCharacteristics::Linear);
+#endif
     // Extended linear contents would band in 8 bits, and the other color spaces have no video frame
     // equivalent.
     return std::nullopt;
@@ -261,6 +271,43 @@ static void setStraightAlpha(CVPixelBufferRef pixelBuffer)
 {
     CVBufferSetAttachment(pixelBuffer, kCVImageBufferAlphaChannelModeKey, kCVImageBufferAlphaChannelMode_StraightAlpha, kCVAttachmentMode_ShouldPropagate);
     CVBufferRemoveAttachment(pixelBuffer, kCVImageBufferAlphaChannelIsOpaque);
+}
+
+RetainPtr<CVPixelBufferRef> createUnpremultipliedPixelBuffer(CVPixelBufferRef source)
+{
+    auto pixelFormat = CVPixelBufferGetPixelFormatType(source);
+    if (pixelFormat != kCVPixelFormatType_32BGRA && pixelFormat != kCVPixelFormatType_32ARGB)
+        return nullptr;
+
+    size_t width = CVPixelBufferGetWidth(source);
+    size_t height = CVPixelBufferGetHeight(source);
+    CVPixelBufferRef rawOutput = nullptr;
+    if (CVPixelBufferCreate(kCFAllocatorDefault, width, height, pixelFormat, nullptr, &rawOutput) != kCVReturnSuccess || !rawOutput)
+        return nullptr;
+    RetainPtr output = adoptCF(rawOutput);
+
+    if (CVPixelBufferLockBaseAddress(source, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
+        return nullptr;
+    auto unlockSource = makeScopeExit([&] {
+        CVPixelBufferUnlockBaseAddress(source, kCVPixelBufferLock_ReadOnly);
+    });
+    if (CVPixelBufferLockBaseAddress(output.get(), 0) != kCVReturnSuccess)
+        return nullptr;
+    auto unlockOutput = makeScopeExit([&] {
+        CVPixelBufferUnlockBaseAddress(output.get(), 0);
+    });
+
+    vImage_Buffer sourceBuffer { CVPixelBufferGetBaseAddress(source), height, width, CVPixelBufferGetBytesPerRow(source) };
+    vImage_Buffer outputBuffer { CVPixelBufferGetBaseAddress(output.get()), height, width, CVPixelBufferGetBytesPerRow(output.get()) };
+    auto error = pixelFormat == kCVPixelFormatType_32BGRA ? vImageUnpremultiplyData_BGRA8888(&sourceBuffer, &outputBuffer, kvImageNoFlags) : vImageUnpremultiplyData_ARGB8888(&sourceBuffer, &outputBuffer, kvImageNoFlags);
+    if (error != kvImageNoError) {
+        RELEASE_LOG_ERROR(Media, "createUnpremultipliedPixelBuffer: vImageUnpremultiplyData failed with error %zd", error);
+        return nullptr;
+    }
+
+    CVBufferPropagateAttachments(source, output.get());
+    setAlphaInfoForCVPixelBuffer(output.get(), kCGImageAlphaFirst);
+    return output;
 }
 
 std::span<const OSType> pixelFormatsWithAlphaPlane()

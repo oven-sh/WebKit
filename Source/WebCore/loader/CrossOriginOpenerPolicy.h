@@ -63,11 +63,8 @@ struct CrossOriginOpenerPolicy {
     String reportingEndpoint;
     String reportOnlyReportingEndpoint;
 
-    const String& reportingEndpointForDisposition(COOPDisposition) const;
+    const String& reportingEndpointForDisposition(COOPDisposition) const LIFETIME_BOUND;
     bool hasReportingEndpoint(COOPDisposition) const;
-
-    CrossOriginOpenerPolicy isolatedCopy() const &;
-    CrossOriginOpenerPolicy isolatedCopy() &&;
 
     friend bool operator==(const CrossOriginOpenerPolicy&, const CrossOriginOpenerPolicy&) = default;
 
@@ -104,3 +101,5 @@ WEBCORE_EXPORT std::optional<CrossOriginOpenerPolicyEnforcementResult> doCrossOr
 WEBCORE_EXPORT bool coopValuesRequireBrowsingContextGroupSwitch(IsInitialAboutBlank, CrossOriginOpenerPolicyValue activeDocumentCOOPValue, const SecurityOrigin& activeDocumentNavigationOrigin, CrossOriginOpenerPolicyValue responseCOOPValue, const SecurityOrigin& responseOrigin);
 
 } // namespace WebCore
+
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebCore::CrossOriginOpenerPolicy> = true;

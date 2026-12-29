@@ -163,12 +163,12 @@ bool HistoryItem::hasCachedPageExpired() const
 
 URL HistoryItem::url() const
 {
-    return URL({ }, m_urlString);
+    return URL({ }, m_urlString.impl());
 }
 
 URL HistoryItem::originalURL() const
 {
-    return URL({ }, m_originalURLString);
+    return URL({ }, m_originalURLString.impl());
 }
 
 const String& HistoryItem::referrer() const
@@ -295,6 +295,12 @@ ShouldOpenExternalURLsPolicy HistoryItem::shouldOpenExternalURLsPolicy() const
 void HistoryItem::setStateObject(RefPtr<SerializedScriptValue>&& object)
 {
     m_stateObject = WTF::move(object);
+    notifyChanged();
+}
+
+void HistoryItem::setPolicyContainer(const PolicyContainer& policyContainer)
+{
+    m_policyContainer = policyContainer;
     notifyChanged();
 }
 
@@ -432,7 +438,7 @@ int HistoryItem::showTreeWithIndent(unsigned indentLevel) const
     for (unsigned i = 0; i < indentLevel; ++i)
         prefix.append("  "_s);
 
-    SAFE_FPRINTF(stderr, "%s+-%s (%p)\n", makeUTF8CString(prefix.toString()), makeUTF8CString(m_urlString), this);
+    SAFE_FPRINTF(stderr, "%s+-%s (%p)\n", prefix.toString(), m_urlString, this);
     
     int totalSubItems = 0;
     for (unsigned i = 0; i < m_children.size(); ++i)

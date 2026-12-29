@@ -484,7 +484,7 @@ static JSString* tryMakeWideJSONString(VM& vm, std::span<const Latin1Character> 
     if (!impl) [[unlikely]]
         return nullptr;
     WTF::copyElements(wide, latin1);
-    return jsNontrivialString(vm, String { impl.releaseNonNull() });
+    return jsNontrivialString(vm, impl.releaseNonNull());
 }
 
 static JSString* tryMakeJSONStringOfWideSource(const JSONWords& words, VM& vm, std::span<const uint8_t> latin1)
@@ -657,7 +657,7 @@ NEVER_INLINE ParsedJSONString makeUncachedJSONString(Instance& instance, VM& vm,
         if (!impl)
             return { jsEmptyString(vm) };
         memcpy(copy.data(), characters.data(), characters.size_bytes());
-        return { jsString(vm, String { impl.releaseNonNull() }), cursor + 1 };
+        return { jsString(vm, impl.releaseNonNull()), cursor + 1 };
     }
     if (words.sourceEncoding != JSONSourceEncoding::Latin1 && static_cast<size_t>(cursor - start) > maxLengthOfJSONStringOfEitherWidth) [[unlikely]] {
         JSString* string = tryMakeJSONStringOfWideSource(words, vm, { start, cursor });
@@ -1330,6 +1330,8 @@ JSObject* JSONValueParser::copyOfArray(JSArray* source)
     size_t base = m_elements.size();
     auto cleanup = makeScopeExit([&] {
         m_elements.shrink(base);
+        // A return from inside the loop does not ask m_elements, and ~MarkedVector() asserts that a grown buffer was asked.
+        m_elements.overflowCheckNotNeeded();
     });
     for (unsigned index = 0; index < length; ++index) {
         JSValue value;
@@ -1570,7 +1572,7 @@ auto JSONValueParser::findOrAddMember(Structure* from, unsigned index, Cursor qu
     if (!parsed.afterColon) [[unlikely]]
         return { };
     const Identifier& name = parsed.name;
-    if (parseIndex(name) || name == m_vm.propertyNames->underscoreProto) [[unlikely]]
+    if (parseIndex(name) || name == Identifiers::underscoreProtoAtom()) [[unlikely]]
         return { };
 
     StringImpl& characters = *name.impl();
