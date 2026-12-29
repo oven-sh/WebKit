@@ -97,6 +97,11 @@ PutByStatus PutByStatus::computeFromLLInt(CodeBlock* profiledBlock, BytecodeInde
     Structure* structure = structureID.decode();
 
     StructureID newStructureID = metadata.m_newStructureID;
+    if (threadsEnabled()) [[unlikely]] {
+        // llint_put_by_id_from_cache_of_thread() refills the site without the lock, so the two can be of different entries.
+        if (newStructureID ? newStructureID.decode()->previousID() != structure : !isValidOffset(structure->getConcurrently(uid)))
+            return PutByStatus(LikelyTakesSlowPath);
+    }
     if (!newStructureID) {
         PropertyOffset offset = structure->getConcurrently(uid);
         if (!isValidOffset(offset))

@@ -1832,7 +1832,7 @@ macro performGetByIDHelper(opcodeStruct, modeMetadataName, valueProfileName, slo
 
 end
 
-# For the opcodes that LowLevelInterpreterThreads.asm does not replace.
+# For the handlers that threads reach too.
 macro performGetByIDInAnyMode(opcodeStruct, modeMetadataName, valueProfileName, slowLabel, size, return)
     if AOT and (X86_64 or ARM64)
         loadBoolJSCOption(useJSThreads, t1)
@@ -3595,10 +3595,17 @@ llintOpWithMetadata(op_instanceof, OpInstanceof, macro (size, get, dispatch, met
         getterSetterOSRExitReturnPoint(op_instanceof, size)
         valueProfile(size, OpInstanceof, m_hasInstanceValueProfile, r0, t2)
         store(r0, m_hasInstanceOrPrototype)
+        # The rest of this handler would read the constructor's prototype without validating it.
+        if AOT and (X86_64 or ARM64)
+            loadBoolJSCOption(useJSThreads, t1)
+            btiz t1, .withoutThreads
+            jumpToOrdinaryHandler(size, threads_jit_op_instanceof_return_location)
+        .withoutThreads:
+        end
     end)
 end)
 
-macro iteratorOpenGenericImpl(size, get, dispatch, metadata, opcodeStruct, opcodeName, tryFastNarrow, tryFastWide16, tryFastWide32, getNextSlowPath, updateArrayProfile)
+macro iteratorOpenGenericImpl(size, get, dispatch, metadata, opcodeStruct, opcodeName, tryFastNarrow, tryFastWide16, tryFastWide32, getNextSlowPath, updateArrayProfile, performGetByID)
     macro fastNarrow()
         callSlowPath(tryFastNarrow)
     end
@@ -3645,7 +3652,7 @@ macro iteratorOpenGenericImpl(size, get, dispatch, metadata, opcodeStruct, opcod
     loadVariable(get, m_iterator, t3)
     btqnz t3, notCellMask, .iteratorOpenGenericGetNextSlow
     metadata(t2, t1)
-    performGetByIDInAnyMode(opcodeStruct, m_modeMetadata, m_nextValueProfile, .iteratorOpenGenericGetNextSlow, size, storeNextAndDispatch)
+    performGetByID(opcodeStruct, m_modeMetadata, m_nextValueProfile, .iteratorOpenGenericGetNextSlow, size, storeNextAndDispatch)
 
 .iteratorOpenGenericGetNextSlow:
     callSlowPath(getNextSlowPath)
@@ -3655,7 +3662,7 @@ macro iteratorOpenGenericImpl(size, get, dispatch, metadata, opcodeStruct, opcod
     jmp _llint_throw_from_slow_path_trampoline
 end
 
-llintOpWithMetadata(op_iterator_open, OpIteratorOpen, macro (size, get, dispatch, metadata, return)
+macro iteratorOpenImpl(size, get, dispatch, metadata, opcodeName, performGetByID)
     macro updateArrayProfile(get, metadata)
         metadata(t5, t0)
         loadVariable(get, m_iterable, t0)
@@ -3664,10 +3671,14 @@ llintOpWithMetadata(op_iterator_open, OpIteratorOpen, macro (size, get, dispatch
         storei t3, OpIteratorOpen::Metadata::m_arrayProfile.m_lastSeenStructureID[t5]
     .iteratorOpenArrayProfileDone:
     end
-    iteratorOpenGenericImpl(size, get, dispatch, metadata, OpIteratorOpen, op_iterator_open, _iterator_open_try_fast_narrow, _iterator_open_try_fast_wide16, _iterator_open_try_fast_wide32, _llint_slow_path_iterator_open_get_next, updateArrayProfile)
+    iteratorOpenGenericImpl(size, get, dispatch, metadata, OpIteratorOpen, opcodeName, _iterator_open_try_fast_narrow, _iterator_open_try_fast_wide16, _iterator_open_try_fast_wide32, _llint_slow_path_iterator_open_get_next, updateArrayProfile, performGetByID)
+end
+
+llintOpWithMetadata(op_iterator_open, OpIteratorOpen, macro (size, get, dispatch, metadata, return)
+    iteratorOpenImpl(size, get, dispatch, metadata, op_iterator_open, performGetByIDInAnyMode)
 end)
 
-llintOpWithMetadata(op_iterator_next, OpIteratorNext, macro (size, get, dispatch, metadata, return)
+macro iteratorNextImpl(size, get, dispatch, metadata, opcodeName, performGetByID)
 
     loadVariable(get, m_next, t3)
     btqnz t3, notCellMask, .iteratorNextForNonCell
@@ -3801,7 +3812,7 @@ llintOpWithMetadata(op_iterator_next, OpIteratorNext, macro (size, get, dispatch
     loadh OpIteratorNext::Metadata::m_iterationMetadata + IterationModeMetadata::seenModes[t5], t0
     ori constexpr IterationMode::Generic, t0
     storeh t0, OpIteratorNext::Metadata::m_iterationMetadata + IterationModeMetadata::seenModes[t5]
-    callHelper(op_iterator_next, OpIteratorNext, dispatchAfterRegularCall, m_nextResultValueProfile, m_value, prepareForRegularCall, invokeForRegularCall, prepareForSlowRegularCall, prepareCallSiteForConstruct, size, gotoGetDoneCheckpoint, metadata, getCallee, getArgumentIncludingThisStart, getArgumentIncludingThisCount)
+    callHelper(opcodeName, OpIteratorNext, dispatchAfterRegularCall, m_nextResultValueProfile, m_value, prepareForRegularCall, invokeForRegularCall, prepareForSlowRegularCall, prepareCallSiteForConstruct, size, gotoGetDoneCheckpoint, metadata, getCallee, getArgumentIncludingThisStart, getArgumentIncludingThisCount)
 
 .getDoneStart:
     macro storeDoneAndJmpToGetValue(doneValue)
@@ -3816,7 +3827,7 @@ llintOpWithMetadata(op_iterator_next, OpIteratorNext, macro (size, get, dispatch
     loadVariable(get, m_value, t3)
     btqnz t3, notCellMask, .getDoneSlow
     metadata(t2, t1)
-    performGetByIDInAnyMode(OpIteratorNext, m_doneModeMetadata, m_doneValueProfile, .getDoneSlow, size, storeDoneAndJmpToGetValue)
+    performGetByID(OpIteratorNext, m_doneModeMetadata, m_doneValueProfile, .getDoneSlow, size, storeDoneAndJmpToGetValue)
 
 .getDoneSlow:
     callSlowPath(_llint_slow_path_iterator_next_get_done)
@@ -3842,11 +3853,15 @@ llintOpWithMetadata(op_iterator_next, OpIteratorNext, macro (size, get, dispatch
     loadVariable(get, m_value, t3)
     # We don't need to check if the iterator result is a cell here since we will have thrown an error before.
     metadata(t2, t1)
-    performGetByIDInAnyMode(OpIteratorNext, m_valueModeMetadata, m_valueValueProfile, .getValueSlow, size, storeValueAndDispatch)
+    performGetByID(OpIteratorNext, m_valueModeMetadata, m_valueValueProfile, .getValueSlow, size, storeValueAndDispatch)
 
 .getValueSlow:
     callSlowPath(_llint_slow_path_iterator_next_get_value)
     dispatch()
+end
+
+llintOpWithMetadata(op_iterator_next, OpIteratorNext, macro (size, get, dispatch, metadata, return)
+    iteratorNextImpl(size, get, dispatch, metadata, op_iterator_next, performGetByIDInAnyMode)
 end)
 
 llintOpWithMetadata(op_new_reg_exp_shared, OpNewRegExpShared, macro (size, get, dispatch, metadata, return)
@@ -3945,11 +3960,15 @@ llintOpWithMetadata(op_async_iterator_next, OpAsyncIteratorNext, macro (size, ge
     callHelper(op_async_iterator_next, OpAsyncIteratorNext, dispatchAfterRegularCall, m_valueProfile, m_dst, prepareForRegularCall, invokeForRegularCall, prepareForSlowRegularCall, prepareCallSiteForConstruct, size, dispatch, metadata, getCallee, getArgumentIncludingThisStart, getArgumentIncludingThisCount)
 end)
 
-llintOpWithMetadata(op_async_iterator_open, OpAsyncIteratorOpen, macro (size, get, dispatch, metadata, return)
+macro asyncIteratorOpenImpl(size, get, dispatch, metadata, opcodeName, performGetByID)
     macro updateArrayProfile(get, metadata)
         metadata(t5, t0)
     end
-    iteratorOpenGenericImpl(size, get, dispatch, metadata, OpAsyncIteratorOpen, op_async_iterator_open, _async_iterator_open_try_fast_narrow, _async_iterator_open_try_fast_wide16, _async_iterator_open_try_fast_wide32, _llint_slow_path_async_iterator_open_get_next, updateArrayProfile)
+    iteratorOpenGenericImpl(size, get, dispatch, metadata, OpAsyncIteratorOpen, opcodeName, _async_iterator_open_try_fast_narrow, _async_iterator_open_try_fast_wide16, _async_iterator_open_try_fast_wide32, _llint_slow_path_async_iterator_open_get_next, updateArrayProfile, performGetByID)
+end
+
+llintOpWithMetadata(op_async_iterator_open, OpAsyncIteratorOpen, macro (size, get, dispatch, metadata, return)
+    asyncIteratorOpenImpl(size, get, dispatch, metadata, op_async_iterator_open, performGetByIDInAnyMode)
 end)
 
 llintOpWithReturn(op_get_property_enumerator, OpGetPropertyEnumerator, macro (size, get, dispatch, return)

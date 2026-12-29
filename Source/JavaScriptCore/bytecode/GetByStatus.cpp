@@ -38,6 +38,7 @@
 #include "ModuleNamespaceAccessCase.h"
 #include "PropertyInlineCache.h"
 #include "PropertyNameInlines.h"
+#include "StringPrototype.h"
 #include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
 
@@ -181,6 +182,10 @@ GetByStatus GetByStatus::computeFromLLInt(CodeBlock* profiledBlock, BytecodeInde
     Structure* structure = structureID.decode();
 
     if (structure->takesSlowPathInDFGForImpureProperty())
+        return GetByStatus(NoInformation, false);
+
+    // With threads the default mode also has inherited properties, which are not found below. For a string it has the prototype in place of the base.
+    if (threadsEnabled() && structure->classInfoForCells() == StringPrototype::info()) [[unlikely]]
         return GetByStatus(NoInformation, false);
 
     unsigned attributes;

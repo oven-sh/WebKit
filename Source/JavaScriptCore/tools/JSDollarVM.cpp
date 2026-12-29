@@ -31,9 +31,11 @@
 #include "JSDollarVM.h"
 
 #include "AccessCase.h"
+#include "ArithProfile.h"
 #include "ArrayPrototype.h"
 #include "BlockDirectoryInlines.h"
 #include "BuiltinNames.h"
+#include "BytecodeStructs.h"
 #include "CachedCall.h"
 #include "CharacterPropertyDataGenerator.h"
 #include "CodeBlock.h"
@@ -47,6 +49,7 @@
 #include "FastMallocAlignedMemoryAllocator.h"
 #include "FrameTracers.h"
 #include "FunctionCodeBlock.h"
+#include "GetByStatus.h"
 #include "GetterSetter.h"
 #include "HeapProfiler.h"
 #include "HeapSnapshotBuilder.h"
@@ -81,6 +84,7 @@
 #include "ProbeContext.h"
 #include "PropertyInlineCacheClearingWatchpoint.h"
 #include "PropertyRun.h"
+#include "PutByStatus.h"
 #include "Scribble.h"
 #include "ShadowChicken.h"
 #include "Snippet.h"
@@ -2240,6 +2244,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionNumberOfOwnCallLinkInfos);
 static JSC_DECLARE_HOST_FUNCTION(functionHasValueProfilePredictions);
 static JSC_DECLARE_HOST_FUNCTION(functionDumpSourceFor);
 static JSC_DECLARE_HOST_FUNCTION(functionDumpBytecodeFor);
+static JSC_DECLARE_HOST_FUNCTION(functionProfilesFor);
 static JSC_DECLARE_HOST_FUNCTION(functionDataLog);
 static JSC_DECLARE_HOST_FUNCTION(functionPrint);
 static JSC_DECLARE_HOST_FUNCTION(functionDumpCallFrame);
@@ -3286,6 +3291,109 @@ static CodeBlock* codeBlockFromArg(JSGlobalObject* globalObject, CallFrame* call
     else
         dataLog("Invalid codeBlock: ", value, "\n");
     return nullptr;
+}
+
+#if ENABLE(DFG_JIT)
+static void dumpProfiles(PrintStream& out, CodeBlock* codeBlock, ICStatusMap& statusMap, const JSInstructionStream::Ref& instruction)
+{
+    DollarVMAssertScope assertScope;
+    BytecodeIndex index = instruction.index();
+    OpcodeID opcode = instruction->opcodeID();
+
+    unsigned numberOfValues = opcode == op_iterator_next ? 3 : opcode == op_iterator_open || opcode == op_async_iterator_open || opcode == op_instanceof ? 2 : 1;
+    for (unsigned checkpoint = 0; checkpoint < numberOfValues; ++checkpoint) {
+        if (auto profile = codeBlock->tryGetValueProfileForBytecodeIndex(index.withCheckpoint(checkpoint)))
+            out.print(" ", SpeculationDump(profile.computeUpdatedPrediction()));
+    }
+    if (auto* profile = codeBlock->getArrayProfile(index))
+        out.print(" [", profile->briefDescription(codeBlock), "]");
+    if (auto* profile = codeBlock->binaryArithProfileForBytecodeIndex(index))
+        out.print(" ", *profile);
+    if (auto* profile = codeBlock->unaryArithProfileForBytecodeIndex(index))
+        out.print(" ", *profile);
+
+    ICStatusContextStack noContexts;
+    switch (opcode) {
+    case op_get_by_id:
+    case op_get_by_id_direct:
+    case op_get_length: {
+        auto status = GetByStatus::computeFor(codeBlock, statusMap, noContexts, CodeOrigin(index));
+        out.print(" status ", status.state());
+        for (auto& variant : status.variants())
+            out.print(" loads ", variant.offset());
+        break;
+    }
+    case op_put_by_id: {
+        auto status = PutByStatus::computeFor(codeBlock, statusMap, noContexts, CodeOrigin(index));
+        out.print(" status ", status.state());
+        for (auto& variant : status.variants()) {
+            if (variant.kind() == PutByVariant::Transition)
+                out.print(" adds ", variant.offset(), " after ", variant.oldStructureForTransition()->maxOffset());
+            else if (variant.kind() == PutByVariant::Replace)
+                out.print(" replaces ", variant.offset());
+        }
+        break;
+    }
+    case op_call:
+    case op_call_ignore_result:
+    case op_construct:
+    case op_tail_call:
+        out.print(" callees ", CallLinkStatus::computeFor(codeBlock, index, statusMap).size());
+        break;
+    case op_create_this:
+        if (JSCell* callee = instruction->as<OpCreateThis>().metadata(codeBlock).m_cachedCallee.unvalidatedGet())
+            out.print(callee == JSCell::seenMultipleCalleeObjects() ? " several callees" : " one callee");
+        break;
+    case op_to_this:
+        out.print(" ", instruction->as<OpToThis>().metadata(codeBlock).m_toThisStatus);
+        break;
+    case op_iterator_open:
+        out.print(" modes ", instruction->as<OpIteratorOpen>().metadata(codeBlock).m_iterationMetadata.seenModes);
+        break;
+    case op_iterator_next:
+        out.print(" modes ", instruction->as<OpIteratorNext>().metadata(codeBlock).m_iterationMetadata.seenModes);
+        break;
+    case op_enumerator_next:
+        out.print(" modes ", static_cast<unsigned>(instruction->as<OpEnumeratorNext>().metadata(codeBlock).m_enumeratorMetadata));
+        break;
+    case op_enumerator_get_by_val:
+        out.print(" modes ", static_cast<unsigned>(instruction->as<OpEnumeratorGetByVal>().metadata(codeBlock).m_enumeratorMetadata));
+        break;
+    case op_enumerator_put_by_val:
+        out.print(" modes ", static_cast<unsigned>(instruction->as<OpEnumeratorPutByVal>().metadata(codeBlock).m_enumeratorMetadata));
+        break;
+    default:
+        break;
+    }
+}
+#endif
+
+// Usage: $vm.profilesFor(functionObj)
+// A line for each instruction, with those of its profiles that dumpProfiles() knows. It is of this thread's copy of the function, if there is one.
+JSC_DEFINE_HOST_FUNCTION(functionProfilesFor, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto* function = dynamicDowncast<JSFunction>(callFrame->argument(0));
+    CodeBlock* codeBlock = function && !function->isHostFunction() ? function->jsExecutable()->eitherCodeBlock() : nullptr;
+    if (!codeBlock)
+        return JSValue::encode(jsUndefined());
+    if (CodeBlock* copy = threadsEnabled() ? codeBlock->copyForThread(vm.groupMember()->index()) : nullptr)
+        codeBlock = copy;
+
+    StringPrintStream out;
+#if ENABLE(DFG_JIT)
+    DeferGCForAWhile deferGC(vm);
+    codeBlock = codeBlock->baselineAlternative();
+    ICStatusMap statusMap;
+    codeBlock->getICStatusMap(statusMap);
+    for (const auto& instruction : codeBlock->instructions()) {
+        out.print(instruction->name());
+        dumpProfiles(out, codeBlock, statusMap, instruction);
+        out.print("\n");
+    }
+#endif
+    return JSValue::encode(jsString(vm, out.toString()));
 }
 
 // Usage: $vm.hasDecodedExpressionInfo(functionObj) or $vm.hasDecodedExpressionInfo(codeBlockToken)
@@ -6669,6 +6777,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "dumpSourceFor"_s, functionDumpSourceFor, 1);
     addFunction(vm, allowIfNotFuzz, "lineStartTableIsBuilt"_s, functionLineStartTableIsBuilt, 1);
     addFunction(vm, allowIfNotFuzz, "dumpBytecodeFor"_s, functionDumpBytecodeFor, 1);
+    addFunction(vm, allowIfNotFuzz, "profilesFor"_s, functionProfilesFor, 1);
 
     addFunction(vm, alwaysAllow, "dataLog"_s, functionDataLog, 1);
     addFunction(vm, alwaysAllow, "print"_s, functionPrint, 1);

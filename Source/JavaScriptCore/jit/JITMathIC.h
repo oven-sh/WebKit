@@ -90,6 +90,12 @@ public:
             return true;
         }
 
+        // As the generators decide for other code. The operation then records a number that comes later, which keeps the DFG from speculating on strings.
+        if constexpr (std::is_same_v<ArithProfileType, BinaryArithProfile>) {
+            if (jit.emitsSharedCode() && m_arithProfile && m_arithProfile->lhsObservedType().isOnlyNonNumber() && m_arithProfile->rhsObservedType().isOnlyNonNumber())
+                return false;
+        }
+
         // Code that other threads run cannot be patched.
         JITMathICInlineResult result = jit.emitsSharedCode() ? JITMathICInlineResult::GenerateFullSnippet : m_generator.generateInline(jit, state, m_arithProfile);
 

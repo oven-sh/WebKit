@@ -57,6 +57,20 @@ Apart from calls, profiles, inline caches and [allocation](#allocation), these d
 - `--logDFGRefusalsForThreads=1` prints each refused node with its use kinds and array mode. `--ignoreDFGRefusalsForThreads=1` compiles them all the same, to test one node while
   its neighbours are still refused. That option is temporary.
 
+## Profiles
+
+The interpreter keeps the profiles that it keeps without threads, by the handlers that `llint_threads_jit_entry` installs. Where no JIT takes over, the handlers without profiles stay.
+`$vm.profilesFor()` lists those of a function.
+
+- **Values, arrays, callees and the modes of iteration** are in the metadata of the thread's own `CodeBlock`. Once one thread has asked for Baseline code, the predictions for values and arrays are also merged
+  through the `UnlinkedCodeBlock`, by an atomic operation that writes only what is new.
+- **A sample is not traced**, and can be a cell of another thread. Those of dead cells are dropped in all heaps before any is swept. Of a value only the header is read, or for a string the word
+  that tells of a rope. A profile of allocation reads the vector length of its last array without the lock. That is only a hint, and is clamped.
+- **The profiles of arithmetic** are in the `UnlinkedCodeBlock`, which threads share. Every tier tests the bits before it stores them, so the cache line stays shared. Of two stores that meet, one can be lost.
+  That costs an exit at most.
+- **The sites that `PropertyCacheOfThread` refills** change without the lock of the `CodeBlock`. So a compiler takes only the structures from them, and checks that they belong together. The caches of scopes still need that lock.
+- **An exit** into the interpreter returns into the ordinary handlers. Those of `instanceof` and of the iterators go on to read a property, so they test the option there. That one step of an iterator is not profiled.
+
 ## Tiers and calls
 
 - **An executable keeps its first `CodeBlock` and the entry points of the interpreter.** Those find the current VM's copy and jump to its machine code, if it has any (`emitJumpToCodeOfThread()`).
@@ -77,7 +91,7 @@ What is generated in a `SharedCodeScope` can run on any VM of the group. That is
   Nothing finds such a constant for you, except for an allocator or a part of the `VMGroupMember`. The reverse holds too: shared code cannot name a field of the root VM.
 - `loadCurrentVM()` reads a thread-local word (`CurrentVMSlot`): a variable of the initial-exec model with ELF, a key of pthreads on Darwin and Android, and one of the first 64 slots on Windows.
   A mark is read back through the thread register at the start. If that fails the JIT stays off, as it does with `useExceptionFuzz`.
-- **It is never patched.** An arithmetic operation gets its whole snippet at once.
+- **It is never patched.** An arithmetic operation gets its whole snippet at once. An addition that has run without seeing a number gets only the call.
 - **The compiler thread publishes Baseline code,** because the thread that asked for it may be waiting by then. Other plans for the function take that code.
 - **A thread has an instruction barrier** between getting hold of shared code and running it (`willRunSharedCode()`). The thunks of executables are older than any Thread.
 - A host function has its intrinsic and its DOMJIT signature, but a thunk of its own only if that is in `intrinsicsWithThunkForThreads`.
