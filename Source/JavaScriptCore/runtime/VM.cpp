@@ -1197,7 +1197,7 @@ NODELETE static ThunkGenerator thunkGeneratorForIntrinsic(Intrinsic intrinsic)
 
 // Any other intrinsic is called like an ordinary host function.
 static constexpr std::array intrinsicsWithThunkForThreads {
-    AbsIntrinsic, ArrayPushIntrinsic, BoundFunctionCallIntrinsic, CeilIntrinsic, CharAtIntrinsic, CharCodeAtIntrinsic, Clz32Intrinsic, ExpIntrinsic, FloorIntrinsic,
+    AbsIntrinsic, ArrayPopIntrinsic, ArrayPushIntrinsic, BoundFunctionCallIntrinsic, CeilIntrinsic, CharAtIntrinsic, CharCodeAtIntrinsic, Clz32Intrinsic, ExpIntrinsic, FloorIntrinsic,
     FromCharCodeIntrinsic, FromCodePointIntrinsic, GlobalIsFiniteIntrinsic, GlobalIsNaNIntrinsic, IMulIntrinsic, LogIntrinsic, MaxIntrinsic, MinIntrinsic,
     NumberConstructorIntrinsic, NumberIsFiniteIntrinsic, NumberIsNaNIntrinsic, NumberIsSafeIntegerIntrinsic, ObjectIsIntrinsic, RoundIntrinsic, SignIntrinsic, SqrtIntrinsic,
     StringConstructorIntrinsic, StringPrototypeAtIntrinsic, StringPrototypeCodePointAtIntrinsic, ToIntegerOrInfinityIntrinsic, ToLengthIntrinsic, TruncIntrinsic,
@@ -1205,6 +1205,10 @@ static constexpr std::array intrinsicsWithThunkForThreads {
 
 static ThunkGenerator thunkGeneratorWithThreads(Intrinsic intrinsic)
 {
+    if (intrinsic == ArrayPushIntrinsic)
+        return arrayPushThunkGeneratorWithThreads;
+    if (intrinsic == ArrayPopIntrinsic)
+        return arrayPopThunkGeneratorWithThreads;
     return std::ranges::count(intrinsicsWithThunkForThreads, intrinsic) ? thunkGeneratorForIntrinsic(intrinsic) : nullptr;
 }
 

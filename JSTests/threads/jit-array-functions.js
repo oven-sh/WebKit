@@ -41,7 +41,7 @@ for (const [filler, wanted] of [[1, 2], [1.5, 2.5], ["a", "b"], [object, otherOb
 
 // The search that may resolve a rope, in a literal and in an array that can change.
 for (const name of ["indexOf", "includes"]) {
-    const arrays = [["a", 1, 0.5, null, "a string that is long enough to be made as a rope"], [rope(long), , NaN, -0, 2n ** 70n, object, undefined, long]];
+    const arrays = [["b", "a", "a string that is long enough to be made as a rope"], ["a", 1, 0.5, null, "a string that is long enough to be made as a rope"], [rope(long), , NaN, -0, 2n ** 70n, object, undefined, long]];
     const values = [long, "a", "b", 1, 0, 0.5, NaN, null, undefined, 2n ** 70n, object, otherObject];
     for (const array of arrays) {
         const compare = (func, turn) => {
@@ -90,6 +90,47 @@ for (const change of [a => a[0] = 0.5, a => a[0] = "text", a => a.length = 0, a 
         change: (a, seen) => (seen.hadIt = a[2] === 7, change(a)),
         check: (length, a, seen) => seen.hadIt && !a.length || (length === 3 && a[2] === 7),
     });
+}
+
+// The thunks: a push() of several values is one step, and remembers an old array.
+for (const valueOf of [index => index, index => index + 0.5, index => ({ index })]) {
+    const pushPairs = array => {
+        for (let i = 0; i < 100; ++i) {
+            const value = valueOf(i);
+            array.push(value, value);
+        }
+    };
+    race(rounds, () => [], pushPairs, pushPairs, (array, turns) => {
+        shouldBe(array.length, 200 * (turns + 1));
+        assert(array.every((value, i) => value === array[i ^ 1]));
+    });
+    // This thread goes on for as long as the other does, and the other waits for it to begin.
+    const pushAndPop = state => {
+        for (let i = 0; i < 2000; ++i) {
+            state.array.push(state.value);
+            shouldBe(state.array.pop(), state.value);
+        }
+        state.hasBegun = true;
+    };
+    noDFG(pushAndPop);
+    race(rounds, () => ({ array: [], value: valueOf(1), hasBegun: false }), state => {
+        while (!Atomics.load(state, "hasBegun")) { }
+        pushAndPop(state);
+    }, pushAndPop, state => shouldBe(state.array.pop(), undefined));
+
+    for (const values of [[], filled(8, 2), filled(9, 2), [2, 2.5], [2, -0], [2, NaN], [2, "text"]]) {
+        const array = Object.assign(filled(20, valueOf(1)), { length: 1 });
+        shouldBe(array.push(...values), 1 + values.length);
+        assert(values.toReversed().every(value => Object.is(array.pop(), value)));
+    }
+}
+const old = Object.assign(filled(5000, object), { length: 4950 });
+for (let index = 0; index < 5; ++index) {
+    edenGC();
+    old.push({ index }, { index });
+    edenGC();
+    Array.from({ length: 2000 }, () => ({ index: -1 }));
+    shouldBe(old.at(-2).index + old.at(-1).index, 2 * index);
 }
 
 // A new array needs no write, until a setter could have handed it to another thread.

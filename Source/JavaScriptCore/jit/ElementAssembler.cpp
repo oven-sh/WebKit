@@ -246,7 +246,7 @@ Jump convertToDoubleElement(AssemblyHelpers& jit, RegisterID value, RegisterID b
     return doesNotFit;
 }
 
-JumpList push(MacroAssembler& jit, IndexingType shape, RegisterID array, RegisterID bits, RegisterID length, RegisterID butterfly, IsPrivate isPrivate, ThreadsAccess::RunsBarrier runsBarrier)
+JumpList push(MacroAssembler& jit, IndexingType shape, RegisterID array, RegisterID bits, RegisterID length, RegisterID butterfly, IsPrivate isPrivate)
 {
     JumpList done;
     JumpList failed;
@@ -256,7 +256,28 @@ JumpList push(MacroAssembler& jit, IndexingType shape, RegisterID array, Registe
         Ordering::storeRelease64(jit, bits, slotOf(butterfly, length));
         jit.add32(TrustedImm32(1), length);
         Ordering::storeRelease32(jit, length, lengthOf(butterfly));
-    }, runsBarrier);
+    });
+    done.link(&jit);
+    return failed;
+}
+
+JumpList pushSeveral(MacroAssembler& jit, IndexingType shape, RegisterID array, RegisterID count, RegisterID length, RegisterID index, RegisterID bits, RegisterID butterfly, const ScopedLambda<void()>& loadBits)
+{
+    JumpList done;
+    JumpList failed;
+    changeInWrite(jit, IsPrivate::No, ThreadsAccess::WriteMode::Exclusive, shape, array, butterfly, length, done, failed, [&](JumpList& givesUp) {
+        jit.load32(lengthOf(butterfly), length);
+        jit.add32(length, count, index);
+        givesUp.append(jit.branch32(MacroAssembler::Above, index, vectorLengthOf(butterfly)));
+        jit.move(TrustedImm32(0), index);
+        auto loop = jit.label();
+        loadBits();
+        Ordering::storeRelease64(jit, bits, slotOf(butterfly, length));
+        jit.add32(TrustedImm32(1), length);
+        jit.add32(TrustedImm32(1), index);
+        jit.branch32(MacroAssembler::Below, index, count).linkTo(loop, &jit);
+        Ordering::storeRelease32(jit, length, lengthOf(butterfly));
+    }, shape == ContiguousShape ? ThreadsAccess::RunsBarrier::Yes : ThreadsAccess::RunsBarrier::No);
     done.link(&jit);
     return failed;
 }
@@ -267,13 +288,15 @@ JumpList pop(MacroAssembler& jit, IndexingType shape, RegisterID array, Register
     JumpList failed;
     changeInWrite(jit, isPrivate, ThreadsAccess::WriteMode::Exclusive, shape, array, butterfly, length, done, failed, [&](JumpList& givesUp) {
         jit.load32(lengthOf(butterfly), length);
-        givesUp.append(jit.branchTest32(MacroAssembler::Zero, length));
+        jit.move(TrustedImm32(JSValue::ValueUndefined), result);
+        Jump isEmpty = jit.branchTest32(MacroAssembler::Zero, length);
         jit.sub32(TrustedImm32(1), length);
         jit.load64(slotOf(butterfly, length), result);
         givesUp.append(boxUnlessHole(jit, shape, result));
         jit.store32(length, lengthOf(butterfly));
         Ordering::fenceStores(jit);
         jit.store64(TrustedImm64(shape == DoubleShape ? PNaNAsBits : JSValue::encode(JSValue())), slotOf(butterfly, length));
+        isEmpty.link(&jit);
     });
     done.link(&jit);
     return failed;

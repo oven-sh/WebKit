@@ -7,10 +7,10 @@
 
 #if ENABLE(JIT)
 
+#include "AssemblyHelpers.h"
 #include "IndexingType.h"
 #include "MacroAssembler.h"
 #include "StructureID.h"
-#include "ThreadsAccessAssembler.h"
 #include <wtf/ScopedLambda.h>
 
 // Accesses to the elements of an object that other threads may be changing ("Elements" in docs/ThreadsJIT.md). Each stands alone:
@@ -49,8 +49,11 @@ enum class Bound : bool { Length, Vector };
 // The bits to store for a JSValue. Jumps unless it fits DoubleShape.
 [[nodiscard]] MacroAssembler::Jump convertToDoubleElement(AssemblyHelpers&, RegisterID value, RegisterID bits, FPRReg scratch);
 
-// Gives the new length, and can run the write barrier.
-[[nodiscard]] JumpList push(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID bits, RegisterID result, RegisterID scratch, IsPrivate = IsPrivate::No, ThreadsAccess::RunsBarrier = ThreadsAccess::RunsBarrier::No);
+// Gives the new length.
+[[nodiscard]] JumpList push(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID bits, RegisterID result, RegisterID scratch, IsPrivate = IsPrivate::No);
+
+// `loadBits` is generated once and runs for each index below the count, which is not zero. It loads into `bits`. This one runs the write barrier.
+[[nodiscard]] JumpList pushSeveral(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID count, RegisterID result, RegisterID index, RegisterID bits, RegisterID scratch, const ScopedLambda<void()>& loadBits);
 
 [[nodiscard]] JumpList pop(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID result, RegisterID scratch1, RegisterID scratch2, IsPrivate = IsPrivate::No);
 
