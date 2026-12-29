@@ -396,9 +396,9 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
   A store tests the current length. Unless its array has not escaped, it is in a shared write or behind a [hold](#holds), and tests the shape and the butterfly there.
 - Any other becomes an `AccessSharedElements`, which stands alone. It takes from `CheckArray` and its like only that it has an object, or an array, which has had the shape.
   A miss that gives `undefined` is confirmed in a shared write. A lock that is held, any other miss, an `ArrayStorage` and elements that may move go to an operation, which locks.
-- A read whose length is from before a `pop()` can find the element of a `push()` that has not stored its length yet.
-- On ARM64 a vector does not grow in place, since the load of an element can pass that of the length.
   It needs no write if its array has not escaped. A store to a negative index exits, since a setter could publish the array.
+- Behind its load, a read compares the index with the length again, [as the interpreter does](Threads.md#elements).
+- On ARM64 a vector does not grow in place, since the load of an element can pass that of the length.
 - In the FTL, each case of a polymorphic access has the code of such a node for a shared array.
 - `indexOf()` and `includes()` have their ordinary code in a shared write, if they search numbers, or for an object or a symbol. Otherwise an operation searches, with no lock if the array is an unchanged literal.
 - `slice()` in the FTL allocates by a validated length, and copies in a shared write if the structure, the butterfly and the length are still the same.
@@ -463,6 +463,7 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 ```
 run-jsc-stress-tests --jsc <jsc> JSTests/threads-jit.yaml --filter 'baseline-eager$'
 run-jsc-stress-tests --jsc <jsc> JSTests/threads-stress.yaml --filter 'three-threads-ftl-eager$'
+bun Tools/Scripts/search-interleavings.ts <jsc> --quick --tier ftl
 ```
 
 The first collection is `JSTests/threads` with each tier forced early (`THREADS_JIT_MODES`). The second is `JSTests/stress` inside one Thread and inside three. CI runs the Baseline modes of the first, as part of `JSTests/threads.yaml`.
@@ -477,6 +478,7 @@ as "stayed in the Baseline JIT". To run only the races, set a lower `requiredTie
 | `jit-properties.js`, `jit-assumptions.js`, `jit-elements.js`, `jit-library.js` | Compile a loop around one access, and have another thread change what it rests on. See `resources/hot-races.js` |
 | `jit-one-carrier.js` | The same, with the change made on the reader's VM |
 | `jit-between-instructions.js` | Makes the change behind each instruction of an access in turn, by single-stepping. `hotRaceOptions = { places: 500 }` does that for the other tables. Linux on x86-64 only |
+| `jit-interleavings.js` | A sample of `resources/interleavings.js`, which enumerates short functions, makes each change between each two nodes, and compares the outcome with every interleaving |
 | `jit-memory-order.js` | Stop flags, older values, publication, `Lock` and `Atomics`, for each kind of place |
 | `jit-fuzz-races.js` | The race fuzzer with compiled operations |
 

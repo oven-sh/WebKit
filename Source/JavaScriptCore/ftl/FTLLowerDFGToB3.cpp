@@ -779,7 +779,7 @@ private:
             }
         }
 
-        if (SharedHeap::meetsBetweenNodes(m_graph) && !m_isInWrite) [[unlikely]] {
+        if (SharedHeap::meetsBefore(m_graph, m_node) && !m_isInWrite) [[unlikely]] {
             PatchpointValue* patchpoint = m_out.patchpoint(Void);
             patchpoint->effects = Effects::none();
             patchpoint->effects.writesLocalState = true;
@@ -6497,6 +6497,7 @@ IGNORE_CLANG_WARNINGS_END
                         isHole, m_out.constInt64(JSValue::encode(jsUndefined())), result);
                 } else
                     speculate(LoadFromHole, noValue(), nullptr, isHole);
+                speculateElementHasBeenAppended(storage, index, result);
                 // We have to keep base alive to keep content in storage alive.
                 if (arrayMode.type() == Array::Contiguous)
                     ensureStillAliveHere(base);
@@ -6551,6 +6552,7 @@ IGNORE_CLANG_WARNINGS_END
                         LoadFromHole, noValue(), nullptr,
                         m_out.doubleNotEqualOrUnordered(result, result));
                 }
+                speculateElementHasBeenAppended(storage, index, result);
 
                 return result;
             }
@@ -9273,6 +9275,15 @@ IGNORE_CLANG_WARNINGS_END
         return !initializesNewArray(m_highBlock->at(nodeIndex));
     }
 
+    void speculateElementHasBeenAppended(LValue butterfly, LValue index, LValue element)
+    {
+        if (!mayFindUnfinishedAppend(m_graph, m_node))
+            return;
+        if (hasWeakMemoryOrder)
+            butterfly = m_out.add(butterfly, m_out.m_block->appendNew<Value>(m_proc, Depend, m_out.origin(), element->type() == Double ? m_out.bitCast(element, Int64) : element));
+        speculate(OutOfBounds, noValue(), nullptr, m_out.aboveOrEqual(index, m_out.load32(butterfly, m_heaps.Butterfly_publicLength)));
+    }
+
     void compileOverwriteElement()
     {
         DFG_NODE_DO_TO_CHILDREN(m_graph, m_node, speculate);
@@ -9432,7 +9443,11 @@ IGNORE_CLANG_WARNINGS_END
 
         LBasicBlock lastNext = m_out.appendTo(slowPath, continuation);
         LValue result = vmCall(Int64, operationAccessSharedElements, weakPointer(m_graph.globalObjectFor(m_origin.semantic)), object, index, bits, m_out.constInt32(access.asWord()));
-        speculate(access.exitKind(), noValue(), nullptr, m_out.isZero64(result));
+        DFG_ASSERT(m_graph, m_node, m_origin.exitOK);
+        if (access.mayHaveEffect())
+            blessSpeculation(m_out.speculate(m_out.isZero64(result)), access.exitKind(), noValue(), nullptr, m_origin);
+        else
+            speculate(access.exitKind(), noValue(), nullptr, m_out.isZero64(result));
         ValueFromBlock slowResult = m_out.anchor(result);
         m_out.jump(continuation);
 

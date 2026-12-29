@@ -2024,26 +2024,36 @@ MacroAssemblerCodeRef<JITThunkPtrTag> arrayPushThunkGeneratorWithThreads(VM& vm)
     jit.appendFailure(jit.branch32(CCallHelpers::Above, countGPR, CCallHelpers::TrustedImm32(maxArgumentCountOfPushThunk)));
     switchOnShapeOfThisArray(jit, arrayGPR, scratchGPR, [&](IndexingType shape) {
         CCallHelpers::JumpList failed;
-        if (shape != ContiguousShape) {
-            jit.move(CCallHelpers::TrustedImm32(0), indexGPR);
-            auto loop = jit.label();
-            jit.loadValue(argumentAt, valueGPR);
+        auto push = [&](ThreadsAccess::RunsBarrier runsBarrier) {
+            failed.append(ElementAssembler::pushSeveral(jit, shape, arrayGPR, countGPR, lengthGPR, indexGPR, valueGPR, scratchGPR, runsBarrier, [&] {
+                jit.loadValue(argumentAt, valueGPR);
+                if (shape == DoubleShape) {
+                    unboxNumber();
+                    jit.moveDoubleTo64(numberFPR, valueGPR);
+                }
+            }));
+            jit.returnInt32(lengthGPR);
+        };
+
+        CCallHelpers::Jump hasCell;
+        jit.move(CCallHelpers::TrustedImm32(0), indexGPR);
+        auto loop = jit.label();
+        jit.loadValue(argumentAt, valueGPR);
+        if (shape == ContiguousShape)
+            hasCell = jit.branchIfCell(valueGPR);
+        else
             failed.append(shape == Int32Shape ? jit.branchIfNotInt32(valueGPR) : jit.branchIfNotNumber(valueGPR));
-            if (shape == DoubleShape) {
-                unboxNumber();
-                failed.append(jit.branchIfNaN(numberFPR));
-            }
-            jit.add32(CCallHelpers::TrustedImm32(1), indexGPR);
-            jit.branch32(CCallHelpers::Below, indexGPR, countGPR).linkTo(loop, &jit);
+        if (shape == DoubleShape) {
+            unboxNumber();
+            failed.append(jit.branchIfNaN(numberFPR));
         }
-        failed.append(ElementAssembler::pushSeveral(jit, shape, arrayGPR, countGPR, lengthGPR, indexGPR, valueGPR, scratchGPR, [&] {
-            jit.loadValue(argumentAt, valueGPR);
-            if (shape == DoubleShape) {
-                unboxNumber();
-                jit.moveDoubleTo64(numberFPR, valueGPR);
-            }
-        }));
-        jit.returnInt32(lengthGPR);
+        jit.add32(CCallHelpers::TrustedImm32(1), indexGPR);
+        jit.branch32(CCallHelpers::Below, indexGPR, countGPR).linkTo(loop, &jit);
+        push(ThreadsAccess::RunsBarrier::No);
+        if (hasCell.isSet()) {
+            hasCell.link(&jit);
+            push(ThreadsAccess::RunsBarrier::Yes);
+        }
         return failed;
     });
     return jit.finalize(vm.jitStubs->ctiNativeTailCall(vm), "push");
