@@ -238,17 +238,17 @@ atEachNode("a read behind a store by an alias", {
     check: isOneOf("a,mine", "a,"),
 });
 
-var constantHolder;
+var constantHolder, readConstant;
 atEachNode("a folded property of an object that has had a transition", {
     prepare(place) {
         const names = [...ten, "unique" + place, "x"];
         objectWith(...names, "more");
         constantHolder = objectWith(...names);
-        readTwo = new Function("p", "flag", `return [p.a, flag.isOn, p.x]; // ${place}`);
-        storeByKey = new Function("p", "read", `return flag => read(p, flag); // ${place}`)(constantHolder, readTwo);
+        // The parser knows no constant behind a branch.
+        readConstant = new Function("holder", `return flag => { const p = holder; return flag.skips ? [] : [p.a, flag.isOn, p.x]; }; // ${place}`)(constantHolder);
     },
-    make: () => [{ isOn: false }],
-    use(flag) { return storeByKey(flag); },
+    make: () => [{ isOn: false, skips: false }],
+    use(flag) { return readConstant(flag); },
     change(flag) { constantHolder.more = 1; constantHolder.x = "new"; flag.isOn = true; },
     check: ([, isOn, x]) => !isOn || x === "new",
 });
