@@ -113,7 +113,7 @@ Node* createRetest(Graph& graph, NodeOrigin origin, Node* object, const Register
 
 void forgetStructureIfReadAgain(Graph& graph, Node* node, Edge edge, AbstractValue& value)
 {
-    if (value.m_structure.isTop() && (value.m_arrayModes & ALL_ARRAY_ARRAY_MODES) == ALL_ARRAY_ARRAY_MODES)
+    if (value.m_structure.isTop() && value.m_arrayModes == ALL_ARRAY_MODES)
         return;
 
     switch (node->op()) {

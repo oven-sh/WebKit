@@ -26,6 +26,7 @@
 #pragma once
 
 #include "DFGSharedElements.h"
+#include "DFGSharedAccessValidation.h"
 #include "DFGSharedHeap.h"
 #include "dfg/DFGNodeType.h"
 #if ENABLE(DFG_JIT)
@@ -6405,6 +6406,10 @@ template<typename AbstractStateType>
 FiltrationResult AbstractInterpreter<AbstractStateType>::filter(
     AbstractValue& value, const RegisteredStructureSet& set, SpeculatedType admittedTypes)
 {
+#if ASSERT_ENABLED
+    if (!value.m_structure.isSubsetOf(set))
+        validateThatProofIsForgotten(m_graph, value);
+#endif
     if (value.filter(m_graph, set, admittedTypes) == FiltrationOK)
         return FiltrationOK;
     m_state.setIsValid(false);
@@ -6415,6 +6420,10 @@ template<typename AbstractStateType>
 FiltrationResult AbstractInterpreter<AbstractStateType>::filterArrayModes(
     AbstractValue& value, ArrayModes arrayModes, SpeculatedType admittedTypes)
 {
+#if ASSERT_ENABLED
+    if (value.m_arrayModes & ~arrayModes)
+        validateThatProofIsForgotten(m_graph, value);
+#endif
     if (value.filterArrayModes(arrayModes, admittedTypes) == FiltrationOK)
         return FiltrationOK;
     m_state.setIsValid(false);
