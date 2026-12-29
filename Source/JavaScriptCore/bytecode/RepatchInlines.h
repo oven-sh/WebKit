@@ -171,7 +171,7 @@ inline void* handleHostCall(VM& vm, JSCell* owner, CallFrame* calleeFrame, JSVal
 
 // A proxy without an "apply" trap calls its target with the same this and arguments, so the call can
 // enter the target directly instead of re-entering the VM from performProxyCall.
-ALWAYS_INLINE bool forwardProxyCallToTarget(CallFrame* calleeFrame, JSValue callee, CodeSpecializationKind kind)
+ALWAYS_INLINE bool forwardProxyCallToTarget(VM& vm, CallFrame* calleeFrame, JSValue callee, CodeSpecializationKind kind)
 {
     if (kind != CodeSpecializationKind::CodeForCall)
         return false;
@@ -185,6 +185,8 @@ ALWAYS_INLINE bool forwardProxyCallToTarget(CallFrame* calleeFrame, JSValue call
     if (target == callee)
         return false;
     calleeFrame->setCallee(asObject(target));
+    if (vm.outermostCallee == callee.asCell())
+        vm.outermostCallee = target.asCell();
     return true;
 }
 
@@ -200,7 +202,7 @@ ALWAYS_INLINE void* linkFor(VM& vm, JSCell* owner, CallFrame* calleeFrame, CallL
     JSCell* calleeAsFunctionCell = getJSFunction(calleeAsValue);
     if (!calleeAsFunctionCell) {
         // The call site sees the proxy as its callee, so it must not be linked to the target.
-        if (forwardProxyCallToTarget(calleeFrame, calleeAsValue, kind)) {
+        if (forwardProxyCallToTarget(vm, calleeFrame, calleeAsValue, kind)) {
             JSCell* unusedCalleeAsFunctionCell;
             RELEASE_AND_RETURN(throwScope, virtualForWithFunction(vm, owner, calleeFrame, callLinkInfo, unusedCalleeAsFunctionCell));
         }
@@ -306,7 +308,7 @@ ALWAYS_INLINE void* virtualForWithFunction(VM& vm, JSCell* owner, CallFrame* cal
     // The call site sees the proxy as its callee, so a forwarded call must not report the target for linking.
     bool forwardedFromProxy = false;
     if (!calleeAsFunctionCell) [[unlikely]] {
-        if (forwardProxyCallToTarget(calleeFrame, calleeAsValue, kind)) {
+        if (forwardProxyCallToTarget(vm, calleeFrame, calleeAsValue, kind)) {
             forwardedFromProxy = true;
             calleeAsValue = calleeFrame->guaranteedJSValueCallee();
             calleeAsFunctionCell = getJSFunction(calleeAsValue);

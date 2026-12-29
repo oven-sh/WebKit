@@ -143,6 +143,7 @@ JSC_DEFINE_HOST_FUNCTION(remoteFunctionCallForJSFunction, (JSGlobalObject* globa
 
     auto callData = JSC::getCallData(targetFunction);
     ASSERT(callData.type != CallData::Type::None);
+    auto outermostCallee = vm.passOnOutermostCallee(remoteFunction, targetFunction);
     auto result = call(targetGlobalObject, targetFunction, callData, jsUndefined(), args);
 #if USE(BUN_JSC_ADDITIONS)
     if (scope.exception()) [[unlikely]]
@@ -184,6 +185,7 @@ JSC_DEFINE_HOST_FUNCTION(remoteFunctionCallGeneric, (JSGlobalObject* globalObjec
 
     auto callData = JSC::getCallData(targetFunction);
     ASSERT(callData.type != CallData::Type::None);
+    auto outermostCallee = vm.passOnOutermostCallee(remoteFunction, targetFunction);
     auto result = call(targetGlobalObject, targetFunction, callData, jsUndefined(), args);
 #if USE(BUN_JSC_ADDITIONS)
     if (scope.exception()) [[unlikely]]

@@ -1,0 +1,8 @@
+# a job that calls no function does not belong to the function of the job before, be it that it has returned, ended or awaits again
+# LIBRARY: own
+# RUN: run-in-shell --forceSamplingProfilerToMissStacks=1 const share = async (queue, first, queueFirst, rest, isRight, argument) => { const profiler = createSamplingProfiler({ intervalInMicroseconds: 20, recordsSamplesWithoutFrames: true }); const resolved = Promise.resolve(); let jobs = 100, program = 0, inFirst = 0, wrong = 0; for (share.end ??= Date.now() + 60000; Date.now() < share.end;) { profiler.pause(); profiler.releaseSamples(); const { promise, resolve } = Promise.withResolvers(); queue(promise, rest, jobs); fullGC(); resolved.then(profiler.start); queueFirst(resolved); resolve(argument); await resolved.then(profiler.pause); const { stackTraces, withoutFrames } = profiler.releaseSamples(); program = 0; inFirst = 0; for (const { frames } of stackTraces) inFirst += frames.includes(first.name); for (const { state, count } of withoutFrames) program += state === "Program" ? count : 0; if (program + inFirst < 10) jobs = Math.min(jobs * 2, 1000000); else if (isRight(program, inFirst)) return "right"; else if (++wrong === 10) break; } return program + " in no function, " + inFirst + " in " + first.name; }; drive = async ({ nothing, awaitsOnce, awaitsTwice, queue }) => { for (const [first, queueFirst] of [[nothing, resolved => resolved.then(nothing)], [awaitsOnce, awaitsOnce], [awaitsTwice, awaitsTwice]]) print(first.name + ": " + await share(queue, first, queueFirst, undefined, (program, inFirst) => program > 4 * inFirst)); };
+# CHECK: nothing: right
+# CHECK-NEXT: awaitsOnce: right
+# CHECK-NEXT: awaitsTwice: right
+# CHECK-NEXT: exited with 0
+# PROGRAM-OF: sampling-profiler-is-told-which-job-runs.ir

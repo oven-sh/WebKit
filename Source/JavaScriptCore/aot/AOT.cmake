@@ -136,6 +136,7 @@ set(JavaScriptCore_AOT_EXPORTED_HEADERS
     aot/runtime/AOTModuleWords.h
     aot/runtime/AOTModules.h
     aot/runtime/AOTNarrowCopy.h
+    aot/runtime/AOTNativeFrame.h
     aot/runtime/AOTOperationData.h
     aot/runtime/AOTOrderRecorder.h
     aot/runtime/AOTPropertyCachesStringKeys.h

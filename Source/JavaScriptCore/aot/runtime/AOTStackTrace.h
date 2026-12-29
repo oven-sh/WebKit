@@ -109,7 +109,9 @@ JS_EXPORT_PRIVATE ReturnAddressTrace* tryCaptureStackTraceBelow(VM&, JSCell* own
 JS_EXPORT_PRIVATE bool beginsAt(const ReturnAddressTrace&, const void* returnAddress);
 JS_EXPORT_PRIVATE void forEachShownFrame(const ReturnAddressTrace&, const ScopedLambda<void(const TraceFrame&)>&);
 JS_EXPORT_PRIVATE void appendAwaitingCallers(const ReturnAddressTrace&, WTF::Vector<StackFrame>& results, size_t numberOfFramesInFront);
-JS_EXPORT_PRIVATE void forEachShownFrame(CompiledFunctionID, const CallSiteRecord&, ShownFrameFilter&, const ScopedLambda<void(const TraceFrame&)>&);
+// Of those that have not given up the machine frame. The stack of an error is as if they had.
+enum class CallersOfTailCalls : bool { AreLeftOut, AreShown };
+JS_EXPORT_PRIVATE void forEachShownFrame(CompiledFunctionID, const CallSiteRecord&, ShownFrameFilter&, const ScopedLambda<void(const TraceFrame&)>&, CallersOfTailCalls = CallersOfTailCalls::AreLeftOut);
 struct RunListing {
     size_t maxResultsSize;
     size_t framesToSkip;

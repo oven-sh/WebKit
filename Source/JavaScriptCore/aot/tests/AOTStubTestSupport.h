@@ -109,9 +109,10 @@ inline RegisterSet pinnedRegisters()
 #if OS(UNIX)
 
 enum class ChildOutcome : uint8_t { Finished, Crashed };
+enum class ChildMessages : bool { Dropped, Kept };
 
 template<typename Functor>
-ChildOutcome runInChild(const Functor& functor)
+ChildOutcome runInChild(const Functor& functor, ChildMessages messages = ChildMessages::Dropped)
 {
     constexpr int crashedExitCode = 42;
     constexpr unsigned timeoutInSeconds = 60;
@@ -120,7 +121,8 @@ ChildOutcome runInChild(const Functor& functor)
     pid_t child = fork();
     AOT_TEST_CHECK(child >= 0);
     if (!child) {
-        dup2(open("/dev/null", O_WRONLY), STDERR_FILENO);
+        if (messages == ChildMessages::Dropped)
+            dup2(open("/dev/null", O_WRONLY), STDERR_FILENO);
         alarm(timeoutInSeconds);
         for (int number : { SIGTRAP, SIGILL, SIGABRT, SIGSEGV, SIGBUS })
             signal(number, [](int) { _exit(crashedExitCode); });

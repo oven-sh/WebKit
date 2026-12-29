@@ -1385,6 +1385,7 @@ void generateCallEngineCallee(StubAssembler& jit)
     Label returnSite = jit.bindReturnLabel(StubFrameKind::EngineCallee);
     jit.addOutOfLinePart([=](StubAssembler& jit) {
         needsTrampoline.link(&jit);
+        jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), outgoingFrameSlot(CallFrameSlot::codeBlock));
         emitStoreCodeOwner(jit, word);
         jit.move(calleeGPR, calleeOfTrampoline);
         jit.loadRuntimePointer(Entry::CallLinkInfoForCall, callLinkInfo);

@@ -13,9 +13,11 @@
 #include "AOTVector.h"
 #include "Collector.h"
 #include "DeferGCInlines.h"
+#include "DirectArguments.h"
 #include "FastMarkAppender.h"
 #include "HeapHelperPool.h"
 #include "HeapInlines.h"
+#include "HeapUtil.h"
 #include "HelperThreadPool.h"
 #include "JSArrayInlines.h"
 #include "JSCInlines.h"
@@ -768,6 +770,71 @@ static void checkCollectorThreadReleasesRetainedExternalStrings()
     checkConductorReleasesRetainedExternalStrings(GCConductor::Collector);
 }
 
+NEVER_INLINE static Weak<JSObject> makeLargeObject(VM& vm, JSGlobalObject* realm, uintptr_t& invertedAddress)
+{
+    constexpr unsigned length = MarkedSpace::largeCutoff / sizeof(JSValue);
+    JSObject* object = DirectArguments::create(vm, realm->directArgumentsStructure(), length, length);
+    invertedAddress = ~std::bit_cast<uintptr_t>(object);
+    return Weak<JSObject>(object);
+}
+
+static void testDeadLargeObjectWithWeakHandleIsNoObject()
+{
+    TestVM test;
+    JSGlobalObject* realm = test.createRealm();
+    test.heap().objectSpace().enablePreciseAllocationTracking();
+    unsigned numberOfDeadObjects = 0;
+    for (unsigned i = 0; i < 10; ++i) {
+        uintptr_t invertedAddress;
+        Weak<JSObject> object = makeLargeObject(test.vm(), realm, invertedAddress);
+        uintptr_t takesItsPlaceElsewhere;
+        makeLargeObject(test.vm(), realm, takesItsPlaceElsewhere);
+        test.heap().collectNow(Sync, CollectionScope::Full);
+        AOT_TEST_CHECK(HeapUtil::isPointerGCObjectJSCell(test.heap(), test.heap().objectSpace().blocks().filter(), std::bit_cast<JSCell*>(~invertedAddress)) == !!object);
+        numberOfDeadObjects += !object;
+    }
+    AOT_TEST_CHECK(numberOfDeadObjects);
+}
+
+static void testLargeAllocationIsObjectWhileItIsLiveAndHasValidCell()
+{
+    TestVM test;
+    DeferGCForAWhile deferGC(test.vm());
+    test.heap().objectSpace().enablePreciseAllocationTracking();
+    constexpr unsigned length = MarkedSpace::largeCutoff / sizeof(JSValue);
+    JSObject* object = DirectArguments::create(test.vm(), test.createRealm()->directArgumentsStructure(), length, length);
+    PreciseAllocation& allocation = object->preciseAllocation();
+    auto isObject = [&] {
+        AOT_TEST_CHECK(test.heap().objectSpace().preciseAllocationSet()->contains(object));
+        return HeapUtil::isPointerGCObjectJSCell(test.heap(), test.heap().objectSpace().blocks().filter(), object);
+    };
+    AOT_TEST_CHECK(isObject());
+    // As between the end of marking and the sweep.
+    allocation.clearNewlyAllocated();
+    AOT_TEST_CHECK(!isObject());
+    allocation.testAndSetMarked();
+    AOT_TEST_CHECK(isObject());
+    allocation.clearMarked();
+    allocation.sweep();
+    allocation.testAndSetMarked();
+    AOT_TEST_CHECK(!isObject());
+    allocation.clearMarked();
+}
+
+static void testLargeAuxiliaryAllocationIsNoObject()
+{
+    TestVM test;
+    VM& vm = test.vm();
+    test.heap().objectSpace().enablePreciseAllocationTracking();
+    auto isObject = [&](void* pointer) {
+        AOT_TEST_CHECK(static_cast<HeapCell*>(pointer)->isPreciseAllocation());
+        return HeapUtil::isPointerGCObjectJSCell(test.heap(), test.heap().objectSpace().blocks().filter(), static_cast<JSCell*>(pointer));
+    };
+    constexpr unsigned length = MarkedSpace::largeCutoff / sizeof(JSValue);
+    AOT_TEST_CHECK(isObject(DirectArguments::create(vm, test.createRealm()->directArgumentsStructure(), length, length)));
+    AOT_TEST_CHECK(!isObject(vm.auxiliarySpace().allocate(vm, 2 * MarkedSpace::largeCutoff, nullptr, AllocationFailureMode::Assert)));
+}
+
 template<void (*body)()>
 static constexpr void (*withCompiledCodeOptions)() = runInProcessWithCompiledCodeOptions<body, CollectorPause::Unlimited>;
 
@@ -803,6 +870,9 @@ std::span<const NativeTest> collectorTests()
         { "collector/structures/chain-stays-without-compiled-code"_s, testTransitionChainStaysWithoutCompiledCode },
         { "collector/retained-strings/a-conducting-mutator-releases-the-external-ones"_s, withCompiledCodeOptions<checkMutatorReleasesRetainedExternalStrings> },
         { "collector/retained-strings/a-conducting-collector-thread-releases-the-external-ones"_s, withCompiledCodeOptions<checkCollectorThreadReleasesRetainedExternalStrings> },
+        { "collector/unverified-pointer/a-dead-large-object-with-a-weak-handle-is-no-object"_s, testDeadLargeObjectWithWeakHandleIsNoObject },
+        { "collector/unverified-pointer/a-large-allocation-is-an-object-while-it-is-live-and-has-a-valid-cell"_s, testLargeAllocationIsObjectWhileItIsLiveAndHasValidCell },
+        { "collector/unverified-pointer/a-large-auxiliary-allocation-is-no-object"_s, testLargeAuxiliaryAllocationIsNoObject },
 #if ASSERT_ENABLED
         { "collector/stack/misaligned-header-is-skipped"_s, withCompiledCodeOptions<checkMisalignedHeaderIsSkipped> },
 #endif

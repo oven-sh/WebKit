@@ -76,6 +76,7 @@ static PrologueBody bodyWithPrologueCheck(uint32_t function, bool hasOrdinaryCal
         body.ordinaryReturnOffset = returnOffsetOf(sketch.callStub(writeBarrier(), sketch.addSite()));
     sketch.end();
     body.callOffset = appendPrologueCheck(sketch, function, body.resumeOffset);
+    sketch.end();
     body.code = sketch.take();
     return body;
 }
@@ -234,6 +235,7 @@ static void testCallSitesTwoPrologueChecks()
     sketch.end();
     uint32_t firstCall = appendPrologueCheck(sketch, 1, firstResume);
     uint32_t secondCall = appendPrologueCheck(sketch, 1, secondResume);
+    sketch.end();
 
     BodiesImage built(2, bodies(sketch.take()));
     const Image& table = built.table();

@@ -60,7 +60,10 @@ public:
         if (pointer->isPreciseAllocation()) {
             auto& set = heap.objectSpace().preciseAllocationSet();
             ASSERT(set);
-            return set->contains(pointer);
+            if (!set->contains(pointer))
+                return false;
+            PreciseAllocation& allocation = pointer->preciseAllocation();
+            return allocation.hasValidCell() && allocation.isLive() && allocation.attributes().cellKind == HeapCell::JSCell;
         }
     
         const HashSet<MarkedBlock*>& set = heap.objectSpace().blocks().set();
@@ -141,7 +144,7 @@ public:
         if (cell->isPreciseAllocation() && !heap.objectSpace().preciseAllocationSet())
             heap.objectSpace().enablePreciseAllocationTracking();
 
-        // Not isPointerGCObjectJSCell: after MarkedSpace::endMarking() no unmarked cell of a block is live.
+        // Not isPointerGCObjectJSCell: after MarkedSpace::endMarking() no unmarked cell is live.
         if (!isJSCellStorage(heap, heap.objectSpace().blocks().filter(), cell))
             return WordKind::NotACell;
         return heap.isMarked(cell) ? WordKind::MarkedCell : WordKind::UnmarkedCell;

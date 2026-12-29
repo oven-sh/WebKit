@@ -102,7 +102,7 @@ static SignalAction trapHandler(Signal signal, SigInfo& sigInfo, PlatformRegiste
                 if (LLInt::isWasmIPIntPC(faultingInstruction))
                     return { true, nullptr };
 #if ENABLE(WEBASSEMBLY_OMGJIT)
-                // The sampling profiler holds the registry's lock until it has suspended this thread, which it cannot do while this handler is on an alternate signal stack.
+                // The list of images only grows, so this needs no lock.
                 if (isInCodeInImage)
                     return { CodeInImage::isInFunction(faultingInstruction), nullptr };
 #endif

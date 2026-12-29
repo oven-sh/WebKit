@@ -1,0 +1,6 @@
+# a call of what cannot be called has no frame, so after tail calls only the job is left to take the time, also if it is a step of a chain of reactions, which has no cell
+# LIBRARY: own
+# RUN: run-in-shell work = function (name) { "use strict"; if (name === "firstOfChain") return name(); }; drive = async ({ entered }) => { const profiler = createSamplingProfiler({ intervalInMicroseconds: 20 }); let inJob, inNone; for (let attempts = 0; attempts < 10 && !(inJob > 2 * inNone); attempts++) { inJob = inNone = 0; for (const end = Date.now() + 6000; inJob + inNone < 60 && Date.now() < end;) { profiler.start(); for (let i = 0; i < 100; i++) Promise.resolve().then(entered); await new Promise(resolve => setTimeout(resolve, 0)); profiler.pause(); for (const { frames } of profiler.releaseSamples().stackTraces) { inJob += frames.join() === "firstOfChain"; inNone += !frames.length || frames.includes("(unknown)"); } } } profiler.shutdown(); print(inJob > 2 * inNone ? "right" : inNone + " in no function, " + inJob + " in the job"); };
+# CHECK: right
+# CHECK-NEXT: exited with 0
+# PROGRAM-OF: sampling-profiler-is-told-which-job-runs.ir

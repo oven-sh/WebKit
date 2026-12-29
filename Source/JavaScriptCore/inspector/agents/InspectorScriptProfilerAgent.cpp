@@ -151,6 +151,8 @@ void InspectorScriptProfilerAgent::clearProfilingClientFromAllDebuggers()
 
 Protocol::ErrorStringOr<void> InspectorScriptProfilerAgent::startTracking(std::optional<bool>&& includeSamples)
 {
+    JSLockHolder lock(protect(m_environment)->vm());
+
     if (m_tracking)
         return { };
 

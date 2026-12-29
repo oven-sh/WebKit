@@ -108,10 +108,8 @@ void VMTraps::tryInstallTrapBreakpoints(VMTraps::SignalContext& context, StackBo
     CallFrame* callFrame = reinterpret_cast<CallFrame*>(context.framePointer);
 
     // Even though we know the mutator thread is not in C++ code and therefore, not holding
-    // this lock, the sampling profiler may have acquired this lock before acquiring
-    // ThreadSuspendLocker and suspending the mutator. Since VMTraps acquires the
-    // ThreadSuspendLocker first, we can deadlock with the Sampling Profiler thread, and
-    // leave the mutator in a suspended state, or forever blocked on the codeBlockSet lock.
+    // this lock, another thread may be. We do not wait for it with ThreadSuspendLocker held
+    // and the mutator suspended.
     Lock& codeBlockSetLock = vm.heap.codeBlockSet().getLock();
     if (!codeBlockSetLock.tryLock())
         return;

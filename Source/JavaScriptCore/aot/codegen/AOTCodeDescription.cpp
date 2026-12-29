@@ -979,17 +979,10 @@ static std::optional<uint32_t> endOfLastReturnSiteOfDescribedUnit(const Compiled
     auto add = [&](uint32_t returnOffset) {
         end = end ? std::max(*end, returnOffset) : returnOffset;
     };
-    std::span<const ReturnSite> returnSites = code.body.returnSites.span();
-    std::span<const PrologueCheck> prologueChecks = code.frame.prologueChecks.span();
-    for (size_t index = returnSites.size(); index--;) {
-        uint32_t returnOffset = returnSites[index].offset;
-        while (!prologueChecks.empty() && prologueChecks.back().callOffset + sizeOfNearCall > returnOffset)
-            prologueChecks = prologueChecks.first(prologueChecks.size() - 1);
-        if (!prologueChecks.empty() && prologueChecks.back().callOffset + sizeOfNearCall == returnOffset)
-            continue;
-        add(returnOffset);
-        break;
-    }
+    if (!code.body.returnSites.isEmpty())
+        add(code.body.returnSites.last().offset);
+    if (!code.frame.prologueChecks.isEmpty())
+        add(code.frame.prologueChecks.last().callOffset + static_cast<uint32_t>(sizeOfNearCall));
     if (!code.sites.faultingAccesses.isEmpty())
         add(code.sites.faultingAccesses.last().codeOffset + static_cast<uint32_t>(sizeOfNearCall));
     if (!code.sites.rareLists->pollSites.isEmpty())

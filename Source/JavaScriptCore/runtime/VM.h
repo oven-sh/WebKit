@@ -67,6 +67,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <wtf/ObjectIdentifier.h>
 #include <wtf/RobinHoodHashSet.h>
 #include <wtf/ScopedLambda.h>
+#include <wtf/SetForScope.h>
 #include <wtf/ThreadSafeRefCountedWithSuppressingSaferCPPChecking.h>
 #include <wtf/WeakRandom.h>
 #include <wtf/text/AdaptiveStringSearcher.h>
@@ -308,7 +309,16 @@ public:
 
 #if ENABLE(SAMPLING_PROFILER)
     SamplingProfiler* samplingProfiler() LIFETIME_BOUND { return m_samplingProfiler.get(); }
+    // Making one needs the API lock, and heap access to keep the collector from visiting the others meanwhile.
     JS_EXPORT_PRIVATE SamplingProfiler& ensureSamplingProfiler(Ref<WTF::Stopwatch>&&) LIFETIME_BOUND;
+    // One with settings and samples of its own. It lives until SamplingProfiler::shutdown(), or else as long as the VM.
+    JS_EXPORT_PRIVATE Ref<SamplingProfiler> createSamplingProfiler(Ref<WTF::Stopwatch>&&);
+    void didShutDownSamplingProfiler(SamplingProfiler&);
+    const Vector<Ref<SamplingProfiler>>& samplingProfilers() const LIFETIME_BOUND { return m_samplingProfilers; }
+
+    // For the embedder to say that the thread waits for work.
+    void setIsIdle(bool isIdle) { m_isIdle.storeRelaxed(isIdle); }
+    CONCURRENT_SAFE bool isIdle() const { return m_isIdle.loadRelaxed(); }
 
     JS_EXPORT_PRIVATE void enableSamplingProfiler();
     JS_EXPORT_PRIVATE void disableSamplingProfiler();
@@ -383,7 +393,6 @@ public:
 
     enum class EntryScopeService : uint8_t {
         // Sticky services i.e. if set, these will never be cleared.
-        SamplingProfiler = 1 << 0,
         TracePoints = 1 << 1,
         Watchdog = 1 << 2,
 
@@ -443,6 +452,13 @@ public:
     JSPIContext* topJSPIContext { nullptr };
     WriteBarrier<JSSentinel> m_fastArraySentinel;
     WriteBarrier<JSSentinel> m_fastStringSentinel;
+    // What the outermost entry frame calls, for a sampling profiler to read while the thread runs. Stale without a topEntryFrame. Also a pair.
+    // Stored without a profiler too: what is called may create one, and the frame does not always keep its callee.
+    CodeBlock* outermostCodeBlock { nullptr };
+    void* outermostCallee { nullptr }; // A JSCell, the AOT::ClosureWord or the code of a function that has none, or null between two jobs of compiled code, where nothing is entered.
+    static constexpr uintptr_t startsModules = JSValue::ValueUndefined; // outermostCallee until compiled code gets to a body. Unlike with null, there can be frames.
+    // For a built-in function without a name, while it makes the call that it is there for.
+    [[nodiscard]] SetForScope<void*> passOnOutermostCallee(JSCell* from, JSCell* to) { return { outermostCallee, outermostCallee == from ? to : outermostCallee }; }
 private:
 
     struct EntryScopeServicesBits {
@@ -472,6 +488,8 @@ private:
 public:
     // See AllowLazyMaterializationOfImmutableProperties. (Declared here because it fills padding: no other field moves.)
     unsigned allowLazyMaterializationOfImmutablePropertiesCount { 0 };
+
+    bool hasSamplingProfiler { false }; // For generated code.
 private:
     RefPtr<CrossTaskToken> m_crossTaskToken;
     VMIdentifier m_identifier;
@@ -890,6 +908,16 @@ public:
     static constexpr ptrdiff_t callFrameForCatchOffset()
     {
         return OBJECT_OFFSETOF(VM, callFrameForCatch);
+    }
+
+    static constexpr ptrdiff_t offsetOfOutermostCallee()
+    {
+        return OBJECT_OFFSETOF(VM, outermostCallee);
+    }
+
+    static constexpr ptrdiff_t offsetOfHasSamplingProfiler()
+    {
+        return OBJECT_OFFSETOF(VM, hasSamplingProfiler);
     }
 
     static constexpr ptrdiff_t topEntryFrameOffset()
@@ -1556,6 +1584,8 @@ private:
     LazyUniqueRef<VM, AdaptiveStringSearcherTables> m_stringSearcherTables;
 #if ENABLE(SAMPLING_PROFILER)
     const RefPtr<SamplingProfiler> m_samplingProfiler;
+    Vector<Ref<SamplingProfiler>> m_samplingProfilers;
+    Atomic<bool> m_isIdle { false };
 #endif
     std::unique_ptr<FuzzerAgent> m_fuzzerAgent;
     LazyUniqueRef<VM, ShadowChicken> m_shadowChicken;
@@ -1686,6 +1716,7 @@ private:
 };
 
 static_assert(OBJECT_OFFSETOF(VM, topEntryFrame) == OBJECT_OFFSETOF(VM, topCallFrame) + sizeof(void*), "We load/store these using a pair instruction");
+static_assert(OBJECT_OFFSETOF(VM, outermostCallee) == OBJECT_OFFSETOF(VM, outermostCodeBlock) + sizeof(void*), "We store these using a pair instruction");
 
 #if ENABLE(GC_VALIDATION)
 inline const ClassInfo* VM::initializingObjectClass() const

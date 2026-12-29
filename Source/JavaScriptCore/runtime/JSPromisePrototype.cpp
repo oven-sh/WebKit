@@ -171,17 +171,23 @@ JSC_DEFINE_HOST_FUNCTION(promiseFinallyThrowerFunc, (JSGlobalObject* globalObjec
     return throwVMError(globalObject, scope, reason);
 }
 
+static JSValue callOnFinally(JSGlobalObject* globalObject, JSFunctionWithFields* callee)
+{
+    JSValue onFinally = callee->getField(JSFunctionWithFields::Field::ResolvingPromise);
+    auto outermostCallee = globalObject->vm().passOnOutermostCallee(callee, onFinally.asCell());
+    return call(globalObject, onFinally, jsUndefined(), ArgList { }, "onFinally is not a function"_s);
+}
+
 JSC_DEFINE_HOST_FUNCTION(promiseFinallyThenFinallyFunc, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     auto* callee = uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee());
-    JSValue onFinally = callee->getField(JSFunctionWithFields::Field::ResolvingPromise);
     JSObject* constructor = uncheckedDowncast<JSObject>(callee->getField(JSFunctionWithFields::Field::ResolvingOther));
     JSValue value = callFrame->argument(0);
 
-    JSValue result = call(globalObject, onFinally, jsUndefined(), ArgList { }, "onFinally is not a function"_s);
+    JSValue result = callOnFinally(globalObject, callee);
     RETURN_IF_EXCEPTION(scope, { });
 
     auto* resolvedPromise = JSPromise::promiseResolve(globalObject, constructor, result);
@@ -209,11 +215,10 @@ JSC_DEFINE_HOST_FUNCTION(promiseFinallyCatchFinallyFunc, (JSGlobalObject* global
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     auto* callee = uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee());
-    JSValue onFinally = callee->getField(JSFunctionWithFields::Field::ResolvingPromise);
     JSObject* constructor = uncheckedDowncast<JSObject>(callee->getField(JSFunctionWithFields::Field::ResolvingOther));
     JSValue reason = callFrame->argument(0);
 
-    JSValue result = call(globalObject, onFinally, jsUndefined(), ArgList { }, "onFinally is not a function"_s);
+    JSValue result = callOnFinally(globalObject, callee);
     RETURN_IF_EXCEPTION(scope, { });
 
     auto* resolvedPromise = JSPromise::promiseResolve(globalObject, constructor, result);
