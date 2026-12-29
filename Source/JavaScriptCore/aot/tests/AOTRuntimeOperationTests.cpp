@@ -266,6 +266,14 @@ static auto callFromNativeCode(LoadedProgram& program, Operation operation, Argu
     return valueOf(result);
 }
 
+// The frames of the collector have words that they never write: padding, and the home space of arguments on Windows x64. Bun.gc() clears them too.
+NEVER_INLINE static void clearStackBelowCaller()
+{
+    volatile uint64_t words[8192];
+    for (volatile uint64_t& word : words)
+        word = 0;
+}
+
 static JSValue addThroughTable(LoadedProgram& program, JSValue left, JSValue right)
 {
     auto add = untagCFunctionPtr<decltype(&operationAOTValueAdd), OperationPtrTag>(entryIn(program.vm(), Entry::operationAOTValueAdd));
@@ -495,6 +503,13 @@ static JSString* joinFromNativeCode(LoadedProgram& program, JSString* left, JSSt
     return uncheckedDowncast<JSString>(callFromNativeCode(program, operationAOTConcat, static_cast<JSCell*>(left), static_cast<JSCell*>(right)));
 }
 
+NEVER_INLINE static JSString* joinRepeatedlyInFrameOfItsOwn(LoadedProgram& program, JSString* text, JSString* piece, unsigned times)
+{
+    for (unsigned count = 0; count < times; ++count)
+        text = joinFromNativeCode(program, text, piece);
+    return text;
+}
+
 static String charactersOf(JSString* string)
 {
     if (string->is8Bit()) {
@@ -599,11 +614,11 @@ static void checkTextThatIsAddedToGrowsInBuffer(LoadedProgram& program)
 
     constexpr unsigned numberOfPiecesBetweenCollections = 100000;
     constexpr size_t maxNumberOfCellsLeft = 100;
-    text = lengthened;
+    clearStackBelowCaller();
     vm.heap.collectNow(Sync, CollectionScope::Full);
     size_t numberOfCellsBefore = vm.heap.objectCount();
-    for (unsigned count = 0; count < numberOfPiecesBetweenCollections; ++count)
-        text = joinFromNativeCode(program, text, piece);
+    text = joinRepeatedlyInFrameOfItsOwn(program, lengthened, piece, numberOfPiecesBetweenCollections);
+    clearStackBelowCaller();
     vm.heap.collectNow(Sync, CollectionScope::Full);
     AOT_TEST_CHECK(vm.heap.objectCount() < numberOfCellsBefore + maxNumberOfCellsLeft);
     AOT_TEST_CHECK(text->length() == 2 * (numberOfPiecesWithPart + numberOfPiecesBetweenCollections));
@@ -852,13 +867,6 @@ NEVER_INLINE static void makeCellForEveryRegisterAtPoll(JSGlobalObject* realm)
 {
     for (GPRReg reg : allocatableGPRs)
         s_maskedCellsOfRegistersAtPoll[static_cast<unsigned>(reg)] = std::bit_cast<uint64_t>(constructEmptyObject(realm)) ^ maskOfCellsAtPoll;
-}
-
-NEVER_INLINE static void clearStackBelowCaller()
-{
-    volatile uint64_t words[8192];
-    for (volatile uint64_t& word : words)
-        word = 0;
 }
 
 NEVER_INLINE static bool lookForCellsWithEyesOfCollector(JSGlobalObject* realm, void*, void*)
