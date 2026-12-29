@@ -2877,7 +2877,7 @@ void VM::reconcileWeakReferencesAtGCEnd()
         m_groupMember->atomicSlots = nullptr;
     if (m_retainedStrings)
         m_retainedStrings->removeDeadOwners(heap);
-    if (m_hasOwnLastIndices) {
+    if (m_hasOwnLastIndices || (m_groupMember && m_groupMember->ownLastIndices->hasSetAside())) {
         m_groupMember->ownLastIndices->removeIf([&](const JSCell* regExp) {
             return !heap.isMarked(regExp);
         });
