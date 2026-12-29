@@ -19,6 +19,8 @@ always:
   - array-allocation-profile-should-not-select-array-storage.js
   - bun-frozen-array-without-compiled-code.js
   - frozen-array-keeps-vector-storage.js
+  # A marking helper leaves only while its collection waits for a mutator that conducts it. With threads none does.
+  - marking-helper-comes-back-to-its-collection.js
   # Threads turn useFFIICStub off.
   - ffi-callffi-was-compiled.js
 
