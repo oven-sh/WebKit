@@ -2364,6 +2364,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionWasmStructFieldOffsets);
 static JSC_DECLARE_HOST_FUNCTION(functionWasmStructPayloadSize);
 static JSC_DECLARE_HOST_FUNCTION(functionWasmCalleeIDs);
 static JSC_DECLARE_HOST_FUNCTION(functionMake16BitStringIfPossible);
+static JSC_DECLARE_HOST_FUNCTION(functionCountStringsHoldingSymbols);
 static JSC_DECLARE_HOST_FUNCTION(functionGetStructureTransitionList);;
 static JSC_DECLARE_HOST_FUNCTION(functionGetConcurrently);
 static JSC_DECLARE_HOST_FUNCTION(functionHasOwnLengthProperty);
@@ -5488,6 +5489,21 @@ JSC_DEFINE_HOST_FUNCTION(functionMake16BitStringIfPossible, (JSGlobalObject* glo
     return JSValue::encode(jsString(vm, string.releaseImpl()));
 }
 
+// See withoutSymbol().
+JSC_DEFINE_HOST_FUNCTION(functionCountStringsHoldingSymbols, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    unsigned count = 0;
+    vm.heap.forEachLiveCellOfGroup([&](HeapCell* cell, HeapCell::Kind kind) {
+        auto* string = isJSCellKind(kind) ? dynamicDowncast<JSString>(static_cast<JSCell*>(cell)) : nullptr;
+        auto* impl = string ? string->tryGetValueImpl() : nullptr;
+        count += impl && impl->isSymbol();
+        return IterationStatus::Continue;
+    });
+    return JSValue::encode(jsNumber(count));
+}
+
 JSC_DEFINE_HOST_FUNCTION(functionGetStructureTransitionList, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
@@ -7126,6 +7142,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "wasmCalleeIDs"_s, functionWasmCalleeIDs, 1);
     addFunction(vm, alwaysAllow, "make16BitStringIfPossible"_s, functionMake16BitStringIfPossible, 1);
 
+    addFunction(vm, allowIfNotFuzz, "countStringsHoldingSymbols"_s, functionCountStringsHoldingSymbols, 0);
     addFunction(vm, allowIfNotFuzz, "getStructureTransitionList"_s, functionGetStructureTransitionList, 1);
     addFunction(vm, allowIfNotFuzz, "getConcurrently"_s, functionGetConcurrently, 2);
 
