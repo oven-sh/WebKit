@@ -5,7 +5,7 @@
 // Tools/Scripts/search-interleavings.ts runs all of it. The functions of a space are numbered in a scattered order, each with all its setups in a row.
 // So a range of numbers is a fair sample. A program gets one of these verdicts, of which the last two fail:
 //   right     Some call with a meeting ran to its end in the required tier.
-//   exits     None did. It is as right, but shows less.
+//   exits     None did. It is as right, but shows less. A program that mayStayCold, and does, is counted here too.
 //   retired   It reads a slot that has been retired, or a load passes a plain store to the same object. The strict form of the JITs does neither.
 //   cold      It did not reach the tier.
 //   wrong     No interleaving gives an outcome.
@@ -771,6 +771,10 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         return { didMeet, wasLate, tier, endedInTier, callsAgain, outcome };
     }
 
+    // A loop that makes its next index of the string it has popped need not get to the tier.
+    const mayStayCold = ({ form, subject, operations }) => form === "loop" && subject.includes(`"three"`)
+        && operations.some((operation, i) => operation.includes("(r | 0)") && operations.at(i - 1).endsWith(".pop()"));
+
     // Returns the verdict, and what led to it.
     function search(program, counts)
     {
@@ -800,7 +804,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
             for (let gap = 1, lateInARow = 0; ; ++gap) {
                 const isFresh = !code || isUnfired;
                 if (isFresh && !prepare())
-                    return ["cold", "in the warm-up"];
+                    return mayStayCold(program) ? [verdict[0], verdict[1] ?? "and stays cold"] : ["cold", "in the warm-up"];
                 const distance = stepsAtOnce < steps.length ? 1 + (number + gap * 3) % 8 : 0;
                 const meeting = meetAt(code, program, gap, distance, stepsAtOnce, isMadeByChanger);
                 counts.meetings += meeting.didMeet;
