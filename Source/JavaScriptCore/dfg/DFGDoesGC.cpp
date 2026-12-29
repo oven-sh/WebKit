@@ -168,7 +168,6 @@ bool doesGC(Graph& graph, Node* node)
     case SuperSamplerEnd:
     case CPUIntrinsic:
     case NormalizeMapKey:
-    case MapGet:
     case LoadMapValue:
     case MapIteratorStep:
     case MapIteratorNext:
@@ -684,6 +683,10 @@ bool doesGC(Graph& graph, Node* node)
 
     case EnumeratorPutByVal:
         return true;
+
+    case MapGet:
+        // Without a hash it may resolve the key.
+        return !node->child3();
 
     case MapHash:
         switch (node->child1().useKind()) {
