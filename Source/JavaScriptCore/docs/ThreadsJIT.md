@@ -296,7 +296,7 @@ watchpoint is limited instead, so that this does no harm.
   and the abstract interpreter does not (`Graph::mayFoldLoads()`). It is the same for an object that a constructor makes: the code asks for the allocation profile again.
 - **What runs no JavaScript is never a fold,** if something would go wrong should it run some after all: an unobservable `toString()`, or a plain store to an object whose prototype has no setter.
 - **A store never rests on a fold alone.** B could store after the change has been seen. So a store to a `lastIndex`, or of a new property, tests again under the lock that
-  the change is made under, or by the structure that it compares there. The chain of prototypes is an exception, as it is in the interpreter: a store may follow one that the object has just lost.
+  the change is made under, or by the structure that it compares there. The chain of prototypes is an exception, as it is in the interpreter: a store may follow one that the object has just lost. So is a store to a variable that could become read-only, which rests on a stop.
 - **A new kind of fact is a *stop* if its change can be foreseen before any lock is taken.** "No other thread has written to an object of this structure" is one: the thread that is about to be the first stops
   the threads that depend on it, and then starts its operation over. It needs a limit, as `DataWatchpoint` has one: after a few such stops nothing more is compiled from that kind of fact.
 
