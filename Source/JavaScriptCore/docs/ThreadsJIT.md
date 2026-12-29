@@ -342,6 +342,25 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
 Views have their ordinary code. A poll counts as changing every view's vector, length and elements. Those of a constant view are folded until its realm first detaches one.
 `Atomics` count as changing everything. In line they exit if the thread has a `lastIndex` of its own to give up.
 
+## Built-in objects
+
+`dfg/DFGSharedBuiltins.cpp` has the forms for both tiers, and `mayInline()`, the list of the intrinsics that have been looked at. Any other stays a call. The forms reach what belongs to a thread from `loadVM()`.
+
+- **Strings.** A rope can be resolved between two loads of its first word. So code tests the word that it goes on to use, and does not take the per-cell bit as proof that a `StringImpl` which it has loaded before is an atom.
+  A flat string stays flat and keeps its width, and the other words of a rope never change, so all else is as without threads.
+- **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. An entry stays where it was found, also in a storage that becomes obsolete, so its address can be kept. Its value is compared with the deleted mark.
+  A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `forEach()` steps its `ForEachCursor`. Changes are made by operations, under the lock.
+- **Weak tables** are searched as in C++, with a look at the version for each bucket.
+- **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, and no match is folded.
+  `lastIndex` is read and stored among the recent `OwnLastIndices`, without the lock, so that of a `/g` or `/y` RegExp is made read-only with the other threads stopped.
+  Another thread can store an object there at any time. So each node whose operation reads it counts as running JavaScript.
+- **`for`-`in`** validates the read of an own property as the interpreter does. A store is an ordinary `PutByVal`, and the operation finds the next element.
+- **Generators.** With the DFG, `next()` is a function of `ThreadOperations.js`, so the body can be inlined. It takes the same claim as the native `return()` and `throw()`. `for await` awaits a promise (`AsyncIteratorNext`).
+- **`Lock.prototype.hold()`** is such a function too. It takes and releases the lock [as compiled code does](Threads.md#lock-in-compiled-code). Its `CompiledHold` comes from a list of the VM, and names the entry into the VM
+  whose termination ends it. The nodes of a claim and of a hold clobber the world, so no access moves past them.
+- **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
+- **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call always goes through its native function.
+
 ## Order
 
 The temporary option `useJSThreadsJIT` is off by default until the last step, which removes it. The usual options choose the tiers.
@@ -351,6 +370,9 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 3. Invalidation across threads, and the optimizations that rest on it and on ownership.
 4. No node that real programs use is refused. Warm-up and memory: optimized code is shared too.
 5. On by default with threads.
+   With it, `InspectorDebuggerAgent::didCreateNativeExecutable()` has to return unless `mayCompileJavaScript()`. Where thunks are not shared, a symbolic
+   breakpoint on a native function installs one that looks for exceptions in the first VM, so other threads run past what the function throws.
+   The test, in Bun: after `Debugger.addSymbolicBreakpoint` for `parse`, a Thread catches what `JSON.parse("{")` throws, with and without the JIT.
 
 ## Testing
 

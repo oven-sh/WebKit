@@ -1515,7 +1515,8 @@ private:
 
         case SetRegExpObjectLastIndex:
             target = m_heap.onlyLocalAllocation(node->child1().node());
-            if (target && target->isRegExpObjectAllocation()) {
+            // With threads it also makes an entry in OwnLastIndices.
+            if (target && target->isRegExpObjectAllocation() && !m_graph.usesThreads()) {
                 writes.add(
                     PromotedLocationDescriptor(RegExpObjectLastIndexPLoc),
                     LazyNode(node->child2().node()));

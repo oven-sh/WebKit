@@ -238,7 +238,12 @@ public:
         }
         return nullptr;
     }
-    ALWAYS_INLINE static constexpr void setNextTable(VM& vm, Storage& storage, Storage* next) { setWithWriteBarrier(vm, storage, aliveEntryCountIndex(), next); }
+    ALWAYS_INLINE static void setNextTable(VM& vm, Storage& storage, Storage* next)
+    {
+        // The owner gets it next.
+        publicationFence();
+        setWithWriteBarrier(vm, storage, aliveEntryCountIndex(), next);
+    }
 
     ALWAYS_INLINE static constexpr TableIndex deletedEntriesStartIndex() { return capacityIndex(); }
 
