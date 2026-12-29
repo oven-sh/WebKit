@@ -679,8 +679,7 @@ public:
     {
         CellLocker threadLocker { this };
         // Each time, more slots can be retired.
-        constexpr unsigned mostRetiredOffsets = 1024;
-        if (threadsUseJIT() && structure()->hasBeenFlattenedBefore() && structure()->numberOfRetiredOffsets() > mostRetiredOffsets) [[unlikely]]
+        if (threadsUseJIT() && structure()->hasBeenFlattenedBefore() && structure()->numberOfRetiredOffsets() >= Structure::mostRetiredOffsets) [[unlikely]]
             return;
         structure()->flattenDictionaryStructure(vm, this);
     }

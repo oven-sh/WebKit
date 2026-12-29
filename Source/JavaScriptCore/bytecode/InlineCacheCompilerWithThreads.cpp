@@ -364,6 +364,7 @@ private:
     void withSlot(GPRReg object, GPRReg temporary, NOESCAPE const auto& access);
     GPRReg loadProperty();
     void callCustomFunction();
+    void replaceInGlobalObject();
     void change();
     void allocateStorage(const GrowthOfStorage&, GPRReg storage, GPRReg temporary);
     void moveToStorage(const GrowthOfStorage&, GPRReg storage);
@@ -596,10 +597,28 @@ void InlineCacheCompiler::CaseWithThreads::moveToStorage(const GrowthOfStorage& 
     Ordering::storeRelease64(m_jit, storage, butterfly);
 }
 
-// The caller of the cache runs the write barrier.
+void InlineCacheCompiler::CaseWithThreads::replaceInGlobalObject()
+{
+    RELEASE_ASSERT(m_isShared && m_case.type() == AccessCase::Replace);
+    auto registers = takeRegisters(2);
+    GPRReg state = registers[0];
+    GPRReg target = findHolder(registers[1], state);
+    ThreadsAccess::Write write(m_jit, target, inHandler(InlineCacheHandler::offsetOfStructureID()), state, m_scratch);
+    withSlot(target, m_scratch, [&](auto slot) {
+        m_jit.store64(m_value, slot);
+    });
+    write.end(ThreadsAccess::RunsBarrier::Yes);
+    succeed();
+
+    write.linkFailures();
+    m_busy.append(m_jit.jump());
+}
+
+// The caller of the cache runs the write barrier, for the base.
 void InlineCacheCompiler::CaseWithThreads::change()
 {
-    RELEASE_ASSERT(!m_case.viaGlobalProxy());
+    if (m_case.viaGlobalProxy())
+        return replaceInGlobalObject();
     GrowthOfStorage growth(m_case);
     auto registers = takeRegisters(growth.to || m_case.usesPolyProto() ? 2 : 1);
     GPRReg state = registers[0];

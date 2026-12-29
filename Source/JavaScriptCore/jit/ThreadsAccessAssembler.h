@@ -115,7 +115,7 @@ public:
 
     void storeStructureID(GPRReg structureID) { Ordering::storeRelease32(m_jit, structureID, Address(m_object, JSCell::structureIDOffset())); }
 
-    void end() { m_slowPaths.append(endWrite(m_jit, m_state, RunsBarrier::No)); }
+    void end(RunsBarrier runsBarrier = RunsBarrier::No) { m_slowPaths.append(endWrite(m_jit, m_state, runsBarrier)); }
 
     // Goes behind a jump or a return. Falls through, with the object unchanged.
     void linkFailures()
