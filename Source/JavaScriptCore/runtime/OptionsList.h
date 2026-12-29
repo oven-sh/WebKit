@@ -147,6 +147,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Size, maximumCachedAssemblerDataCapacity, 4 * MB, Normal, "When useCachedAssemblerDataCapacityLimit is true, a thread does not keep an AssemblerData buffer larger than this cached for reuse. (In bytes.)"_s) \
     \
     v(Bool, forceCodeBlockLiveness, false, Normal, nullptr) \
+    v(Unsigned, maxCodeBlocksToAgeOutWithThreads, 20000, Normal, "Roughly, in one collection, unless all threads are idle. They are destroyed in its pause."_s) \
     v(Bool, forceICFailure, false, Normal, nullptr) \
     v(Bool, forceUnlinkedDFG, false, Normal, nullptr) \
     \
@@ -541,7 +542,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, fireNoThreadsWatchpointAtStart, true, Normal, "Optimized code has its forms for threads even before the first Thread."_s) \
     v(Bool, useSharedOptimizedCode, true, Normal, "With useJSThreadsJIT, a function that several VMs run is optimized once for all."_s) \
     v(Bool, forceSharedOptimizedCode, false, Normal, "Also make that kind of code for a function that only one VM has run."_s) \
-    v(Bool, useSoloMarking, true, Normal, "In a compiled program, mark without atomic instructions while no other thread can mark or mutate. With threads, that marker also works beside others"_s) \
+    v(Bool, useSoloMarking, true, Normal, "In a compiled program or with threads, mark without atomic instructions while no other thread can mark or mutate. With threads, that marker also works beside others"_s) \
     v(Bool, verifySoloMarking, false, Normal, "verifyGC checks the result of solo marking, in place of each visit of the usual marker"_s) \
     v(Bool, useCollectionPacer, false, Normal, "In a compiled program, size eden by what it costs to collect, and run cheap full collections early"_s) \
     v(Unsigned, maxEdenSizePerJSThread, 32 * MB, Normal, "most bytes that each allocating thread adds to what is allocated between two collections"_s) \

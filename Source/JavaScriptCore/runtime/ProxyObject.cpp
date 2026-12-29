@@ -231,6 +231,23 @@ void ProxyObject::tryCacheAbsenceOfTrap(VM& vm, Structure* handlerStructure, con
         m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)] = ProxyHandlerOffset(invalidOffset);
 }
 
+bool AllPropertiesLocker::hasPropertyToCreate(JSObject* object)
+{
+    VM& vm = object->vm();
+    SharedCellLocker locker { object };
+    if (object->staticPropertiesReified())
+        return false;
+    for (const ClassInfo* info = object->classInfo(); info; info = info->parentClass) {
+        if (!info->staticPropHashTable)
+            continue;
+        for (auto& entry : *info->staticPropHashTable) {
+            if (entry.attributes() & PropertyAttribute::BuiltinOrFunctionOrAccessorOrLazyProperty && staticPropertyIsPending(vm, *object, Identifier::fromString(vm, entry.m_key)))
+                return true;
+        }
+    }
+    return false;
+}
+
 JSObject* objectBehindProxies(JSObject* object)
 {
     while (object->type() == ProxyObjectType)

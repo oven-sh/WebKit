@@ -14,6 +14,7 @@ class JSCell;
 class Butterfly;
 class LoopHolds;
 class VM;
+struct AtomsOfOtherWidth;
 
 namespace AOT {
 
@@ -55,6 +56,8 @@ struct OwnershipWords {
     VM* vm;
     // Of a write of the JIT that is no section. See ThreadsAccessAssembler.cpp.
     uintptr_t lockedCellAndHow;
+    // Only in an Instance.
+    const AtomsOfOtherWidth* atomsOfOtherWidth;
 };
 
 } // namespace AOT

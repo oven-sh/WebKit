@@ -58,7 +58,7 @@ for (const name of ["indexOf", "includes"]) {
 const words = ["", "a", "if", "in", "caf\xe9", "\u03c0\u03b9", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"];
 const compareWord = (func, turn) => {
     const word = [...words, "it", "\u03c0\u03b1"][turn % 10];
-    for (const form of [`.${word}.`.slice(1, -1), `\u03c0${word}.`.slice(1, -1), [...word].join("")])
+    for (const form of [`.${word}.`.slice(1, -1), `\u03c0${word}.`.slice(1, -1), `\u03c0${word}`.replace(/\u03c0(.?)/, "$1"), [...word].join("")])
         shouldBe(func(words, form), words.findIndex(other => other === word));
 };
 const findWord = optimized("a, v", "return a.indexOf(v);", compareWord);

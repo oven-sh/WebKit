@@ -267,7 +267,7 @@ void MarkedBlock::Handle::stopAllocating(const FreeList& freeList, StopAllocatin
     // allocated from our free list are not currently marked, so we need another
     // way to tell what's live vs dead. 
     
-    if (Options::runsCompiledImage()) {
+    if (Options::runsCompiledImage() || threadsEnabled()) {
         rebuildNewlyAllocatedByWord(freeList);
         m_isFreeListed = false;
         directory()->didFinishUsingBlock(this);
