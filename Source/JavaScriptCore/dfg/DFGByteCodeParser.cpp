@@ -3289,6 +3289,9 @@ static bool intrinsicOnElementsStaysCallWithThreads(Graph& graph, Intrinsic intr
     switch (intrinsic) {
     case ArrayPushIntrinsic:
         return graph.usesThreads() && argumentCountIncludingThis != 2;
+    case ArrayShiftIntrinsic:
+    case ArraySortIntrinsic:
+        return !graph.usesThreads();
     case ArrayConcatIntrinsic:
     case ArrayJoinIntrinsic:
     case ArraySpliceIntrinsic:
