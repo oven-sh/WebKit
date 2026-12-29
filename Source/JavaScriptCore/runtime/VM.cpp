@@ -2114,26 +2114,15 @@ WatchpointSet& VM::ensureDetachingWatchpointSet(JSArrayBufferView* view)
     ASSERT(!view->hasArrayBuffer());
     if (!m_detachingWatchpointSets)
         m_detachingWatchpointSets = makeUnique<DetachingWatchpointSets>();
-    if (threadsEnabled()) [[unlikely]]
-        group()->codeWatchesViews.store(true, std::memory_order_relaxed);
     return m_detachingWatchpointSets->ensure(view);
 }
 
 void VM::didDetach(JSArrayBufferView* view)
 {
+    // With threads, code watches JSGlobalObject::arrayBufferDetachWatchpointSet() instead: Graph::tryGetFoldableView().
+    ASSERT(!threadsEnabled() || !m_detachingWatchpointSets);
     // A VM that shuts down detaches the buffers that only it has left.
-    if (threadsEnabled() && !heap.isShuttingDown()) [[unlikely]] {
-        // Each thread's code watches a set of its own. No thread compiles code now. A buffer can have very many views.
-        if (!group()->codeWatchesViews.load(std::memory_order_relaxed)) [[likely]]
-            return;
-        group()->forEachVMWithOthersStopped([&](VM& vm) {
-            if (!vm.m_detachingWatchpointSets)
-                return;
-            if (RefPtr<WatchpointSet> watchpointSet = vm.m_detachingWatchpointSets->take(view))
-                watchpointSet->fireAll(*this, "Array buffer was detached");
-        });
-        return;
-    }
+    RELEASE_ASSERT(!threadsEnabled() || heap.isShuttingDown() || !group()->hasThreads() || group()->currentThreadHasStoppedOthers());
     if (!m_detachingWatchpointSets) [[likely]]
         return;
     if (RefPtr<WatchpointSet> watchpointSet = m_detachingWatchpointSets->take(view))
