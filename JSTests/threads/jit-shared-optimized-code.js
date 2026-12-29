@@ -156,6 +156,8 @@ for (const [what, makePath] of Object.entries(paths)) {
         return [expected => folded === expected ? +currentTier() : -1, value => folded = value];
     })();
     noInline(read);
+    const isInstalledBehindPoll = () => $vm.runsTakenCode(read);
+    noInline(isInstalledBehindPoll);
     onThread(() => read(1));
     settle("a folded variable", () => read(1));
     const haveAllTaken = makeBarrier(4), isWritten = makeBarrier(4), haveAllLooked = makeBarrier(4);
@@ -170,7 +172,9 @@ for (const [what, makePath] of Object.entries(paths)) {
             }
             isWritten();
         }
-        const tier = read(2), isInstalled = $vm.runsTakenCode(read);
+        // Only one, since a few calls can lead to new code.
+        const tier = id === 1 ? read(2) : 0;
+        const isInstalled = isInstalledBehindPoll();
         haveAllLooked();
         checkedTier(tier);
         assert(!isInstalled, "it is still installed");
