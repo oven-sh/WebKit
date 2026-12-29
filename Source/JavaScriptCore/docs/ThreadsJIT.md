@@ -176,7 +176,7 @@ On ARM64 each read depends on a load of the structure, and each store that needs
 
 ### Overwriting in the cell
 
-Only `Atomics` do this outside of a write, and optimized code with `usePlainStoresWithThreads`, which is off: the processor can test the structure before an earlier store is visible,
+Only optimized code with `usePlainStoresWithThreads` does this outside of a write, and that is off: the processor can test the structure before an earlier store is visible,
 so `o.x = 10; o.y = 11` against `delete o.y; o.x = 1` could end with the first store and without the second.
 
 A late store is safe: it lands in the property's slot, or in a retired one, and then counts as made before the deletion. But it must not land in a property that has become read-only, whose value has been folded,
@@ -477,11 +477,10 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **Generators.** With the DFG, `next()` is a function of `ThreadOperations.js`, so the body can be inlined. It takes the same claim as the native `return()` and `throw()`. `for await` awaits a promise (`AsyncIteratorNext`).
 - **`Lock.prototype.hold()`** is such a function too. It takes and releases the lock [as compiled code does](Threads.md#lock-in-compiled-code). Its `CompiledHold` comes from a list of the VM, and names the entry into the VM
   whose termination ends it. The nodes of a claim and of a hold clobber the world, so no access moves past them.
-- **`Atomics` on a property** look up the structure and the name in `AtomicSlots`, a table of the VM that each collection drops. A slot in the cell is read with no lock. It is changed by a compare-and-swap alone
-  while its key is [*plain*](#overwriting-in-the-cell), which the entry has claimed and each use tests. A change under the lock ends with a fence.
-  A late one lands in a retired slot and counts as made before the deletion. A freeze or a definition revokes the claim, a slot of the butterfly takes the lock, and so does everything without `threadsUseJIT()`.
+- **`Atomics` on a property** look up the structure and the name in `AtomicSlots`, a table of the VM that each collection drops. A slot in the cell is changed in a [write](#writes), by a compare-and-swap.
+  It is read with no lock, behind a fence that keeps the test of the structure from passing earlier stores. A slot of the butterfly takes the lock, and so does everything without `threadsUseJIT()`. A change under the lock ends with a fence.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
-- **A restricted object gets a new prototype with the other threads stopped.** So every tier can test for the restriction and then load the prototype, as `getPrototypeOf()` and `instanceof` do.
+- **A restricted object gets its first new prototype with the other threads stopped.** So every tier can test for the restriction and then load the prototype, as `getPrototypeOf()` and `instanceof` do.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
 - **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call always goes through its native function.
