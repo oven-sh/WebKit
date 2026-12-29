@@ -14627,9 +14627,12 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         || globalObject->arrayPrototypeChainIsSaneWatchpointSet().state() != IsWatched)
         return CallOptimizationResult::DidNothing;
 
-    m_graph.watchpoints().addLazily(globalObject->arraySpeciesWatchpointSet());
-    m_graph.watchpoints().addLazily(globalObject->havingABadTimeWatchpointSet());
-    m_graph.watchpoints().addLazily(globalObject->arrayPrototypeChainIsSaneWatchpointSet());
+    // With threads, the operations that copy the elements test the array themselves, and read no hole.
+    if (!m_graph.usesThreads() || indexingType == ArrayWithUndecided) {
+        m_graph.watchpoints().addLazily(globalObject->arraySpeciesWatchpointSet());
+        m_graph.watchpoints().addLazily(globalObject->havingABadTimeWatchpointSet());
+        m_graph.watchpoints().addLazily(globalObject->arrayPrototypeChainIsSaneWatchpointSet());
+    }
 
     if (indexingType == ArrayWithUndecided) {
         insertChecks();
@@ -15002,7 +15005,8 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         keepUsesOfCurrentInstructionAlive(m_currentInstruction, m_currentIndex.checkpoint());
         Node* array = get(tmpArray);
         Node* lengthCommit = get(tmpLength);
-        addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(globalObject->originalArrayStructureForIndexingType(indexingType))), array);
+        if (!m_graph.usesThreads())
+            addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(globalObject->originalArrayStructureForIndexingType(indexingType))), array);
         emitExitOK();
         addToGraph(ArraySortCommit, OpInfo(arrayMode.asWord()), array, get(tmpScratch), lengthCommit);
         if (m_graph.usesThreads()) [[unlikely]] {

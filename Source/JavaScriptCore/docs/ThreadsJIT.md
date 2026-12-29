@@ -331,6 +331,7 @@ On ARM64 they need not, and the fence on B's thread in step 3 makes up for it: a
   `test eax, imm32` that has the displacement of the jump for its immediate, so A changes one byte. Intel documents no such change as safe without a stop, but other virtual machines rely on it. Step 3 then fences the instructions of all threads, on x86-64
   too (`fenceInstructionsOfAllThreads()`). Linux, Android and FreeBSD have `membarrier()` with `SYNC_CORE` for that, and macOS on ARM64 interrupts each thread. On Windows, on macOS for x86-64 and where the call is refused, the code tests the flag. So does a point inside of a write, whose exit has to end that.
   One patch reaches all VMs that share the code. An instance that leaves by itself, for its exits or its age, patches nothing.
+  **It is not sound under QEMU's user mode,** where `jit-assumptions.js` sees old values behind the fence, for both processors. No real ARM64 processor has run it.
 - **Points.** Besides those of today, which are behind each call and whatever else can fire a watchpoint, there is one at each entry of the function, since B's callers go on calling it until B has unlinked them, and one behind each poll.
 - **The rest is left to B.** A only sets the flag and posts the `CodeBlock` to B's VM. B does what `jettison()` does beyond that: it unlinks calls, installs the Baseline code and counts the reoptimization. It does so at its next poll, and before
   it compiles, links or enters optimized code. Until then each entry of the old code exits at once. B may be parked or in a long call, so the list may wait for long. The collector drops what dies in it.
@@ -518,7 +519,7 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 Known bugs, to be fixed before step 5. In each, optimized code sees a part of what should be one step:
 
 - When `splice()` shrinks the storage of an array with a hole while `Array.prototype` has an element, it can see a moved element and then the old length.
-- When `push()`, `unshift()` or `splice()` adds several values to an array that has never had one, or `push()` adds values of several types, it can see a length in between.
+- When `unshift()` or `splice()` adds several values to an array that ends in a hole while a prototype has an element, it can see a length in between.
 
 ## Testing
 

@@ -87,6 +87,46 @@ atEachNode("a sort() of one element", {
     check: (result, a) => a[0] === 2,
 });
 
+const keys = Array.of(0, 1, 2, 3);
+for (const [change, ...outcomes] of [
+    [a => a[0] = 0.5, "0.5,1", "0.5,2", "1,2"],
+    [a => a.push(3), "1,2,3"],
+    [a => ensureArrayStorage(a), "1,2"],
+    [a => a.other = 4, "1,2,4"],
+]) {
+    atEachNode(`a sort() beside ${change}`, {
+        prepare() { },
+        make: () => [filled(2, 1).fill(2, 0, 1)],
+        use(a) { a.sort((x, y) => keys[x | 0] - keys[y | 0]); },
+        change,
+        check: (result, a) => result === undefined && outcomes.includes(Object.values(a).join()),
+    });
+}
+
+// A setter that appears on a prototype during a sort() gets the element for its hole.
+{
+    const realm = createGlobalObject();
+    const sort = new realm.Function("currentTier", "during", `
+        const a = Array.of("b", "a");
+        a.sort((x, y) => (during(a), x < y ? -1 : 1));
+        return currentTier();`);
+    noInline(sort);
+    let isArmed = false, calls = 0;
+    const during = a => {
+        if (!isArmed)
+            return;
+        isArmed = false;
+        delete a[0];
+        Object.defineProperty(realm.Array.prototype, 0, { get: () => "b", set() { ++calls; } });
+    };
+    noDFG(during);
+    noInline(during);
+    shouldReachTier("the sort", () => sort(currentTier, during));
+    isArmed = true;
+    sort(currentTier, during);
+    shouldBe(calls, 1);
+}
+
 // An exit does not sort again, either behind the inlined code or behind the call for a longer array.
 for (const length of [2, 17]) {
     const reverse = () => -1;
