@@ -15251,7 +15251,10 @@ void SpeculativeJIT::compileLoadMapValue(Node* node)
     GPRReg resultGPR = result.gpr();
 
     Jump notPresentInTable = branchIfEmpty(keySlotGPR);
-    loadValue(Address(keySlotGPR, sizeof(EncodedJSValue)), resultGPR);
+    if (m_graph.usesThreads())
+        move(keySlotGPR, resultGPR);
+    else
+        loadValue(Address(keySlotGPR, sizeof(EncodedJSValue)), resultGPR);
     // Another thread may have deleted the entry since it was found.
     Jump done = m_graph.usesThreads() ? branchLinkableConstant(NotEqual, resultGPR, LinkableConstant(*this, vm().orderedHashTableDeletedValue())) : jump();
 
