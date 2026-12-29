@@ -41,6 +41,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "DFGSharedElements.h"
 #include "DFGSlowPathGenerator.h"
 #include "DateInstance.h"
+#include "ElementAssembler.h"
 #include "HasOwnPropertyCache.h"
 #include "IteratorOperations.h"
 #include "JSArray.h"
@@ -2685,6 +2686,8 @@ void SpeculativeJIT::compileGetByVal(Node* node, NOESCAPE const ScopedLambda<std
                 speculationCheck(
                     LoadFromHole, JSValueSource(), nullptr,
                     mayFindConvertedElement(m_graph, node) ? branchIfNotInt32(result) : branchIfEmpty(result));
+                if (mayFindUnfinishedAppend(m_graph, node)) [[unlikely]]
+                    speculationCheck(OutOfBounds, JSValueSource(), nullptr, ElementAssembler::branchIfNotYetAppended(*this, storageReg, propertyReg, result));
             }
             jsValueResult(result, node, format);
             break;
@@ -2755,6 +2758,11 @@ void SpeculativeJIT::compileGetByVal(Node* node, NOESCAPE const ScopedLambda<std
             loadDouble(BaseIndex(storageReg, propertyReg, TimesEight), resultReg);
             if (!node->arrayMode().isInBoundsSaneChain())
                 speculationCheck(LoadFromHole, JSValueSource(), nullptr, branchIfNaN(resultReg));
+            if (mayFindUnfinishedAppend(m_graph, node)) [[unlikely]] {
+                if (hasWeakMemoryOrder)
+                    moveDoubleTo64(resultReg, scratchRegister());
+                speculationCheck(OutOfBounds, JSValueSource(), nullptr, ElementAssembler::branchIfNotYetAppended(*this, storageReg, propertyReg, scratchRegister()));
+            }
             if (format == DataFormatJS) {
                 boxDouble(resultReg, resultGPR);
                 jsValueResult(resultGPR, node);

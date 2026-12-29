@@ -27,6 +27,15 @@ optimized("iterator", "return iterator.next();", func => {
     shouldBe(JSON.stringify([func(iterator), func(iterator), func(iterator), reads]), '[{"value":"a","done":false},{"done":true},{"done":true},2]');
 });
 
+// A length that steps the iterator is read once for each step, and the outer step keeps its index.
+for (const withLength of [read => ({ get length() { return read(); } }), read => ({ length: { valueOf: read } }), read => new Proxy({ }, { get: read })]) {
+    optimized("iterator", "return iterator.next().value;", func => {
+        let reads = 0;
+        const iterator = Array.prototype.keys.call(withLength(() => (++reads === 1 && (func(iterator), func(iterator)), 5)));
+        shouldBe(String([func(iterator), func(iterator), reads]), "0,1,4");
+    });
+}
+
 // An iterator ends only where its array does, even if that has got another butterfly meanwhile.
 atEachNode("the end of an iterator", {
     make() {
