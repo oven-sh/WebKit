@@ -731,6 +731,14 @@ static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, co
     auto startOver = [&] ALWAYS_INLINE_LAMBDA {
         return object->startOverWithOtherThreadsStopped(vm, field, scopedLambda<bool()>([=, &field, &descriptor] {
             auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+            // A store found the field writable before the stop. It comes after what other threads have done since.
+            if (descriptor.stores() && !field.isAccessor() && !(field.attributes() & PropertyAttribute::ReadOnly)) {
+                FieldProperty property = findFieldProperty(globalObject->vm(), *object, field);
+                if (!property)
+                    RELEASE_AND_RETURN(scope, object->createDataProperty(globalObject, name, descriptor.value(), shouldThrow));
+                if (property.attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor)
+                    return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+            }
             std::optional<bool> isDefined = defineIfOutOfDate(object, globalObject, name, descriptor, shouldThrow);
             RETURN_IF_EXCEPTION(scope, false);
             RELEASE_AND_RETURN(scope, isDefined ? *isDefined : defineFieldProperty(object, globalObject, field, name, descriptor, shouldThrow));

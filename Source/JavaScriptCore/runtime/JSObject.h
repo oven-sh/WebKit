@@ -935,6 +935,8 @@ protected:
     bool increaseVectorLength(VM&, unsigned newLength);
     NODELETE void deallocateSparseIndexMap();
     bool defineOwnIndexedProperty(JSGlobalObject*, unsigned, const PropertyDescriptor&, bool throwException);
+    bool defineOwnIndexedPropertyImpl(JSGlobalObject*, unsigned, const PropertyDescriptor&, bool throwException);
+    JSC_THREADS_CALL std::optional<bool> tryStoreToElementWithThreads(JSGlobalObject*, unsigned, const PropertyDescriptor&, bool throwException);
     SparseArrayValueMap* allocateSparseIndexMap(VM&);
         
     bool attemptToInterceptPutByIndexOnHole(JSGlobalObject*, unsigned index, JSValue, bool shouldThrow, bool& putResult);

@@ -499,6 +499,28 @@ static ALWAYS_INLINE JSObject* receiverForDefinePropertyOnReceiver(JSObject* rec
     return receiver;
 }
 
+// Like getOwnPropertyDescriptor(), but starts over if another thread has deleted or redefined a custom value while its getter ran.
+static NEVER_INLINE bool describeForStoreWithThreads(JSGlobalObject* globalObject, JSObject* receiver, PropertyName propertyName, PropertyDescriptor& descriptor)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    for (;; descriptor = { }) {
+        PropertySlot slot(receiver, PropertySlot::InternalMethodType::GetOwnProperty);
+        bool isPresent = receiver->methodTable()->getOwnPropertySlot(receiver, globalObject, propertyName, slot);
+        EXCEPTION_ASSERT(!scope.exception() || !isPresent);
+        if (!isPresent)
+            return false;
+
+        std::optional<CellWatch> watch;
+        if (slot.isCustom())
+            watch.emplace(vm, targetToLock(receiver), propertyName.uid());
+        descriptor.setPropertySlot(globalObject, propertyName, slot);
+        RETURN_IF_EXCEPTION(scope, false);
+        if (!watch || !CellWatch::hasSeenChange(vm, propertyName)) [[likely]]
+            return true;
+    }
+}
+
 // https://tc39.github.io/ecma262/#sec-ordinaryset
 bool ordinarySetSlow(JSGlobalObject* globalObject, JSObject* object, PropertyName propertyName, JSValue value, JSValue receiver, bool shouldThrow)
 {
@@ -589,7 +611,11 @@ bool ordinarySetWithOwnDescriptor(JSGlobalObject* globalObject, JSObject* object
         JSObject* receiverObject = skipProxiesForwardingOwnPropertyDefinition(asObject(receiver));
         CellLocker threadLocker { targetToLock(receiverObject) };
         PropertyDescriptor existingDescriptor;
-        bool existingDescriptorFound = receiverObject->getOwnPropertyDescriptor(globalObject, propertyName, existingDescriptor);
+        bool existingDescriptorFound;
+        if (threadsEnabled()) [[unlikely]]
+            existingDescriptorFound = describeForStoreWithThreads(globalObject, receiverObject, propertyName, existingDescriptor);
+        else
+            existingDescriptorFound = receiverObject->getOwnPropertyDescriptor(globalObject, propertyName, existingDescriptor);
         RETURN_IF_EXCEPTION(scope, false);
         if (skipProxiesForwardingOwnPropertyDefinition(asObject(receiver)) != receiverObject)
             receiverObject = asObject(receiver);
@@ -4093,7 +4119,7 @@ ALWAYS_INLINE static bool canDoFastPutDirectIndex(JSObject* object)
 }
 
 // https://tc39.es/ecma262/#sec-ordinarydefineownproperty
-bool JSObject::defineOwnIndexedProperty(JSGlobalObject* globalObject, unsigned index, const PropertyDescriptor& descriptor, bool throwException)
+ALWAYS_INLINE bool JSObject::defineOwnIndexedPropertyImpl(JSGlobalObject* globalObject, unsigned index, const PropertyDescriptor& descriptor, bool throwException)
 {
     CellLocker threadLocker { this };
     VM& vm = globalObject->vm();
@@ -4137,6 +4163,13 @@ bool JSObject::defineOwnIndexedProperty(JSGlobalObject* globalObject, unsigned i
         }
         
         ensureArrayStorageExistsAndEnterDictionaryIndexingMode(vm);
+    }
+
+    if (threadsEnabled()) [[unlikely]] {
+        auto result = tryStoreToElementWithThreads(globalObject, index, descriptor, throwException);
+        EXCEPTION_ASSERT(!scope.exception() || result);
+        if (result)
+            return *result;
     }
 
     if (descriptor.attributes() & (PropertyAttribute::ReadOnly | PropertyAttribute::Accessor))
@@ -4252,6 +4285,34 @@ bool JSObject::defineOwnIndexedProperty(JSGlobalObject* globalObject, unsigned i
     putIndexedDescriptor(globalObject, map, entryInMap, descriptor, current);
     // 13. Return true.
     return true;
+}
+
+bool JSObject::defineOwnIndexedProperty(JSGlobalObject* globalObject, unsigned index, const PropertyDescriptor& descriptor, bool throwException)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(defineOwnIndexedPropertyImpl, globalObject, index, std::cref(descriptor), throwException);
+}
+
+// notifyPresenceOfIndexedAccessors() can let go of the lock of a prototype or a global object. So a store to a writable element is made before that.
+std::optional<bool> JSObject::tryStoreToElementWithThreads(JSGlobalObject* globalObject, unsigned index, const PropertyDescriptor& descriptor, bool throwException)
+{
+    if (!descriptor.stores() || descriptor.writablePresent() || !(mayBePrototype() || isGlobalObject()))
+        return std::nullopt;
+
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    // Other method tables could run JavaScript, and have had their turn.
+    bool isArguments = type() == DirectArgumentsType || type() == ScopedArgumentsType;
+    PropertySlot slot(this, PropertySlot::InternalMethodType::GetOwnProperty);
+    bool isPresent = (isArguments ? methodTable()->getOwnPropertySlotByIndex : JSObject::getOwnPropertySlotByIndex)(this, globalObject, index, slot);
+    if (!isPresent || slot.attributes() & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor)
+        return std::nullopt;
+
+    PropertyDescriptor staysWritable = descriptor;
+    staysWritable.setWritable(true);
+    bool result = isArguments ? methodTable()->defineOwnProperty(this, globalObject, Identifier::from(vm, index), staysWritable, throwException) : defineOwnIndexedProperty(globalObject, index, staysWritable, throwException);
+    RETURN_IF_EXCEPTION(scope, false);
+    notifyPresenceOfIndexedAccessors(vm);
+    return result;
 }
 
 SparseArrayValueMap* JSObject::allocateSparseIndexMap(VM& vm)
