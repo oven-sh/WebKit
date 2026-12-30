@@ -267,7 +267,8 @@ static NEVER_INLINE JSValue searchSharedElements(JSGlobalObject* globalObject, V
             return findElement(butterfly, start, isIncludes, [=](JSValue element) { return asString(element)->getValueImpl() == atom; });
         // In a list of words, lengths are equal too often for a branch to be predicted.
         constexpr unsigned longestWord = 64;
-        if (length <= longestWord) {
+        constexpr unsigned shortestList = 8;
+        if (length <= longestWord && literal->length() >= shortestList && !string->isNonSubstringRope()) {
             auto view = string->view(globalObject);
             RETURN_IF_EXCEPTION(scope, { });
             return findElement(butterfly, start, isIncludes, [&, hash = view->hash()](JSValue element) {
