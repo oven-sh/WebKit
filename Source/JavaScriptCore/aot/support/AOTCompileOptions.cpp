@@ -55,6 +55,9 @@ bool RecordedOptions::isCompatibleWithProcess() const
         return false;
     if (takesDecimalForAbsent && Options::useDecimal())
         return false;
+    // Compiled code lacks them, so == would compare identity.
+    if (Options::useDecimal() && Options::useDecimalOperators())
+        return false;
     return useWideReferences() || MarkedBlockCage::isEnabled();
 }
 

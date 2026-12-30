@@ -1,0 +1,9 @@
+# Compiled code has no operators for Decimals, so an image does not run where they are on. Without Decimal the option says nothing.
+# PROGRAM-OF: number-of-a-decimal.ir
+# RUN(ON): run-in-shell --useDecimal=1 --useDecimalOperators=1 print("ran");
+# ON: OptionsConflict
+# ON-NOT: ran
+# RUN(OFF): run-in-shell --useDecimal=1 print("ran");
+# OFF: ran
+# RUN(ALONE): run-in-shell --useDecimalOperators=1 print("ran");
+# ALONE: ran
