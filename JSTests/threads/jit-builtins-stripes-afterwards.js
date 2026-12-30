@@ -4,7 +4,7 @@ load("./resources/optimized.js", "caller relative");
 
 const canStripe = !!(jscOptions().useJSThreadsJIT && jscOptions().useJIT);
 const striped = table => (table.delete(-1), table);
-const isStriped = table => $vm.isUsedWithoutLock(table) === "striped";
+const { isStriped } = $vm;
 
 // The size agrees with lookups, and leaves a table striped. The readers pause now and then, so that the writer stops keeping it.
 {

@@ -46,8 +46,6 @@ public:
 
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static void lock(Word&, Kind);
     JS_EXPORT_PRIVATE static bool tryLock(Word&, Kind);
-    // Threads that take a lock in a loop, while they wait for each other, would keep each other asleep at it.
-    static void setSpinsLong(bool);
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static void lockCell(Word&);
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static void lockCellShared(Word&);
     // These give the word to unlock, or null if the thread's last lock will do. That one must then be the later to be let go.

@@ -29,8 +29,8 @@ right by default, and so that the places which do have to know can be found by a
   the slots of compiled objects), the store is a compare-and-swap. A filled slot in the cell of a compiled object needs no lock at all.
   No read of a property by `Atomics` passes the thread's earlier stores: it has a fence in front of it, unless it is part of a swap or under a lock that every store takes. A compiled `load()` of a typed array has one too.
   As the language allows, a `wait()` on a typed array that finds another value can pass an earlier plain store, and on ARM64 so can a `compareExchange()` that fails there. A later plain load can pass any change.
-  A `load()`, and a `compareExchange()` that fails, read a writable property or a dense element of a plain object or an array with no lock, unless that stays held. For a dictionary or a sparse element they share the lock, and spin long at it (`setSpinsLong()`).
-  That `compareExchange()` locks exclusively for any other object, such as `globalThis` or a function. For a compiled object it does if it finds a string or a BigInt, if the slots move under the lock, or if no code stores to it as a shared one.
+  A `compareExchange()` that fails takes no lock only for a filled slot in the cell of a compiled object and, with the JITs, for a slot in the cell of a plain object, and not if that holds a string or a BigInt. It locks for
+  any other slot, an element, a dictionary, a prototype, `globalThis`, a function, and a compiled object whose slots move under the lock or that no code stores to as a shared one.
   Compiled code uses a slot that needs no lock in line if the name is a constant (`SynchronizationEmitter`), and backs off when it loses a compare-and-swap
   to a race. Otherwise a stub finds the slot in a table of the thread (`OwnershipWords::atomicFields`).
   They refuse a proxy. On a global object that has a `contextifiedObject()` they lock both, in that order, and use the property and the waiters
@@ -751,7 +751,7 @@ An object, an array, a collection, an iterator over one, a promise or a coroutin
 | --- | --- |
 | That of a VM | Its thread does what the stubs otherwise lock for. Compiled code makes cells with it |
 | `SharedRead` | Any thread does what the stubs otherwise share the lock for, such as finding a key in a `Map` |
-| `SharedWrite` | Any thread reads and overwrites the elements of an array, and appends within its vector by a compare-and-swap. With the JITs: any thread uses `Atomics` on the slots in the cell of a plain object |
+| `SharedWrite` | Any thread reads and overwrites the elements of an array, and appends within its vector by a compare-and-swap |
 
 - **Sections.** The thread stores the cell in a word of its `Instance`, with no fence, compares the header with another word there, does its work and
   clears the first word. A tagged cell is not black, so that one comparison stands for the tag, the lock, the shape and the write barrier.
