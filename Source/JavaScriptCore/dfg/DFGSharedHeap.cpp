@@ -1204,8 +1204,10 @@ private:
             m_indexBehindLastWrite = m_index + 1;
         else if (!m_newObjects.contains(object)) {
             m_node->setIfHeld(Node::IfHeld::Wait);
+            bool hasExited = false;
+            m_node->origin.semantic.walkUpInlineStack([&](CodeOrigin origin) { hasExited |= m_graph.hasGlobalExitSite(origin, LockedElements); });
             // The exits of code for a loop's entry are never tallied.
-            if (m_graph.hasExitSite(m_node, LockedElements) || m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry)
+            if (hasExited || m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry)
                 endWrite();
             if (m_objectOfWrite)
                 m_indicesOfWaits.append(m_index);
