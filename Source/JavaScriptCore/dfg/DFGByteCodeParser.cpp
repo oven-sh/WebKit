@@ -5289,8 +5289,8 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             unsigned kindFieldIndex = isMapIterator ? static_cast<unsigned>(JSMapIterator::Field::Kind) : static_cast<unsigned>(JSSetIterator::Field::Kind);
 
             // Pass true so endSpecialCase skips emitArgumentPhantoms; we emit our own
-            // intra-continuation-block Phantoms below.
-            insertChecks(true);
+            // intra-continuation-block Phantoms below. With threads it stays in one block.
+            insertChecks(!m_graph.usesThreads());
 
             VirtualRegister iteratorOperand = virtualRegisterForArgumentIncludingThis(0, registerOffset);
 
