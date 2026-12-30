@@ -527,7 +527,7 @@ ALWAYS_INLINE const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JS
             return nullStringImpl();
         }
 
-        size_t sizeToReport = newImpl->costForHolder();
+        size_t sizeToReport = Heap::shouldReportExtraMemory(buffer.size_bytes()) ? newImpl->costForHolder() : 0;
         resolveRopeInternalNoSubstring(buffer, stackLimit());
         convertToNonRope(function(newImpl.releaseNonNull()));
         if constexpr (reportAllocation)
@@ -542,7 +542,7 @@ ALWAYS_INLINE const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JS
         return nullStringImpl();
     }
 
-    size_t sizeToReport = newImpl->costForHolder();
+    size_t sizeToReport = Heap::shouldReportExtraMemory(buffer.size_bytes()) ? newImpl->costForHolder() : 0;
     resolveRopeInternalNoSubstring(buffer, stackLimit());
     convertToNonRope(function(newImpl.releaseNonNull()));
     if constexpr (reportAllocation)
