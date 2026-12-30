@@ -445,6 +445,7 @@ private:
     bool stopThreads(uint8_t wanted, VMGroupMember* self, Members& stopped);
     void ask(const Members&, uint8_t wanted);
     Members waitFor(const Members&, uint8_t wanted, Seconds patience);
+    Seconds patienceWithManyThreads(uint8_t wanted, size_t numberOfThreads) const;
     enum class GiveTurn : bool { No, Yes };
     bool letGo(VMGroupMember&, uint8_t wanted, GiveTurn);
     bool resumeThreads(Members&, uint8_t wanted, GiveTurn);

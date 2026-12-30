@@ -974,7 +974,9 @@ A trap in compiled code changes the protection of the thread's poll page, which 
 pause, a thread that has just been allocating gets up to 200 microseconds to stop by itself, when it needs its next block.
 
 A thread in native code that does not say so is a straggler. It may be waiting for another thread, so only whoever
-wants the stop waits for it: the others are let go, the stragglers are gathered first, and the stop is tried again. Nothing is collected meanwhile. Threads
+wants the stop waits for it: the others are let go, the stragglers are gathered first, and the stop is tried again. Nothing is collected meanwhile.
+Of hundreds of threads on busy cores, a straggler may only lack a core. So once 64 MB have been allocated past the limit, the others are kept for
+5 milliseconds for each thread per core, up to 100, before they are let go (`patienceWithManyThreads()`). Threads
 that allocate are slowed down more and more, and a synchronous collection gives up after three seconds. "Any change" never gives up.
 In a compiled program that goes for each search with a pattern that has code in the image, however long the subject is.
 So stop the others before deferring collections. In the other order, a thread that waits for a collection holds up the stop until it gives up.
