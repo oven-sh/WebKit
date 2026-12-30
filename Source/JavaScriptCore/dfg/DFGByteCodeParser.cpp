@@ -486,7 +486,6 @@ private:
     void handleMinMax(Operand result, NodeType op, int registerOffset, int argumentCountIncludingThis, NOESCAPE const ChecksFunctor& insertChecks);
     
     void refineStatically(CallLinkStatus&, Node* callTarget);
-    bool isInLoop(CodeBlock*, const ICStatusMap&, BytecodeIndex);
     void exitIfOnlyOtherVMsCall(const LazyCallLinkInfo&, const CallLinkStatus&, CallMode);
     // Blocks can either be targetable (i.e. in the m_blockLinkingTargets of one InlineStackEntry) with a well-defined bytecodeBegin,
     // or they can be untargetable, with bytecodeBegin==UINT_MAX, to be managed manually and not by the linkBlock machinery.
@@ -1821,8 +1820,6 @@ private:
         }
     };
     
-    HashMap<CodeBlock*, BitVector> m_bytecodeInLoops;
-
     InlineStackEntry* m_inlineStackTop;
     
     ICStatusContextStack m_icContextStack;
@@ -1982,35 +1979,6 @@ ByteCodeParser::Terminality ByteCodeParser::handleCall(const JSInstruction* pc, 
     return terminality;
 }
 
-// All of a function that has called itself counts.
-bool ByteCodeParser::isInLoop(CodeBlock* codeBlock, const ICStatusMap& caches, BytecodeIndex index)
-{
-    return m_bytecodeInLoops.ensure(codeBlock, [&] {
-        auto& instructions = codeBlock->instructions();
-        BitVector result(instructions.size());
-        auto mark = [&](unsigned begin, unsigned end) {
-            while (begin < end)
-                result.quickSet(begin++);
-        };
-        auto isItself = [&](const CallVariant& callee) { return callee.executable() == codeBlock->ownerExecutable(); };
-        for (const auto& instruction : instructions) {
-            OpcodeID opcode = instruction->opcodeID();
-            // Handlers come last, and jump back too.
-            if (opcode == op_catch)
-                break;
-            if ((opcode == op_call || opcode == op_call_ignore_result || opcode == op_tail_call) && std::ranges::any_of(CallLinkStatus::computeFor(codeBlock, instruction.index(), caches).variants(), isItself)) {
-                mark(0, instructions.size());
-                break;
-            }
-            extractStoredJumpTargetsForInstruction(codeBlock, instruction, [&](int32_t distance) NEVER_INLINE {
-                if (distance < 0 && instructions.at(instruction.offset() + distance)->opcodeID() == op_loop_hint)
-                    mark(instruction.offset() + distance, instruction.offset());
-            });
-        }
-        return result;
-    }).iterator->value.get(index.offset());
-}
-
 // Their predictions say that the call runs, but this VM has nothing to inline. One for which it is hot has to leave the code, or would keep it for good.
 void ByteCodeParser::exitIfOnlyOtherVMsCall(const LazyCallLinkInfo& site, const CallLinkStatus& status, CallMode callMode)
 {
@@ -2021,16 +1989,8 @@ void ByteCodeParser::exitIfOnlyOtherVMsCall(const LazyCallLinkInfo& site, const 
         FunctionExecutable* executable = callee.functionExecutable();
         return executable && executable->intrinsic() == NoIntrinsic && !executable->baselineCodeBlockFor(specializationKindFor(callMode));
     };
-    if (!std::ranges::all_of(status.variants(), isUnknown))
-        return;
-    // Outside of a loop, a generic call costs less than code for each VM.
-    CodeOrigin origin = currentCodeOrigin();
-    for (InlineStackEntry* entry = m_inlineStackTop; !isInLoop(entry->m_profiledBlock, entry->m_baselineMap, origin.bytecodeIndex()); entry = entry->m_caller) {
-        if (!entry->m_inlineCallFrame)
-            return;
-        origin = entry->m_inlineCallFrame->directCaller;
-    }
-    addToGraph(ForceOSRExit);
+    if (std::ranges::all_of(status.variants(), isUnknown))
+        addToGraph(ForceOSRExit);
 }
 
 void ByteCodeParser::refineStatically(CallLinkStatus& callLinkStatus, Node* callTarget)
