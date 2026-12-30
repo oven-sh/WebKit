@@ -49,6 +49,7 @@ public:
     bool usesHasOwnPropertyCache { false };
 
     void didCompile(CodeBlock& original);
+    void willCancel(CodeBlock& original);
     void setOriginal(CodeBlock&, CommonData&);
     void didFinalize(CodeBlock& original, CompilationResult);
     // No further VM takes it. False if it was not on offer.
