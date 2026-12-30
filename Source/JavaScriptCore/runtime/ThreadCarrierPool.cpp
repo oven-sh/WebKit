@@ -41,7 +41,6 @@ static constexpr unsigned slicesOfUrgencyAfterBacklog = 1000;
 static constexpr unsigned slicesPerInput = 50;
 static constexpr unsigned slicesOfSteadyInput = 200;
 static constexpr unsigned mostSlicesOfInput = 500;
-static constexpr unsigned mostSlicesOfCredit = 150;
 static constexpr unsigned mostSlicesOfWarmUp = 500;
 static constexpr unsigned fewestCopiesForBacklog = 50;
 
