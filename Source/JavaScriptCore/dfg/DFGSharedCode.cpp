@@ -23,7 +23,7 @@ namespace JSC::DFG {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SharedCode);
 
-// A claim has to run out by itself: its plan can be cancelled, and only its own thread, which may be waiting, can finalize it.
+// A claim has to run out by itself: its plan can die with its VM or its copy, and only its own thread, which may be waiting, can finalize it.
 static constexpr Seconds timeToCompileSharedCode = 2_s;
 static constexpr Seconds timeToFinalizeSharedCode = 10_ms;
 // Then a VM goes by its own profiles.
@@ -269,6 +269,13 @@ void SharedCode::didCompile(CodeBlock& original)
 {
     MonotonicTime now = MonotonicTime::now();
     LockedOffer { original, m_mode, m_entry }->endOfClaim = now + timeToFinalizeSharedCode;
+}
+
+// A collection cancels an FTL plan whose DFG code has died, while the function may still be hot. Only a live copy leads to the offer.
+void SharedCode::willCancel(CodeBlock& original)
+{
+    if (auto& heap = original.vmThatRunsIt().heap; heap.worldIsStopped() && heap.isMarked(original.alternative()))
+        LockedOffer { original, m_mode, m_entry }->endOfClaim = { };
 }
 
 void SharedCode::didFinalize(CodeBlock& original, CompilationResult result)

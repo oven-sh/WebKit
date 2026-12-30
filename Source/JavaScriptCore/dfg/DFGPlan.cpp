@@ -184,6 +184,9 @@ void Plan::notifyReady()
 void Plan::cancel()
 {
     m_heapReaderScope.reset();
+    // The claim of a plan that is ready runs out at once, and may be another's by now.
+    if (m_sharedCode && stage() != JITPlanStage::Ready) [[unlikely]]
+        m_sharedCode->willCancel(*m_codeBlock);
     Base::cancel();
     m_profiledDFGCodeBlock = nullptr;
     m_mustHandleValues.clear();

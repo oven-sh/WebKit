@@ -132,7 +132,7 @@ Any other function, and code at the top level, gets code for its own VM, with co
 - **A VM that has made the same classes again compiles for itself.** It finds that out before it takes the code, from the structures in its inline caches (`isForOtherClassesThan()`).
   That misses classes with private fields and objects from `Object.create()`, which exit first. Over the budget, the VM takes the code all the same.
 - **One VM compiles, from its own profiles.** The first to get to the threshold claims the function and tier, and the others stay in the tier below until they can take the code. A claim runs out,
-  because only its own thread can finalize the plan, and that may be waiting.
+  because only its own thread can finalize the plan, and that may be waiting. A collection that cancels the plan ends its claim.
 - **An exit goes on in the copies of the VM that takes it.** So a VM that takes code makes a copy of each inlined function. It may have no closure of that, so its variables are resolved as those of the first copy are.
 - **A VM that takes code early has holes in its profiles**, and may inline the function from them later. An exit in front of an instruction fills the hole. The one behind a call that has never returned does not, so it is planted only once.
 - **Predictions are shared, and caches are not.** So the FTL exits at a call that only other VMs have made, and one that makes it often compiles again. Not over the budget.
@@ -410,6 +410,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
   An instance that ages out invalidates nothing. The original stays as long as any instance does. The offers of a function age together, since a new VM gets to the FTL's through the DFG's.
 - Each VM has profiles and inline caches for all that it has run. With over 2,000 copies in all, the markers reconcile them a heap at a time, because longer pauses also make eden larger.
 - **The copies of a function age together,** in a full collection, once what each VM runs of it is old. They keep each other alive, so a frame, a Baseline plan or an inlined call on any VM keeps them all. Other plans are cancelled.
+  A copy whose optimized code has aged out is old until it runs.
   The last pause unlinks their calls and clears the executable (`jettisonAllCopiesAtGCEnd()`), and destroys them, at about 1 µs each. Unless all threads are idle, it drops at most `maxCodeBlocksToAgeOutWithThreads` more than the last collection found old and had to keep.
   A `CodeBlock` that is on no stack needs a root across any wait. Code at the top level stays, and without the JIT all code does.
 - Other dead code is unlinked by its own thread.

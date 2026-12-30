@@ -42,26 +42,28 @@ function letTimePass(seconds, { collect = idleFullGC, between = nothing } = { })
     collect();
 }
 
-// A Thread can still be on its way into a wait at the first collection.
+// The clock may not have moved on yet, and a carrier that is sweeping counts as active.
 function eventually(what, attempt) {
     for (let seconds = 0.01; !attempt(seconds); seconds *= 2)
         assert(seconds < 5, what);
 }
 
-// Calls body(run, post), which hand jobs to one Thread. That sleeps or spins between them. run() waits for the result.
+// Calls body(run, post), which hand jobs to one Thread. That sleeps or spins between them. run() waits for the result,
+// and for the Thread to sleep: one that is still on its way there at a collection is active at the next.
 function withThread(body, { spins = false } = { }) {
-    const box = { job: null };
+    const box = { job: null }, bell = new Int32Array(new SharedArrayBuffer(4));
     const serve = () => {
         for (let job; (job = Atomics.exchange(box, "job", null)) !== "return";) {
             if (job)
                 job(serve);
-            else if (!spins)
-                Atomics.wait(box, "job", null);
+            else if (!spins && !Atomics.exchange(bell, 0, 0))
+                Atomics.wait(bell, 0, 0);
         }
     };
     const post = job => {
         while (Atomics.compareExchange(box, "job", null, job) !== null) { }
-        Atomics.notify(box, "job");
+        Atomics.store(bell, 0, 1);
+        Atomics.notify(bell, 0);
     };
     const run = job => {
         const done = new Latch;
@@ -76,6 +78,7 @@ function withThread(body, { spins = false } = { }) {
             done.open();
         });
         done.wait();
+        while (!spins && !waiterListSize(bell, 0)) { }
         return outcome();
     };
     const thread = new Thread(serve);
@@ -116,6 +119,20 @@ withThread(run => eventually("unused shared code stays", seconds => {
     letTimePass(seconds + 0.08);
     return copiesAge ? !hasCode(func) : tierOf(func) === baseline && run(() => tierOf(func)) === baseline;
 }));
+
+// A VM that has lost its optimized code to age is not taken to have run its Baseline code.
+for (const runsIt of copiesAge ? [false, true] : []) {
+    withThread(run => eventually("a copy stays behind its aged code", seconds => {
+        const func = makeShared(run, here);
+        fullGC();
+        sleepSeconds(seconds);
+        run(() => tierOf(func));
+        let hasRun;
+        letTimePass(seconds, { between: () => hasRun = runsIt && tierOf(func) === baseline });
+        assert(!hasRun || hasCode(func), "code that has run is gone");
+        return runsIt ? hasRun : !hasCode(func);
+    }));
+}
 
 // A VM that leaves shared code takes nothing from one that waits inside of it, and can come back.
 withThread((run, post) => eventually("an unused instance stays", seconds => {
