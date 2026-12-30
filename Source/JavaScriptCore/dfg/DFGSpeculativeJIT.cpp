@@ -13876,7 +13876,7 @@ void SpeculativeJIT::compileRegExpExec(Node* node)
             flushRegisters();
             GPRFlushedCallResult result(this);
             GPRReg resultGPR = result.gpr();
-            callOperation(operationRegExpExecString, resultGPR, globalObjectGPR, baseGPR, argumentGPR);
+            callOperation(OR_WITH_THREADS(operationRegExpExecString), resultGPR, globalObjectGPR, baseGPR, argumentGPR);
 
             jsValueResult(resultGPR, node);
 

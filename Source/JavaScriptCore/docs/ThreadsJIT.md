@@ -520,6 +520,8 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   One that threads keep overwriting is striped as in a compiled program, and operations store to it.
   Where only its type matters the word is read, unless the thread has stored a cell in some `lastIndex`. The filters that rule a match out do not test for that, so they may not convert a cell that another thread has overwritten.
   A literal that is only the argument of `replace()` or `match()`, or the receiver of `test()` or `exec()`, has an ordinary `lastIndex`.
+  Not done: so could any RegExp that does not escape. Today a `/g` literal in a local variable gets an entry for each object, and those spill into the map. Work on that map adds about a tenth to the time of the `moo` lexer.
+  `operationRegExpExecStringWithThreads` reads and stores a recent entry as machine code does, and leaves any other case to `RegExpObject::exec()`.
 - **`for`-`in`** validates the read of an own property as the interpreter does. A store is an ordinary `PutByVal`, and the operation finds the next element.
 - **Generators.** With the DFG, `next()` is a function of `ThreadOperations.js`, so the body can be inlined. It takes the same claim as the native `return()` and `throw()`. `for await` awaits a promise (`AsyncIteratorNext`).
 - **`Lock.prototype.hold()`** is such a function too. It takes and releases the lock [as compiled code does](Threads.md#lock-in-compiled-code). Its `CompiledHold` comes from a list of the VM, and names the entry into the VM

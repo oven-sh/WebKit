@@ -136,6 +136,7 @@ public:
     }
     // With threads, one may see another value.
     JSValue storedLastIndex() const { return m_lastIndex.get(); }
+    void setStoredLastIndex(int32_t value) { m_lastIndex.setWithoutWriteBarrier(jsNumber(value)); }
     // A search that is neither global nor sticky only converts it, so it may get another thread's number.
     enum class IsForSearch : bool { No, Yes };
     template<IsForSearch isForSearch = IsForSearch::No>

@@ -96,6 +96,7 @@ JSC_DECLARE_JIT_OPERATION(operationGetByValObjectStringWithThreads, EncodedJSVal
 JSC_DECLARE_JIT_OPERATION(operationPutByValCellStringStrictWithThreads, void, (JSGlobalObject*, JSCell*, JSCell* string, EncodedJSValue encodedValue));
 JSC_DECLARE_JIT_OPERATION(operationPutByValCellStringSloppyWithThreads, void, (JSGlobalObject*, JSCell*, JSCell* string, EncodedJSValue encodedValue));
 JSC_DECLARE_JIT_OPERATION(operationRegExpExecNonGlobalOrStickyWithThreads, EncodedJSValue, (JSGlobalObject*, RegExp*, JSString*));
+JSC_DECLARE_JIT_OPERATION(operationRegExpExecStringWithThreads, EncodedJSValue, (JSGlobalObject*, RegExpObject*, JSString*));
 JSC_DECLARE_JIT_OPERATION(operationRegExpExecStickyKnownRegExpWithThreads, EncodedJSValue, (JSGlobalObject*, RegExp*, RegExpObject*, JSString*));
 JSC_DECLARE_JIT_OPERATION(operationRegExpMatchFastGlobalStringWithThreads, EncodedJSValue, (JSGlobalObject*, RegExp*, JSString*));
 JSC_DECLARE_JIT_OPERATION(operationRegExpTestStringWithThreads, size_t, (JSGlobalObject*, RegExpObject*, JSString*));
