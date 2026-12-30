@@ -839,12 +839,18 @@ bool VMGroup::letGo(VMGroupMember& member, uint8_t wanted, GiveTurn giveTurn)
 // Of hundreds of threads on busy cores, one that has not stopped may only lack a core. Once much has been allocated since the collection was asked
 // for, the others wait until it has had one, instead of being let go to allocate more. They are still let go in the end: the straggler may be
 // waiting for one of them.
-Seconds VMGroup::patienceWithManyThreads(uint8_t wanted, size_t numberOfThreads) const
+Seconds VMGroup::patienceWithManyThreads(uint8_t wanted, const Members& members) const
 {
     constexpr double longest = 20;
     if (wanted != wantedForCollection || bytesAllocatedThisCycle() < bytesAllowedPerCycle() + 64 * MB)
         return patienceOfStoppedThreads;
-    return patienceOfStoppedThreads * std::clamp(static_cast<double>(numberOfThreads) / WTF::numberOfProcessorCores(), 1.0, longest);
+    // Most VMs may be asleep since a burst of Threads. But one that has had no core since the last collection is running, and one that
+    // paceAllocation() has put to sleep has reported.
+    double busy = std::ranges::count_if(members, [&](VMGroupMember* member) {
+        uint8_t state = member->m_state.load();
+        return !(state & stoppedBits) || (state & waitsToRun) || member->m_timeOfLastReport.load(std::memory_order_relaxed) > m_endOfLastCollection;
+    });
+    return patienceOfStoppedThreads * std::clamp(busy / WTF::numberOfProcessorCores(), 1.0, longest);
 }
 
 // A thread can be out of reach for any time: in a regular expression, in WebAssembly, or in a system call that has no
@@ -869,8 +875,9 @@ bool VMGroup::stopThreads(uint8_t wanted, VMGroupMember* self, Members& stopped)
             stopped = m_members;
         }
         stopped.removeFirst(self);
+        Seconds patience = patienceWithManyThreads(wanted, stopped);
         ask(stopped, wanted);
-        Members late = waitFor(stopped, wanted, patienceWithManyThreads(wanted, stopped.size()));
+        Members late = waitFor(stopped, wanted, patience);
         if (late.isEmpty())
             return true;
         stragglers.appendVector(late);
