@@ -125,7 +125,7 @@ private:
 
     bool holdsNewDecimals(Node* node, unsigned depthLeft = 1)
     {
-        if (node->op() != MaterializeNewObject || node->structureSet().size() != 1 || node->mayBeObjectAtHand() || structureOf(node)->outOfLineCapacity())
+        if (node->op() != MaterializeNewObject || node->structureSet().size() != 1 || node->mayBeObjectAtHand() || structureOf(node)->outOfLineCapacity() || hasIndexedProperties(structureOf(node)->indexingType()))
             return false;
         bool result = false;
         forEachProperty(node, [&](AbstractHeap, Node* value) { result |= value->op() == NewDecimal || (depthLeft && holdsNewDecimals(value, depthLeft - 1)); });
@@ -317,8 +317,10 @@ private:
 
     void findStore(const SSANaturalLoop& loop, Site& site, const Vector<Group>& groups)
     {
-        auto isReadAheadOf = [&](unsigned index, AbstractHeap heap) {
-            return std::any_of(site.block->begin() + site.index + 1, site.block->begin() + index, [&](Node* between) { return reads(between, heap); });
+        auto isReadOrLeftAheadOf = [&](unsigned index, AbstractHeap heap, const Vector<AbstractHeap>& heapsThatLeadToBase) {
+            return std::any_of(site.block->begin() + site.index + 1, site.block->begin() + index, [&](Node* between) {
+                return reads(between, heap) || heapsThatLeadToBase.containsIf([&](AbstractHeap other) { return writesOverlap(m_graph, between, other); });
+            });
         };
         unsigned index = site.index + 1;
         for (; index < site.block->size(); ++index) {
@@ -326,7 +328,7 @@ private:
             // It throws nothing.
             if (node->op() != MaterializeNewObject && mayExit(m_graph, node) != DoesNotExit)
                 break;
-            if (Vector<AbstractHeap> heaps; valueOfStore(node) == site.node && hasInvariantBase(loop, site.block, index, heaps) && !isReadAheadOf(index, heapOf(node))) {
+            if (Vector<AbstractHeap> heaps; valueOfStore(node) == site.node && hasInvariantBase(loop, site.block, index, heaps) && !isReadOrLeftAheadOf(index, heapOf(node), heaps)) {
                 site.store = node;
                 site.heap = heapOf(node);
                 site.heapsThatLeadToBase = WTF::move(heaps);
@@ -334,7 +336,7 @@ private:
             size_t holders = groups.findIf([&](const Group& group) { return group.hasSite(node); });
             if (node->op() != MaterializeNewObject || holders == notFound)
                 continue;
-            while (holders != notFound && !isReadAheadOf(index, groups[holders].heap()))
+            while (holders != notFound && !isReadOrLeftAheadOf(index, groups[holders].heap(), groups[holders].sites.first().heapsThatLeadToBase))
                 holders = groups[holders].groupOfHolders;
             forEachProperty(node, [&](AbstractHeap heap, Node* value) {
                 if (value == site.node && holders == notFound) {
@@ -458,10 +460,11 @@ private:
     {
         auto mayHaveObjectAt = [&](BasicBlock* block, unsigned index) {
             while (index--) {
-                if (group.losses.contains(block->at(index)))
-                    return false;
+                // A site that keeps the last object has a new one.
                 if (group.hasSite(block->at(index)))
                     return true;
+                if (group.losses.contains(block->at(index)))
+                    return false;
             }
             return group.mayHaveObjectAtHead.contains(block);
         };
@@ -563,16 +566,16 @@ private:
             bool mayHaveObject = group.mayHaveObjectAtHead.contains(block);
             for (unsigned index = 0; index < block->size(); ++index) {
                 Node* node = block->at(index);
+                if (mayHaveObject && group.losses.contains(node)) {
+                    forget(block, index);
+                    mayHaveObject = false;
+                }
                 if (group.hasSite(node)) {
                     node->setSlotOfReusedDecimal(slot);
                     mayHaveObject = true;
                 }
                 if (!mayHaveObject)
                     continue;
-                if (group.losses.contains(node)) {
-                    forget(block, index);
-                    mayHaveObject = false;
-                }
                 // The words are kept too, so that the next turn does not wait until they have lost their trailing zeros. Both come from one place.
                 if (Node* low = index ? block->at(index - 1) : nullptr; low && isWordOf(group, low, 0) && isWordOf(group, node, 1) && areOnlyWordsAround(low, node)) {
                     low->setSlotOfReusedDecimal(slot);
