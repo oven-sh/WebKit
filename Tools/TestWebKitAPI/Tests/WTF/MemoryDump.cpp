@@ -35,11 +35,12 @@ namespace TestWebKitAPI {
 
 TEST(WTF, MemoryDumpNullPointer)
 {
-    // Test null data pointer case
-    MemoryDump nullDump(std::span(static_cast<std::byte*>(nullptr), 42));
+    // Test null data pointer case. A span of a null pointer has no elements:
+    // std::span(nullptr, 42) is undefined, and libc++ hardening traps on it.
+    MemoryDump nullDump { std::span<std::byte> { } };
 
     EXPECT_EQ(nullDump.span().data(), nullptr);
-    EXPECT_EQ(nullDump.span().size(), 42u);
+    EXPECT_EQ(nullDump.span().size(), 0u);
     EXPECT_EQ(nullDump.sizeLimit(), MemoryDump::DefaultSizeLimit);
 
     StringPrintStream stream;
@@ -48,7 +49,7 @@ TEST(WTF, MemoryDumpNullPointer)
     EXPECT_TRUE(result.has_value());
 
     String output = result.value().get();
-    EXPECT_EQ(output, "\n00000000: (not dumping 42 bytes)"_s);
+    EXPECT_EQ(output, "\n00000000: (not dumping 0 bytes)"_s);
 }
 
 TEST(WTF, MemoryDumpEmptySize)
