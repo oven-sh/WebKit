@@ -452,7 +452,7 @@ thread stays right because of these rules:
   finds such an atom again by the address of the `JSString` (`AtomsOfOtherWidth`).
 - The fibers of a rope that has been resolved are good until the next point at which a collection can happen. A substring that is on a
   stack keeps its base alive even then.
-- A compiled loop reads a short substring in place, so that goes on keeping its base alive. Without threads, one of up to 16 code units is resolved.
+- A compiled loop reads a short substring in place, so that goes on keeping its base alive. Without threads it is resolved.
 
 Threads reach a `StringImpl` through the one reference of its cell, so a count of one says nothing about how many use it. Its hash and flags are
 set atomically. Only the holder of that reference skips an atomic write: when the cell is made (`costForHolder()`) and when it is swept.
