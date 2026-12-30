@@ -34,6 +34,12 @@ public:
     {
     }
 
+    ALWAYS_INLINE JSONSourceScope(Instance& instance, std::span<const char8_t> utf8)
+        : m_instance(instance)
+        , m_isOpen(open(utf8, currentStackPointer()))
+    {
+    }
+
     ~JSONSourceScope();
 
     explicit operator bool() const { return m_isOpen; }
@@ -41,6 +47,7 @@ public:
 
 private:
     bool open(StringView, JSONTextMemory, void* stackPointer);
+    bool open(std::span<const char8_t>, void* stackPointer);
 
     Instance& m_instance;
     bool m_isOpen;

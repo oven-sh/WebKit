@@ -17,7 +17,6 @@
 #include <wtf/ASCIICType.h>
 #include <wtf/SIMDHelpers.h>
 #include <wtf/UnalignedAccess.h>
-#include <wtf/text/StringBuilder.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -38,8 +37,7 @@ struct ParsedJSONValue {
     const uint8_t* end { nullptr };
 };
 
-const uint8_t* decodeJSONString(const JSONWords&, const uint8_t* afterQuote, const uint8_t* firstSpecial, StringBuilder&);
-ParsedJSONString makeJSONStringWithEscapes(Instance&, VM&, const uint8_t* afterQuote, const uint8_t* firstSpecial);
+ParsedJSONString makeDecodedJSONString(Instance&, VM&, const uint8_t* afterQuote);
 ParsedJSONString makeUncachedJSONString(Instance&, VM&, const uint8_t* afterQuote);
 static constexpr unsigned maxLengthOfJSONStringOfEitherWidth = 16;
 
@@ -50,41 +48,29 @@ ALWAYS_INLINE const uint8_t* skipJSONWhitespaceCharacters(const uint8_t* cursor)
     return cursor;
 }
 
-ALWAYS_INLINE const uint8_t* findEndOfPlainJSONCharacters(const uint8_t* cursor, const uint8_t* sourceEnd)
+// In UTF-8 only ASCII is plain.
+template<JSONSourceEncoding encoding>
+ALWAYS_INLINE uint64_t lanesOfSpecialJSONCharacters(simde_uint8x16_t input)
 {
     constexpr auto quotes = SIMD::splat<uint8_t>('"');
     constexpr auto escapes = SIMD::splat<uint8_t>('\\');
     constexpr auto spaces = SIMD::splat<uint8_t>(' ');
+    auto others = encoding == JSONSourceEncoding::UTF8 ? simde_vcltq_s8(simde_vreinterpretq_s8_u8(input), simde_vreinterpretq_s8_u8(spaces)) : SIMD::lessThan(input, spaces);
+    return SIMD::laneMask(SIMD::bitOr(SIMD::equal(input, quotes), SIMD::equal(input, escapes), others));
+}
+
+template<JSONSourceEncoding encoding = JSONSourceEncoding::Latin1>
+ALWAYS_INLINE const uint8_t* findEndOfPlainJSONCharacters(const uint8_t* cursor, const uint8_t* sourceEnd)
+{
     do {
 #pragma clang loop unroll(full)
         for (size_t offset = 0; offset < jsonSourcePadding; offset += SIMD::stride<uint8_t>) {
-            auto input = SIMD::load(cursor + offset);
-            auto found = SIMD::bitOr(SIMD::equal(input, quotes), SIMD::equal(input, escapes), SIMD::lessThan(input, spaces));
-            if (uint64_t lanes = SIMD::laneMask(found))
+            if (uint64_t lanes = lanesOfSpecialJSONCharacters<encoding>(SIMD::load(cursor + offset)))
                 return cursor + offset + std::countr_zero(lanes) / SIMD::bitsPerLaneInMask<uint8_t>;
         }
         cursor += jsonSourcePadding;
     } while (cursor < sourceEnd);
     return cursor;
-}
-
-ALWAYS_INLINE unsigned jsonEscapeLength(const uint8_t* backslash)
-{
-    switch (backslash[1]) {
-    case '"':
-    case '\\':
-    case '/':
-    case 'b':
-    case 'f':
-    case 'n':
-    case 'r':
-    case 't':
-        return 2;
-    case 'u':
-        return isASCIIHexDigit(backslash[2]) && isASCIIHexDigit(backslash[3]) && isASCIIHexDigit(backslash[4]) && isASCIIHexDigit(backslash[5]) ? 6 : 0;
-    default:
-        return 0;
-    }
 }
 
 ALWAYS_INLINE bool isShortTextLatin1AfterDecoding(const uint8_t* text, unsigned length)

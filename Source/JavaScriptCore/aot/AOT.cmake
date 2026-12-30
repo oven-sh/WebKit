@@ -126,6 +126,7 @@ set(JavaScriptCore_AOT_EXPORTED_HEADERS
     aot/runtime/AOTHost.h
     aot/runtime/AOTInstance.h
     aot/runtime/AOTInstanceLayout.h
+    aot/runtime/AOTJSONHooks.h
     aot/runtime/AOTJSONWords.h
     aot/runtime/AOTKeyedLookup.h
     aot/runtime/AOTMembersLeftOut.h
