@@ -391,7 +391,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 
 ## Compiling for several VMs
 
-- The worklist belongs to the process, and a plan to the VM whose thread made it. Only that thread finalizes it. Until then the plan keeps alive what its code refers to, so a thread that sleeps finalizes its plans before it sweeps. Each VM has lists of its plans, so a collection looks at each plan once. A key has the VM in it, because threads share the `UnlinkedCodeBlock` by which a Baseline plan goes.
+- The worklist belongs to the process, and a plan to the VM whose thread made it. Only that thread finalizes it. A thread that sleeps does so before it sweeps, but one may be blocked where it cannot. So once a DFG or FTL plan is ready, a collection keeps nothing alive for the code's weak references and structures, and cancels the plan if one of them has died. What it inlines, and the constants of its `CodeBlock`, live until the collection after that. A function whose jobs each have objects of their own would be compiled for ever, so this happens to it once in each VM: its later plans keep everything alive until they are installed. Before the collection that decides whether the program is in a deadlock, all DFG and FTL plans are cancelled. Each VM has lists of its plans, so a collection looks at each plan once. A key has the VM in it, because threads share the `UnlinkedCodeBlock` by which a Baseline plan goes.
 - A compiler thread has no current VM. `vm()` of a cell or a realm gives it the plan's VM. Otherwise it would get the one that made the cell, and compile its address. It is not the VM's thread, so it must neither stop as one nor allocate.
 - It reads objects as the interpreter does without a lock: header, storage, value and header again. It may take a `ConcurrentJSLock`, but not the lock of a cell, and an `EngineLock` never.
 - A thread that waits for its plans is in a `BlockingScope`: the compiler may need a lock that it holds.
@@ -552,8 +552,6 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 3. Invalidation across threads, and the optimizations that rest on it and on ownership.
 4. No node that real programs use is refused. Warm-up and memory: optimized code is shared too.
 5. On by default with threads.
-
-Known bug, to be fixed before step 5: a compilation that finishes while its Thread is blocked keeps alive what its code refers to. A program that waits for a `FinalizationRegistry` to report such an object can get a false deadlock error.
 
 ## Testing
 

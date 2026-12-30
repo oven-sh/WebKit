@@ -57,6 +57,8 @@ public:
     void finalize();
 
     template<typename Visitor> void visitChildren(Visitor&);
+    template<typename Visitor> void markStructuresIfCheap(Visitor&);
+    bool areAllMarked(VM&) const;
 
 private:
     HashSet<JSCell*> m_cells;
