@@ -2101,7 +2101,7 @@ static NEVER_INLINE CompactTable::Lookup tryFindPartsQuickly(VM& vm, CompactTabl
             StringImpl::copyCharacters(copy, text);
     }
     if (impl) {
-        size_t cost = impl->cost();
+        size_t cost = impl->costIf(Heap::shouldReportExtraMemory);
         rope->resolveBySharing(*impl);
         vm.heap.reportExtraMemoryAllocated(rope, cost);
     }
