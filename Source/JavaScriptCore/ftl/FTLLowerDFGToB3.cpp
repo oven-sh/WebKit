@@ -21265,7 +21265,7 @@ IGNORE_CLANG_WARNINGS_END
 
             if (m_node->child3().useKind() == StringUse) {
                 LValue argument = lowString(m_node->child3());
-                LValue result = vmCall(Int64, operationRegExpExecString, globalObject, base, argument);
+                LValue result = vmCall(Int64, OR_WITH_THREADS(operationRegExpExecString), globalObject, base, argument);
                 setJSValue(result);
                 return;
             }
@@ -21509,7 +21509,7 @@ IGNORE_CLANG_WARNINGS_END
         if (compileRegExpExecStickyFirstCharFilter(globalObject, base, argument))
             return;
 
-        LValue result = vmCall(Int64, OR_WITH_THREADS(operationRegExpExecStickyKnownRegExp), globalObject, frozenPointer(m_node->cellOperand()), base, argument);
+        LValue result = callRegExpExecSticky(globalObject, base, argument);
         setJSValue(result);
     }
 
@@ -21587,6 +21587,13 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(firstCharacterBitmapContains(character, bitmap), unsure(operationCase), unsure(noMatchCase));
     }
 
+    LValue callRegExpExecSticky(LValue globalObject, LValue base, LValue argument)
+    {
+        if (threadsEnabled())
+            return vmCall(Int64, operationRegExpExecStringWithThreads, globalObject, base, argument);
+        return vmCall(Int64, operationRegExpExecStickyKnownRegExp, globalObject, frozenPointer(m_node->cellOperand()), base, argument);
+    }
+
     // Sticky exec fast-fail; when input[lastIndex] cannot begin a match, reset lastIndex to 0 and return null inline.
     bool compileRegExpExecStickyFirstCharFilter(LValue globalObject, LValue base, LValue argument)
     {
@@ -21611,7 +21618,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.jump(continuation);
 
         m_out.appendTo(operationCase, continuation);
-        ValueFromBlock operationResult = m_out.anchor(vmCall(Int64, OR_WITH_THREADS(operationRegExpExecStickyKnownRegExp), globalObject, frozenPointer(m_node->cellOperand()), base, argument));
+        ValueFromBlock operationResult = m_out.anchor(callRegExpExecSticky(globalObject, base, argument));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);

@@ -103,6 +103,8 @@ public:
 
     // A thread cannot be stopped in a search. With threads, match() of a subject this long lets the others collect meanwhile.
     static constexpr unsigned minLengthOfLongSearch = 16 * KB;
+    // For a caller of matchInline() with ovectorSpan(), which is left the search if this gives nothing.
+    std::optional<int> matchIfItMayTakeLong(JSGlobalObject*, VM&, StringView, unsigned startOffset);
 
     static constexpr ptrdiff_t offsetOfFlags() { return OBJECT_OFFSETOF(RegExp, m_flags); }
     static constexpr ptrdiff_t offsetOfMinimumSize() { return OBJECT_OFFSETOF(RegExp, m_minimumSize); }

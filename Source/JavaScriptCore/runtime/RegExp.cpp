@@ -923,6 +923,13 @@ static bool searchMayTakeLong(VM& vm, StringView s, unsigned startOffset)
     return searchesInRegion++ < maxSearchesPerRegion;
 }
 
+std::optional<int> RegExp::matchIfItMayTakeLong(JSGlobalObject* globalObject, VM& vm, StringView s, unsigned startOffset)
+{
+    if (!searchMayTakeLong(vm, s, startOffset)) [[likely]]
+        return std::nullopt;
+    return matchWhileOthersCollect(globalObject, vm, s, startOffset, ovectorSpan());
+}
+
 NEVER_INLINE int RegExp::matchWhileOthersCollect(JSGlobalObject* globalObject, VM& vm, StringView s, unsigned startOffset, std::span<int> ovector)
 {
     noteUse<Yarr::MatchFrom::VMThread>(vm);
