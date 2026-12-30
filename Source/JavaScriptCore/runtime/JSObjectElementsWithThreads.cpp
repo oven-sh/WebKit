@@ -9,7 +9,6 @@
 #include "AOTOwnership.h"
 #include "JSCInlines.h"
 #include "PropertyNameArray.h"
-#include "StableSlots.h"
 #include "VMGroup.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -109,8 +108,8 @@ bool JSObject::tryPrepareToMoveHeaderWithThreads(VM& vm)
     if (needsConversion && (butterfly()->publicLength() < lengthAtWhichLookupsCostLessThanMovingElements || structure->isCompiledStructure()))
         return false;
 
-    // Compiled code does not look at the holder again after it has loaded an inherited value or that of a private name.
-    if (structure->mayBePrototype())
+    // Compiled code does not look at the holder again after it has loaded an inherited value or that of a private name. Optimized code never does.
+    if (structure->mayBePrototype() || (threadsUseJIT() && Options::useDFGJIT() && vm.group()->hasThreads()))
         return false;
     bool hasPrivateName = false;
     structure->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
@@ -119,10 +118,6 @@ bool JSObject::tryPrepareToMoveHeaderWithThreads(VM& vm)
     });
     if (hasPrivateName)
         return false;
-
-    // Optimized code never does.
-    if (threadsUseJIT() && Options::useDFGJIT() && vm.group()->hasThreads())
-        return vm.groupMember()->retiredSlots->tryForgetSlotsOf(vm, this);
 
     if (needsConversion)
         convertToUncacheableDictionary(vm);
