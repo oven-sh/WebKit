@@ -64,6 +64,7 @@ enum class LinkTimeConstant : int32_t;
     macro(getWrapForValidIteratorInternalField) \
     macro(getDisposableStackInternalField) \
     macro(idWithProfile) \
+    macro(withThreadsOrElse) \
     macro(isAsyncDisposableStack) \
     macro(isObject) \
     macro(isCallable) \
@@ -159,7 +160,6 @@ enum class LinkTimeConstant : int32_t;
     macro(AsyncDisposableStackStateDisposed) \
     macro(InternalMicrotaskAsyncFromSyncIteratorContinue) \
     macro(InternalMicrotaskAsyncFromSyncIteratorDone) \
-    macro(useJSThreads) \
 
 
 #define JSC_COMMON_BYTECODE_INTRINSIC_CONSTANTS_CUSTOM_EACH_NAME(macro)

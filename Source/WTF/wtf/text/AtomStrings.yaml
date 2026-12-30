@@ -813,7 +813,7 @@
 - resizeAsyncFunctionGenerator
 - appendToDisposableStack
 - tryClaimDisposableStack
-- useJSThreads
+- withThreadsOrElse
 - arrayIteratorNextUnderLock
 - tryAdvanceArrayIterator
 - claimGenerator
