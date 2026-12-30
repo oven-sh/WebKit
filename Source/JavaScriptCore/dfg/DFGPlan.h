@@ -73,6 +73,9 @@ public:
     void cancel() final;
 
     bool isKnownToBeLiveAfterGC() final;
+    // With threads, the one that is to install the code may be blocked for long. So once it is ready, it is like installed code: a collection
+    // keeps nothing alive for it, and cancels the plan if something that the code refers to has died.
+    bool refersWeakly() const { return threadsEnabled() && stage() == JITPlanStage::Ready; }
     bool isKnownToBeLiveDuringGC(AbstractSlotVisitor&) final;
     bool iterateCodeBlocksForGC(AbstractSlotVisitor&, NOESCAPE const Function<void(CodeBlock*)>&) final;
     bool checkLivenessAndVisitChildren(AbstractSlotVisitor&) final;
