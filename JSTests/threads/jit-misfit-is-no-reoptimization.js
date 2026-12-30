@@ -24,3 +24,5 @@ function reoptimizationsOf(statement, [ofThread, ofRoot])
 
 shouldBe(reoptimizationsOf("argument(1)", [0, 1].map(() => value => value + 1)), 0);
 shouldBe(reoptimizationsOf("argument.count++", [{ count: 0 }, { other: 0, count: 0 }]), 1);
+const counts = { first: 0, second: 0 };
+shouldBe(reoptimizationsOf("counts[argument]++", ["first", "second"]), 0);
