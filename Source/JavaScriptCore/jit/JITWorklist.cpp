@@ -572,12 +572,6 @@ NEVER_INLINE void JITWorklist::completeAllPlansForVM(VM& vm)
     std::optional<DeferGC> deferGC;
     if (!threadsEnabled())
         deferGC.emplace(vm);
-    else if (!HelperThreadPool::singleton().statistics().liveThreads) {
-        // The process has no room for one, so nobody would compile these.
-        removeMatchingPlansForVM(vm, [](JITPlan& plan) {
-            return plan.stage() == JITPlanStage::Preparing;
-        });
-    }
     waitUntilAllPlansForVMAreReady(vm);
     completeAllReadyPlansForVM(vm);
 }

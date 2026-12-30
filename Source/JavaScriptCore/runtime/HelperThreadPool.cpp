@@ -105,7 +105,7 @@ private:
 #endif
 
 #if ENABLE(AOT)
-    // With useJSThreads, the collector thread marks with or without help, and JavaScript can stay in its tier.
+    // With useJSThreads, the collector thread marks with or without help, and no JavaScript is compiled.
     bool isOptional() const final WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     {
         return threadsEnabled() && !m_pool.runnableTasks(NoLockingNecessary, HelperThreadClass::Wasm);
