@@ -1,11 +1,11 @@
 //@ skip unless $jitTests and $isFTLPlatform and supportsJSThreads?
 //@ $agingOptions = ["--useJSThreads=1", "--useJSThreadsJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--useDollarVM=1", "--useJSThreadInlineJoin=0", "--useFTLJIT=1", "--useConcurrentJIT=0", "--codeBlockAgingLeaseMultiplier=0.0001", "--optimizedCodeAgingQuietSeconds=0.001", "--forceCodeBlockLiveness=1", *WARM_OPTIONS]
 //@ run("ftl", *$agingOptions, "-e", "globalThis.requiredTier=3")
-//@ run("ftl-verify-gc", *$agingOptions, "--verifyGC=1", "-e", "globalThis.requiredTier=3")
+//@ run("ftl-verify-gc", *$agingOptions, "--verifyGC=1", "--verifySoloMarking=1", "-e", "globalThis.requiredTier=3")
 //@ run("ftl-before-threads", *$agingOptions, "--fireNoThreadsWatchpointAtStart=0", "-e", "globalThis.requiredTier=3")
 //@ run("dfg", *$agingOptions, "--thresholdForFTLOptimizeAfterWarmUp=1000000000", "-e", "globalThis.requiredTier=2")
 //@ run("copies", *$agingOptions, "--forceCodeBlockLiveness=0", "--thresholdForJITAfterWarmUp=100", "-e", "globalThis.requiredTier=3")
-//@ run("copies-verify-gc", *$agingOptions, "--forceCodeBlockLiveness=0", "--thresholdForJITAfterWarmUp=100", "--verifyGC=1", "-e", "globalThis.requiredTier=3")
+//@ run("copies-verify-gc", *$agingOptions, "--forceCodeBlockLiveness=0", "--thresholdForJITAfterWarmUp=100", "--verifyGC=1", "--verifySoloMarking=1", "-e", "globalThis.requiredTier=3")
 load("./resources/harness.js", "caller relative");
 load("./resources/tiers.js", "caller relative");
 

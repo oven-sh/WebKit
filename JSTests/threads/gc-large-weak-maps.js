@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--gcMaxHeapSize=1000000", "--scribbleFreeCells=1", "--verifyGC=1")
+//@ requireOptions("--useJSThreads=1", "--gcMaxHeapSize=1000000", "--scribbleFreeCells=1", "--verifyGC=1", "--verifySoloMarking=1")
 load("./resources/harness.js", "caller relative");
 
 // Each key of a chain is only reachable through the entry before it, which is in another table.
