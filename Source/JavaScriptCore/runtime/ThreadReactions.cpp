@@ -586,10 +586,15 @@ COLD void ThreadCarrierPool::reportIfIdleRootIsInDeadlock(VM& vm)
     // An idle collection could still make a FinalizationRegistry call back.
     if (!pool.m_wasStuckAtLastLook.load()) {
 #if ENABLE(JIT)
-        // Until a compilation is installed, it keeps cells alive.
+        // A compilation keeps cells alive, and the thread that is to install it may be blocked.
         if (mayCompileJavaScript()) {
             JITWorklist::ensureGlobalWorklist().waitUntilAllPlansOfGroupAreReady(*vm.group(), 1_s);
             JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm);
+            vm.group()->runWithOtherThreadsStopped(vm, [&] {
+                vm.group()->forEachVMWithOthersStopped([](VM& member) {
+                    JITWorklist::ensureGlobalWorklist().cancelOptimizingPlans(member);
+                });
+            });
         }
 #endif
         vm.heap.collectNow(Sync, CollectionScope::Full);

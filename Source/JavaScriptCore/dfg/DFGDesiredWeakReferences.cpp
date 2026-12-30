@@ -101,6 +101,12 @@ void DesiredWeakReferences::reallyAdd(VM& vm, CommonData* common)
     }
 }
 
+bool DesiredWeakReferences::areAllMarked(VM& vm) const
+{
+    return std::ranges::all_of(m_cells, [&](JSCell* cell) { return vm.heap.isMarked(cell); })
+        && std::ranges::all_of(m_structures, [&](StructureID id) { return vm.heap.isMarked(id.decode()); });
+}
+
 template<typename Visitor>
 void DesiredWeakReferences::visitChildren(Visitor& visitor)
 {
@@ -110,6 +116,15 @@ void DesiredWeakReferences::visitChildren(Visitor& visitor)
         visitor.appendUnbarriered(structureID.decode());
 }
 
+template<typename Visitor>
+void DesiredWeakReferences::markStructuresIfCheap(Visitor& visitor)
+{
+    for (StructureID structureID : m_structures)
+        structureID.decode()->markIfCheap(visitor);
+}
+
+template void DesiredWeakReferences::markStructuresIfCheap(AbstractSlotVisitor&);
+template void DesiredWeakReferences::markStructuresIfCheap(SlotVisitor&);
 template void DesiredWeakReferences::visitChildren(AbstractSlotVisitor&);
 template void DesiredWeakReferences::visitChildren(SlotVisitor&);
 

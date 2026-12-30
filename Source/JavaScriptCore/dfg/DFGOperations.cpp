@@ -6940,6 +6940,12 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
         case JITCode::TriggerReason::CompilationDone:
             // The trigger was set because compilation completed. Don't unset it
             // so that further DFG executions OSR enter as well.
+            // With threads, a collection may have cancelled the plan since: see Plan::refersWeakly(). By now there can be code for another loop.
+            if (threadsEnabled() && worklistState == JITWorklist::NotKnown) [[unlikely]] {
+                CodeBlock* entryBlock = entryState.osrEntryBlock.get();
+                if (!entryBlock || entryBlock->jitCode()->ftlForOSREntry()->bytecodeIndex() != originBytecodeIndex)
+                    tierUpEntryTriggers->value = JITCode::TriggerReason::DontTrigger;
+            }
             break;
 
         case JITCode::TriggerReason::StartCompilation:

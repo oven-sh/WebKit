@@ -1,46 +1,56 @@
 //@ requireOptions("--useJSThreads=1", "--useDollarVM=1")
 load("./resources/harness.js", "caller relative");
 
-// Code that was compiled for a thread, but that it has not installed before it went to sleep, keeps nothing alive.
+// Code that was compiled for a thread, but that it has not installed before it went to sleep, keeps nothing alive. A thread that native code has blocked does nothing at all meanwhile.
 const rounds = 12;
-const lists = Array(rounds).fill(null);
-const sleep = { over: 0, asleep: 0 };
-const threads = [];
-for (let round = 0; round < rounds; round++) {
-    // The code refers to the array.
-    const work = loadString(`(function () {
-            let list = Array.from({ length: 2000 + ${round} * 700 }, () => ({ n: 0 }));
-            const add = () => { for (let i = 0; i < list.length; i++) list[i].n++; };
-            for (let i = 0; i < 3; i++)
-                add();
-            return list;
-        })`);
-    threads.push(new Thread(() => {
-        // A WeakRef that is made here would keep it alive until this job ends.
-        lists[round] = work();
-        Atomics.add(sleep, "asleep", 1);
-        while (!Atomics.load(sleep, "over"))
-            Atomics.wait(sleep, "over", 0);
-    }));
-}
-while (Atomics.load(sleep, "asleep") < rounds)
-    Atomics.wait(sleep, "asleep", 0, 1);
-const references = lists.map(list => new WeakRef(list));
-lists.fill(null);
-releaseWeakRefs();
-// A compiler may still be at work.
-const deadline = preciseTime() + 20;
-let kept;
-do {
-    sleepSeconds(0.01);
+function countKept(secondsInNativeCode)
+{
+    const lists = Array(rounds).fill(null);
+    const sleep = { over: 0, asleep: 0 };
+    const threads = [], start = preciseTime();
+    for (let round = 0; round < rounds; round++) {
+        // The code refers to the array, or to the structures of objects that have it as their prototype, before and after they get a property.
+        const work = loadString(`(function () {
+                let list = Array.from({ length: 2000 + ${round} * 700 }, () => ({ n: 0 }));
+                const add = ${round & 1} ? (prototype => () => { for (let i = 0; i < 5000; i++) { const object = Object.create(prototype); object.added = i; } })(list) : () => { for (let i = 0; i < list.length; i++) list[i].n++; };
+                for (let i = 0; i < 3; i++)
+                    add();
+                return list;
+            })`);
+        threads.push(new Thread(() => {
+            // A WeakRef that is made here would keep it alive until this job ends.
+            lists[round] = work();
+            Atomics.add(sleep, "asleep", 1);
+            if (secondsInNativeCode)
+                return sleepSeconds(secondsInNativeCode);
+            while (!Atomics.load(sleep, "over"))
+                Atomics.wait(sleep, "over", 0);
+        }));
+    }
+    while (Atomics.load(sleep, "asleep") < rounds)
+        Atomics.wait(sleep, "asleep", 0, 1);
+    const references = lists.map(list => new WeakRef(list));
+    lists.fill(null);
+    releaseWeakRefs();
+    // A compiler keeps alive what its code will refer to.
+    const isCompiling = () => { const { JIT } = $vm.helperThreadPoolStatistics(); return JIT.running || JIT.demand; };
+    for (let looks = 0; looks < 5; looks = isCompiling() ? 0 : looks + 1)
+        sleepSeconds(0.01);
     fullGC();
     releaseWeakRefs();
-    kept = references.filter(reference => reference.deref()).length;
+    fullGC();
+    const kept = references.filter(reference => reference.deref()).length;
     releaseWeakRefs();
-} while (kept > rounds / 4 && preciseTime() < deadline);
-Atomics.store(sleep, "over", 1);
-Atomics.notify(sleep, "over");
-for (const thread of threads)
-    thread.join();
-// A stale word of a stack can keep some.
-assert(kept <= rounds / 4, `${kept} of ${rounds} arrays were kept`);
+    const areAsleep = !secondsInNativeCode || preciseTime() < start + secondsInNativeCode;
+    Atomics.store(sleep, "over", 1);
+    Atomics.notify(sleep, "over");
+    for (const thread of threads)
+        thread.join();
+    return areAsleep ? kept : "too late";
+}
+shouldBe(countKept(0), 0);
+// On a slow machine the compilers may need longer than the threads are blocked.
+let kept = "too late";
+for (let seconds = 1; kept === "too late"; seconds *= 4)
+    kept = countKept(seconds);
+shouldBe(kept, 0);
