@@ -120,7 +120,7 @@ inline bool tryMoveSmallConstant(CCallHelpers& jit, int32_t constant, GPRReg des
 {
 #if CPU(X86_64)
     static_assert(!static_cast<uint32_t>(MarkedBlockCage::maxSize));
-    if (!isRepresentableAs<int8_t>(constant))
+    if (!isRepresentableAs<int8_t>(constant) || t_followsCConvention)
         return false;
     jit.m_assembler.leal_mr(constant, cellCageBaseGPR, destination);
     return true;

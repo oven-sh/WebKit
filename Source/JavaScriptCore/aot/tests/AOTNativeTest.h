@@ -187,6 +187,8 @@ inline constexpr bool framesAreThoseOfAddressSanitizer = ASAN_ENABLED;
     v(walkStateTests) \
     v(listOfUnitTests) \
     v(waiterOrderProgramTests) \
+    v(embedderTests) \
+    v(staticCodeTests) \
     v(machineFoldingTests) \
     v(machineNumberingTests) \
     v(machineOrderTests) \

@@ -18,6 +18,8 @@
 
 namespace JSC { namespace AOT { namespace Machine {
 
+constinit thread_local bool t_followsCConvention = false;
+
 static bool runCheckBeforeGeneration(Procedure& procedure, bool (*check)(Procedure&))
 {
     bool foundNothing = check(procedure);

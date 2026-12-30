@@ -45,6 +45,7 @@
 #include "GeneratorPrototype.h"
 #include "GetterSetter.h"
 #include "HeapAnalyzer.h"
+#include "HeapProfiler.h"
 #include "JSCInlines.h"
 #include "ObjectConstructor.h"
 #include "ObjectConstructorInlines.h"
@@ -148,6 +149,10 @@ bool hasScopeInHeapSnapshots(JSCell* cell)
 
 static JSCell* scopeInHeapSnapshotOf(JSCell* closure)
 {
+    // The scopes are listed until the end of the next collection, where the embedder may have an analyzer of its own.
+    HeapProfiler* profiler = closure->vm().heapProfiler();
+    if (!profiler || !profiler->activeHeapAnalyzer())
+        return nullptr;
     Instance* instance = closure->structure()->realm()->aotInstance();
     return instance ? instance->state->statics->scopeInHeapSnapshotOf(closure) : nullptr;
 }

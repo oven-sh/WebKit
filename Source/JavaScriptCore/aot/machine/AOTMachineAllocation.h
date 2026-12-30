@@ -184,6 +184,16 @@ public:
 
     std::span<const RegisterBinding> registersAtHeadOf(const Block* block) const { return m_registersAtHead[block->index()]; }
 
+    // For registers that nothing reads any more.
+    void forgetRegistersAtPatch(uint32_t assignment, RegisterMask dead) { m_patchAssignments[assignment].usedRegisters &= ~dead; }
+    void forgetRegistersAtHeadOf(Arena& arena, const Block* block, RegisterMask dead)
+    {
+        // Blocks may share their lists.
+        auto kept = arena.createSpan<RegisterBinding>(registersAtHeadOf(block).size());
+        auto end = std::ranges::copy_if(registersAtHeadOf(block), kept.begin(), [&](const RegisterBinding& binding) { return !(dead & maskOf(binding.reg)); }).out;
+        m_registersAtHead[block->index()] = kept.first(end - kept.begin());
+    }
+
     bool isSpilled(const Operation* value) const { return spillOf(value) != noSpill; }
     SpillIndex spillOf(const Operation* value) const { return m_spillOfValue[value->index()]; }
     const SpillIndex* spillsOfValues() const { return m_spillOfValue.begin(); }

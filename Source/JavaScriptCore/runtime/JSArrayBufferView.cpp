@@ -54,7 +54,7 @@ JSArrayBufferView::ConstructionContext::ConstructionContext(Structure* structure
     , m_butterfly(nullptr)
 {
     ASSERT(!isResizableOrGrowableSharedTypedArrayIncludingDataView(structure->classInfoForCells()));
-    ASSERT(!Gigacage::isEnabled() || (Gigacage::contains(vector) && Gigacage::contains(static_cast<const uint8_t*>(vector) + length - 1)));
+    ASSERT(!Gigacage::isEnabled() || (!vector && !length) || (Gigacage::contains(vector) && Gigacage::contains(static_cast<const uint8_t*>(vector) + length - 1)));
     RELEASE_ASSERT(length <= fastSizeLimit);
 }
 
@@ -287,6 +287,17 @@ void JSArrayBufferView::detachFromArrayBuffer()
     didMoveStorage();
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+static JSArrayBufferView::VectorLender vectorLender;
+
+void JSArrayBufferView::setVectorLender(VectorLender lender)
+{
+    // As for ArrayBuffer::createFromBytes(), the memory is not in the cage.
+    if (!std::exchange(vectorLender, lender))
+        Gigacage::disablePrimitiveGigacage();
+}
+#endif
+
 ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
 {
     ASSERT(!hasArrayBuffer());
@@ -318,10 +329,19 @@ ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
         buffer = ArrayBuffer::tryCreate(span());
         if (!buffer)
             return nullptr;
+#if USE(BUN_JSC_ADDITIONS)
+        m_embedderID = 0;
+#endif
         break;
     }
 
     case OversizeTypedArray: {
+#if USE(BUN_JSC_ADDITIONS)
+        if (borrowsVector()) [[unlikely]] {
+            buffer = vectorLender(this);
+            break;
+        }
+#endif
         // The buffer adopts the vector. ConstructionContext reported the vector as
         // allocated when it allocated it, so only the ArrayBuffer itself is new.
         buffer = ArrayBuffer::createAdopted(span());
@@ -364,7 +384,7 @@ bool JSArrayBufferView::pinStorage()
 {
     if (isDetached())
         return false;
-    if (m_mode == OversizeTypedArray) {
+    if (m_mode == OversizeTypedArray && !borrowsVector()) {
         vm().m_pinnedViewsWithoutArrayBuffer.add(this);
         return true;
     }

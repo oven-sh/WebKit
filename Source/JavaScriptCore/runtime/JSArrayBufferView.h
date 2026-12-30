@@ -360,6 +360,28 @@ public:
 #if USE(BUN_JSC_ADDITIONS)
     JS_EXPORT_PRIVATE bool pinStorage();
     JS_EXPORT_PRIVATE void unpinStorage();
+
+    // A number that the embedder has given to the view, or 0. A FastTypedArray has none, since compiled code does not initialize it.
+    int32_t embedderID() const { return m_mode == FastTypedArray ? 0 : m_embedderID; }
+    void setEmbedderID(int32_t id)
+    {
+        ASSERT(hasArrayBuffer() || (borrowsVector() && id));
+        m_embedderID = id;
+    }
+
+    // Makes a new FastTypedArray that has no vector an OversizeTypedArray with memory of the embedder's, which has to stay for as long
+    // as the view borrows it. That ends when the view needs an ArrayBuffer: the lender then returns one that starts at the vector.
+    using VectorLender = Ref<ArrayBuffer> (*)(JSArrayBufferView*);
+    JS_EXPORT_PRIVATE static void setVectorLender(VectorLender);
+    void borrowVector(void* vector, size_t length, int32_t embedderID)
+    {
+        ASSERT(m_mode == FastTypedArray && !hasVector() && vector && embedderID);
+        m_mode = OversizeTypedArray;
+        m_vector.setWithoutBarrier(vector);
+        m_length = length;
+        m_embedderID = embedderID;
+    }
+    bool borrowsVector() const { return m_mode == OversizeTypedArray && m_embedderID; }
 #endif
 
 private:
@@ -382,6 +404,9 @@ protected:
     size_t m_length;
     size_t m_byteOffset { 0 };
     TypedArrayMode m_mode;
+#if USE(BUN_JSC_ADDITIONS)
+    int32_t m_embedderID { 0 };
+#endif
 };
 
 inline JSArrayBufferView* validateTypedArray(JSGlobalObject*, JSValue);

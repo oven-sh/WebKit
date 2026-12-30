@@ -304,6 +304,13 @@ bool Encoder::isNumberRegisterChainedAcrossIterations(const Step& step, FPRReg r
     return isClosed;
 }
 
+// These instructions wait for whatever last wrote their destination. The static tier keeps every boxed number as a double,
+// so that is often a callee, a caller or an earlier iteration, where the searches above do not find it.
+static bool alwaysZeroesX86Destination(const Encoder& encoder)
+{
+    return t_followsCConvention && !encoder.placeOf(encoder.m_block).isRare();
+}
+
 enum class WaitForDestination : bool { IsShort, IsLong };
 
 template<typename Functor>
@@ -311,7 +318,7 @@ static void encodeX86NumberUnary(Encoder& encoder, const Step& step, WaitForDest
 {
     bool keepsRestOfDestination = source.isRegister() ? source.reg.fpr() != destination : source.isBaseOffset();
     bool waitsForEarlierBlock = wait == WaitForDestination::IsLong && source.isRegister() && !encoder.blockHasWrittenNumberRegisterInFrontOf(step, destination);
-    if (keepsRestOfDestination && (waitsForEarlierBlock || encoder.isNumberRegisterChainedAcrossIterations(step, destination)))
+    if (keepsRestOfDestination && (waitsForEarlierBlock || alwaysZeroesX86Destination(encoder) || encoder.isNumberRegisterChainedAcrossIterations(step, destination)))
         encoder.zeroDestinationOf(step, destination);
     if (source.isRegister()) {
         emit(source.reg.fpr());
@@ -661,7 +668,7 @@ static void encodeX86NumberFromInteger(Encoder& encoder, const Step& step, Width
             jit.convertInt32ToDouble(operand, destination);
     };
 
-    if (encoder.wasNumberRegisterWrittenRecently(step, destination) || encoder.isNumberRegisterChainedAcrossIterations(step, destination))
+    if (alwaysZeroesX86Destination(encoder) || encoder.wasNumberRegisterWrittenRecently(step, destination) || encoder.isNumberRegisterChainedAcrossIterations(step, destination))
         jit.moveZeroToDouble(destination);
     if (source.isRegister()) {
         convert(source.reg.gpr());

@@ -328,6 +328,7 @@ private:
 #endif
     bool m_hasInheritedFindsInEpoch { false };
     bool m_isDuplicating { false };
+    uint8_t m_depthOfDuplication { 0 };
     bool m_isVerifyingReusedLoad { false };
     Vector<HeapIndex, 2> m_heapsWrittenByOtherThreads;
     HashMap<uint64_t, Vector<Operation*, 2>, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_numberedLoadsByPlace;

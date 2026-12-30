@@ -211,7 +211,7 @@ AllocationChecker::AllocationChecker(Procedure& proc)
     , m_allocation(proc.allocation())
     , m_spills(proc.allocation().spills())
     , m_file(registerFileFor(proc.traits()))
-    , m_pinned(pinnedRegisters())
+    , m_pinned(t_followsCConvention ? 0 : pinnedRegisters())
     , m_allocatable(m_file.allocatableIn(Bank::GP) | m_file.allocatableIn(Bank::FP))
 {
     m_scratchGPRs = maskOf(Reg(scratchGPR));
