@@ -169,6 +169,8 @@ What loses by it is a rare request to an overloaded process, and a Thread behind
 | The last of 64 busy Threads that never end, on one core, and on four | 0.5 s, 0.55 s | 6.7 s, 1.8 s |
 | 64 Threads of a timer that spin until 300 older jobs have run, on four cores | 0.4 s | 6.5 s |
 
+A request that starts 64 Threads every 70 ms behind a batch has a median six to nine times that without backlogs. That also has to be fixed before the JIT is the default.
+
 Spinning Threads that pass those they wait for take the cores from them. If only a remainder spins, its turns make that 2.7 s instead of 0.45 s, and on one core 18 s instead of 1.5 s. `Atomics.wait()` does not have this cost.
 
 Beside 32 long requests the second row takes up to 1.2 s. A short Thread that neither input nor a timer has started can wait for seconds. A limit of 1 to 3 s on every wait made a build on one core twice as slow.
@@ -428,6 +430,10 @@ These races remain:
 - While the getter of a custom value runs for a definition, another thread's store is missed if a native setter takes it and leaves the property as it is.
 - `ordinarySetWithOwnDescriptor()` does not watch its own read of a custom value, so its store can undo another thread's deletion or redefinition.
   So can a store through a proxy or to a receiver that has to stop the other threads for an element of a prototype, or back off for one of a global object.
+  So can one that stops them for a compiled field that gets a value of another type. A compiled `Reflect.set()` that is refused after that stop throws, where it should return false.
+- A store can undo another thread's deletion or redefinition if its receiver passes definitions on, or is a proxy that lets go of the lock for a `getOwnPropertyDescriptor` or `defineProperty` trap or for the lookup of one.
+- A store through a proxy looks at the target and its prototypes in a step of its own. If another thread then defines a setter, the store is refused.
+  If it deletes a property that hid an inherited setter or read-only property, the store adds that property again.
 
 ## Strings and symbols
 

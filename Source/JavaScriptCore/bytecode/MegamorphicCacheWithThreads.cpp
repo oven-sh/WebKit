@@ -94,6 +94,8 @@ void MegamorphicCacheWithThreads::reconcileWeakReferencesAtGCEnd(VM& vm)
     } else
         forEachPlaces(removeDeadEntries);
     m_recentPlaces.shrink(0);
+    // The keys are made of addresses, which can be used again now.
+    m_recentMisses = { };
 }
 
 } // namespace JSC
