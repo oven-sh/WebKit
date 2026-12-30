@@ -2416,8 +2416,7 @@ private:
                 if (uid == Identifiers::lastIndexAtom().impl()
                     && node->child1()->shouldSpeculateRegExpObject()) {
                     checkRegExpIsNotRestricted(node);
-                    node->setOp(GetRegExpObjectLastIndex);
-                    node->clearFlags(NodeMustGenerate);
+                    node->convertToGetRegExpObjectLastIndex();
                     fixEdge<RegExpObjectUse>(node->child1());
                     break;
                 }
@@ -4758,7 +4757,7 @@ private:
             return;
 
         Node* lastIndexProperty = m_insertionSet.insertNode(
-            m_indexInBlock, SpecNone, GetRegExpObjectLastIndex, node->origin,
+            m_indexInBlock, SpecNone, GetRegExpObjectLastIndex, node->origin, OpInfo(m_graph.usesThreads()),
             Edge(regExp, RegExpObjectUse));
         m_insertionSet.insertNode(
             m_indexInBlock, SpecNone, Check, node->origin,

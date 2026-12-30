@@ -209,6 +209,7 @@ SoloMarker::~SoloMarker()
 
 ALWAYS_INLINE bool SoloMarker::isEnabledFor(SlotVisitor& visitor)
 {
+    ASSERT(threadsEnabled());
     if (visitor.m_validatesCellVisits && !Options::verifySoloMarking())
         return false;
     return Options::useSoloMarking() && !visitor.isAnalyzingHeap();
@@ -216,11 +217,7 @@ ALWAYS_INLINE bool SoloMarker::isEnabledFor(SlotVisitor& visitor)
 
 bool SoloMarker::canDrain(SlotVisitor& visitor)
 {
-    // A large table that keeps changing is visited in each round. The faster that goes, the more rounds it takes until the program
-    // leaves the table alone for long enough. Few other collections take that many.
-    constexpr unsigned maximumRounds = 16;
-    // The number can only be read where no other thread conducts.
-    return isEnabledFor(visitor) && visitor.collector().marksAlone(visitor) && (threadsEnabled() || visitor.collector().numberOfRounds() <= maximumRounds);
+    return isEnabledFor(visitor) && visitor.collector().marksAlone(visitor);
 }
 
 void SoloMarker::flushBytes()
@@ -413,7 +410,7 @@ NEVER_INLINE bool SoloMarker::drainUntil(MarkStackArray& stack, size_t bytesVisi
     return true;
 }
 
-size_t SoloMarker::drain(SlotVisitor& visitor, MarkStackArray& stack, size_t bytes, MonotonicTime timeout)
+void SoloMarker::drain(SlotVisitor& visitor, MarkStackArray& stack, size_t bytes, MonotonicTime timeout)
 {
     SoloMarker marker(visitor);
     while (marker.drainUntil<false>(stack, std::min(bytes, marker.m_bytesVisited + bytesBetweenLooksAtClock))) {
@@ -421,7 +418,6 @@ size_t SoloMarker::drain(SlotVisitor& visitor, MarkStackArray& stack, size_t byt
             break;
     }
     dataLogIf(Options::verifySoloMarking() && Options::logGC(), "solo=", marker.m_bytesVisited, " ");
-    return marker.m_bytesVisited;
 }
 
 NEVER_INLINE bool SoloMarker::tryDrainInCompany(SlotVisitor& visitor, MarkStackArray& stack, MonotonicTime timeout)

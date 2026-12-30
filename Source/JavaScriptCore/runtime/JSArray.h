@@ -230,6 +230,7 @@ private:
     bool shiftCountWithArrayStorageImpl(VM&, unsigned startIndex, unsigned count, ArrayStorage*);
     JSValue fastShiftImpl(VM&);
     static bool putImpl(JSCell*, JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
+    static bool defineOwnPropertyImpl(JSObject*, JSGlobalObject*, PropertyName, const PropertyDescriptor&, bool throwException);
 
     bool unshiftCountWithAnyIndexingType(JSGlobalObject*, unsigned startIndex, unsigned count);
     bool unshiftCountWithArrayStorage(JSGlobalObject*, unsigned startIndex, unsigned count, ArrayStorage*);

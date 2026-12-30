@@ -40,6 +40,7 @@ function settle(make, expression) {
             assert(reoptimizationRetryCount(site) <= 4, `${expression} keeps exiting`);
     }
     assert(reoptimizationRetryCount(site), `${expression} has never exited`);
+    return site;
 }
 noDFG(settle);
 
@@ -53,6 +54,17 @@ function makeEither() {
     return box.object = o;
 }
 noInline(makeEither);
+function makeEitherWithoutRoom() {
+    const o = new Point;
+    if (report[2] ^= 1)
+        o.other = 1;
+    else
+        o.another = 1;
+    o.a = o.b = o.c = o.d = 1;
+    return box.object = o;
+}
+noInline(makeEitherWithoutRoom);
+const readBoth = o => readK(o) + readK({ k: 2, a: 1, b: 1, c: 1, d: 1, e: 1, f: 1, g: 1, h: 1, i: 1, j: 1, l: 1, m: 1, n: 1 });
 const callMethod = o => o.method(), readK = o => o.k;
 
 try {
@@ -82,6 +94,16 @@ try {
         for (let i = 0; i < 50000; ++i)
             readNew(i);
         assert($vm.heapTotalBytesAllocated() - before < 400000, "allocates");
+
+        // So does another copy behind the same call. The object that it does not allocate has 128 bytes.
+        const site = settle("box.object = { k: 1 }", "readBoth(o)"), beforeBoth = $vm.heapTotalBytesAllocated();
+        for (let i = 0; i < 20000; ++i)
+            site();
+        assert($vm.heapTotalBytesAllocated() - beforeBoth < 20000 * 100, "allocates for the other copy");
+
+        for (let i = 0; i < 2; ++i)
+            makeEitherWithoutRoom().added = 1;
+        settle("makeEitherWithoutRoom()", "(o.method(), o.x = 1)");
     }
 } finally {
     Atomics.store(wordsOfMeeting, request, 2);

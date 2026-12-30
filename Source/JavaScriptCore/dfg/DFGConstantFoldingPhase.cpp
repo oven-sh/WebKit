@@ -173,7 +173,7 @@ private:
                 type &= ~SpecEmpty;
             // A test would exit as well if it stayed, and no other thread has a descriptor that is folded.
             bool hasFailedBefore = !node->hasStructureSet() && node->op() != ObjectDefineProperty && m_graph.hasExitSite(node, UnstableStructure)
-                && m_graph.hasExitSite(CodeOrigin(outermostBytecodeIndex(node->origin.semantic)), UnstableStructure);
+                && m_graph.hasExitSite(CodeOrigin(indexOfCopyInExitProfile(node->origin.semantic)), UnstableStructure);
             if (node->origin.exitOK && !(type & ~(SpecCell | SpecOther)) && !hasFailedBefore)
                 retests.append(m_insertionSet.insert(indexInBlock, SharedHeap::createRetest(m_graph, node->origin, edge.node(), value.m_structure.set(), type & SpecOther ? CellOrOtherUse : CellUse)));
             else

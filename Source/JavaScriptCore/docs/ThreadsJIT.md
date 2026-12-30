@@ -168,7 +168,7 @@ Two facts of different times have no intersection, and a node that is executed f
   It gets no watched value either. That is the same in every phase, so what it knows is only ever about the nodes as they are.
 - **Whoever lets a proof stand for a look at a header leaves a `RetestStructure`.** Constant folding does so for each operand of each node that it replaces, and LICM for a test that it hoists. The last phase drops it if the object is new,
   in a write, or was tested by the last shared access, or if the structures are watched and an invalidation point lies behind that access. Otherwise it becomes a test. A `CheckArray` leaves none, since each access compares its butterfly. Nor does the test for an element of a typed array, which only asks for its class.
-  Such a test exits as `UnstableStructure`, and then that function no longer folds the node. The exits of FTL code for a loop's entry are never tallied, so a fold that only the FTL makes can keep failing there.
+  Such a test exits as `UnstableStructure`, and then that function no longer folds that inlined copy of the node. The exits of FTL code for a loop's entry are never tallied, so a fold that only the FTL makes can keep failing there.
 
 Memory safety never rests on a structure being the current one, only on the object having had it since the last poll or call. So a proof by `transitionWatchpointSet()` or by a `Presence` condition is only a [fold](#three-kinds-of-facts), and can stay.
 **An operation must not assume that a structure, a shape or a flag which its node has tested still holds.** Nor `ArrayType`, which `Thread.restrict()` changes: a `SpecArray` is only sure to be a `JSArray`.
@@ -507,6 +507,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. An entry stays where it was found, also in a storage that becomes obsolete. `MapGet` gives its value, which is compared with the deleted mark.
   A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `next()` uses it too. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
   A contended table is [striped](Threads.md#striped-tables), but not while code from before the first Thread can run. It then has a storage that is obsolete and its own successor, so machine code calls the operation.
+  It takes two writers, since lookups take no lock here. Lookups settle it again once it has had one writer or none for long.
   The last word of that storage has the stripes. Settling makes an ordinary storage its successor, and clears that word last.
   A table is also settled after a quarter of a million lookups, and about 45 more for each slot, with no write in between.
 - **`Object.defineProperty()`** reads a descriptor in one step. So only a literal that has not escaped is taken apart.
@@ -517,6 +518,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   `lastIndex` is read and stored among the recent `OwnLastIndices`, without the lock, so that of a `/g` or `/y` RegExp is made read-only with the other threads stopped.
   Another thread can store an object there at any time. So each node whose operation reads it counts as running JavaScript.
   One that threads keep overwriting is striped as in a compiled program, and operations store to it.
+  Where only its type matters the word is read, unless the thread has stored a cell in some `lastIndex`. The filters that rule a match out do not test for that, so they may not convert a cell that another thread has overwritten.
   A literal that is only the argument of `replace()` or `match()`, or the receiver of `test()` or `exec()`, has an ordinary `lastIndex`.
 - **`for`-`in`** validates the read of an own property as the interpreter does. A store is an ordinary `PutByVal`, and the operation finds the next element.
 - **Generators.** With the DFG, `next()` is a function of `ThreadOperations.js`, so the body can be inlined. It takes the same claim as the native `return()` and `throw()`. `for await` awaits a promise (`AsyncIteratorNext`).

@@ -1201,7 +1201,7 @@ static inline void sortImpl(JSGlobalObject* globalObject, JSObject* thisObject, 
             String string = JSValue::decode(compacted[index]).toWTFString(globalObject);
             RETURN_IF_EXCEPTION(scope, void());
             all8Bit &= string.is8Bit();
-            entries.append({ WTF::move(string), index });
+            entries.constructAndAppend(WTF::move(string), index);
         }
         SortEntryVector scratchEntries;
         if (entries.size() >= radixSortThreshold && !scratchEntries.tryGrow(entries.size())) [[unlikely]] {
@@ -2497,6 +2497,8 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncToSpliced, (JSGlobalObject* globalObject,
     return JSValue::encode(result);
 }
 
+static uint64_t flatLastLevelWithThreads(JSGlobalObject*, JSObject* target, JSObject* source, uint64_t targetIndex);
+
 static uint64_t flatIntoArray(JSGlobalObject* globalObject, JSObject* target, JSObject* source, uint64_t sourceLength, uint64_t targetIndex, uint64_t depth)
 {
     VM& vm = globalObject->vm();
@@ -2520,8 +2522,11 @@ static uint64_t flatIntoArray(JSGlobalObject* globalObject, JSObject* target, JS
             if (depth == std::numeric_limits<uint64_t>::max()) [[unlikely]]
                 newDepth = depth;
             JSObject* elementObject = asObject(element);
-            // Not at every level: each call to JavaScript would take all of those locks again.
-            SharedCellLocker threadLocker { newDepth ? nullptr : arrayToLock(elementObject) };
+            if (threadsEnabled() && !newDepth) [[unlikely]] {
+                targetIndex = flatLastLevelWithThreads(globalObject, target, elementObject, targetIndex);
+                RETURN_IF_EXCEPTION(scope, { });
+                continue;
+            }
             uint64_t elementLength = toLength(globalObject, elementObject);
             RETURN_IF_EXCEPTION(scope, { });
             targetIndex = flatIntoArray(globalObject, target, elementObject, elementLength, targetIndex, newDepth);
@@ -2538,6 +2543,16 @@ static uint64_t flatIntoArray(JSGlobalObject* globalObject, JSObject* target, JS
     }
 
     return targetIndex;
+}
+
+// Only this level is locked: each call to JavaScript would take the locks of all others again.
+static NEVER_INLINE uint64_t flatLastLevelWithThreads(JSGlobalObject* globalObject, JSObject* target, JSObject* source, uint64_t targetIndex)
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    SharedCellLocker threadLocker { arrayToLock(source) };
+    uint64_t length = toLength(globalObject, source);
+    RETURN_IF_EXCEPTION(scope, { });
+    RELEASE_AND_RETURN(scope, flatIntoArray(globalObject, target, source, length, targetIndex, 0));
 }
 
 JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncFlat, (JSGlobalObject* globalObject, CallFrame* callFrame))

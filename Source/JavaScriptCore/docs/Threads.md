@@ -452,7 +452,7 @@ thread stays right because of these rules:
   finds such an atom again by the address of the `JSString` (`AtomsOfOtherWidth`).
 - The fibers of a rope that has been resolved are good until the next point at which a collection can happen. A substring that is on a
   stack keeps its base alive even then.
-- A compiled loop reads a short substring in place, so that goes on keeping its base alive. Without threads, one of up to 16 code units is resolved.
+- A compiled loop reads a short substring in place, so that goes on keeping its base alive. Without threads it is resolved.
 
 Threads reach a `StringImpl` through the one reference of its cell, so a count of one says nothing about how many use it. Its hash and flags are
 set atomically. Only the holder of that reference skips an atomic write: when the cell is made (`costForHolder()`) and when it is swept.
@@ -1027,7 +1027,7 @@ so a collection ends however fast the threads dirty their tables. No other pause
 On fewer than four cores, `SpaceTimeMutatorScheduler` stops the program every other millisecond while the collector marks. A group with threads is
 spared that until it has allocated a quarter of what survived the last full collection (at least 8 MB), or used half of the headroom.
 
-`SoloMarker` marks in every phase. While threads run, it blackens a batch of cells, fences once, and only then reads
+With threads, `SoloMarker` marks in every phase. Without them it never runs: it can be faster, but a collection then often takes more rounds or more memory. While threads run, it blackens a batch of cells, fences once, and only then reads
 them, their `StructureID`s included. It sets marks atomically unless `Collector::marksAloneBesideMutators()`, which it asks again whenever it has donated.
 
 Where `numberOfGCMarkers` defaults to eight (not on Apple silicon), it is raised to half of the

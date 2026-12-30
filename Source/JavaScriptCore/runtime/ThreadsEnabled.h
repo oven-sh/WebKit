@@ -55,6 +55,7 @@ NEVER_INLINE auto callCopyForThreads(Arguments... arguments)
 }
 
 // Calls a lambda that captures nothing, compiled once for each value. The caller is left with one test. Pass references with std::ref().
+// Without threads it also keeps the tail calls that a locker prevents, which decide how deeply a setter can recurse.
 template<typename Function, typename... Arguments>
 ALWAYS_INLINE auto callWithCopyForThreads(Function function, Arguments... arguments)
 {

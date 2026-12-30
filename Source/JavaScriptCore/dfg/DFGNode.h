@@ -3992,6 +3992,20 @@ public:
         return m_opInfo.as<int32_t>();
     }
 
+    void convertToGetRegExpObjectLastIndex()
+    {
+        setOp(GetRegExpObjectLastIndex);
+        clearFlags(NodeMustGenerate);
+        m_opInfo = OpInfoWrapper();
+    }
+
+    // Then it may give another thread's number. Never without threads.
+    bool getsLastIndexOnlyForTypeCheck()
+    {
+        ASSERT(op() == GetRegExpObjectLastIndex);
+        return m_opInfo.as<uint32_t>();
+    }
+
     bool hasIgnoreLastIndexIsWritable()
     {
         return op() == SetRegExpObjectLastIndex;

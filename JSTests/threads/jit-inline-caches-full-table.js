@@ -14,3 +14,22 @@ for (const access of [(o, key) => o[key], (o, key) => o[key] = 1]) {
     const missesPerKey = ($vm.missesOfInlineCaches() - before) / objects.length / keys.length;
     assert(missesPerKey < 4, `${access} has ${missesPerKey} misses for each key`);
 }
+
+// Names of one letter lie at regular distances, and so do structures that are made in a row. They still have to be spread over the table.
+{
+    let misses = 0, reads = 0;
+    for (const names of ["abcdefgh", "ijklmn", "opqrstuv"]) {
+        const objects = Array.from({ length: 20 }, (_, i) => ({ ...Object.fromEntries([...names].map(name => [name, 1])), ["last" + i]: 1 }));
+        const read = new Function("o", `return ${[...names].map(name => "o." + name).join(" + ")}`);
+        noInline(read);
+        for (let round = 0; round < 200; ++round) {
+            const before = $vm.missesOfInlineCaches();
+            objects.forEach(read);
+            if (round >= 100) {
+                misses += $vm.missesOfInlineCaches() - before;
+                reads += objects.length * names.length;
+            }
+        }
+    }
+    assert(misses < reads / 5, `${misses} of ${reads} reads missed`);
+}

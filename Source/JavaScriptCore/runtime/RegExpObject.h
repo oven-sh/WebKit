@@ -136,11 +136,14 @@ public:
     }
     // With threads, one may see another value.
     JSValue storedLastIndex() const { return m_lastIndex.get(); }
+    // A search that is neither global nor sticky only converts it, so it may get another thread's number.
+    enum class IsForSearch : bool { No, Yes };
+    template<IsForSearch isForSearch = IsForSearch::No>
     JSValue getLastIndex() const
     {
         if (threadsEnabled()) [[unlikely]] {
             if (isSharedByThreads())
-                return lastIndexOfCurrentThread();
+                return isForSearch == IsForSearch::Yes ? lastIndexForSearchOfCurrentThread() : lastIndexOfCurrentThread();
             // Another thread may have just made it read-only, with its last value.
             if (!lastIndexIsWritable())
                 subscriptionFence();
@@ -247,6 +250,7 @@ private:
     JS_EXPORT_PRIVATE bool setLastIndexWithThreads(JSGlobalObject*, JSValue, bool shouldThrow);
     JS_EXPORT_PRIVATE void setLastIndexIsNotWritableWithThreads();
     JS_EXPORT_PRIVATE JSC_THREADS_CALL JSValue lastIndexOfCurrentThread() const;
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL JSValue lastIndexForSearchOfCurrentThread() const;
 
     uintptr_t m_regExpAndFlags { 0 };
     WriteBarrier<Unknown> m_lastIndex;

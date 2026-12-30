@@ -626,15 +626,17 @@ public:
     static constexpr int64_t oneChange = 1ll << 32;
     std::atomic<int64_t>& keptSize() { return m_lineOfKeptSize[m_lineOfKeptSize.size() / 2]; }
 
-    void willWrite()
+    void willWrite(VM& vm)
     {
-        if (m_reviewsSinceWrite.load(std::memory_order_relaxed)) [[unlikely]]
-            m_reviewsSinceWrite.store(0, std::memory_order_relaxed);
+        if (m_reviewsWithOneWriter.load(std::memory_order_relaxed) && m_writer.load(std::memory_order_relaxed) != &vm) [[unlikely]] {
+            m_writer.store(&vm, std::memory_order_relaxed);
+            m_reviewsWithOneWriter.store(0, std::memory_order_relaxed);
+        }
     }
 
-    // Whether the lookups since the last write have cost more than it would to settle the table and stripe it again.
+    // Whether the lookups since the writer last changed have cost more than it would to settle the table and stripe it again.
     static constexpr unsigned lookupsPerReview = 16381;
-    bool reviewLookups() { return ++m_reviewsSinceWrite > 16 + numberOfSegments() / 8; }
+    bool reviewLookups() { return ++m_reviewsWithOneWriter > 16 + numberOfSegments() / 8; }
 
     uint32_t numberOfSegments() const { return m_numberOfSegments.load(); }
     void didNotAddSegment() { --m_numberOfSegments; }
@@ -708,7 +710,8 @@ private:
     bool m_isUsed { false };
     LargeCellReserve m_memory;
     std::array<std::atomic<int64_t>, 16> m_lineOfKeptSize { };
-    std::atomic<uint32_t> m_reviewsSinceWrite { 0 };
+    std::atomic<uint32_t> m_reviewsWithOneWriter { 0 };
+    std::atomic<VM*> m_writer { nullptr };
 };
 
 // Under the lock of a segment, while the slot is empty: only a lookup that misses waits for that lock.
@@ -914,6 +917,10 @@ NEVER_INLINE void StripedTable::noteContention(VM& vm, JSCell* owner, unsigned w
     auto& contention = StripedTableInternal::Contention::of(owner);
     if (!Options::contendedWritesToStripeMap() || Thread::currentSingleton().stack().contains(owner))
         return;
+    // The JITs look a key up without the lock, so all that stripes do for one writer is slow it down.
+    const bool takesTwoWriters = !vm.hasCompiledCode() && Options::contendedWritesToStripeMap() > 1;
+    if (takesTwoWriters && !writes)
+        return;
     MonotonicTime start = MonotonicTime::now();
     if (start < MonotonicTime::fromRawSeconds(contention.endOfPause.load()) || !contention.lock.tryLock())
         return;
@@ -933,7 +940,7 @@ NEVER_INLINE void StripedTable::noteContention(VM& vm, JSCell* owner, unsigned w
         contention.hasSecondThread = false;
     }
     // A thread that reads the table of another sets the shared bit even if it is alone. So does one that has moved away from the VM of its own table.
-    contention.hasSecondThread |= isHeld || (contention.firstVM != &vm && contention.firstThread != JSThread::currentID(vm));
+    contention.hasSecondThread |= (isHeld && !takesTwoWriters) || (contention.firstVM != &vm && contention.firstThread != JSThread::currentID(vm));
     if (!writes || (contention.writes += writes) < Options::contendedWritesToStripeMap() || !contention.hasSecondThread || of(owner))
         return;
     contention.owner = nullptr;
@@ -1532,7 +1539,7 @@ std::optional<JSValue> StripedTable::tryAdd(JSGlobalObject* globalObject, JSValu
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    m_reserve->willWrite();
+    m_reserve->willWrite(vm);
     for (;;) {
         bool isRope = key.isString() && asString(key)->isRope();
         JSValue result = StripedTableInternal::withAnyKey<JSValue>(globalObject, *this, key, [&](const Key& hashed, const auto& matches) {
@@ -1550,7 +1557,7 @@ std::optional<JSValue> StripedTable::tryAdd(JSGlobalObject* globalObject, JSValu
 
 std::optional<bool> StripedTable::tryRemove(JSGlobalObject* globalObject, JSValue key)
 {
-    m_reserve->willWrite();
+    m_reserve->willWrite(globalObject->vm());
     return StripedTableInternal::withAnyKey<std::optional<bool>>(globalObject, *this, key, [&](const Key& hashed, const auto& matches) {
         return remove(hashed, matches);
     });

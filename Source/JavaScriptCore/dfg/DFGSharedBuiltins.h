@@ -68,6 +68,7 @@ JumpList loadLastIndexForSearch(CCallHelpers&, RunningVM, GPRReg object, GPRReg 
 CCallHelpers::Jump branchIfLastIndexCannotBeStored(CCallHelpers&, Graph&, GPRReg object);
 // The VM can be in `result`, and for the store in `scratch2`.
 JumpList loadLastIndex(CCallHelpers&, RunningVM, GPRReg object, GPRReg result, GPRReg scratch);
+JumpList loadLastIndexForTypeCheck(CCallHelpers&, RunningVM, GPRReg object, GPRReg result, GPRReg scratch);
 JumpList storeLastIndex(CCallHelpers&, RunningVM, GPRReg object, GPRReg value, GPRReg scratch1, GPRReg scratch2);
 // RegExp::forCurrentThread(), in place.
 JumpList replaceByCopyOfThread(CCallHelpers&, RunningVM, GPRReg regExp, GPRReg scratch1, GPRReg scratch2);
