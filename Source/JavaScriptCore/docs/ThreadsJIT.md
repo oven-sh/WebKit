@@ -544,7 +544,7 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 4. No node that real programs use is refused. Warm-up and memory: optimized code is shared too.
 5. On by default with threads.
 
-Known bugs, to be fixed before step 5. In each, optimized code sees a part of what should be one step:
+Known bugs, to be fixed before step 5. In each, a reader without the lock, in any tier, sees a part of what should be one step:
 
 - When `unshift()` or `splice()` adds several elements to an array that ends in a hole, it can see a length in between if a prototype is exotic, such as an `arguments` object.
 

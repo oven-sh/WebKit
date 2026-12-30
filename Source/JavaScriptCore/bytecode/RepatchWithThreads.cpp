@@ -95,6 +95,7 @@ private:
 
     bool shouldLearn(JSValue base, CacheableIdentifier);
     bool shouldLearnElement(JSValue base, JSValue key, ArrayProfile*);
+    bool isLikelyToRepeat(JSCell*, Structure*, CacheableIdentifier, bool isThrottled);
     bool mayAddCase();
     size_t numberOfCasesToKeep();
     bool tryPutByCase(JSObject*, CacheableIdentifier, JSValue, PutPropertySlot&);
@@ -129,6 +130,8 @@ private:
     JSValue m_primitiveKey;
     // What the key has in place of its atom, which is of the other width. The name then only lives as long as the key, and makes no case.
     StringImpl* m_keyOfOtherWidth { nullptr };
+    MegamorphicCacheWithThreads::Miss* m_noteOfMiss { nullptr };
+    bool m_isForPolyProto { false };
 };
 
 // A case compares the key with an atom, so only a megamorphic site can know this one. It has no atom at its first use.
@@ -164,11 +167,14 @@ ALWAYS_INLINE bool AccessWithThreads::shouldLearn(JSValue base, CacheableIdentif
     if (m_cache.isMegamorphicWithThreads) {
         if (std::exchange(m_cache.countdown, 0) || !base.isCell())
             return false;
-        // The usual cool-down is too long for filling a table. This only limits the attempts that give no entry.
+        // The usual cool-down is too long for filling a table. This only limits the attempts that give no entry, or one for a poly proto object.
         constexpr unsigned freeAttempts = 32;
         constexpr unsigned missesPerAttempt = 32;
+        bool isThrottled = m_cache.repatchCount >= freeAttempts;
+        if (Structure* structure = base.asCell()->structure(); structure->hasPolyProto() && isLikelyToRepeat(base.asCell(), structure, name, isThrottled))
+            return true;
         // A fixed interval could meet the same access of a loop each time.
-        if (m_cache.repatchCount >= freeAttempts)
+        if (isThrottled)
             return !(WTF::intHash(m_vm.groupMember()->missesOfInlineCaches) % missesPerAttempt);
         ++m_cache.repatchCount;
         return true;
@@ -179,6 +185,24 @@ ALWAYS_INLINE bool AccessWithThreads::shouldLearn(JSValue base, CacheableIdentif
     if (m_cache.canBeMegamorphic)
         tryBecomeMegamorphic();
     return true;
+}
+
+NEVER_INLINE bool AccessWithThreads::isLikelyToRepeat(JSCell* base, Structure* structure, CacheableIdentifier name, bool isThrottled)
+{
+    if (!name || m_keyOfOtherWidth || structure->isDictionary())
+        return false;
+    auto& cache = MegamorphicCacheWithThreads::of(m_vm);
+    uint8_t hashOfSite = PtrHash<void*>::hash(&m_cache);
+    auto& site = cache.site(hashOfSite);
+    if (isThrottled && std::exchange(site.shouldHaveLearned, false)) {
+        m_cache.repatchCount -= std::exchange(site.grant, std::min(4 * site.grant + 2, 32));
+        return true;
+    }
+    uint64_t key = (std::bit_cast<uintptr_t>(name.uid()) << 32 | structure->id().bits()) ^ std::bit_cast<uintptr_t>(loadPrototypeWithoutLock(base, structure->id())) << 12;
+    m_noteOfMiss = cache.noteIfSecondMiss(key + static_cast<uint8_t>(m_cache.accessType), hashOfSite);
+    if (isThrottled && !m_noteOfMiss)
+        site.grant /= 2;
+    return m_noteOfMiss;
 }
 
 bool AccessWithThreads::mayAddCase()
@@ -371,14 +395,17 @@ void AccessWithThreads::addCase(RefPtr<AccessCase>&& accessCase, RefPtr<PolyProt
 void AccessWithThreads::addEntry(bool isStore, Structure* base, Links prototypes, CacheableIdentifier name, PropertyOffset offset, Entry&& entry)
 {
     ASSERT(!leadsThroughPolyProto(base, prototypes));
-    bool leadsOn = entry.kind == Kind::PolyProto;
+    m_isForPolyProto |= entry.kind == Kind::PolyProto || entry.kind == Kind::PassesStore;
     entry.uid = m_keyOfOtherWidth ? m_keyOfOtherWidth : name.uid();
     entry.structureID = base->id();
     entry.encodedOffset = isValidOffset(offset) ? indexRelativeToBase(offset) : 0;
     auto& cache = MegamorphicCacheWithThreads::of(m_vm);
     cache.add(isStore ? cache.stores() : cache.loads(), WTF::move(entry), prototypesToCompare(base, prototypes).span());
-    // This pays for two attempts. A key that is no atom may never come again, and the entry of a poly proto object is added for each of its prototypes.
-    if (!m_keyOfOtherWidth && !leadsOn)
+    // The next copies of a class are likely to be used more than once too.
+    if (auto* note = std::exchange(m_noteOfMiss, nullptr))
+        cache.site(std::exchange(*note, { }).hashOfFirstSite).shouldHaveLearned = true;
+    // This pays for two attempts. A key that is no atom may never come again, nor may a copy of a poly proto class.
+    if (!m_keyOfOtherWidth && !m_isForPolyProto)
         m_cache.repatchCount -= std::min<uint8_t>(m_cache.repatchCount, 2);
 }
 
