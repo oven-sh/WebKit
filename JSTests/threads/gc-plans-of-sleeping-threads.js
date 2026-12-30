@@ -1,7 +1,8 @@
 //@ requireOptions("--useJSThreads=1", "--useDollarVM=1")
 load("./resources/harness.js", "caller relative");
 
-// Code that was compiled for a thread, but that it has not installed before it went to sleep, keeps nothing alive. A thread that native code has blocked does nothing at all meanwhile.
+// Code that was compiled for a thread, but that it has not installed before it went to sleep, does not keep alive what it refers to weakly.
+// ThreadsJIT.md has the exceptions as a known bug. A thread that native code has blocked does nothing at all meanwhile.
 const rounds = 12;
 function countKept(secondsInNativeCode)
 {
@@ -10,8 +11,9 @@ function countKept(secondsInNativeCode)
     const threads = [], start = preciseTime();
     for (let round = 0; round < rounds; round++) {
         // The code refers to the array, or to the structures of objects that have it as their prototype, before and after they get a property.
+        // All rounds would share Array.from(), and a collection cancels the compilation of a function only once.
         const work = loadString(`(function () {
-                let list = Array.from({ length: 2000 + ${round} * 700 }, () => ({ n: 0 }));
+                let list = (length => { const array = []; while (length--) array.push({ n: 0 }); return array; })(2000 + ${round} * 700);
                 const add = ${round & 1} ? (prototype => () => { for (let i = 0; i < 5000; i++) { const object = Object.create(prototype); object.added = i; } })(list) : () => { for (let i = 0; i < list.length; i++) list[i].n++; };
                 for (let i = 0; i < 3; i++)
                     add();
