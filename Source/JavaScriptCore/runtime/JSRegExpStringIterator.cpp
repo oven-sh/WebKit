@@ -134,6 +134,9 @@ ALWAYS_INLINE JSValue JSRegExpStringIterator::nextInline(JSGlobalObject* globalO
         if (isDone())
             return jsNull();
         forgetOwnLastIndexOfMatcher(vm, regExp);
+        // Until now only this iterator has had such a matcher.
+        if (!hasBuiltinExec && matcherIsOwn() && !regExpObject->isSharedByThreads() && regExpObject->lastIndexIsWritable()) [[unlikely]]
+            regExpObject->markAsSharedByThreads();
     } else
         hasBuiltinExec = regExpObject && regExpExecWatchpointIsValid(vm, globalObject, regExpObject);
 

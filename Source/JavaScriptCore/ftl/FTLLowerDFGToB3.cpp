@@ -9305,8 +9305,8 @@ IGNORE_CLANG_WARNINGS_END
         auto hold = m_graph.m_sharedHeap.holdsOfStores.getOptional(m_node);
         if (!hold) {
             if (m_isInWrite) {
-                speculate(UnstableButterfly, noValue(), nullptr, m_out.testNonZero32(m_out.load32(object, m_heaps.JSCell_usefulBytes), m_out.constInt32(ElementAssembler::bitsAgainstOverwriting(shape))));
-                speculate(UnstableButterfly, noValue(), nullptr, m_out.notEqual(m_out.loadPtr(object, m_heaps.JSObject_butterfly), butterfly));
+                speculate(m_graph.m_sharedHeap.exitForOtherButterfly, noValue(), nullptr, m_out.testNonZero32(m_out.load32(object, m_heaps.JSCell_usefulBytes), m_out.constInt32(ElementAssembler::bitsAgainstOverwriting(shape))));
+                speculate(m_graph.m_sharedHeap.exitForOtherButterfly, noValue(), nullptr, m_out.notEqual(m_out.loadPtr(object, m_heaps.JSObject_butterfly), butterfly));
             }
             speculate(OutOfBounds, noValue(), nullptr, m_out.aboveOrEqual(index, m_out.load32(butterfly, m_heaps.Butterfly_publicLength)));
             m_out.store(value, m_out.baseIndex(heap, butterfly, extendedIndex));
@@ -9361,7 +9361,7 @@ IGNORE_CLANG_WARNINGS_END
                 callOperation(state->vm(), registersLiveUpToExit(params, firstExitArgument), jit, nullptr, operationHoldAndOverwriteElement, scratchGPR, vmGPR, arrayGPR, butterflyGPR, indexGPR, scratchGPR, CCallHelpers::TrustedImm32(hold.slot << 8 | shape));
                 jit.branch32(CCallHelpers::Equal, scratchGPR, CCallHelpers::TrustedImm32(ExitKindUnset)).linkTo(done, &jit);
                 auto isOutOfBounds = jit.branch32(CCallHelpers::Equal, scratchGPR, CCallHelpers::TrustedImm32(OutOfBounds));
-                descriptor->emitOSRExit(*state, UnstableButterfly, origin, jit, params, nodeIndex, firstExitArgument);
+                descriptor->emitOSRExit(*state, state->graph.m_sharedHeap.exitForOtherButterfly, origin, jit, params, nodeIndex, firstExitArgument);
                 isOutOfBounds.link(&jit);
                 descriptor->emitOSRExit(*state, OutOfBounds, origin, jit, params, nodeIndex, firstExitArgument);
             });
@@ -9405,7 +9405,7 @@ IGNORE_CLANG_WARNINGS_END
             });
         }
         LValue current = m_out.loadPtr(object, m_heaps.JSObject_butterfly);
-        speculate(UnstableButterfly, noValue(), nullptr, m_out.notEqual(current, lowStorage(m_node->child2())));
+        speculate(m_graph.m_sharedHeap.exitForOtherButterfly, noValue(), nullptr, m_out.notEqual(current, lowStorage(m_node->child2())));
     }
 
     COMPILE_FOR_SIZE void compileAccessSharedElements()
@@ -13510,7 +13510,7 @@ IGNORE_CLANG_WARNINGS_END
     void compileCheckReload()
     {
         auto bitsOf = [&](Edge edge) { return edge->hasDoubleResult() ? m_out.bitCast(lowDouble(edge), Int64) : lowJSValue(edge); };
-        speculate(BadConstantValue, noValue(), nullptr, m_out.notEqual(bitsOf(m_node->child1()), bitsOf(m_node->child2())));
+        speculate(FailedReload, noValue(), nullptr, m_out.notEqual(bitsOf(m_node->child1()), bitsOf(m_node->child2())));
     }
 
     void compileStripGoesOn()
@@ -21896,11 +21896,9 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(callCase, matchedCase);
         if (m_graph.usesThreads()) {
-            emitSharedCode(Void, { globalObject, length, start }, operationCase, { 2, /* writes */ false, [](CCallHelpers& jit, const SharedBuiltins::Context& r) {
-                auto slowCases = SharedBuiltins::checkCanRecordMatch(jit, r.runningVM, r[0], r[3]);
-                slowCases.append(SharedBuiltins::branchIfSearchMayTakeLong(jit, r.runningVM, r[1], r[2], r[3], r[4]));
-                return slowCases;
-            } });
+            // The searches of a lexer are dense, so the operation would not let others collect either.
+            LValue isSticky = m_out.testNonZero32(m_out.load16ZeroExt32(regExp, m_heaps.RegExp_flags), m_out.constInt32(std::to_underlying(Yarr::Flags::Sticky)));
+            checkMaySearch(globalObject, m_out.select(m_out.bitAnd(isSticky, m_out.notZero32(start)), m_out.int32Zero, m_out.sub(length, start)), operationCase);
         }
         auto [matchStart, matchEnd] = callRegExpMatchOnly8BitJITCode(regExp, code, characters, length, m_out.zeroExt(start, Int64));
         m_out.branch(m_out.lessThan(matchStart, m_out.int64Zero), unsure(checkNoMatch), unsure(matchedCase));

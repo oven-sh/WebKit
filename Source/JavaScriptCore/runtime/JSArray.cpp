@@ -234,6 +234,11 @@ bool otherThreadsMayTakeForPristineArray(VM& vm, JSObject* object)
 // https://tc39.es/ecma262/#sec-array-exotic-objects-defineownproperty-p-desc
 bool JSArray::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool throwException)
 {
+    return JSC_CALL_WITH_COPY_FOR_THREADS(defineOwnPropertyImpl, object, globalObject, propertyName, std::cref(descriptor), throwException);
+}
+
+ALWAYS_INLINE bool JSArray::defineOwnPropertyImpl(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool throwException)
+{
     if (threadsEnabled()) [[unlikely]] {
         VM& vm = globalObject->vm();
         if (descriptor.isAccessorDescriptor() && otherThreadsMayTakeForPristineArray(vm, object)) {
@@ -368,7 +373,7 @@ static NEVER_INLINE bool tryOverwriteNamedPropertyWithThreads(VM& vm, JSObject* 
 }
 
 // https://tc39.es/ecma262/#sec-array-exotic-objects-defineownproperty-p-desc
-bool JSArray::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
+ALWAYS_INLINE bool JSArray::putImpl(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
     if (threadsEnabled() && slot.thisValue() == cell) [[unlikely]] {
         VM& vm = globalObject->vm();
@@ -425,6 +430,11 @@ bool JSArray::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName prope
     }
 
     RELEASE_AND_RETURN(scope, JSObject::put(thisObject, globalObject, propertyName, value, slot));
+}
+
+bool JSArray::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
+{
+    return JSC_CALL_WITH_COPY_FOR_THREADS(putImpl, cell, globalObject, propertyName, value, std::ref(slot));
 }
 
 bool JSArray::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, DeletePropertySlot& slot)
@@ -1187,6 +1197,9 @@ NEVER_INLINE bool JSArray::trySpliceWithThreads(JSGlobalObject* globalObject, ui
     IndexingType type = indexingType();
     if (items.isEmpty() || !hasIndexedProperties(type) || hasAnyArrayStorage(type) || length != butterfly()->publicLength() || !isStructureExtensible() || !tryMakeWritable(vm))
         return false;
+    // Its holes have to be read through the prototypes.
+    if (hasUndecided(type) && start != length && !movesElementsUnobserved(this))
+        return false;
     for (unsigned i = 0; i < items.size(); ++i)
         type = leastUpperBoundOfIndexingTypeAndValue(type, items.at(i));
     if (type != indexingType())
@@ -1781,7 +1794,7 @@ JSValue JSArray::pop(JSGlobalObject* globalObject)
     return element;
 }
 
-JSValue JSArray::fastShift(VM& vm)
+ALWAYS_INLINE JSValue JSArray::fastShiftImpl(VM& vm)
 {
     CellLocker threadLocker { this };
     if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
@@ -1864,6 +1877,11 @@ JSValue JSArray::fastShift(VM& vm)
     default:
         return { };
     }
+}
+
+JSValue JSArray::fastShift(VM& vm)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(fastShiftImpl, std::ref(vm));
 }
 
 JSValue JSArray::fastUnshift(VM& vm, JSValue value)
@@ -2053,7 +2071,7 @@ JSArray* JSArray::fastSlice(JSGlobalObject* globalObject, JSObject* source, uint
     }
 }
 
-bool JSArray::shiftCountWithArrayStorage(VM& vm, unsigned startIndex, unsigned count, ArrayStorage* storage)
+ALWAYS_INLINE bool JSArray::shiftCountWithArrayStorageImpl(VM& vm, unsigned startIndex, unsigned count, ArrayStorage* storage)
 {
     unsigned oldLength = storage->length();
     RELEASE_ASSERT(count <= oldLength);
@@ -2141,6 +2159,11 @@ bool JSArray::shiftCountWithArrayStorage(VM& vm, unsigned startIndex, unsigned c
     }
     
     return true;
+}
+
+bool JSArray::shiftCountWithArrayStorage(VM& vm, unsigned startIndex, unsigned count, ArrayStorage* storage)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(shiftCountWithArrayStorageImpl, std::ref(vm), startIndex, count, storage);
 }
 
 bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsigned startIndex, unsigned count, unsigned shiftArrayStorageThreshold)

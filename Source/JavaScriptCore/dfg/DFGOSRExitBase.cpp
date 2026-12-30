@@ -40,6 +40,12 @@ void OSRExitBase::considerAddingAsFrequentExitSite(CodeBlock* profiledCodeBlock,
     if (!exitKindMayJettison(m_kind))
         return;
 
+    // Otherwise each site of the function and its inlinees would take a compilation of its own.
+    if (m_kind == FailedReload || m_kind == LockedElements) [[unlikely]] {
+        ExitProfile::add(profiledCodeBlock, FrequentExitSite(m_kind, jitType, ExitFromNotInlined));
+        return;
+    }
+
     CodeBlock* sourceProfiledCodeBlock =
         baselineCodeBlockForOriginAndBaselineCodeBlock(
             m_codeOriginForExitProfile, profiledCodeBlock);

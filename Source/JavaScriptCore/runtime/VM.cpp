@@ -961,8 +961,12 @@ VM::~VM()
         m_cachedBytecodeThreeCharacterAtoms = nullptr;
     }
 
-    if (m_group)
+    if (m_group) {
         m_group->waitForOtherVMsToGetHere();
+        // Each VM has cancelled its plans by now.
+        if (!isThreadVM())
+            m_group->setConstantExportsWatchpointSet(nullptr);
+    }
 
     delete clientData;
     m_regExpCache.reset();

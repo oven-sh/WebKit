@@ -267,7 +267,8 @@ static NEVER_INLINE JSValue searchSharedElements(JSGlobalObject* globalObject, V
             return findElement(butterfly, start, isIncludes, [=](JSValue element) { return asString(element)->getValueImpl() == atom; });
         // In a list of words, lengths are equal too often for a branch to be predicted.
         constexpr unsigned longestWord = 64;
-        if (length <= longestWord) {
+        constexpr unsigned shortestList = 8;
+        if (length <= longestWord && literal->length() >= shortestList && !string->isNonSubstringRope()) {
             auto view = string->view(globalObject);
             RETURN_IF_EXCEPTION(scope, { });
             return findElement(butterfly, start, isIncludes, [&, hash = view->hash()](JSValue element) {
@@ -480,6 +481,8 @@ JSC_DEFINE_JIT_OPERATION(operationSortCompactWithThreads, JSCell*, (JSGlobalObje
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (length > sortScratchSlotCount)
+        OPERATION_RETURN(scope, vm.m_sortScratchSentinel.get());
     auto* scratch = static_cast<JSCellButterfly*>(vm.m_cachedSortScratch.get());
     vm.m_cachedSortScratch.clear();
     if (!scratch)
@@ -500,7 +503,7 @@ JSC_DEFINE_JIT_OPERATION(operationSortCompactWithThreads, JSCell*, (JSGlobalObje
         }
         return true;
     };
-    if (readInOneStep(vm, array, tryCopy)) [[likely]]
+    if (length < 2 || readInOneStep(vm, array, tryCopy)) [[likely]]
         OPERATION_RETURN(scope, static_cast<JSCell*>(scratch));
     releaseSortScratch(vm, scratch);
     OPERATION_RETURN(scope, vm.m_sortScratchSentinel.get());
@@ -510,14 +513,16 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationSortCommitWithThreads, size_t, (JSGlo
 {
     assumeThreadsEnabledIs<true>();
     auto* scratch = uncheckedDowncast<JSCellButterfly>(cell);
-    CellLocker locker { array };
-    if (!isAsSortExpects(globalObject, array, length, shape))
-        return false;
-    auto from = elementsOf(scratch->toButterfly(), sortScratchSlotCount);
-    auto to = elementsOf(array->butterfly(), length);
-    // A sort() of one element writes nothing, and so undoes no other thread's write.
-    for (uint32_t index = 0; length > 1 && index < length; ++index)
-        WTF::atomicStore<MemoryOrder::Release>(&to[index], from[index]);
+    // A sort() of one element only reads the length.
+    if (length > 1) {
+        CellLocker locker { array };
+        if (!isAsSortExpects(globalObject, array, length, shape))
+            return false;
+        auto from = elementsOf(scratch->toButterfly(), sortScratchSlotCount);
+        auto to = elementsOf(array->butterfly(), length);
+        for (uint32_t index = 0; index < length; ++index)
+            WTF::atomicStore<MemoryOrder::Release>(&to[index], from[index]);
+    }
     releaseSortScratch(globalObject->vm(), scratch);
     return true;
 }

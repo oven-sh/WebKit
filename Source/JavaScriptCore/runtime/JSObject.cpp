@@ -1062,6 +1062,11 @@ bool JSObject::putInlineFastReplacingStaticPropertyIfNeeded(JSGlobalObject* glob
 
 bool JSObject::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned propertyName, JSValue value, bool shouldThrow)
 {
+    return JSC_CALL_WITH_COPY_FOR_THREADS(putByIndexImpl, cell, globalObject, propertyName, value, shouldThrow);
+}
+
+ALWAYS_INLINE bool JSObject::putByIndexImpl(JSCell* cell, JSGlobalObject* globalObject, unsigned propertyName, JSValue value, bool shouldThrow)
+{
     CellLocker threadLocker { cell };
     VM& vm = globalObject->vm();
     JSObject* thisObject = uncheckedDowncast<JSObject>(cell);
@@ -3940,15 +3945,15 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         if (newStructure->maxOffset() != structure->maxOffset())
             newOffset = newStructure->maxOffset();
         // See tryAtomicOnKnownSlot(). Nobody else reads the new slot yet.
-        const bool isAnnounced = threadsUseJIT() && newOffset == offset && attributes & PropertyAttribute::ReadOnly && getDirect(offset) != value;
+        const bool isAnnounced = threadsUseJIT() && newOffset == offset;
         if (isAnnounced) {
-            vm.group()->numberOfPropertiesBecomingReadOnly.fetch_add(1);
+            vm.group()->numberOfAttributeChanges.fetch_add(1);
             WTF::storeStoreFence();
         }
         store(newStructure->maxOffset());
         setStructure(vm, newStructure);
         if (isAnnounced)
-            vm.group()->numberOfPropertiesBecomingReadOnly.fetch_sub(1);
+            vm.group()->numberOfAttributeChanges.fetch_sub(1);
     }
     if (newOffset != offset)
         RetiredSlots::add(vm, this, offset);
@@ -4125,6 +4130,11 @@ ALWAYS_INLINE static bool canDoFastPutDirectIndex(JSObject* object)
 }
 
 // https://tc39.es/ecma262/#sec-ordinarydefineownproperty
+bool JSObject::defineOwnIndexedProperty(JSGlobalObject* globalObject, unsigned index, const PropertyDescriptor& descriptor, bool throwException)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(defineOwnIndexedPropertyImpl, globalObject, index, std::cref(descriptor), throwException);
+}
+
 ALWAYS_INLINE bool JSObject::defineOwnIndexedPropertyImpl(JSGlobalObject* globalObject, unsigned index, const PropertyDescriptor& descriptor, bool throwException)
 {
     CellLocker threadLocker { this };
@@ -4291,11 +4301,6 @@ ALWAYS_INLINE bool JSObject::defineOwnIndexedPropertyImpl(JSGlobalObject* global
     putIndexedDescriptor(globalObject, map, entryInMap, descriptor, current);
     // 13. Return true.
     return true;
-}
-
-bool JSObject::defineOwnIndexedProperty(JSGlobalObject* globalObject, unsigned index, const PropertyDescriptor& descriptor, bool throwException)
-{
-    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(defineOwnIndexedPropertyImpl, globalObject, index, std::cref(descriptor), throwException);
 }
 
 // notifyPresenceOfIndexedAccessors() can let go of the lock of a prototype or a global object. So a store to a writable element is made before that.

@@ -492,7 +492,7 @@ static NEVER_INLINE bool tryResolveRopeOnce(VM& vm, const JSRopeString& rope)
 }
 
 template<bool reportAllocation, typename Function>
-const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobalObjectForOOM, NOESCAPE const Function& function) const
+ALWAYS_INLINE const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobalObjectForOOM, NOESCAPE const Function& function) const
 {
     ASSERT(wasRope());
 
@@ -527,7 +527,7 @@ const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JSGlobalObject* 
             return nullStringImpl();
         }
 
-        size_t sizeToReport = newImpl->costForHolder();
+        size_t sizeToReport = Heap::shouldReportExtraMemory(buffer.size_bytes()) ? newImpl->costForHolder() : 0;
         resolveRopeInternalNoSubstring(buffer, stackLimit());
         convertToNonRope(function(newImpl.releaseNonNull()));
         if constexpr (reportAllocation)
@@ -542,7 +542,7 @@ const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JSGlobalObject* 
         return nullStringImpl();
     }
 
-    size_t sizeToReport = newImpl->costForHolder();
+    size_t sizeToReport = Heap::shouldReportExtraMemory(buffer.size_bytes()) ? newImpl->costForHolder() : 0;
     resolveRopeInternalNoSubstring(buffer, stackLimit());
     convertToNonRope(function(newImpl.releaseNonNull()));
     if constexpr (reportAllocation)
@@ -552,10 +552,12 @@ const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JSGlobalObject* 
 
 const RefPtr<StringImpl>& JSRopeString::resolveRope(JSGlobalObject* nullOrGlobalObjectForOOM) const
 {
-    constexpr bool reportAllocation = true;
-    return resolveRopeWithFunction<reportAllocation>(nullOrGlobalObjectForOOM, [](Ref<StringImpl>&& newImpl) {
-        return WTF::move(newImpl);
-    });
+    return *callWithCopyForThreads([](const JSRopeString* rope, JSGlobalObject* globalObject) ALWAYS_INLINE_LAMBDA {
+        constexpr bool reportAllocation = true;
+        return &rope->resolveRopeWithFunction<reportAllocation>(globalObject, [](Ref<StringImpl>&& newImpl) {
+            return WTF::move(newImpl);
+        });
+    }, this, nullOrGlobalObjectForOOM);
 }
 
 const RefPtr<StringImpl>& JSRopeString::resolveRopeWithoutGC() const

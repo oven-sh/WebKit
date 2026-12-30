@@ -1657,8 +1657,12 @@ void ProxyObject::getOwnPropertyNames(JSObject* object, JSGlobalObject* globalOb
     ProxyObject* thisObject = uncheckedDowncast<ProxyObject>(object);
     if (mode == DontEnumPropertiesMode::Include)
         thisObject->performGetOwnPropertyNames(globalObject, propertyNameArray);
-    else
-        thisObject->performGetOwnEnumerablePropertyNames(globalObject, propertyNameArray);
+    else {
+        callWithCopyForThreads([](ProxyObject* proxy, JSGlobalObject* globalObject, PropertyNameArrayBuilder* names) ALWAYS_INLINE_LAMBDA {
+            AllPropertiesLocker threadLocker { targetToLock(proxy) };
+            proxy->performGetOwnEnumerablePropertyNames(globalObject, *names);
+        }, thisObject, globalObject, &propertyNameArray);
+    }
 }
 
 bool ProxyObject::performSetPrototype(JSGlobalObject* globalObject, JSValue prototype, bool shouldThrowIfCantSet)

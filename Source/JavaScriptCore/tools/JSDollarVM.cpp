@@ -30,7 +30,6 @@
 
 #include "JSDollarVM.h"
 
-#include "AOTOwnership.h"
 #include "AccessCase.h"
 #include "ArithProfile.h"
 #include "ArrayPrototype.h"
@@ -2325,7 +2324,6 @@ static JSC_DECLARE_HOST_FUNCTION(functionFlattenDictionaryObject);
 static JSC_DECLARE_HOST_FUNCTION(functionMakeStructureUnwatchable);
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenNodes);
 static JSC_DECLARE_HOST_FUNCTION(functionOwnsNewObjects);
-static JSC_DECLARE_HOST_FUNCTION(functionIsUsedWithoutLock);
 #if OS(LINUX) && CPU(X86_64)
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenInstructions);
 static JSC_DECLARE_HOST_FUNCTION(functionAppendSlowly);
@@ -2400,6 +2398,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionCorruptSignatureOfReturnAddressOfCaller
 static JSC_DECLARE_HOST_FUNCTION(functionIsGigacageEnabled);
 static JSC_DECLARE_HOST_FUNCTION(functionToCacheableDictionary);
 static JSC_DECLARE_HOST_FUNCTION(functionOverrideExportValue);
+static JSC_DECLARE_HOST_FUNCTION(functionForgetOverriddenExports);
 static JSC_DECLARE_HOST_FUNCTION(functionToUncacheableDictionary);
 static JSC_DECLARE_HOST_FUNCTION(functionMakeGetterSetterSummaryBitStale);
 static JSC_DECLARE_HOST_FUNCTION(functionIsPrivateSymbol);
@@ -4665,17 +4664,6 @@ JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenNodes, (JSGlobalObject* globalObject
     return JSValue::encode(jsUndefined());
 }
 
-// "owned" if this thread writes to the object in sections, "open" if Atomics of any thread do, and otherwise false.
-JSC_DEFINE_HOST_FUNCTION(functionIsUsedWithoutLock, (JSGlobalObject* globalObject, CallFrame* callFrame))
-{
-    DollarVMAssertScope assertScope;
-    VM& vm = globalObject->vm();
-    const int tag = callFrame->argument(0).isObject() ? AOT::Ownership::tagOf(callFrame->argument(0).asCell()) : 0;
-    if (tag == AOT::Ownership::SharedWrite || (tag >= AOT::Ownership::FirstOwner && tag == AOT::Ownership::tagIn(WTF::atomicLoad<MemoryOrder::Relaxed>(&vm.ownership().owned))))
-        return JSValue::encode(jsNontrivialString(vm, tag == AOT::Ownership::SharedWrite ? "open"_s : "owned"_s));
-    return JSValue::encode(jsBoolean(false));
-}
-
 // Whether JIT code of this thread gives new objects its tag, which it stops doing while it has to lock them.
 JSC_DEFINE_HOST_FUNCTION(functionOwnsNewObjects, (JSGlobalObject* globalObject, CallFrame*))
 {
@@ -5898,6 +5886,18 @@ JSC_DEFINE_HOST_FUNCTION(functionToCacheableDictionary, (JSGlobalObject* globalO
     return JSValue::encode(object);
 }
 
+// The next $vm.overrideExportValue() is a first one again. Nothing may be being compiled.
+// Usage: $vm.forgetOverriddenExports()
+JSC_DEFINE_HOST_FUNCTION(functionForgetOverriddenExports, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    RELEASE_ASSERT(!Options::useConcurrentJIT());
+    VMGroup* group = globalObject->vm().group();
+    if (threadsUseJIT() && group->constantExportsWatchpointSet().hasBeenInvalidated())
+        group->setConstantExportsWatchpointSet(WatchpointSet::create(IsWatched));
+    return encodedJSUndefined();
+}
+
 // Usage: $vm.overrideExportValue(namespace, name, value)
 JSC_DEFINE_HOST_FUNCTION(functionOverrideExportValue, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
@@ -5908,7 +5908,7 @@ JSC_DEFINE_HOST_FUNCTION(functionOverrideExportValue, (JSGlobalObject* globalObj
         return throwVMTypeError(globalObject, scope, "Expected a module namespace"_s);
     Identifier name = callFrame->argument(1).toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
-    object->realm()->prepareToOverrideExports();
+    globalObject->prepareToOverrideExports();
     RELEASE_AND_RETURN(scope, JSValue::encode(jsBoolean(object->overrideExportValue(globalObject, name, callFrame->argument(2)))));
 }
 
@@ -7169,7 +7169,6 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "makeStructureUnwatchable"_s, functionMakeStructureUnwatchable, 1);
     addFunction(vm, allowIfNotFuzz, "meetBetweenNodes"_s, functionMeetBetweenNodes, 1);
     addFunction(vm, allowIfNotFuzz, "ownsNewObjects"_s, functionOwnsNewObjects, 0);
-    addFunction(vm, allowIfNotFuzz, "isUsedWithoutLock"_s, functionIsUsedWithoutLock, 1);
 #if OS(LINUX) && CPU(X86_64)
     addFunction(vm, allowIfNotFuzz, "meetBetweenInstructions"_s, functionMeetBetweenInstructions, 2);
     addFunction(vm, allowIfNotFuzz, "appendSlowly"_s, functionAppendSlowly, 3);
@@ -7259,6 +7258,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "toCacheableDictionary"_s, functionToCacheableDictionary, 1);
     addFunction(vm, allowIfNotFuzz, "toUncacheableDictionary"_s, functionToUncacheableDictionary, 1);
     addFunction(vm, allowIfNotFuzz, "overrideExportValue"_s, functionOverrideExportValue, 3);
+    addFunction(vm, allowIfNotFuzz, "forgetOverriddenExports"_s, functionForgetOverriddenExports, 0);
     addFunction(vm, allowIfNotFuzz, "makeGetterSetterSummaryBitStale"_s, functionMakeGetterSetterSummaryBitStale, 1);
 
     addFunction(vm, allowIfNotFuzz, "isPrivateSymbol"_s, functionIsPrivateSymbol, 1);

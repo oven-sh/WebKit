@@ -800,6 +800,8 @@ public:
 
     JS_EXPORT_PRIVATE NEVER_INLINE bool putInlineSlow(JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
     bool putInlineSlowImpl(JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
+    static bool putByIndexImpl(JSCell*, JSGlobalObject*, unsigned, JSValue, bool shouldThrow);
+    bool defineOwnIndexedPropertyImpl(JSGlobalObject*, unsigned, const PropertyDescriptor&, bool throwException);
     template<bool withThreads> static bool deletePropertyImpl(JSCell*, JSGlobalObject*, PropertyName, DeletePropertySlot&);
     JS_EXPORT_PRIVATE NEVER_INLINE bool putInlineFastReplacingStaticPropertyIfNeeded(JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
     bool putInlineFast(JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
@@ -935,7 +937,6 @@ protected:
     bool increaseVectorLength(VM&, unsigned newLength);
     NODELETE void deallocateSparseIndexMap();
     bool defineOwnIndexedProperty(JSGlobalObject*, unsigned, const PropertyDescriptor&, bool throwException);
-    bool defineOwnIndexedPropertyImpl(JSGlobalObject*, unsigned, const PropertyDescriptor&, bool throwException);
     JSC_THREADS_CALL std::optional<bool> tryStoreToElementWithThreads(JSGlobalObject*, unsigned, const PropertyDescriptor&, bool throwException);
     SparseArrayValueMap* allocateSparseIndexMap(VM&);
         

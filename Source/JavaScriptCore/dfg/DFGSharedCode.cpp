@@ -295,7 +295,7 @@ bool SharedCode::withdraw()
     return true;
 }
 
-void SharedCode::willJettison(CodeBlock& instance, Profiler::JettisonReason reason, ReoptimizationMode mode)
+void SharedCode::willJettison(CodeBlock& instance, Profiler::JettisonReason reason, ReoptimizationMode& mode)
 {
     // Other VMs may still use the code. Its offer ends when the original dies.
     if (reason == Profiler::JettisonDueToOldAge)
@@ -312,8 +312,12 @@ void SharedCode::willJettison(CodeBlock& instance, Profiler::JettisonReason reas
         if (!isFTL(m_mode))
             instance.jitCode()->dfg()->optimizeAfterWarmUp(&instance);
 #endif
-        if (&instance != m_original)
-            ++instance.baselineAlternative()->numberOfMisfits();
+        // This VM's profiles were not at fault, so it does not collect them for twice as long.
+        if (CodeBlock* baseline = instance.baselineAlternative(); &instance != m_original && baseline->numberOfMisfits() < maxMisfitsOfSharedCode) {
+            ++baseline->numberOfMisfits();
+            if (!ExecutableAllocator::underMemoryPressure() && std::exchange(mode, DontCountReoptimization) == CountReoptimization)
+                baseline->noteUncountedReoptimization();
+        }
         // The function's other code would exit for the same reason.
         if (isFirstToLeave)
             instance.baselineAlternative()->firstCopy()->withdrawOffersOfOptimizedCode();

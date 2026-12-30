@@ -125,6 +125,7 @@ Any other function, and code at the top level, gets code for its own VM, with co
   The compiler emits the address of a model, which the assembler turns into a load from the `JITData`.
 - **The original has the watchpoints and the weak references,** and the instances keep it alive. A change of a fact posts each instance to its VM.
 - **An instance that exits too much leaves alone.** None of the function's code is offered any more, but the VMs that it suits keep it, unless a frame of the one that has left goes on long enough for the FTL. A VM that has had to leave three times compiles that function for itself.
+  Within the budget, those three do not count as reoptimizations. To compile alone after the first made Prettier 13% slower on 64 VMs, with twice the code.
   Exit sites are shared, so only the VM that compiled the code records those of checks for functions, structures and keys. Otherwise a closure of each Thread would keep all from inlining it. Over the budget, any VM records them.
 - **A VM that has made the same classes again compiles for itself.** It finds that out before it takes the code, from the structures in its inline caches (`isForOtherClassesThan()`).
   That misses classes with private fields and objects from `Object.create()`, which exit first. Over the budget, the VM takes the code all the same.
@@ -178,7 +179,7 @@ With `threadsUseJIT()`, **a slot has one name and one kind for as long as its ob
 
 - A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties but the private ones, and stops the other threads for the `lastIndex` of a RegExp.
 - **A retired slot keeps its value** until every other thread has polled. So code that has missed the change goes on as if that had not happened yet. The first collection after that lets go of the value.
-- An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary. Once it has been flattened, a change of attributes does that only with 1024. With so many it is not flattened again.
+- An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary. Once it has been flattened, a change of attributes does that with 1024, or as without threads after 128 transitions in a row. With 1024 it is not flattened again.
 - The header of an array with named properties does not move, so its `shift()` moves the elements, and draining it takes quadratic time. The slots would move with the header, in an `ArrayStorage` too.
 - The butterfly and the value are stored before the structure, as today.
 
@@ -221,6 +222,8 @@ So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsK
   `DesiredWatchpoints::addLazily()` notes the bytecode. The last phase leaves out a point with no shared access in front of it, or with no effect before the next.
   If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late for a point, so it is told that the watchpoint has fired unless the bytecode has one.
 - In the FTL a load of a cell that would have been merged is made again and compared with the older value (`CheckReload`). So what depends only on that value is merged. Typed arrays, and doubles in a loop with a function of `Math`, are hoisted in that way too.
+  Values tend to be replaced together, so a `FailedReload` exit ends all reloads of the function that was compiled.
+  In code that has merged a butterfly in that way, finding another butterfly is such an exit too.
 - There are two exceptions, which are off and only for testing: `keepProofsOfOwnReadsWithThreads` (a deleted property can be read behind a store to its successor) and `keepProofsOfElementsWithThreads`.
 
 `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
@@ -248,12 +251,11 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
 - Beginning cannot fail, changes no register and is no safepoint. A tagged cell needs no barrier, so the last test takes the place of the barrier's. No constant names the VM.
 - A write has no allocation or poll in it, and calls nothing that could lock. An OSR exit ends it first. Nothing is nuked. Readers do not see a section, so its stores keep their order.
 - A *shared* write shares the lock where it has to lock. That is for overwriting an element, and for reading what moves.
-- `ThreadsAccess` has this for the assembler. Any cell can get a tag, so `CellLockAssembler::tryLock()` is not for the JITs. In the DFG and the FTL a late phase puts `BeginWrite` and `EndWrite` around the usual nodes, with one pair for a run of stores to one object, and none if it has not escaped. A read from another array in such a run exits if that is held (`LockedElements`). After such exits, and in code for the entry of a loop, it ends the run and waits.
+- `ThreadsAccess` has this for the assembler. Any cell can get a tag, so `CellLockAssembler::tryLock()` is not for the JITs. In the DFG and the FTL a late phase puts `BeginWrite` and `EndWrite` around the usual nodes, with one pair for a run of stores to one object, and none if it has not escaped. A read from another array in such a run exits if that is held (`LockedElements`). After such exits anywhere in its function, and in code for the entry of a loop, it ends the run and waits.
 - An array or plain object that JIT code makes is born with the tag. Any other cell gets it from its first write, also after a collection. A sample of the locks gives one to a cell of another heap, while the VM is within its budget.
   For a shared write that is `SharedRead`, which lets all threads make such writes in sections.
 - **Handing over** costs nothing if the consumer only reads. Otherwise it takes each object with a fence, until the producer's budget is spent. Then taking is free, and the producer's writes lock for some 60 ms. Nobody stops or waits for a poll.
   Unlike compiled code, it locks only to the end of a batch, if the pauses between batches have been long compared with a fence.
-  If that happens again at once, its new objects get no tag for 60 to 500 ms, and its others keep theirs (`reviewBirths()`).
 
 ### Polls and loops
 
@@ -315,6 +317,7 @@ watchpoint is limited instead, so that this does no harm.
 | *Stop* | No `ArrayBuffer` is detached. No prototype intercepts an index (`haveABadTime()`). No object masquerades as `undefined`. No variable is read-only. No `export const` can be replaced (`prepareToOverrideExports()`) | With the other threads stopped, as today |
 | *Test* | An object has had a certain structure, shape, butterfly or length | There is no watchpoint. See [The heap](#the-heap) |
 
+- **`prepareToOverrideExports()` stops the threads at most once,** and only if code has folded a constant of any module by then. That stop waits for a thread that is in native code without a `BlockingScope`.
 - **A fold may be wrong for a moment, but not harmful.** It counts as read at the last invalidation point, which tests a flag. Whatever B has learnt from a call, a lock or a poll comes before such a point.
 - **What memory safety rests on is never a fold.** If a wrong answer could read or write outside of an object, take a double for a pointer, or read an empty slot, it is one of the other two. A structure can be a fold only because [slots](#slots) keep their meaning.
 - **Nothing is proven about a load that stays in the code.** It can return a newer value than the one that is watched, and whatever uses it would have left out its check. So the parser and `SharedHeap::tryFoldLoad()` fold, because they replace the load,
@@ -379,7 +382,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
   It drops the cases of changed prototypes when it adds one.
 - A case also has the usual `ObjectPropertyConditionSet`. That is for the `*Status` classes, and nothing has watched it.
 - `MegamorphicCacheWithThreads` has the structures of the prototypes in its entries, in place of an epoch. There is no `MegamorphicCache`, so a megamorphic site tells the DFG that it takes the slow path, and gets a cache there too. `instanceof` needs neither.
-  A megamorphic `GetById` looks at the table through one thunk, and its cache fills it. In the FTL so does each other one that stays generic and has called no getter.
+  A megamorphic `GetById` looks at the table through one thunk, and its cache fills it.
   No two prototypes have one structure, so each copy of a poly proto class needs a case of its own. In the table, the entry of such an object leads on to that of its prototype.
   A site becomes megamorphic whatever its other cases are. What no entry can stand for gets a case behind the megamorphic handler.
   A flat 16-bit key of a Latin-1 text never takes its 8-bit atom for its own, so it makes its site megamorphic, and has entries under its own characters.
@@ -393,8 +396,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 
 ## The collector
 
-- Compiler threads come to their safepoints before the threads are stopped, and stay there (`Collector::holdCompilerThreads()`), since one can take milliseconds to get to the next. The collector waits for that for up to 20 ms.
-  A thread that is slow to stop may be waiting for its code, so then it lets them go again. Those that are missing are suspended when all threads have stopped. No thread stops while it holds or waits for a lock, so none of them waits for a thread that has stopped.
+- Compiler threads are suspended when all threads have stopped, as today. No thread stops while it holds or waits for a lock, so none of them waits for a thread that has stopped.
 - **An eden collection skips the roots of a VM that has not run. One with a plan counts as having run.** A compiler thread picks up young cells of other threads, and may be the last to refer to them.
 - Each heap keeps its own `CodeBlock`s and stub routines, and finds them on its own stacks, since no other thread runs them. **Parked frames are scanned only once.** So what they run is recorded with the fiber, and counts as executing in each collection
   until the fiber has run again. Otherwise old code would be thrown away under it.
@@ -471,7 +473,7 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
 - `indexOf()` and `includes()` have their ordinary code in a shared write, if they search numbers, or for an object or a symbol. Otherwise an operation searches, with no lock if the array is an unchanged literal.
 - `slice()` in the FTL allocates by a validated length, and copies in a shared write if the structure, the butterfly and the length are still the same.
 - A `push()` of up to eight values or a `pop()` that is not inlined goes to a thunk, which makes a write. To grow or convert the array, that calls the host function.
-- A `sort()` of up to 16 elements is inlined as usual, but one operation takes its copy in a shared write and another puts that back under the lock. If the length or the structure has changed in between, it starts again.
+- A `sort()` of up to 16 elements is inlined as usual. With two or more, one operation takes its copy in a shared write and another puts that back under the lock. If the length or the structure has changed in between, it starts again. It polls before each comparison.
 - `shift()` is an operation, and the other functions of `Array.prototype` stay calls. A short array is spread in a shared write. Otherwise spread and `apply()` use the interpreter's C++.
 - A step of an array iterator object replaces the index if that is still the one which it has read. To end the iterator it reads the length again, under the lock. Allocation sinking takes either for a plain store. If it keeps failing, the whole step is an operation.
   With the DFG, `next()` is a function of `ThreadOperations.js` that does the same. `for`-`of` over an array makes no such object.
@@ -501,9 +503,9 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. An entry stays where it was found, also in a storage that becomes obsolete, so its address can be kept. Its value is compared with the deleted mark.
   A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `next()` uses it too. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
 - **Weak tables** are searched as in C++, with a look at the version for each bucket.
-- **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, unless that has found the searches of a `test()` dense there, and no match is folded.
-  That exception keeps lexers fast, and is a limit: in every tier, after 32 searches in one 16 KB region of a subject, a thread that searches there is a straggler ("Stopping threads" in `Threads.md`).
-  So nothing is collected until it ends, and threads that allocate are slowed down while the heap grows.
+- **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, unless a sticky `test()` goes on in it, and no match is folded.
+  That exception keeps lexers fast, and is a limit: in the FTL, while a `/y` `test()` runs from a `lastIndex` above 0, its thread is a straggler ("Stopping threads" in `Threads.md`).
+  So nothing is collected until it ends, and threads that allocate are slowed down while the heap grows. In every tier the same holds after 32 searches in one 16 KB region of a subject.
   `lastIndex` is read and stored among the recent `OwnLastIndices`, without the lock, so that of a `/g` or `/y` RegExp is made read-only with the other threads stopped.
   Another thread can store an object there at any time. So each node whose operation reads it counts as running JavaScript.
   One that threads keep overwriting is striped as in a compiled program, and operations store to it.
@@ -513,9 +515,10 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`Lock.prototype.hold()`** is such a function too. It takes and releases the lock [as compiled code does](Threads.md#lock-in-compiled-code). Its `CompiledHold` comes from a list of the VM, and names the entry into the VM
   whose termination ends it. The nodes of a claim and of a hold clobber the world, so no access moves past them.
 - **`Atomics` on a property** look up the structure and the name in `AtomicSlots`, a table of the VM that each collection drops. A slot in the cell is changed in a [write](#writes), by a compare-and-swap.
-  It is read with no lock, also by a `compareExchange()` that fails, behind a fence that keeps the test of the structure from passing earlier stores. Such a `compareExchange()` tests the structure again behind its load, because `Object.defineProperty()` stores the last value of a property before the structure that makes it read-only. If the object is locked, an operation finds out from `numberOfPropertiesBecomingReadOnly` whether a thread is between those two stores, and waits only then. Any other change takes the lock. A change under the lock ends with a fence.
-  An object without elements at whose lock arithmetic keeps meeting other threads becomes `SharedWrite`. Any thread then makes that swap in a section. Every locker closes it first, also a shared one, and so does a write: no slot changes under a lock.
-- **`Object.keys()` and `for`-`in`** take the list that the structure has cached only if the object is unlocked at the same moment, in every tier. A read without the lock can have given the new value of a property
+  It is read with no lock, behind a fence that keeps the test of the structure from passing earlier stores. A `compareExchange()` that fails is such a read, unless it finds a string or a BigInt.
+  Such a `compareExchange()` tests the structure again behind its load, because `Object.defineProperty()` stores the last value of a property before the structure that makes it read-only. Optimized code leaves a locked object to C++, which waits only while `numberOfAttributeChanges` says that some thread is between those two stores, on any object.
+  Everything else takes the lock, and that `compareExchange()` takes it exclusively: a slot of the butterfly, an element, a dictionary, a prototype, any object that is not plain, and all without `threadsUseJIT()`. So do `wait()`, a read-only slot and a key that is not yet an atom.
+- **`Object.keys()` and `for`-`in`** take the list that the structure has cached only if the object is unlocked at the same moment, or under its lock, in every tier. A read without the lock can have given the new value of a property
   whose attributes another thread is changing. So nothing is folded from a structure that has been proven.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
@@ -532,9 +535,12 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 4. No node that real programs use is refused. Warm-up and memory: optimized code is shared too.
 5. On by default with threads.
 
-Known bugs, to be fixed before step 5. In each, optimized code sees a part of what should be one step:
+Known bugs, to be fixed before step 5. In each, a reader without the lock, in any tier, sees a part of what should be one step:
 
-- When `splice()` shrinks the storage of an array with a hole while `Array.prototype` has an element, it can see a moved element and then the old length.
+- When `unshift()` or `splice()` adds several elements to an array that ends in a hole, it can see a length in between if a prototype is exotic, such as an `arguments` object.
+- When `Object.defineProperty()` changes the value of a prototype's property and whether it is enumerable, it can read the new value and then get the old keys from `for`-`in` over an object that inherits it.
+
+Also to be fixed: a compilation that finishes while its Thread is blocked keeps alive what its code refers to. A program that waits for a `FinalizationRegistry` to report such an object can get a false deadlock error.
 
 ## Testing
 

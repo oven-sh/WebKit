@@ -303,8 +303,9 @@ atEachNode("the first object of a realm that masquerades as undefined", {
 });
 
 for (const name of ["first", "second"]) {
-    atEachNode(`the ${name} exported constant of a realm that is replaced, behind a flag`, {
+    atEachNode(`the ${name} exported constant that is replaced, from another realm and behind a flag`, {
         prepare() {
+            $vm.forgetOverriddenExports();
             realm = createGlobalObject();
             realm.load("./resources/import-constants.js", "caller relative");
             if (name === "second")

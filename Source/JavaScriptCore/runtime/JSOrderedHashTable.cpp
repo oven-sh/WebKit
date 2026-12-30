@@ -186,6 +186,29 @@ NEVER_INLINE bool JSOrderedHashTable<Traits>::removeWithThreads(JSGlobalObject* 
     });
 }
 
+// A table that has been striped is large however few entries it has. Its copies are not.
+template<typename Traits>
+NEVER_INLINE void JSOrderedHashTable<Traits>::copyWithThreads(JSGlobalObject* globalObject, HashTable* base)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    SharedCellLocker threadLocker { base };
+    if (!base->m_storage)
+        return;
+    JSCell* copy = [&] -> JSCell* {
+#if ENABLE(AOT)
+        if (base->hasCompactStorage())
+            return uncheckedDowncast<AOT::CompactTable>(base->storage())->tryCopyWithoutExcess(globalObject);
+#endif
+        auto& storage = base->storageRef();
+        const uint32_t enough = std::max<uint32_t>(2 * std::bit_ceil(Helper::aliveEntryCount(storage) + 1), Helper::InitialCapacity);
+        return enough < Helper::capacity(storage) / 4 ? Helper::template copyImpl<>(globalObject, storage, enough) : Helper::copy(globalObject, storage);
+    }();
+    RETURN_IF_EXCEPTION(scope, void());
+    m_storage.set(vm, this, copy);
+}
+
 template class JSOrderedHashTable<MapTraits>;
 template class JSOrderedHashTable<SetTraits>;
 

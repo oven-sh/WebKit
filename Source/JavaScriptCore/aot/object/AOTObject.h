@@ -264,6 +264,7 @@ public:
     void setPrototypeAtCreation(VM&, JSValue prototype);
 
     static bool putWithKnownField(JSCell*, JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&, const FieldData*, bool chainLetsStoresPass = false);
+    static bool putWithKnownFieldUnderLock(JSCell*, JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&, const FieldData*, bool chainLetsStoresPass);
     JSValue getDirectFromNativeCode(VM&, PropertyName, unsigned* attributes);
     bool putDirectFromNativeCode(VM&, PropertyName, JSValue, unsigned attributes);
     bool storeDirectFromNativeCode(VM&, PropertyName, JSValue);

@@ -61,8 +61,28 @@ public:
     Table& stores() LIFETIME_BOUND { return m_stores; }
     static constexpr ptrdiff_t offsetOfLoads() { return OBJECT_OFFSETOF(MegamorphicCacheWithThreads, m_loads); }
 
-    // False if another entry had to go.
-    bool add(Table&, Entry&&, std::span<const Prototype>);
+    void add(Table&, Entry&&, std::span<const Prototype>);
+    struct Miss {
+        uint16_t hashOfKey;
+        uint8_t hashOfFirstSite;
+        bool isRepeated;
+    };
+    // Notes a miss. If it is the second of that key among the last few hundred, returns the note. No later one counts until that is cleared.
+    Miss* noteIfSecondMiss(uint64_t key, uint8_t hashOfSite)
+    {
+        unsigned hash = WTF::intHash(key);
+        Miss& note = m_recentMisses[hash % m_recentMisses.size()];
+        if (note.hashOfKey == hash >> 16)
+            return std::exchange(note.isRepeated, true) ? nullptr : &note;
+        note = { static_cast<uint16_t>(hash >> 16), hashOfSite, false };
+        return nullptr;
+    }
+    struct Site {
+        bool shouldHaveLearned;
+        // The attempts that it gets for that. They grow while most of what it passes over comes again.
+        uint8_t grant;
+    };
+    Site& site(uint8_t hash) { return m_sites[hash]; }
     // Code has the addresses of the tables, so they stay.
     void releaseMemory();
     void reconcileWeakReferencesAtGCEnd(VM&);
@@ -76,6 +96,8 @@ private:
     Vector<Prototype> m_prototypes;
     // Where entries were added since the last collection. Full if that is not known.
     Vector<Places*, 256> m_recentPlaces;
+    std::array<Miss, 256> m_recentMisses { };
+    std::array<Site, 256> m_sites { };
 };
 
 } // namespace JSC

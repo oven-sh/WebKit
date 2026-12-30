@@ -192,19 +192,34 @@ public:
     inline void add(JSThread*, unsigned indexOfCarrier);
     bool tryTake(JSThread*, bool isOwner);
     JSThread* takeNewest();
+    // See "Backlogs" in Threads.md. The first is for the owner, and fails if there are too many.
+    bool tryMarkNewestAsUrgent();
+    // Or the oldest, once three have passed it. A carrier without a core gives up its turn for the others.
+    JSThread* takeUrgent();
+    std::optional<uint32_t> numberAheadOfUrgent();
+    // Some may have been taken in another way.
+    uint32_t numberOfUrgent() const { return m_endOfUrgent - m_firstUrgent; }
+    uint32_t numberOfUrgentTaken() const { return m_firstUrgent; }
+    static constexpr unsigned mostUrgent = 128;
+    // What an event starts behind its urgent Threads is a remainder. The first is for the owner.
+    void addNewestToRemainder(bool isFirst);
+    JSThread* takeFromRemainder(bool movesOn, bool isOnlyQueue);
+    bool hasRemainders() const { return m_hasRemainders; }
     // Null once the oldest has been passed over so often.
     JSThread* takeSecondOldest(uint32_t limit);
     // Notes from which end the owner joins, given that it has to wait for this Thread.
     void didMiss(JSThread*);
     // Until the owner ends or waits for anything else.
     Published<bool> areJoinedOldestFirst;
-    size_t takeOldest(std::span<JSThread*>);
+    size_t takeOldest(std::span<JSThread*>, bool leavesUrgent);
     void scan(bool all, const ScopedLambda<void(void*, void*)>&);
 
 private:
     JSThread*& slot(uint32_t position) { return m_slots[position & (m_capacity - 1)]; }
     void lock();
     void trimAndUnlock(bool isOwner);
+    void forgetUrgentThatHaveLeft();
+    void trimRemainders();
     void grow();
 
     JSThread** m_slots { nullptr };
@@ -214,6 +229,19 @@ private:
     uint32_t m_endOfScanned { 0 };
     Published<uint32_t> m_timesEmptied;
     std::atomic<bool> m_isLocked { false };
+    Published<uint32_t> m_firstUrgent;
+    Published<uint32_t> m_endOfUrgent;
+    uint32_t m_oldestPassedOver { 0 };
+    uint32_t m_timesPassedOver { 0 };
+    FixedVector<uint32_t> m_positionsOfUrgent;
+    struct Remainder {
+        uint32_t next;
+        uint32_t end;
+    };
+    // The last one has the turn.
+    Vector<Remainder> m_remainders;
+    bool m_hasNewRemainder { false };
+    Published<bool> m_hasRemainders;
 };
 
 // A VM with the thread-local variables of the native thread that made it. The root's runs no Thread but its own.
@@ -445,6 +473,9 @@ private:
     bool mayParkAtOnce(ThreadFiber&) const;
     Switch beginWait(ThreadFiber&, ThreadWait&);
     uintptr_t endWait(ThreadFiber&, ThreadWait&);
+    void markAsUrgentIfAwaited();
+    JSThread* tryTakeUrgentInTurn();
+    JSThread* tryTakeRemainderInTurn();
     static void didCheckException(VM& vm) { std::ignore = vm.exception(); }
     static UGPRPair SYSV_ABI willWait(ThreadWait&);
     static uintptr_t SYSV_ABI didWait(ThreadWait&);
@@ -581,6 +612,17 @@ private:
     uint8_t m_failedSpins { 0 };
     uint64_t m_nextThreadID { 0 };
     uint64_t m_endOfThreadIDs { 0 };
+    uintptr_t m_turnOfLastStart { 0 };
+    uint32_t m_versionOfInput { 0 };
+    unsigned m_urgentStartsForInput { 0 };
+    unsigned m_urgentStartsForTimer { 0 };
+    enum class NextStart : uint8_t { IsOrdinary, BeginsRemainder, ExtendsRemainder };
+    NextStart m_nextStart { NextStart::IsOrdinary };
+    // A new carrier is as far over its turn as can be. It may replace one on which a remainder blocks until older Threads are done.
+    bool m_isTurnOfRemainders { true };
+    std::optional<MonotonicTime> m_endOfTurn { -MonotonicTime::infinity() };
+    uint32_t m_takenBeforeTurn { UINT32_MAX };
+    unsigned m_indexOfQueueInTurn { 0 };
     uint64_t m_stateOfEventLoop { 0 };
     unsigned m_numberOfOwnLoops { 0 };
     unsigned m_quotaOfFibers { 0 };
@@ -672,6 +714,10 @@ private:
     std::atomic<unsigned> m_requestedThreads { 0 };
     std::atomic<MonotonicTime> m_earliestDeadline { MonotonicTime::infinity() };
     Published<JSGlobalObject*> m_realmOfEntryScope;
+    // See "Backlogs" in Threads.md.
+    Published<bool> m_worksOffBacklog;
+    // With the JIT. Not those that join() runs.
+    Published<uint32_t> m_numberOfThreadsTakenInTurn;
 
     alignas(64) ReleasedFibers m_released;
 
@@ -711,6 +757,13 @@ private:
     Sighting m_sightingOfSameThread;
     Sighting m_sightingOfOwnWork;
     Sighting m_sightingOfIdle;
+    Sighting m_sightingOfEnds;
+    Sighting m_sightingOfTaken;
+    Sighting m_sightingOfUrgent;
+    std::optional<uint32_t> m_endOfStartsDuringInput;
+    uint64_t m_startedAtLastLook { 0 };
+    unsigned m_copiesAtLastLook { 0 };
+    MonotonicTime m_endOfCredit;
 
     // Under the pool's lock.
     RefPtr<Thread> m_nativeThread;
@@ -805,6 +858,7 @@ private:
     using Engrossed = ThreadCarrier::Engrossed;
     ThreadCarrier* findStranded(const Survey&, std::span<ThreadCarrier* const>, MonotonicTime);
     bool needsCarrierForStranded(const Survey&) const;
+    unsigned mostOpenCarriers() const { return std::max(m_targetSize + std::min(m_targetSize, Options::jsThreadSpareCarriers()), m_keepsThreadsApart ? m_mostThreadsKeptApart.get() : 0); }
     unsigned width() const { return std::min(m_targetSize, m_numberOfCores); }
     bool canHost(const Survey&) const;
     bool hasFreeCore(const Survey&, unsigned otherSpinners = 0, unsigned alsoRunning = 0) const;
@@ -837,6 +891,12 @@ private:
     void runMonitor();
     bool watch(ThreadCarrier&, MonotonicTime now, MonotonicTime& next);
     void startOverdueThreads(const Survey&, MonotonicTime);
+    static constexpr unsigned mostSlicesOfCredit = 150;
+    bool updateBacklog(MonotonicTime now);
+    JSThread* takeUrgent(bool onlyBehindOthers = false);
+    // Those that run may be spinning until an old one has started.
+    JSThread* takeUrgentAsOverdue() { return m_areOnlyUrgentOverdue || m_turnOfOverdue++ % 2 ? takeUrgent() : nullptr; }
+    bool isLeftBehind(const ThreadCarrier& carrier) const { return m_hasBacklog && carrier.m_index != m_indexOfLastStarter && !carrier.m_worksOffBacklog; }
     void terminate(ThreadCarrier&);
     void deactivateIfNoThreadIsLeft();
     void letRootEndIfAllAreDormant();
@@ -889,6 +949,10 @@ private:
     std::atomic<ThreadCarrier*> m_watcherOfRetiredPages { nullptr };
 #endif
     Published<bool> m_cannotGrow;
+    Published<bool> m_hasBacklog;
+    Published<bool> m_marksNoneAsUrgent;
+    Published<bool> m_takesUrgentFirst;
+    Published<unsigned> m_indexOfLastStarter;
 
     // Work that is left for later needs somebody who is going to look for it.
     static constexpr uint32_t workerNapsBit = 1;
@@ -906,6 +970,15 @@ private:
     MonotonicTime m_timeToTryGrowing;
     ThreadCarrier::Sighting m_sightingOfFinished;
     unsigned m_numberOfOverdueStarts { 1 };
+    MonotonicTime m_timeOfNewStarter;
+    MonotonicTime m_earliestBacklog;
+    MonotonicTime m_startOfBacklog;
+    MonotonicTime m_endOfUrgency;
+    MonotonicTime m_endOfRecentInput;
+    uint32_t m_versionOfInput { 0 };
+    bool m_hadUnstarted { false };
+    Published<bool> m_areOnlyUrgentOverdue;
+    std::atomic<unsigned> m_turnOfOverdue { 0 };
 
     alignas(64) std::atomic<uint64_t> m_timesDormancyBegan { 0 };
     std::atomic<uint64_t> m_timesDormancyEnded { 0 };

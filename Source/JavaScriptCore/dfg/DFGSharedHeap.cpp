@@ -89,6 +89,12 @@ bool needsRetest(Graph& graph, Node* node, Edge edge)
     }
 }
 
+bool usesReloads(Graph& graph)
+{
+    // The exits of code for a loop's entry are never tallied.
+    return graph.m_plan.mode() != JITCompilationMode::FTLForOSREntry && !graph.hasGlobalExitSite(CodeOrigin(BytecodeIndex(0)), FailedReload);
+}
+
 bool mayCompareWithOlderValue(Graph& graph, Node* node)
 {
     switch (node->op()) {
@@ -104,8 +110,7 @@ bool mayCompareWithOlderValue(Graph& graph, Node* node)
     default:
         return false;
     }
-    // The exits of code for a loop's entry are never tallied.
-    if (node->flags() & NodeIsReload || !node->origin.exitOK || graph.hasExitSite(node, BadConstantValue) || graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry)
+    if (node->flags() & NodeIsReload || !node->origin.exitOK || !usesReloads(graph))
         return false;
     return node->hasDoubleResult() || (node->hasJSResult() && node->prediction() & SpecCell && isCellOrOtherSpeculation(node->prediction() & ~SpecEmpty));
 }
@@ -1199,8 +1204,10 @@ private:
             m_indexBehindLastWrite = m_index + 1;
         else if (!m_newObjects.contains(object)) {
             m_node->setIfHeld(Node::IfHeld::Wait);
+            bool hasExited = false;
+            m_node->origin.semantic.walkUpInlineStack([&](CodeOrigin origin) { hasExited |= m_graph.hasGlobalExitSite(origin, LockedElements); });
             // The exits of code for a loop's entry are never tallied.
-            if (m_graph.hasExitSite(m_node, LockedElements) || m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry)
+            if (hasExited || m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry)
                 endWrite();
             if (m_objectOfWrite)
                 m_indicesOfWaits.append(m_index);

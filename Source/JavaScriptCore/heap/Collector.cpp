@@ -415,10 +415,7 @@ bool Collector::requestCollectionToConduct()
 
 void Collector::collectInStoppedThread(Heap& conductor)
 {
-    holdCompilerThreads();
-    if (!m_group->tryStopForPauseQuickly())
-        letGoOfCompilerThreads();
-    else {
+    if (m_group->tryStopForPauseQuickly()) {
         ActAsCollectorScope scope(*this, GCThreadType::Main);
         checkIsConductor(GCConductor::Collector);
         m_helpingThreads->setHeapOfConductor(&conductor);
@@ -563,7 +560,8 @@ NEVER_INLINE bool Collector::runNotRunningPhase(GCConductor conn)
     bool shouldBegin;
     {
         Locker locker { *m_threadLock };
-        applyAllMembershipChangesWithLock(changedHeaps);
+        if (hasPendingMembershipChangeWithLock()) [[unlikely]]
+            applyAllMembershipChangesWithLock(changedHeaps);
         // If every heap has left, then any pending GC requests have no work left to do.
         if (m_heaps.isEmpty() && hasPendingGCRequestWithLock()) {
             m_requests.clear();
@@ -771,11 +769,7 @@ ALWAYS_INLINE bool Collector::helpersMayMark()
 
 bool Collector::marksAlone(const SlotVisitor& visitor)
 {
-    if (helpersMayMark())
-        return false;
-    if (&visitor == m_collectorSlotVisitor.get())
-        return visitor.mutatorsAreStopped() && !(m_group && m_helpingThreads->size());
-    return !m_group && &visitor == heap().m_mutatorSlotVisitor.get() && (heap().m_worldState.load() & Heap::mutatorHasConnBit);
+    return m_group && !helpersMayMark() && &visitor == m_collectorSlotVisitor.get() && visitor.mutatorsAreStopped() && !m_helpingThreads->size();
 }
 
 bool Collector::marksAloneBesideMutators(const SlotVisitor& visitor)
@@ -824,8 +818,6 @@ bool Collector::waitsForMutatorToPoll() const
 
 void Collector::willWaitForStragglers()
 {
-    // One may be waiting for its code.
-    letGoOfCompilerThreads();
     Locker locker { m_markingMutex };
     m_markingConditionVariable.notifyAll();
 }
@@ -1281,7 +1273,6 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
             GCThreadTypeScope gcThreadTypeScope(GCThreadType::None);
             m_group->resumeAfterPause(m_nextPhase == CollectorPhase::NotRunning);
         } else {
-            holdCompilerThreads();
             MonotonicTime before = m_group->stopForPause();
             {
                 Vector<Heap*, 8> changedHeaps;
@@ -1395,30 +1386,9 @@ NEVER_INLINE void Collector::resumeThePeriphery(GCConductor conn)
         resumeCompilerThreads();
 }
 
-void Collector::holdCompilerThreads()
-{
-#if ENABLE(JIT)
-    if (m_holdsCompilerThreads || !Options::useJIT() || std::ranges::none_of(m_heaps, [](Heap* heap) { return heap->vm().numberOfActiveJITPlans(); }))
-        return;
-    m_holdsCompilerThreads = JITWorklist::ensureGlobalWorklist().trySuspendThreadsWithin(20_ms);
-#endif
-}
-
-void Collector::letGoOfCompilerThreads()
-{
-#if ENABLE(JIT)
-    if (std::exchange(m_holdsCompilerThreads, false))
-        JITWorklist::ensureGlobalWorklist().resumeAllThreads();
-#endif
-}
-
 bool Collector::suspendCompilerThreads()
 {
 #if ENABLE(JIT)
-    if (std::exchange(m_holdsCompilerThreads, false)) {
-        JITWorklist::ensureGlobalWorklist().suspendRemainingThreads();
-        return true;
-    }
     if (!Options::useJIT())
         return false;
     // The worklist is process-wide, so one heap's active plans are enough to need every compiler thread suspended.

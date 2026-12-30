@@ -2340,7 +2340,8 @@ void CodeGenerator::findRopeTolerantStrings()
 void CodeGenerator::findStringsReadInPlace()
 {
     m_stringsReadInPlace.clearAll();
-    if (m_keepsValuesInHeapFrame || !code().opcodesOfValues().contains(Opcode::FlattenString))
+    // Such a substring stays a rope, which keeps its base alive and is slower to compare and to look up.
+    if (!m_usesThreads || m_keepsValuesInHeapFrame || !code().opcodesOfValues().contains(Opcode::FlattenString))
         return;
     Vector<ValueID, 8> readOtherwise;
     auto noteOtherRead = [&](ValueID value) {

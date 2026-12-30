@@ -179,6 +179,11 @@ void VMGroup::destroyNoThreadsWatchpointSet()
     m_noThreadsWatchpointSet = nullptr;
 }
 
+void VMGroup::setConstantExportsWatchpointSet(RefPtr<WatchpointSet>&& set)
+{
+    m_constantExportsWatchpointSet = WTF::move(set);
+}
+
 void VMGroup::fireNoThreadsWatchpoint()
 {
     if (!noThreadsWatchpointIsValid())
@@ -253,6 +258,7 @@ void VMGroup::didConstruct(VM& vm)
             // Such code is never shared, and its operations do not all lock.
             m_noThreadsWatchpointIsValid = Options::useDFGJIT() && !Options::fireNoThreadsWatchpointAtStart() && !Options::forceSharedOptimizedCode() && !Options::validateCellLocks();
             m_noThreadsWatchpointSet = WatchpointSet::create(IsWatched);
+            m_constantExportsWatchpointSet = WatchpointSet::create(IsWatched);
         }
         vm.groupMember()->retiredSlots = makeUnique<RetiredSlots>();
         AOT::Ownership::didCreateVM(vm);

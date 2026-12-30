@@ -29,8 +29,8 @@ right by default, and so that the places which do have to know can be found by a
   the slots of compiled objects), the store is a compare-and-swap. A filled slot in the cell of a compiled object needs no lock at all.
   No read of a property by `Atomics` passes the thread's earlier stores: it has a fence in front of it, unless it is part of a swap or under a lock that every store takes. A compiled `load()` of a typed array has one too.
   As the language allows, a `wait()` on a typed array that finds another value can pass an earlier plain store, and on ARM64 so can a `compareExchange()` that fails there. A later plain load can pass any change.
-  A `load()`, and a `compareExchange()` that fails, read a writable property or a dense element of a plain object or an array with no lock, unless that stays held. For a dictionary or a sparse element they share the lock, and spin long at it (`setSpinsLong()`).
-  That `compareExchange()` locks exclusively for any other object, such as `globalThis` or a function. For a compiled object it does if it finds a string or a BigInt, if the slots move under the lock, or if no code stores to it as a shared one.
+  A `compareExchange()` that fails takes no lock only for a filled slot in the cell of a compiled object and, with the JITs, for a slot in the cell of a plain object, and not if that holds a string or a BigInt. It locks for
+  any other slot, an element, a dictionary, a prototype, `globalThis`, a function, and a compiled object whose slots move under the lock or that no code stores to as a shared one.
   Compiled code uses a slot that needs no lock in line if the name is a constant (`SynchronizationEmitter`), and backs off when it loses a compare-and-swap
   to a race. Otherwise a stub finds the slot in a table of the thread (`OwnershipWords::atomicFields`).
   They refuse a proxy. On a global object that has a `contextifiedObject()` they lock both, in that order, and use the property and the waiters
@@ -136,6 +136,48 @@ A carrier costs about 0.4 MB and 0.6 ms, and never ends. Once the last of the li
 Threads that came to share one while there were more go on doing so. An heir shares the VM of the Thread that it stands for.
 The default is lower where memory, descriptors or native threads are scarce (`numberOfAffordableCarriers()`). It is off under a limit on memory, and for good
 once a carrier could not be made or as many have been terminated. A long native call is still a straggler for whoever stops the threads.
+
+### Backlogs
+
+With the JIT, a queue of Threads that compute and end is fastest on one VM per core. Each further one has to warm up, and each Thread that has started keeps its data alive.
+There is a *backlog* while more Threads are unstarted than there are cores, some VM has copied 50 functions, and only one carrier is starting Threads: if that changes twice in 300 ms, there is none for as long.
+That holds whether or not Threads are kept apart.
+
+Waiting in that queue is bad for a request, so there is no backlog during *steady input* (`Client::versionOfInput()`). Each look of the monitor that finds new input, after one that found a queue, adds 100 ms to a level
+that drains in real time and holds a second at most. Above 400 ms the input is steady, and it counts as that until the Threads from that time have left their starter's queue, which may be for that of a thief. In Bun, input is data or a connection on any socket, or data from a streamed pipe or terminal.
+Reads through `node:fs` do not count, nor does the output of a child process. An embedder that cannot tell has no backlogs (`Client::mayAnswerRequests()`).
+How Threads are started would not tell: a bundler starts one whenever it has read a file, as a server does for each request.
+
+- **Credit.** Any other carrier *works off* the backlog while it runs and has credit. Each function that it copies in a Thread's first second adds a time slice, up to 100 ms. Taking the next Thread, after one has ended
+  or as the backlog begins, sets it to a slice for each copy of the fullest VM, up to 300 ms. A Thread that spins until another has started earns none.
+- Such a carrier is neither stuck for running long nor engrossed. While there is one for each core and nothing is on offer, no Thread is overdue. One that blocks is replaced as ever.
+- What is queued on a carrier that neither is the starter nor works off the backlog is *left behind*. Thieves prefer it, and it still becomes overdue, after a second and one at a time.
+- The first 16 Threads that are started after some input, or in a timer's turn, are *urgent* if the first finds a queue, which holds up to 128 such. They get three of four turns on the carriers that run anyway, and at most three pass the oldest of their queue. If none has been taken for 20 ms, the first is overdue,
+  unless more than 64 wait or no other is ahead. They go first for as long again as the backlog has lasted, up to two seconds.
+- What is started behind those 16, until the next such event or an empty queue, is the event's *remainder*. A carrier gives half of its time to one remainder after another, a new one first, and half to the older Threads, with which a new carrier begins.
+  So a request waits in proportion to its own work, not to the length of the queue. A remainder is never overdue, since it may be a whole build. Each of its Threads costs about 0.1 µs more.
+
+Any other Thread waits for all that are ahead of it. A request that awaits something waits for those that others start meanwhile. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
+Threads that each take longer than that still get a VM each, and so may those of several starters.
+
+What loses by it is a rare request to an overloaded process, and a Thread behind others that never end. The last two rows have to be fixed before the JIT is the default.
+
+| What waits | Without backlogs | With |
+| --- | --- | --- |
+| A rare Fastify request that starts 20 Threads behind 256 jobs: the median, and the slowest | 20 ms, 1.4 s | 55 ms, 0.7 s |
+| A rare request beside 8 long ones, in the first 5 s of load | 82 ms | 303 ms |
+| The last of 64 busy Threads that never end, on one core, and on four | 0.5 s, 0.55 s | 6.7 s, 1.8 s |
+| 64 Threads of a timer that spin until 300 older jobs have run, on four cores | 0.4 s | 6.5 s |
+
+A request that starts 64 Threads every 70 ms behind a batch has a median six to nine times that without backlogs. That also has to be fixed before the JIT is the default.
+
+Spinning Threads that pass those they wait for take the cores from them. If only a remainder spins, its turns make that 2.7 s instead of 0.45 s, and on one core 18 s instead of 1.5 s. `Atomics.wait()` does not have this cost.
+
+Beside 32 long requests the second row takes up to 1.2 s. A short Thread that neither input nor a timer has started can wait for seconds. A limit of 1 to 3 s on every wait made a build on one core twice as slow.
+A build during steady input is as slow as without backlogs, and input every 300 ms can double its time and memory on one core. A queue that a timer refills gets further VMs until its first Threads have all started: 8 on one core, for a queue of 24.
+
+The JIT can also make short requests to an overloaded server wait longer. Outside a backlog, `watch()` replaces a carrier once one Thread has run for 100 ms. Jobs that end just before that get no further carriers, so others queue behind them.
+With Fastify on four cores and 32 long requests at a time, the median of a short one was 323 ms, and 80 ms if the long ones did more work. A lower limit only moves the case to shorter jobs.
 
 ### What Threads of one carrier still share
 
@@ -414,6 +456,7 @@ thread stays right because of these rules:
   finds such an atom again by the address of the `JSString` (`AtomsOfOtherWidth`).
 - The fibers of a rope that has been resolved are good until the next point at which a collection can happen. A substring that is on a
   stack keeps its base alive even then.
+- A compiled loop reads a short substring in place, so that goes on keeping its base alive. Without threads it is resolved.
 
 Threads reach a `StringImpl` through the one reference of its cell, so a count of one says nothing about how many use it. Its hash and flags are
 set atomically. Only the holder of that reference skips an atomic write: when the cell is made (`costForHolder()`) and when it is swept.
@@ -477,7 +520,7 @@ So in a compiled program, and with the DFG, a thread that keeps finding another'
   that only a plain flag has told it of. The word in the object is one more stripe, for values that are not numbers and for VMs that have none.
 - The stripes are entered in the group's table, and then the object gets its per-cell bit, under its lock. Each store tests that bit. One that found it clear began before any stamped store, and may count as
   older than those. If it lands on a stamped word, it counts as the next after that one.
-- A thread that finds after 4096 stores that it has been alone goes back to the word, until threads meet again.
+- On x86-64, a thread that finds after 4096 stores that it has been alone goes back to the word, until threads meet again.
 - The end of each collection puts the newest value back into the word and frees the stripes. No thread can stop while it has their address.
 
 Each thread matches with its own copy of a `RegExp` cell (`forCurrentThread()`). The stubs need that only for bytecode: they take an atom, or code of the image, from the original.
@@ -729,7 +772,7 @@ An object, an array, a collection, an iterator over one, a promise or a coroutin
 | --- | --- |
 | That of a VM | Its thread does what the stubs otherwise lock for. Compiled code makes cells with it |
 | `SharedRead` | Any thread does what the stubs otherwise share the lock for, such as finding a key in a `Map` |
-| `SharedWrite` | Any thread reads and overwrites the elements of an array, and appends within its vector by a compare-and-swap. With the JITs: any thread uses `Atomics` on the slots in the cell of a plain object |
+| `SharedWrite` | Any thread reads and overwrites the elements of an array, and appends within its vector by a compare-and-swap |
 
 - **Sections.** The thread stores the cell in a word of its `Instance`, with no fence, compares the header with another word there, does its work and
   clears the first word. A tagged cell is not black, so that one comparison stands for the tag, the lock, the shape and the write barrier.
@@ -940,6 +983,7 @@ pause, a thread that has just been allocating gets up to 200 microseconds to sto
 A thread in native code that does not say so is a straggler. It may be waiting for another thread, so only whoever
 wants the stop waits for it: the others are let go, the stragglers are gathered first, and the stop is tried again. Nothing is collected meanwhile. Threads
 that allocate are slowed down more and more, and a synchronous collection gives up after three seconds. "Any change" never gives up.
+In a compiled program that goes for each search with a pattern that has code in the image, however long the subject is.
 So stop the others before deferring collections. In the other order, a thread that waits for a collection holds up the stop until it gives up.
 
 ## Collection
@@ -986,7 +1030,7 @@ so a collection ends however fast the threads dirty their tables. No other pause
 On fewer than four cores, `SpaceTimeMutatorScheduler` stops the program every other millisecond while the collector marks. A group with threads is
 spared that until it has allocated a quarter of what survived the last full collection (at least 8 MB), or used half of the headroom.
 
-`SoloMarker` marks in every phase. While threads run, it blackens a batch of cells, fences once, and only then reads
+With threads, `SoloMarker` marks in every phase. Without them it never runs: it can be faster, but a collection then often takes more rounds or more memory. While threads run, it blackens a batch of cells, fences once, and only then reads
 them, their `StructureID`s included. It sets marks atomically unless `Collector::marksAloneBesideMutators()`, which it asks again whenever it has donated.
 
 Where `numberOfGCMarkers` defaults to eight (not on Apple silicon), it is raised to half of the

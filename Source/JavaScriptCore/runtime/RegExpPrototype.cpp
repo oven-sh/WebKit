@@ -1954,9 +1954,9 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoFuncMatchAll, (JSGlobalObject* globalObject,
         RETURN_IF_EXCEPTION(scope, { });
 
         auto* iterator = JSRegExpStringIterator::createWithInitialValues(vm, globalObject->regExpStringIteratorStructure());
-        iterator->setRegExp(vm, matcher->markAsSharedByThreads());
+        iterator->setRegExp(vm, matcher);
         iterator->setString(vm, string);
-        iterator->setFlags(global, fullUnicode);
+        iterator->setFlagsForOwnMatcher(global, fullUnicode);
 
         return JSValue::encode(iterator);
     }

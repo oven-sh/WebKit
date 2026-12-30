@@ -310,6 +310,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> loadMegamorphicPropertyWithThreadsThunk()
     Address offsetOfEntry(entry, OBJECT_OFFSETOF(Cache::Entry, encodedOffset));
     Address kindOfEntry(entry, OBJECT_OFFSETOF(Cache::Entry, kind));
     CCallHelpers jit;
+    jit.tagReturnAddress();
 
     auto loadTable = [&](GPRReg result) {
         jit.loadCurrentVM(result);

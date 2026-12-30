@@ -542,12 +542,13 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, fireNoThreadsWatchpointAtStart, true, Normal, "Optimized code has its forms for threads even before the first Thread."_s) \
     v(Bool, useSharedOptimizedCode, true, Normal, "With useJSThreadsJIT, a function that several VMs run is optimized once for all."_s) \
     v(Bool, forceSharedOptimizedCode, false, Normal, "Also make that kind of code for a function that only one VM has run."_s) \
-    v(Bool, useSoloMarking, true, Normal, "In a compiled program or with threads, mark without atomic instructions while no other thread can mark or mutate. With threads, that marker also works beside others"_s) \
+    v(Bool, useSoloMarking, true, Normal, "With threads, mark in batches, and without atomic instructions and fences where no other thread marks or mutates"_s) \
     v(Bool, verifySoloMarking, false, Normal, "verifyGC checks the result of solo marking, in place of each visit of the usual marker"_s) \
     v(Bool, useCollectionPacer, false, Normal, "In a compiled program, size eden by what it costs to collect, and run cheap full collections early"_s) \
     v(Unsigned, maxEdenSizePerJSThread, 32 * MB, Normal, "most bytes that each allocating thread adds to what is allocated between two collections"_s) \
     v(Unsigned, maxJSThreads, 4096, Normal, "most native threads that carry the Threads of one VMGroup"_s) \
     v(Unsigned, jsThreadCarriers, 0, Normal, "Threads that wait share a VM once there are this many. 0 is one for each core."_s) \
+    v(Bool, jsThreadsAnswerRequests, true, Normal, "Whether somebody outside of the process may be waiting for a Thread, unless the embedder knows."_s) \
     v(Unsigned, jsThreadsKeptApart, UINT_MAX, Normal, "While there are at most this many Threads, none waits for the VM of another. The default is 512, or 0 if jsThreadCarriers is set."_s) \
     v(Unsigned, jsThreadSpareCarriers, UINT_MAX, Normal, "further VMs for Threads that have waited long for their start, at most jsThreadCarriers"_s) \
     v(Unsigned, jsThreadStacksPerCarrier, 0, Normal, "stacks that the Threads of one VM take turns on, which is faster but can deadlock. With 0 each has its own addresses."_s) \

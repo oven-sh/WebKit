@@ -165,9 +165,6 @@ public:
     const std::unique_ptr<OwnLastIndices> ownLastIndices;
     RecentThreadLocals recentThreadLocals;
     std::unique_ptr<AtomicSlots> atomicSlots;
-    // See searchMayTakeLong().
-    uint32_t regionOfLastSearch { UINT32_MAX };
-    uint32_t longSearchesLeftInRegion { 0 };
 
     // For Symbol.for, by the hash of the key.
     std::array<RefPtr<WTF::SymbolImpl>, 64> recentRegisteredSymbols;
@@ -289,6 +286,11 @@ public:
     // On the root's thread, if it has not fired. No such code runs on behind the current call.
     void fireNoThreadsWatchpoint();
 
+    // While this is valid, a module's constant is folded without an invalidation point. A namespace can export one of another realm.
+    WatchpointSet& constantExportsWatchpointSet() const { return *m_constantExportsWatchpointSet; }
+    // While nothing is being compiled.
+    void setConstantExportsWatchpointSet(RefPtr<WatchpointSet>&&);
+
     bool tryPrepareForFirstThread();
     // A collection is due and there is no collector thread, and so no thread but the root's.
     void setRootMustConduct(bool value) { m_rootMustConduct.store(value, std::memory_order_relaxed); }
@@ -366,8 +368,8 @@ public:
     size_t limitOfOldCopies { 0 };
     // A function keeps its bytecode, so that has the debugger's hooks from the moment a debugger could attach.
     std::atomic<bool> generatesCodeForDebugger { false };
-    // How many threads have stored the last value of a property and not yet the structure that makes it read-only. See JSObject::replaceValueAndAttributesAtomically().
-    std::atomic<unsigned> numberOfPropertiesBecomingReadOnly { 0 };
+    // How many threads are in JSObject::replaceValueAndAttributesAtomically(), between the store of the value and that of the structure.
+    std::atomic<unsigned> numberOfAttributeChanges { 0 };
 
     // Goes up when the object gets another prototype and keeps its structure: after the store, under its lock. Other objects share the count.
     static std::atomic<unsigned>& polyProtoChanges(const JSCell*);
@@ -493,6 +495,7 @@ private:
     Condition m_didAdmitMembers;
 
     RefPtr<WatchpointSet> m_noThreadsWatchpointSet;
+    RefPtr<WatchpointSet> m_constantExportsWatchpointSet;
     std::atomic<bool> m_noThreadsWatchpointIsValid { false };
 
     std::atomic<unsigned> m_numberOfWaitingStoppers { 0 };

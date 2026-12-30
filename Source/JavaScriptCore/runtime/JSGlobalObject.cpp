@@ -2080,9 +2080,6 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::arrayIteratorNextUnderLock)].initLater([](const Initializer<JSCell>& init) {
         init.set(JSFunction::create(init.vm, init.owner, 1, "next"_s, arrayIteratorPrivateFuncNextUnderLock, ImplementationVisibility::Private));
     });
-    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::advanceArrayIteratorBehindGetter)].initLater([](const Initializer<JSCell>& init) {
-        init.set(JSFunction::create(init.vm, init.owner, 2, "next"_s, arrayIteratorPrivateFuncAdvanceBehindGetter, ImplementationVisibility::Private));
-    });
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::tryAdvanceArrayIterator)].initLater([](const Initializer<JSCell>& init) {
         init.set(JSFunction::create(init.vm, init.owner, 3, "tryAdvanceArrayIterator"_s, arrayIteratorPrivateFuncTryAdvance, ImplementationVisibility::Private));
     });
@@ -2659,21 +2656,19 @@ bool JSGlobalObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalO
                 RELEASE_ASSERT(iter != symbolTable->end(locker));
                 return iter->value;
             };
-            auto change = [&] {
-                ConcurrentJSLocker locker(symbolTable->m_lock);
-                if (descriptor.value())
-                    thisObject->variableAt(entry.scopeOffset()).set(vm, thisObject, descriptor.value());
-                find(locker).setReadOnly();
-            };
-            InlineWatchpointSet* set = nullptr;
             if (descriptor.value()) {
-                ConcurrentJSLocker locker(symbolTable->m_lock);
-                set = find(locker).watchpointSet();
+                InlineWatchpointSet* set = nullptr;
+                {
+                    ConcurrentJSLocker locker(symbolTable->m_lock);
+                    set = find(locker).watchpointSet();
+                }
+                if (set)
+                    set->invalidate(vm, VariableWriteFireDetail(thisObject, propertyName));
             }
-            if (set)
-                set->storeAndTouch(vm, VariableWriteFireDetail(thisObject, propertyName), change);
-            else
-                change();
+            ConcurrentJSLocker locker(symbolTable->m_lock);
+            if (descriptor.value())
+                thisObject->variableAt(entry.scopeOffset()).set(vm, thisObject, descriptor.value());
+            find(locker).setReadOnly();
             return true;
         }
 
@@ -2723,11 +2718,22 @@ void JSGlobalObject::endStoresToVariablesWithoutLock()
 
 void JSGlobalObject::prepareToOverrideExports()
 {
-    if (!threadsUseJIT() || m_constantExportsWatchpointSet.hasBeenInvalidated())
+    if (!threadsUseJIT())
         return;
     VM& vm = this->vm();
+    WatchpointSet& set = vm.group()->constantExportsWatchpointSet();
+    if (set.hasBeenInvalidated())
+        return;
+    {
+        // Code is installed under this lock, and only while the set is valid.
+        EngineLocker locker { EngineLock::Watchpoints };
+        if (!set.isBeingWatched()) {
+            set.fireAll(vm, "An export may be replaced");
+            return;
+        }
+    }
     StopOtherThreadsScope stopOtherThreads { vm };
-    m_constantExportsWatchpointSet.fireAll(vm, "An export may be replaced");
+    set.fireAll(vm, "An export may be replaced");
 }
 
 // https://tc39.es/ecma262/#sec-candeclareglobalfunction

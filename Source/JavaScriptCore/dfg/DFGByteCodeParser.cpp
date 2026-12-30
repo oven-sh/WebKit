@@ -3289,6 +3289,9 @@ static bool intrinsicOnElementsStaysCallWithThreads(Graph& graph, Intrinsic intr
     switch (intrinsic) {
     case ArrayPushIntrinsic:
         return graph.usesThreads() && argumentCountIncludingThis != 2;
+    case ArrayShiftIntrinsic:
+    case ArraySortIntrinsic:
+        return !graph.usesThreads();
     case ArrayConcatIntrinsic:
     case ArrayJoinIntrinsic:
     case ArraySpliceIntrinsic:
@@ -5289,8 +5292,8 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             unsigned kindFieldIndex = isMapIterator ? static_cast<unsigned>(JSMapIterator::Field::Kind) : static_cast<unsigned>(JSSetIterator::Field::Kind);
 
             // Pass true so endSpecialCase skips emitArgumentPhantoms; we emit our own
-            // intra-continuation-block Phantoms below.
-            insertChecks(true);
+            // intra-continuation-block Phantoms below. With threads it stays in one block.
+            insertChecks(!m_graph.usesThreads());
 
             VirtualRegister iteratorOperand = virtualRegisterForArgumentIncludingThis(0, registerOffset);
 
@@ -7999,9 +8002,7 @@ void ByteCodeParser::handleGetById(
         }
     }
     if (type == AccessType::GetById) {
-        // The table is faster than a chain of handlers. Those of the DFG are also a profile.
-        bool prefersTable = threadsEnabled() && m_graph.m_plan.isFTL() && getByStatus.isSlowWithoutCalls();
-        if ((prefersTable || getByStatus.isMegamorphicWithThreads()) && identifier != Identifiers::lengthAtom()) {
+        if (getByStatus.isMegamorphicWithThreads() && identifier != Identifiers::lengthAtom()) {
             data->m_cacheType = CacheType::MegamorphicWithThreads;
             set(destination, addToGraph(GetById, OpInfo(data), OpInfo(prediction), base));
             return;
@@ -14735,6 +14736,9 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         else if (comparatorNode->isFunctionAllocation())
             comparatorExecutable = comparatorNode->castOperand<FunctionExecutable*>();
     }
+    // An intrinsic would take the call of sort() for its own bytecode, and exit behind that.
+    if (m_graph.usesThreads() && comparatorFunction && (comparatorFunction->isHostFunction() || comparatorFunction->intrinsic() != NoIntrinsic))
+        comparatorFunction = nullptr;
     bool tryInlineComparator = comparatorFunction || comparatorExecutable;
 
     JSGlobalObject* globalObject = m_graph.globalObjectFor(currentNodeOrigin().semantic);
@@ -14801,7 +14805,8 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
     emitExitOK();
 
     BasicBlock* dispatcherBlock = allocateUntargetableBlock();
-    BasicBlock* fastBlock = allocateUntargetableBlock();
+    // With threads, ArraySortCompact tests the length itself.
+    BasicBlock* fastBlock = m_graph.usesThreads() ? dispatcherBlock : allocateUntargetableBlock();
     BasicBlock* slowBlock = allocateUntargetableBlock();
     BasicBlock* continuation = allocateUntargetableBlock();
 
@@ -14811,7 +14816,7 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
     addToGraph(Jump, OpInfo(dispatcherBlock));
     flushForTerminal();
 
-    {
+    if (dispatcherBlock != fastBlock) {
         m_currentBlock = dispatcherBlock;
         clearCaches();
         emitExitOK();
@@ -15005,6 +15010,11 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         m_currentBlock = innerCmpBlock;
         clearCaches();
         emitExitOK();
+        // One comparison can take long.
+        if (m_graph.usesThreads()) [[unlikely]] {
+            handleCheckTraps();
+            emitExitOK();
+        }
         keepUsesOfCurrentInstructionAlive(m_currentInstruction, m_currentIndex.checkpoint());
         Node* j = get(tmpJ);
         Node* pivot = get(tmpPivot);
@@ -15080,7 +15090,6 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         m_currentBlock = innerShift;
         clearCaches();
         emitExitOK();
-        m_currentBlock->last()->mergeFlags(NodeEndsOneOfFewTurns);
         keepUsesOfCurrentInstructionAlive(m_currentInstruction, m_currentIndex.checkpoint());
         Node* j = get(tmpJ);
         Node* current = addToGraph(GetCellButterflySlot, OpInfo(arrayMode.asWord()), get(tmpScratch), j);

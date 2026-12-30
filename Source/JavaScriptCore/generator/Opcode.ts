@@ -227,11 +227,13 @@ ${this.printArgs(arg => `        dumper->dumpOperand("${arg.name}", ${arg.fieldN
 `;
   }
 
+  // reemit() repeats the wide cases of emitWithSmallestSizeRequirement(), since instantiating that for each size takes 30 KB more.
   reemitter(): string {
     const mapped = this.printArgs(
       arg => `        auto __mapped_${arg.name} = __mapper(BytecodeOperandName::${arg.name}, ${arg.fieldName});`,
     );
     const mappedArgs = this.trailingArgs(arg => `__mapped_${arg.name}`);
+    const metadataArg = this.metadata ? `, ${this.metadata.emitterLocal.name}` : "";
     const visited = this.printArgs(arg => `        __visitor(BytecodeOperandName::${arg.name}, ${arg.fieldName});`);
     return `\
     template<typename Visitor>
@@ -246,17 +248,12 @@ ${visited}
     {
         UNUSED_PARAM(__mapper);
 ${mapped}
-        switch (__minimumSize) {
-        case OpcodeSize::Narrow:
-            emitWithSmallestSizeRequirement<OpcodeSize::Narrow, BytecodeGenerator>(gen${mappedArgs});
+        if (__minimumSize == OpcodeSize::Narrow)
+            return emitWithSmallestSizeRequirement<OpcodeSize::Narrow, BytecodeGenerator>(gen${mappedArgs});
+        ${this.metadata?.createEmitterLocal() ?? ""}
+        if (__minimumSize == OpcodeSize::Wide16 && emit<OpcodeSize::Wide16, BytecodeGenerator, NoAssert, true>(gen${mappedArgs}${metadataArg}))
             return;
-        case OpcodeSize::Wide16:
-            emitWithSmallestSizeRequirement<OpcodeSize::Wide16, BytecodeGenerator>(gen${mappedArgs});
-            return;
-        case OpcodeSize::Wide32:
-            emitWithSmallestSizeRequirement<OpcodeSize::Wide32, BytecodeGenerator>(gen${mappedArgs});
-            return;
-        }
+        emit<OpcodeSize::Wide32, BytecodeGenerator, Assert, true>(gen${mappedArgs}${metadataArg});
     }
 `;
   }

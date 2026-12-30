@@ -1023,6 +1023,11 @@ bool Closure::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Propert
 
 bool Closure::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned index, JSValue value, bool shouldThrow)
 {
+    return JSC_CALL_WITH_COPY_FOR_THREADS(putByIndexImpl, cell, globalObject, index, value, shouldThrow);
+}
+
+ALWAYS_INLINE bool Closure::putByIndexImpl(JSCell* cell, JSGlobalObject* globalObject, unsigned index, JSValue value, bool shouldThrow)
+{
     CellLocker locker { cell };
     VM& vm = globalObject->vm();
     Closure* closure = uncheckedDowncast<Closure>(cell);
