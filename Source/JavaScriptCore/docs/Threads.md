@@ -143,7 +143,7 @@ With the JIT, a queue of Threads that compute and end is fastest on one VM per c
 There is a *backlog* while more Threads are unstarted than there are cores, some VM has copied 50 functions, and only one carrier is starting Threads: if that changes twice in 300 ms, there is none for as long.
 That holds whether or not Threads are kept apart.
 
-Waiting in that queue is bad for a request, so there is no backlog during *steady input* (`Client::versionOfInput()`). Each look of the monitor that finds new input, after one that found a queue, adds 100 ms to a level
+Waiting in that queue is bad for a request, so there is no backlog during *steady input* (`Client::versionOfInput()`). Each look of the monitor that finds new input, after one that found a queue or while the input is steady, adds 100 ms to a level
 that drains in real time and holds a second at most. Above 400 ms the input is steady, and it counts as that until the Threads from that time have left their starter's queue, which may be for that of a thief. In Bun, input is data or a connection on any socket, or data from a streamed pipe or terminal.
 Reads through `node:fs` do not count, nor does the output of a child process. An embedder that cannot tell has no backlogs (`Client::mayAnswerRequests()`).
 How Threads are started would not tell: a bundler starts one whenever it has read a file, as a server does for each request.
@@ -171,7 +171,7 @@ What loses by it is a rare request to an overloaded process, and a Thread behind
 | The same while a timer keeps starting Threads that do end | 0.9 s, 0.5 s | 7 s, 3 s |
 | 64 Threads of a timer that spin until 300 older jobs have run, on four cores | 0.4 s | 6.5 s |
 
-A request that starts 64 Threads every 70 ms behind a batch has a median six to nine times that without backlogs. That also has to be fixed before the JIT is the default.
+A request that starts 64 Threads every 70 ms behind two batches at a time has a median of up to nine times that without backlogs, after its first 5 s. That has to be fixed before the JIT is the default.
 
 Spinning Threads that pass those they wait for take the cores from them. If only a remainder spins, its turns make that 2.7 s instead of 0.45 s, and on one core 18 s instead of 1.5 s. `Atomics.wait()` does not have this cost.
 
