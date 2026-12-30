@@ -1,6 +1,6 @@
 //@ slow!
 //@ skip unless $jitTests and supportsJSThreads?
-//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useDollarVM=1", "--jsThreadCarriers=1", "--jsThreadTimeSlice=4000", "--jsThreadsAnswerRequests=0")
+//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useDollarVM=1", "--jsThreadCarriers=1", "--jsThreadTimeSlice=10000", "--jsThreadsAnswerRequests=0")
 //@ run("kept-apart", "--jsThreadsKeptApart=512")
 //@ run("sharing", "--jsThreadsKeptApart=0")
 load("./resources/harness.js", "caller relative");
@@ -14,17 +14,21 @@ function work(seconds)
     for (const end = preciseTime() + seconds; preciseTime() < end;) { }
 }
 
-// Each runs for long enough that the next is overdue.
-async function fewRunAtOnceUnlessForRequests()
+// The first keeps calling functions that are new to its VM, for much longer than it takes the others to be overdue.
+async function fewStartDuringWarmUpUnlessForRequests()
 {
-    const state = { running: 0 };
-    const counts = await runAll(40, () => {
-        const count = Atomics.add(state, "running", 1) + 1;
-        work(0.15);
-        Atomics.sub(state, "running", 1);
-        return count;
+    const cold = Array.from({ length: globalThis.answersRequests ? 3000 : 500 }, (_, i) => new Function(`return ${i} // cold`));
+    cold.forEach(func => func());
+    const state = { started: 0, result: 0 };
+    await runAll(8, () => {
+        Atomics.add(state, "started", 1);
+        for (let i = 0; i < cold.length && !state.result && state.started <= 3; ++i) {
+            cold[i]();
+            work(0.001);
+        }
+        Atomics.compareExchange(state, "result", 0, state.started);
     });
-    assert(counts.sort((a, b) => a - b)[counts.length / 2] <= 3 === !globalThis.answersRequests, `at once: ${counts}`);
+    assert(state.result <= 3 === !globalThis.answersRequests, `${state.result} have started`);
 }
 
 // The first takes a quarter of the queue with it, and needs the second. The rest is refilled as it ends.
@@ -87,6 +91,6 @@ async function joinersAllStart()
 asyncTest(async () => {
     functions.forEach(func => func());
     await run(() => { });
-    for (const test of [stolenAreNotLeftBehind, fewRunAtOnceUnlessForRequests, spinnersAllStart, forkersAllStart, joinersAllStart])
+    for (const test of [fewStartDuringWarmUpUnlessForRequests, stolenAreNotLeftBehind, spinnersAllStart, forkersAllStart, joinersAllStart])
         await test();
 });

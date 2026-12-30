@@ -98,6 +98,8 @@ public:
     ThreadCarrier* carrier { nullptr };
     // With the JIT: its copies of CodeBlocks that have not been destroyed.
     std::atomic<unsigned> numberOfCopies { 0 };
+    // Only a hint for the monitor, so it orders nothing.
+    std::atomic<MonotonicTime> timeOfLastCopy { -MonotonicTime::infinity() };
     // From when it first has machine code.
     std::unique_ptr<RecentVersions> recentVersions;
 #if ENABLE(DFG_JIT)

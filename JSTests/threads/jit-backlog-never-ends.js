@@ -18,10 +18,9 @@ async function test(carriers)
         return start;
     }).asyncJoin()));
 
-    // Each earns half a second of credit. The first and the last few are no backlog.
+    // Each warms up for 50 ms, and the next is overdue 50 ms later.
     const times = starts.sort((a, b) => a - b).map(start => start - starts[0]).slice(4, -2);
-    assert(times.some((time, index) => time - times[index - 1] > 0.4), `there is no backlog on ${carriers} carriers: ${times}`);
-    assert(times.some((time, index) => time - times[index - 3] < 0.5), `they start one at a time on ${carriers} carriers: ${times}`);
+    assert(times.some((time, index) => time - times[index - 3] < 0.5), `they start too slowly on ${carriers} carriers: ${times}`);
 }
 
 asyncTest(async () => {

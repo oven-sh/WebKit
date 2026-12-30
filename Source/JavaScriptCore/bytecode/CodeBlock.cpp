@@ -1040,6 +1040,7 @@ NEVER_INLINE CodeBlock* CodeBlock::createCopyForThread(VM& vm, JSScope* scope)
         if (copy->sharedBaselineCode())
             copy->jitSoon();
         vm.groupMember()->numberOfCopies.fetch_add(1, std::memory_order_relaxed);
+        vm.groupMember()->timeOfLastCopy.store(MonotonicTime::now(), std::memory_order_relaxed);
     }
 #endif
     if (Debugger* debugger = globalObject()->debugger()) [[unlikely]]

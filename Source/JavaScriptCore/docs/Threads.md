@@ -140,46 +140,21 @@ once a carrier could not be made or as many have been terminated. A long native 
 ### Backlogs
 
 With the JIT, a queue of Threads that compute and end is fastest on one VM per core. Each further one has to warm up, and each Thread that has started keeps its data alive.
-There is a *backlog* while more Threads are unstarted than there are cores, some VM has copied 50 functions, and only one carrier is starting Threads: if that changes twice in 300 ms, there is none for as long.
-That holds whether or not Threads are kept apart.
+There is a *backlog* while more Threads are unstarted than there are cores, and some VM has copied 50 functions. That holds whether or not Threads are kept apart.
 
-Waiting in that queue is bad for a request, so there is no backlog during *steady input* (`Client::versionOfInput()`). Each look of the monitor that finds new input, after one that found a queue or while the input is steady, adds 100 ms to a level
-that drains in real time and holds a second at most. Above 400 ms the input is steady, and it counts as that until the Threads from that time have left their starter's queue, which may be for that of a thief. In Bun, input is data or a connection on any socket, or data from a streamed pipe or terminal.
-Reads through `node:fs` do not count, nor does the output of a child process. An embedder that cannot tell has no backlogs (`Client::mayAnswerRequests()`).
-How Threads are started would not tell: a bundler starts one whenever it has read a file, as a server does for each request.
+**A backlog gets no further VM while one is warming up on each core.** A VM that runs is warming up for 10 ms after it has copied a function. It is then neither stuck for running long nor engrossed.
+While there are enough of them and nothing is on offer, no Thread is overdue, for up to a second at a time. The order of Threads does not change.
 
-- **Credit.** Any other carrier *works off* the backlog while it runs and has credit. Each function that it copies in a Thread's first second adds a time slice, up to 100 ms. Taking the next Thread, after one has ended
-  or as the backlog begins, sets it to a slice for each copy of the fullest VM, up to 300 ms. A Thread that spins until another has started earns none.
-- Such a carrier is neither stuck for running long nor engrossed. While there is one for each core and nothing is on offer, no Thread is overdue. One that blocks is replaced as ever.
-  It takes more if Threads do not end: one for each carrier that is out of credit and has ended no Thread during the backlog, less one for each Thread that has ended.
-- What is queued on a carrier that neither is the starter nor works off the backlog is *left behind*. Thieves prefer it, and it still becomes overdue, after a second and one at a time.
-- The first 16 Threads that are started after some input, or in a timer's turn, are *urgent* if the first finds a queue, which holds up to 128 such. They get three of four turns on the carriers that run anyway, and at most three pass the oldest of their queue. If none has been taken for 20 ms, the first is overdue,
-  unless more than 64 wait or no other is ahead. They go first for as long again as the backlog has lasted, up to two seconds.
-- What is started behind those 16, until the next such event or an empty queue, is the event's *remainder*. A carrier gives half of its time to one remainder after another, a new one first, and half to the older Threads, with which a new carrier begins.
-  A remainder gets no turn while its Threads keep half of the cores busy.
-  So a request waits in proportion to its own work, not to the length of the queue. A remainder is never overdue, since it may be a whole build. Each of its Threads costs about 0.1 µs more.
+- The VM notes the time itself, so a late look of the monitor, as with the 15 ms timer of Windows, does not prolong a warm-up. One that waits out a long time slice of the system stops counting, and VMs are then added as without this rule.
+- Waiting in that queue is bad for a request. So there are no more backlogs once input has come (`Client::versionOfInput()`), or a timer has started a Thread, while that many were unstarted.
+  In Bun, input is data or a connection on any socket, or data from a streamed pipe or terminal. Reads through `node:fs` do not count, nor does the output of a child process.
+  An embedder that cannot tell has no backlogs (`Client::mayAnswerRequests()`).
 
-Any other Thread waits for all that are ahead of it. A request that awaits something waits for those that others start meanwhile. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
-Threads that each take longer than that still get a VM each, and so may those of several starters.
+Babel with a Thread for each file saves about a third of its time and memory on four cores. On one or two it gains little.
+The price is that the last Thread starts later. Behind 32 that run Prettier, it waits 1.1 s instead of 0.2 s on four cores, and 3.6 s on one.
+To wait also while Threads keep ending halves the time of Babel on one core, but made Threads that spin for each other up to ten times slower. Letting requests pass the queue did the same to those that spin for older ones.
 
-What loses by it is a rare request to an overloaded process, and a Thread behind others that never end.
-
-| What waits | Without backlogs | With |
-| --- | --- | --- |
-| A rare Fastify request that starts 20 Threads behind 256 jobs: the median, and the slowest | 20 ms, 1.4 s | 55 ms, 0.7 s |
-| A rare request beside 8 long ones, in the first 5 s of load | 82 ms | 303 ms |
-| The last of 64 busy Threads that never end, on one core, and on four | 0.5 s, 0.55 s | 2 s, 1 s |
-| The same while a timer keeps starting Threads that do end | 0.9 s, 0.5 s | 7 s, 3 s |
-| 64 Threads of a timer that spin until 300 older jobs have run, on four cores | 0.6 s | 3.8 s |
-
-A request that starts 64 Threads every 70 ms behind two batches at a time has a median of up to nine times that without backlogs, after its first 5 s. That has to be fixed before the JIT is the default.
-
-Spinning Threads that pass those they wait for take the cores from them. All 16 urgent ones can, which on one core makes 2 s of work take 30 s. A remainder doubles the time, or triples it if Threads share carriers. `Atomics.wait()` does not have this cost.
-
-Beside 32 long requests the second row takes up to 1.2 s. A short Thread that neither input nor a timer has started can wait for seconds. A limit of 1 to 3 s on every wait made a build on one core twice as slow.
-A build during steady input is as slow as without backlogs, and input every 300 ms can double its time and memory on one core. A queue that a timer refills gets further VMs until its first Threads have all started: 8 on one core, for a queue of 24.
-
-The JIT can also make short requests to an overloaded server wait longer. Outside a backlog, `watch()` replaces a carrier once one Thread has run for 100 ms. Jobs that end just before that get no further carriers, so others queue behind them.
+The JIT can also make short requests to an overloaded server wait longer. Unless it warms up for a backlog, `watch()` replaces a carrier once one Thread has run for 100 ms. Jobs that end just before that get no further carriers, so others queue behind them.
 With Fastify on four cores and 32 long requests at a time, the median of a short one was 323 ms, and 80 ms if the long ones did more work. A lower limit only moves the case to shorter jobs.
 
 ### What Threads of one carrier still share
