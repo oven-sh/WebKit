@@ -14148,7 +14148,10 @@ void SpeculativeJIT::emitRegExpTestDirectJITCall(GPRReg globalObjectGPR, GPRReg 
     andPtr(TrustedImmPtr(RegExpObject::regExpMask), regExpGPR);
     if (m_graph.usesThreads())
         operationCases.append(SharedBuiltins::replaceByCopyOfThread(*this, &vm(), regExpGPR, charactersGPR, lengthGPR));
-    load64(Address(baseGPR, RegExpObject::offsetOfLastIndex()), startGPR);
+    if (m_graph.usesThreads())
+        operationCases.append(SharedBuiltins::loadLastIndexForTypeCheck(*this, &vm(), baseGPR, startGPR, lengthGPR));
+    else
+        load64(Address(baseGPR, RegExpObject::offsetOfLastIndex()), startGPR);
     operationCases.append(branchIfNotInt32(startGPR));
 
     if (filter.checksMinimumSize()) {

@@ -636,11 +636,22 @@ JumpList loadLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg re
     return slowCases;
 }
 
+// Nothing can tell which value is converted, unless the thread's own is a cell.
+JumpList loadLastIndexForTypeCheck(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg result, GPRReg scratch)
+{
+    loadGroupMember(jit, vm, scratch);
+    jit.loadPtr(Address(scratch, OBJECT_OFFSETOF(VMGroupMember, ownLastIndices)), scratch);
+    jit.load64(Address(object, RegExpObject::offsetOfLastIndex()), result);
+    return jit.branchTest8(CCallHelpers::NonZero, Address(scratch, OwnLastIndices::offsetOfMayHoldCells()));
+}
+
 JumpList loadLastIndexForSearch(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg isGlobalOrSticky, GPRReg result, GPRReg scratch)
 {
-    jit.load64(Address(object, RegExpObject::offsetOfLastIndex()), result);
-    Jump done = jit.branchTest32(CCallHelpers::Zero, isGlobalOrSticky);
-    JumpList slowCases = branchIfNotSharedByThreads(jit, object, scratch);
+    Jump needsValue = jit.branchTest32(CCallHelpers::NonZero, isGlobalOrSticky);
+    JumpList slowCases = loadLastIndexForTypeCheck(jit, vm, object, result, scratch);
+    Jump done = jit.jump();
+    needsValue.link(&jit);
+    slowCases.append(branchIfNotSharedByThreads(jit, object, scratch));
     slowCases.append(branchIfNoRecentLastIndex(jit, vm, object, scratch, result));
     jit.load64(recentLastIndex(result), result);
     done.link(&jit);
@@ -1015,7 +1026,8 @@ Form formOf(Graph& graph, Node* node)
         variant = node->child1().useKind() == WeakMapObjectUse;
         FORM(4, false, return findInWeakTable(jit, r.variant, r[1], r[2], r[3], r[0], { r[4], r[5], r[6], r[7] }));
     case GetRegExpObjectLastIndex:
-        FORM(1, false, return loadLastIndex(jit, r.runningVM, r[1], r[0], r[2]));
+        variant = node->getsLastIndexOnlyForTypeCheck();
+        FORM(1, false, return (r.variant ? loadLastIndexForTypeCheck : loadLastIndex)(jit, r.runningVM, r[1], r[0], r[2]));
     case SetRegExpObjectLastIndex:
         FORM(1, true, return storeLastIndex(jit, r.runningVM, r[1], r[2], r[0], r[3]));
     case ClaimGenerator:

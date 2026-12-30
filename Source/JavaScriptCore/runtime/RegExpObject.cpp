@@ -400,6 +400,14 @@ JSValue RegExpObject::lastIndexOfCurrentThread() const
     return m_lastIndex.get();
 }
 
+JSValue RegExpObject::lastIndexForSearchOfCurrentThread() const
+{
+    assumeThreadsEnabledIs<true>();
+    if (JSValue word = m_lastIndex.get(); !storedRegExp()->globalOrSticky() && word.isNumber() && !vm().groupMember()->ownLastIndices->mayHoldCells())
+        return word;
+    return lastIndexOfCurrentThread();
+}
+
 // A property that cannot change has one value for all threads: the one that this thread sees.
 void RegExpObject::setLastIndexIsNotWritableWithThreads()
 {

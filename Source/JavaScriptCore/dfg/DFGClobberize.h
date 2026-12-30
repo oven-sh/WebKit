@@ -2116,7 +2116,8 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
 
     case GetRegExpObjectLastIndex:
         read(RegExpObject_lastIndex);
-        def(HeapLocation(RegExpObjectLastIndexLoc, RegExpObject_lastIndex, node->child1()), LazyNode(node));
+        if (!node->getsLastIndexOnlyForTypeCheck())
+            def(HeapLocation(RegExpObjectLastIndexLoc, RegExpObject_lastIndex, node->child1()), LazyNode(node));
         return;
 
     case SetRegExpObjectLastIndex:

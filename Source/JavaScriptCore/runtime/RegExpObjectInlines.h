@@ -215,7 +215,7 @@ ALWAYS_INLINE unsigned getRegExpObjectLastIndexAsUnsigned(JSGlobalObject* global
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    JSValue jsLastIndex = regExpObject->getLastIndex();
+    JSValue jsLastIndex = regExpObject->getLastIndex<RegExpObject::IsForSearch::Yes>();
     unsigned lastIndex;
     if (jsLastIndex.isUInt32()) [[likely]] {
         lastIndex = jsLastIndex.asUInt32();

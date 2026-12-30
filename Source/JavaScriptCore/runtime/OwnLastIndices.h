@@ -43,6 +43,8 @@ public:
     Recent* recentEntries() LIFETIME_BOUND { return m_recent.data(); }
     static constexpr ptrdiff_t offsetOfRecent() { return OBJECT_OFFSETOF(OwnLastIndices, m_recent); }
     static constexpr ptrdiff_t offsetOfMayHaveOthers() { return OBJECT_OFFSETOF(OwnLastIndices, m_mayHaveOthers); }
+    static constexpr ptrdiff_t offsetOfMayHoldCells() { return OBJECT_OFFSETOF(OwnLastIndices, m_mayHoldCells); }
+    bool mayHoldCells() const { return m_mayHoldCells; }
 
     Recent* findRecent(const JSCell* regExp) LIFETIME_BOUND
     {
