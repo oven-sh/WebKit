@@ -381,16 +381,8 @@ void JITWorklist::suspendAllThreads() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
         m_isSuspended = true;
         publishDemand(locker);
     }
-    suspendRemainingThreads();
-}
-
-void JITWorklist::suspendRemainingThreads() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
-{
     Vector<CheckedRef<JITWorkerSlot>, 8> busySlots;
     for (CheckedRef slot : m_slots) {
-        if (slot->m_isSuspended)
-            continue;
-        slot->m_isSuspended = true;
         if (!slot->m_rightToRun.tryLock())
             busySlots.append(WTF::move(slot));
     }
@@ -398,43 +390,8 @@ void JITWorklist::suspendRemainingThreads() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
         slot->m_rightToRun.lock();
 }
 
-bool JITWorklist::trySuspendThreadsWithin(Seconds patience) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
-{
-    // A thread that does nothing but suspend the compilers has it only until they are at safepoints.
-    if (!m_suspensionLock.tryLock())
-        return false;
-    const MonotonicTime deadline = MonotonicTime::now() + patience;
-    Locker locker { m_lock };
-    m_isSuspended = true;
-    publishDemand(locker);
-    m_threadsStayAtSafepoints.store(true);
-    for (;;) {
-        bool areAllSuspended = true;
-        for (CheckedRef slot : m_slots) {
-            if (!slot->m_isSuspended)
-                slot->m_isSuspended = slot->m_rightToRun.tryLock();
-            areAllSuspended &= slot->m_isSuspended;
-        }
-        MonotonicTime now = MonotonicTime::now();
-        if (areAllSuspended || now >= deadline)
-            break;
-        // One that has finished its plan announces nothing.
-        m_threadCameToSafepoint.waitUntil(m_lock, std::min(deadline, now + 200_us));
-    }
-    m_threadsStayAtSafepoints.store(false);
-    m_threadsMayLeaveSafepoints.notifyAll();
-    return true;
-}
-
 void JITWorklist::lockRightToRun(JITWorkerSlot& slot) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
-    if (m_threadsStayAtSafepoints.load()) [[unlikely]] {
-        HelperThreadPool::BlockingScope blockingScope(*this);
-        Locker locker { m_lock };
-        m_threadCameToSafepoint.notifyOne();
-        while (m_threadsStayAtSafepoints.load())
-            m_threadsMayLeaveSafepoints.wait(m_lock);
-    }
     if (slot.m_rightToRun.tryLock())
         return;
     HelperThreadPool::BlockingScope blockingScope(*this);
@@ -444,10 +401,8 @@ void JITWorklist::lockRightToRun(JITWorkerSlot& slot) WTF_IGNORES_THREAD_SAFETY_
 NEVER_INLINE void JITWorklist::resumeAllThreads() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
     JSC_REMOVABLE_DEFINITION(JIT, &JITWorklist::resumeAllThreads);
-    for (CheckedRef slot : m_slots) {
-        if (std::exchange(slot->m_isSuspended, false))
-            slot->m_rightToRun.unlock();
-    }
+    for (CheckedRef slot : m_slots)
+        slot->m_rightToRun.unlock();
     {
         Locker locker { m_lock };
         m_isSuspended = false;
