@@ -663,26 +663,6 @@ void adoptForLoop(VM& vm, JSCell* array)
     tryTagForJIT(vm, array, false);
 }
 
-bool tryOpenForAtomics(VM& vm, JSCell* cell)
-{
-    OwnershipWords& words = vm.ownership();
-    words.random = words.random * 1664525 + 1013904223;
-    if (words.tag == NoTag || words.random >> 28)
-        return false;
-    setAgainIfPaid(s_openCellsStayOpen);
-    catchUpWithWatchpoints(words);
-    if (vm.heap.mutatorShouldBeFenced() || s_openCellsStayOpen.hasFired || !s_openCellsStayOpen.maySetAgain() || tagOf(cell) == SharedWrite)
-        return false;
-
-    CellLocker locker { cell };
-    // A loop could hold its elements.
-    if (hasIndexedProperties(cell->indexingType()))
-        return false;
-    vm.writeBarrier(cell);
-    int tag = tagOf(cell);
-    return tag != BeingTaken && tryChangeTag(cell, tag, SharedWrite);
-}
-
 void reviewWrite(VM& vm, JSCell* cell, bool isShared)
 {
     OwnershipWords& words = vm.ownership();

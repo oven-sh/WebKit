@@ -715,29 +715,15 @@ private:
     Vector<Loan> m_loans;
 };
 
-static constinit thread_local bool s_spinsLong;
-static constinit std::array<std::atomic<uint16_t>, 61> s_sleepersThatSpinLong;
-
 static Outcome waitFor(Entry& entry, Kind kind, Awaited awaited, NOESCAPE const Invocable<bool()> auto& attempt)
 {
-    // Threads that spin with Atomics outlast the wake of one of them. If they queued behind it, they would keep each other asleep.
-    auto* sleepers = s_spinsLong ? &s_sleepersThatSpinLong[(std::bit_cast<uintptr_t>(entry.word) >> 4) % s_sleepersThatSpinLong.size()] : nullptr;
-    for (unsigned round = 0, yields = 0; round < 16; ++round) {
+    for (unsigned round = 0; round < 16; ++round) {
         if (attempt())
             return Outcome::Acquired;
         spinLoopPause(std::min(1u << round, 64u));
-        if (sleepers && sleepers->load(std::memory_order_relaxed) && ++yields < 300) [[unlikely]] {
-            Thread::yield();
-            round = 0;
-        }
     }
     Waiter waiter { entry, kind, awaited };
-    if (sleepers)
-        ++*sleepers;
-    Outcome outcome = WaitingRoom::singleton().wait(waiter, attempt);
-    if (sleepers)
-        --*sleepers;
-    return outcome;
+    return WaitingRoom::singleton().wait(waiter, attempt);
 }
 
 static void release(Entry& entry, MayStayAway mayStayAway = MayStayAway::No)
@@ -1526,11 +1512,6 @@ void ThreadLocks::lock(Word& word, Kind kind)
     ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::validateOrder(word, kind);
     ThreadLocksInternal::lock(word, kind);
-}
-
-void ThreadLocks::setSpinsLong(bool spinsLong)
-{
-    ThreadLocksInternal::s_spinsLong = spinsLong;
 }
 
 bool ThreadLocks::tryLock(Word& word, Kind kind)
