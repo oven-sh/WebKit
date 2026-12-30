@@ -982,7 +982,9 @@ public:
         }
 
         if (value.isNode() && value.asNode() == m_node) {
-            if (m_leavesReloads && m_node->op() != GetValidatedButterfly) [[unlikely]] {
+            if (m_leavesReloads && m_node->op() == GetValidatedButterfly) [[unlikely]]
+                m_graph.m_sharedHeap.exitForOtherButterfly = FailedReload;
+            else if (m_leavesReloads) [[unlikely]] {
                 if (!match.isNode() || m_node->hasDoubleResult() || !SharedHeap::mayCompareWithOlderValue(m_graph, m_node))
                     return;
                 SharedHeap::insertReload(m_graph, m_insertionSet, m_nodeIndex, m_node->origin, m_node, match.asNode());
