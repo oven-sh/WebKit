@@ -179,7 +179,8 @@ SpeculatedType speculatedResultTypeForCallFFI(DFG::Node* node)
         return SpecBoolean;
     case Type::Float:
     case Type::Double:
-        return SpecBytecodeDouble;
+        // With threads the profiles are of the host function, which returns a whole number as an int32. A double would exit without end.
+        return threadsEnabled() ? SpecBytecodeNumber : SpecBytecodeDouble;
     case Type::Void:
         return SpecOther;
     case Type::Int64:

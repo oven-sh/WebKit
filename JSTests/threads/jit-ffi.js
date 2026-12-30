@@ -35,6 +35,22 @@ const tests = {
         });
     },
 
+    // Every tier gives a whole number as an int32, or code that has been compiled for one would keep exiting.
+    floats() {
+        const echoDouble = bind("ffi_echo_f64", ["f64"], "f64"), echoFloat = bind("ffi_echo_f32", ["f32"], "f32");
+        const values = [0, -0, 1, -1, 0.5, 2 ** 31, -(2 ** 31), NaN, Infinity], table = [0, 1, 2, 3];
+        runOptimized(i => {
+            const value = values[i % values.length];
+            assert(Object.is(echoDouble(value), value), `${value} as a double`);
+            assert(Object.is(echoFloat(value), value), `${value} as a float`);
+            return currentTier() >= requiredTier;
+        });
+        runOptimized(i => {
+            shouldBe(table[echoDouble(i & 3)] + table[echoFloat(i & 3)], 2 * (i & 3));
+            return currentTier() >= requiredTier;
+        });
+    },
+
     // A callback runs on its caller's Thread, and can collect, throw and change what the caller has loaded.
     callbacks() {
         const call = bind("ffi_call_cb_i32", ["function", "i32"], "i32");
@@ -77,7 +93,7 @@ const tests = {
 
         // Compiles a new function for addresses, and lets it wait once with the given pointer.
         let number = 0;
-        function waitOnce(flag, pointer, meanwhile) {
+        function waitOnce(flag, pointer, meanwhile, viewOfFlag = () => flag) {
             const base = { folded: 1 }, object = Object.create(base), unused = newFlag(), addressOfUnused = addressOf(unused);
             const wait = new Function("call", "address", "object", "note", `return function wait${++number}(pointer, count, seconds) {
                 note(currentTier());
@@ -97,10 +113,13 @@ const tests = {
                 }
             });
             until(() => Atomics.load(flag, 0) || hasEnded);
-            meanwhile();
-            base.folded = 100;
-            fullGC();
-            Atomics.store(flag, 0, 2);
+            try {
+                meanwhile();
+                base.folded = 100;
+                fullGC();
+            } finally {
+                Atomics.store(viewOfFlag(), 0, 2);
+            }
             shouldBe(watcher.join(), 144);
         }
 
@@ -112,10 +131,12 @@ const tests = {
 
         // A buffer is pinned also where the code has only seen addresses.
         const flag = new Uint32Array(1 << 16);
+        // If it is not, the call waits on the bytes of the new buffer.
+        let moved;
         waitOnce(flag, flag, () => {
-            flag.buffer.transfer(0);
+            moved = flag.buffer.transfer();
             shouldBe(flag.length, 1 << 16);
-        });
+        }, () => flag.length ? flag : new Uint32Array(moved));
         callback.close();
     },
 };

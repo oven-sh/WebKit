@@ -16723,6 +16723,10 @@ IGNORE_CLANG_WARNINGS_END
             ensureStillAliveHere(keepAliveValues);
 
         TypedPointer returnSlot = slotPointer(nativeArgumentCount);
+        if (threadsEnabled() && (returnType == FFI::Type::Double || returnType == FFI::Type::Float)) [[unlikely]] {
+            setJSValue(vmCall(Int64, operationFFIBoxSlot, weakPointer(globalObject), m_out.constInt32(static_cast<int32_t>(returnType)), m_out.load64(returnSlot), m_out.int32Zero));
+            return;
+        }
         switch (returnType) {
         case FFI::Type::Void:
             setJSValue(m_out.constInt64(JSValue::encode(jsUndefined())));
