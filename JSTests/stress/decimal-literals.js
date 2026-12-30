@@ -205,7 +205,8 @@ shouldThrow(() => eval("/*\u4e00*/01m"), SyntaxError);
     }
 }
 
-// The atom of the digits may have 16 bits a character. The texts are put together, or this file would make atoms of them first.
+// The digits are first met as a key of 16 bits a character. Without USE(BUN_JSC_ADDITIONS), their atom has as many.
+// The texts are put together, or this file would make atoms of them first.
 {
     const digits = ["86", "42"].join("."), keys = { };
     keys[$vm.make16BitStringIfPossible(digits)] = keys[$vm.make16BitStringIfPossible("-" + digits + "1")] = true;

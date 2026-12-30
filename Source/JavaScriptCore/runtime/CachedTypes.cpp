@@ -2360,8 +2360,8 @@ public:
 
 private:
     // What is actually stored for a given string: well-known symbols are stored by their description minus "Symbol.",
-    // and Latin-1 contents are stored 8-bit even if this process's atom for them happens to be 16-bit (an equal 16-bit
-    // string was atomized first), since that is not a property of the source.
+    // and Latin-1 contents are stored 8-bit even if the string, which is then no atom, happens to be 16-bit, since that is
+    // not a property of the source.
     struct Shape {
         explicit Shape(const StringImpl& string)
             : characters(const_cast<StringImpl*>(&string))
