@@ -5891,6 +5891,7 @@ JSC_DEFINE_HOST_FUNCTION(functionToCacheableDictionary, (JSGlobalObject* globalO
 JSC_DEFINE_HOST_FUNCTION(functionForgetOverriddenExports, (JSGlobalObject* globalObject, CallFrame*))
 {
     DollarVMAssertScope assertScope;
+    RELEASE_ASSERT(!Options::useConcurrentJIT());
     VMGroup* group = globalObject->vm().group();
     if (threadsUseJIT() && group->constantExportsWatchpointSet().hasBeenInvalidated())
         group->setConstantExportsWatchpointSet(WatchpointSet::create(IsWatched));
