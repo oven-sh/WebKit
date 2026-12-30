@@ -2002,7 +2002,7 @@ bool ByteCodeParser::isInLoop(CodeBlock* codeBlock, const ICStatusMap& caches, B
                 mark(0, instructions.size());
                 break;
             }
-            extractStoredJumpTargetsForInstruction(codeBlock, instruction, [&](int32_t distance) {
+            extractStoredJumpTargetsForInstruction(codeBlock, instruction, [&](int32_t distance) NEVER_INLINE {
                 if (distance < 0 && instructions.at(instruction.offset() + distance)->opcodeID() == op_loop_hint)
                     mark(instruction.offset() + distance, instruction.offset());
             });
@@ -9023,6 +9023,10 @@ void ByteCodeParser::parseBlock(unsigned limit)
             // Normally we wouldn't be allowed to exit here, but in this case we'd
             // only be re-initializing the locals and resetting the scope register
             emitExitOK();
+
+            // Another thread can collect at this poll, and ShadowChicken then reads the scope from the frame.
+            if (m_graph.needsScopeRegister() && threadsEnabled()) [[unlikely]]
+                processSetLocalQueue();
 
             handleCheckTraps();
             if (m_graph.usesThreads() && (inlineCallFrame() || m_graph.pollsInPrologue()))

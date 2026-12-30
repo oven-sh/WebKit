@@ -297,7 +297,7 @@ static void emitFindPlaces(CCallHelpers& jit, auto table, GPRReg object, GPRReg 
 }
 
 // An own property in the first place takes no branch.
-MacroAssemblerCodeRef<JITThunkPtrTag> loadMegamorphicPropertyWithThreadsThunk()
+COMPILE_FOR_SIZE MacroAssemblerCodeRef<JITThunkPtrTag> loadMegamorphicPropertyWithThreadsThunk()
 {
     using Cache = MegamorphicCacheWithThreads;
     using Address = CCallHelpers::Address;

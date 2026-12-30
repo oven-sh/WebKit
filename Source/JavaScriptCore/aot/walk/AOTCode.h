@@ -587,7 +587,8 @@ private:
     std::array<uint32_t, numberOfInlineWords> m_words { };
 public:
     uint32_t position { noPosition };
-    uint32_t inlineFrame : 24 { 0 };
+    uint32_t inlineFrame : 23 { 0 };
+    uint32_t sharedBit : 1 { false }; // Here, because a read of inlineFrame needs a mask anyway.
     uint32_t flags : 8 { 0 };
     uint8_t isTailCall : 1 { false };
     uint8_t isPartOfConstruction : 1 { false };
@@ -609,8 +610,7 @@ private:
 };
 
 struct Operation : Instruction {
-    Representation representation : 7 { Representation::Unchosen };
-    uint8_t sharedBit : 1 { false };
+    Representation representation { Representation::Unchosen };
     Opcode opcode { Opcode::Undefined };
     TypeID type;
     ValueID previous;
@@ -673,7 +673,6 @@ private:
 struct Terminator : Instruction {
     TerminatorKind kind { TerminatorKind::Unreachable };
     bool isSet { false };
-    bool sharedBit { false };
     EdgeID firstEdge;
     uint32_t numberOfEdges { 0 };
 
