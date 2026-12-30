@@ -82,6 +82,9 @@ static void prepareLazyStateOfInlineCandidates(VM& vm, CodeBlock* codeBlock, Cod
     if (CodeBlock* replacement = rootBaseline->replacement(); replacement && JITCode::isOptimizingJIT(replacement->jitType()))
         push(replacement, 0);
 
+    // There, ByteCodeParser::inliningCost() goes deeper for what makes an object.
+    bool hasDecimals = profiledDFGCodeBlock && profiledDFGCodeBlock->learnsFromExitSitesAlone();
+    unsigned maximumDepth = hasDecimals ? maximumInliningDepthForHoldersOfDecimals() : Options::maximumInliningDepth();
     Vector<std::pair<JSCell*, CodeSpecializationKind>, 16> callees;
     // Breadth-first, so a block reachable at several depths is expanded at its shallowest.
     for (unsigned blocksVisited = 0; blocksVisited < worklist.size(); ++blocksVisited) {
@@ -89,7 +92,7 @@ static void prepareLazyStateOfInlineCandidates(VM& vm, CodeBlock* codeBlock, Cod
         entry.block->baselineAlternative()->prepareLazyStateForConcurrentCompilation();
         if (blocksVisited + 1 >= Options::maximumGlobalInliningPlanSites())
             break;
-        if (entry.depth + 1 >= Options::maximumInliningDepth())
+        if (entry.depth + 1 >= maximumDepth)
             continue; // InliningPlan::priceCandidate rejects depth >= maximumInliningDepth, where the root's callees are depth 1
 
         callees.shrink(0);

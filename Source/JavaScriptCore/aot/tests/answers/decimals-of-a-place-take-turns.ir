@@ -1,0 +1,391 @@
+# A result that is alive behind the next, one that meets what is read, and variables of two scopes.
+# const zero = new Decimal(0), own = []; for (const text of ["0.25", "0.75", "1.5", "2.5", "0.05", "0.95"]) own.push(new Decimal(text)); const sum = { total: zero }; function again(o, l) { o.total = zero; let n = 0; for (let i = 0; i < l.length; i++) { const t = o.total.add(l[i]); o.total = t; o.total = t.add(l[0]); if (t.equals(l[0])) n++; } return [n, o.total]; } function met(o, l, p) { o.total = zero; let n = 0; for (let i = 0; i < l.length; i++) { const t = o.total.add(l[i]); let either; if (i === 2) either = t; else { o.total = t; n++; p.total = zero; either = o.total; } if (either.equals(l[3])) n += 10; } return [n, o.total]; } function scopes(l) { let up = zero; const inner = () => { let down = zero; globalThis.down = () => down; for (let i = 0; i < l.length; i++) { up = up.add(l[i]); down = down.subtract(l[i]); } return [up, down]; }; globalThis.inner = inner; return inner(); } function narrowed(o, l) { o.total = zero; let kept; for (let i = 0; i < l.length; i++) { const t = o.total; if (typeof t === "object" && t !== null) { if (i === 2) kept = t; o.total = t.add(l[i]); } } return [kept, o.total]; } function some(o, l) { o.total = o.other = zero; for (let i = 0; i < l.length; i++) { if (i === 1) { const t = o.total.add(l[i]); o.total = t; o.other = t; } else o.total = o.total.add(l[i]); } return [o.other, o.total]; } sink(() => again(sum, own), () => met(sum, own, { total: zero }), () => scopes(own), () => narrowed(sum, own), () => some(sum, own));
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalsReused = 3
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (...all) => { const amounts = () => { const all = []; for (const text of ["0.25", "0.75", "1.5", "2.5", "0.05", "0.95"]) all.push(new Decimal(text)); return all; }, seen = [], show = f => { const ids = new Map, texts = []; seen.length = 0; try { for (const x of f()) seen.push(x); } catch (error) { seen.push(error.name ?? error); } for (const x of seen) { if (!ids.has(x)) ids.set(x, ids.size); texts.push(ids.get(x) + ":" + String(x)); } print(texts.join(" ")); }; for (const f of all) show(f); };
+# CHECK: 0:1 1:7.5
+# CHECK-NEXT: 0:15 1:4.5
+# CHECK-NEXT: 0:6 1:-6
+# CHECK-NEXT: 0:1 1:6
+# CHECK-NEXT: 0:1 1:6
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+layout L0 module=m0 fields=[{key="total" declared={type=anything} flags=[IsRequired]}] place=147 ownFieldCount=1
+layout L1 kind=Environment module=m0 fields=[{key=@"0" declared={type=anything|absent flags=[IsExpected]} variableName="up"}] place=41 ownFieldCount=1
+layout L2 kind=Environment module=m0 fields=[{key=@"0" declared={type=anything|absent flags=[IsExpected]} variableName="down"}] place=48 ownFieldCount=1
+variable g0 name="again" module=m0 declared={type=f1 flags=[IsFromCompiler]} initialization=Function function=f1 flags=[IsImmutable] place=1
+variable g1 name="met" module=m0 declared={type=f2 flags=[IsFromCompiler]} initialization=Function function=f2 flags=[IsImmutable] place=2
+variable g2 name="scopes" module=m0 declared={type=f3 flags=[IsFromCompiler]} initialization=Function function=f3 flags=[IsImmutable] place=3
+variable g3 name="narrowed" module=m0 declared={type=f4 flags=[IsFromCompiler]} initialization=Function function=f4 flags=[IsImmutable] place=4
+variable g4 name="some" module=m0 declared={type=f5 flags=[IsFromCompiler]} initialization=Function function=f5 flags=[IsImmutable] place=5
+variable g5 name="zero" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=6
+variable g6 name="own" module=m0 declared={type=absent|Array flags=[IsExpected]} flags=[IsImmutable] place=7
+variable g7 name="sum" module=m0 declared={type=undefined|null|absent|L0 flags=[IsExpected]} flags=[IsImmutable] place=8
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="Decimal" [isFreeName]
+    v2 = Integer
+    v3 = Construct v1, -, v2 calleeName="Decimal" @17 @13
+    PutModuleVariable v3 variable=g5
+    v5 = Data data=d0
+    PutModuleVariable v5 variable=g6
+    v7 = Data data=d1
+    v8 = IteratorOpen v7
+    Jump -> next b1()
+  b1():
+    LoopHint
+    v10 = IteratorResume v8
+    v11 = ResultAt v10
+    v12 = ResultAt v10 index=1
+    Branch v11 -> taken b2(), notTaken b3()
+  b2():
+    v13 = NewObject -, v3 layout=L0 fields=[0]
+    v14 = FinishObject v13
+    PutModuleVariable v14 variable=g7
+    v16 = Builtin builtin=GlobalThis
+    v17 = PropGet v16 key="sink" [isFreeName]
+    v18 = NewClosure function=f6
+    v19 = NewClosure function=f7
+    v20 = NewClosure function=f8
+    v21 = NewClosure function=f9
+    v22 = NewClosure function=f10
+    v23 = Call v17, -, v18, v19, v20, v21, v22 calleeName="sink" @1348
+    v24 = Undefined
+    Return v24
+  b3():
+    Jump -> next b4()
+  b4() handler=b5():
+    v25 = Convert v12 declared={type=undefined|null|string flags=[IsExpected]}
+    v26 = PropGet v5 key="push" @106
+    v27 = Builtin builtin=GlobalThis
+    v28 = PropGet v27 key="Decimal" [isFreeName]
+    v29 = Construct v28, -, v25 calleeName="Decimal" @119 @115
+    v30 = Call v26, v5, v29 calleeKey="push" calleeName="own.push" @110
+    Jump -> next b1()
+  b5() role=IterationCleanup subject=v8:
+    v31 = CatchException
+    IteratorClose v8 completion=Throw
+    Rethrow v31
+}
+function f1 name="again" module=m0 flags=[HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsExpected]}, {type=undefined|null|Array flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0, v1: undefined|null|Array):
+    v2 = GetModuleVariable variable=g5
+    v3 = CheckInitialized v2 name="zero"
+    PropSet v0, v3 key="total" @187
+    v5 = Integer
+    v6 = Convert v5 declared={type=number flags=[IsExpected]}
+    v7 = Integer
+    v8 = Convert v7 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v6, v8)
+  b1(v9, v10):
+    LoopHint
+    v12 = PropGet v1 key="length" @234
+    v13 = Less v10, v12
+    Branch v13 -> taken b2(), notTaken b5()
+  b2():
+    v14 = PropGet v0 key="total" @261
+    v15 = PropGet v14 key="add" @263
+    v16 = ElemGet v1, v10 @273
+    v17 = Call v15, v14, v16 calleeKey="add" calleeName="o.total.add" @269
+    PropSet v0, v17 key="total" @280
+    v19 = PropGet v17 key="add" @303
+    v20 = Integer
+    v21 = ElemGet v1, v20 @309
+    v22 = Call v19, v17, v21 calleeKey="add" calleeName="t.add" @305
+    PropSet v0, v22 key="total" @293
+    v24 = PropGet v17 key="equals" @320
+    v25 = Integer
+    v26 = ElemGet v1, v25 @329
+    v27 = Call v24, v17, v26 calleeKey="equals" calleeName="t.equals" @322
+    v28 = ToBoolean v27
+    Branch v28 -> taken b3(| 0), notTaken b4(v9)
+  b3(v29):
+    v30 = Increment v9
+    v31 = Convert v30 declared={type=number flags=[IsExpected]}
+    Jump -> next b4(v31)
+  b4(v32):
+    v33 = Increment v10
+    v34 = Convert v33 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v32, v34)
+  b5():
+    v35 = PropGet v0 key="total" @354
+    v36 = NewArray v9, v35 contents=anything
+    Return v36
+}
+function f2 name="met" module=m0 flags=[HasExplicitName] length=3 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsExpected]}, {type=undefined|null|Array flags=[IsExpected]}, {type=undefined|null|L0 flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0, v1: undefined|null|Array, v2: undefined|null|L0):
+    v3 = GetModuleVariable variable=g5
+    v4 = CheckInitialized v3 name="zero"
+    PropSet v0, v4 key="total" @390
+    v6 = Integer
+    v7 = Convert v6 declared={type=number flags=[IsExpected]}
+    v8 = Integer
+    v9 = Convert v8 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v7, v9)
+  b1(v10, v11):
+    LoopHint
+    v13 = PropGet v1 key="length" @437
+    v14 = Less v11, v13
+    Branch v14 -> taken b2(), notTaken b8()
+  b2():
+    v15 = PropGet v0 key="total" @464
+    v16 = PropGet v15 key="add" @466
+    v17 = ElemGet v1, v11 @476
+    v18 = Call v16, v15, v17 calleeKey="add" calleeName="o.total.add" @472
+    v19 = Undefined
+    v20 = Convert v19 declared={type=anything flags=[IsExpected]}
+    v21 = Integer integer=2
+    v22 = StrictEq v11, v21
+    Branch v22 -> taken b3(), notTaken b4()
+  b3() frequency=Unlikely:
+    v23 = Convert v18 declared={type=anything flags=[IsExpected]}
+    Jump -> next b5(v23, v10)
+  b4():
+    PropSet v0, v18 key="total" @529
+    v25 = Increment v10
+    v26 = Convert v25 declared={type=number flags=[IsExpected]}
+    v27 = GetModuleVariable variable=g5
+    v28 = CheckInitialized v27 name="zero"
+    PropSet v2, v28 key="total" @547
+    v30 = PropGet v0 key="total" @572
+    v31 = Convert v30 declared={type=anything flags=[IsExpected]}
+    Jump -> next b5(v31, v26)
+  b5(v32, v33):
+    v34 = PropGet v32 key="equals" @587
+    v35 = Integer integer=3
+    v36 = ElemGet v1, v35 @601
+    v37 = Call v34, v32, v36 calleeKey="equals" calleeName="either.equals" @594
+    v38 = ToBoolean v37
+    Branch v38 -> taken b6(| 0), notTaken b7(v33)
+  b6(v39):
+    v40 = Integer integer=10
+    v41 = Add v33, v40
+    v42 = Convert v41 declared={type=number flags=[IsExpected]}
+    Jump -> next b7(v42)
+  b7(v43):
+    v44 = Increment v11
+    v45 = Convert v44 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v43, v45)
+  b8():
+    v46 = PropGet v0 key="total" @630
+    v47 = NewArray v10, v46 contents=anything
+    Return v47
+}
+function f3 name="scopes" module=m0 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array):
+    v1 = NewObject layout=L1
+    v2 = GetModuleVariable variable=g5
+    v3 = CheckInitialized v2 name="zero"
+    v4 = Convert v3 declared={type=anything flags=[IsExpected]}
+    PutEnvironmentField v1, v4 layout=L1
+    v6 = NewClosure v1, v0 function=f11
+    v7 = Builtin builtin=GlobalThis
+    v8 = PropGet v7 key="globalThis" [isFreeName]
+    v9 = Convert v8 declared={type=builtin(GlobalThis) flags=[IsExpected]}
+    PropSet v9, v6 key="inner" @855
+    v11 = CallDirect v1, v0 function=f11
+    ReturnCall v11
+}
+function f4 name="narrowed" module=m0 flags=[HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsExpected]}, {type=undefined|null|Array flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0, v1: undefined|null|Array):
+    v2 = GetModuleVariable variable=g5
+    v3 = CheckInitialized v2 name="zero"
+    PropSet v0, v3 key="total" @925
+    v5 = Undefined
+    v6 = Integer
+    v7 = Convert v6 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v5, v7)
+  b1(v8, v9):
+    LoopHint
+    v11 = PropGet v1 key="length" @971
+    v12 = Less v9, v11
+    Branch v12 -> taken b2(), notTaken b9()
+  b2():
+    v13 = PropGet v0 key="total" @998
+    v14 = TypeTest v13 testedType=function
+    Branch v14 -> taken b8(v8), notTaken b3(| 0)
+  b3(v15):
+    v16 = TypeTest v15 testedType=null|object
+    Branch v16 -> taken b4(| 0), notTaken b8(v8)
+  b4(v17):
+    v18 = NarrowByTest v13, v17
+    v19 = TypeTest v18 testedType=null
+    Branch v19 -> taken b8(v8), notTaken b5(| 0)
+  b5(v20):
+    v21 = NarrowByTest v13, v20
+    v22 = Integer integer=2
+    v23 = StrictEq v9, v22
+    Branch v23 -> taken b6(), notTaken b7(v8)
+  b6():
+    Jump -> next b7(v21)
+  b7(v24):
+    v25 = PropGet v21 key="add" @1083
+    v26 = ElemGet v1, v9 @1089
+    v27 = Call v25, v21, v26 calleeKey="add" calleeName="t.add" @1085
+    PropSet v0, v27 key="total" @1073
+    Jump -> next b8(v24)
+  b8(v29):
+    v30 = Increment v9
+    v31 = Convert v30 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v29, v31)
+  b9():
+    v32 = PropGet v0 key="total" @1114
+    v33 = NewArray v8, v32 contents=anything
+    Return v33
+}
+function f5 name="some" module=m0 flags=[HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsExpected]}, {type=undefined|null|Array flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0, v1: undefined|null|Array):
+    v2 = GetModuleVariable variable=g5
+    v3 = CheckInitialized v2 name="zero"
+    PropSet v0, v3 key="other" @1158
+    PropSet v0, v3 key="total" @1148
+    v6 = Integer
+    v7 = Convert v6 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v7)
+  b1(v8):
+    LoopHint
+    v10 = PropGet v1 key="length" @1194
+    v11 = Less v8, v10
+    Branch v11 -> taken b2(), notTaken b6()
+  b2():
+    v12 = Integer integer=1
+    v13 = StrictEq v8, v12
+    Branch v13 -> taken b3(), notTaken b4()
+  b3():
+    v14 = PropGet v0 key="total" @1236
+    v15 = PropGet v14 key="add" @1238
+    v16 = ElemGet v1, v8 @1248
+    v17 = Call v15, v14, v16 calleeKey="add" calleeName="o.total.add" @1244
+    PropSet v0, v17 key="total" @1255
+    PropSet v0, v17 key="other" @1268
+    Jump -> next b5()
+  b4():
+    v20 = PropGet v0 key="total" @1298
+    v21 = PropGet v20 key="add" @1300
+    v22 = ElemGet v1, v8 @1310
+    v23 = Call v21, v20, v22 calleeKey="add" calleeName="o.total.add" @1306
+    PropSet v0, v23 key="total" @1288
+    Jump -> next b5()
+  b5():
+    v25 = Increment v8
+    v26 = Convert v25 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v26)
+  b6():
+    v27 = PropGet v0 key="other" @1327
+    v28 = PropGet v0 key="total" @1336
+    v29 = NewArray v27, v28 contents=anything
+    Return v29
+}
+function f6 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g0
+    v1 = GetModuleVariable variable=g7
+    v2 = CheckInitialized v1 name="sum"
+    v3 = GetModuleVariable variable=g6
+    v4 = CheckInitialized v3 name="own"
+    v5 = Call v0, -, v2, v4 calleeName="again" @1359
+    ReturnCall v5
+}
+function f7 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g1
+    v1 = GetModuleVariable variable=g7
+    v2 = CheckInitialized v1 name="sum"
+    v3 = GetModuleVariable variable=g6
+    v4 = CheckInitialized v3 name="own"
+    v5 = GetModuleVariable variable=g5
+    v6 = CheckInitialized v5 name="zero"
+    v7 = NewObject -, v6 layout=L0 fields=[0]
+    v8 = FinishObject v7
+    v9 = Call v0, -, v2, v4, v8 calleeName="met" @1382
+    ReturnCall v9
+}
+function f8 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g2
+    v1 = GetModuleVariable variable=g6
+    v2 = CheckInitialized v1 name="own"
+    v3 = Call v0, -, v2 calleeName="scopes" @1420
+    ReturnCall v3
+}
+function f9 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g3
+    v1 = GetModuleVariable variable=g7
+    v2 = CheckInitialized v1 name="sum"
+    v3 = GetModuleVariable variable=g6
+    v4 = CheckInitialized v3 name="own"
+    v5 = Call v0, -, v2, v4 calleeName="narrowed" @1439
+    ReturnCall v5
+}
+function f10 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g4
+    v1 = GetModuleVariable variable=g7
+    v2 = CheckInitialized v1 name="sum"
+    v3 = GetModuleVariable variable=g6
+    v4 = CheckInitialized v3 name="own"
+    v5 = Call v0, -, v2, v4 calleeName="some" @1465
+    ReturnCall v5
+}
+function f11 name="inner" module=m0 kind=Arrow captures=[{type=env L1 flags=[IsFromCompiler]}, {type=undefined|null|Array flags=[IsExpected] variableName="l"}] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: env L1, v1: undefined|null|Array):
+    v2 = NewObject layout=L2
+    v3 = GetModuleVariable variable=g5
+    v4 = CheckInitialized v3 name="zero"
+    v5 = Convert v4 declared={type=anything flags=[IsExpected]}
+    PutEnvironmentField v2, v5 layout=L2
+    v7 = Builtin builtin=GlobalThis
+    v8 = PropGet v7 key="globalThis" [isFreeName]
+    v9 = Convert v8 declared={type=builtin(GlobalThis) flags=[IsExpected]}
+    v10 = NewClosure v2 function=f12
+    PropSet v9, v10 key="down" @717
+    v12 = Integer
+    v13 = Convert v12 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v13)
+  b1(v14):
+    LoopHint
+    v16 = PropGet v1 key="length" @767
+    v17 = Less v14, v16
+    Branch v17 -> taken b2(), notTaken b3()
+  b2():
+    v18 = GetEnvironmentField v0 layout=L1
+    v19 = CheckInitialized v18 name="up"
+    v20 = GetEnvironmentField v0 layout=L1
+    v21 = CheckInitialized v20 name="up"
+    v22 = PropGet v21 key="add" @789
+    v23 = ElemGet v1, v14 @796
+    v24 = Call v22, v21, v23 calleeKey="add" calleeName="up.add" @792
+    v25 = Convert v24 declared={type=anything flags=[IsExpected]}
+    PutEnvironmentField v0, v25 layout=L1
+    v27 = GetEnvironmentField v2 layout=L2
+    v28 = CheckInitialized v27 name="down"
+    v29 = GetEnvironmentField v2 layout=L2
+    v30 = CheckInitialized v29 name="down"
+    v31 = PropGet v30 key="subtract" @810
+    v32 = ElemGet v1, v14 @824
+    v33 = Call v31, v30, v32 calleeKey="subtract" calleeName="down.subtract" @815
+    v34 = Convert v33 declared={type=anything flags=[IsExpected]}
+    PutEnvironmentField v2, v34 layout=L2
+    v36 = Increment v14
+    v37 = Convert v36 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v37)
+  b3():
+    v38 = GetEnvironmentField v0 layout=L1
+    v39 = CheckInitialized v38 name="up"
+    v40 = GetEnvironmentField v2 layout=L2
+    v41 = CheckInitialized v40 name="down"
+    v42 = NewArray v39, v41 contents=anything
+    Return v42
+}
+function f12 module=m0 kind=Arrow captures=[{type=env L2 flags=[IsFromCompiler]}] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: env L2):
+    v1 = GetEnvironmentField v0 layout=L2
+    v2 = CheckInitialized v1 name="down"
+    Return v2
+}
+data d0 root=Array{contents=anything} module=m0
+data d1 root=Array{contents=anything elements=[String{value="0.25"}, String{value="0.75"}, String{value="1.5"}, String{value="2.5"}, String{value="0.05"}, String{value="0.95"}]} module=m0

@@ -13,6 +13,7 @@
 #include "AOTCellFormat.h"
 #include "AOTConstantEmitter.h"
 #include "AOTConversionEmitter.h"
+#include "AOTDecimalEmitter.h"
 #include "AOTEnvironmentEmitter.h"
 #include "AOTIRProgram.h"
 #include "AOTInliningAcrossFiles.h"
@@ -814,8 +815,12 @@ CellPointer AllocationEmitter::allocateWithFields(const ValueContext& value, con
     for (ValueID store : firstStores)
         isInitialField.set(*m_plan.slots().findField(m_program, layoutID, operationAt(store).key()));
     EmptySlots emptySlots = collectEmptySlots(layoutID, isInitialField);
-    ZeroedBy zeroedBy = whoZeroesBodyOfFreshCell(value, allocation, emptySlots.span(), storage);
-    CellPointer cell = allocateCell(value, allocation, layout, storage, zeroedBy);
+    bool mayBeOlderCell = generator().makesInOlderCell(value.id());
+    ZeroedBy zeroedBy = mayBeOlderCell ? ZeroedBy::Nobody : whoZeroesBodyOfFreshCell(value, allocation, emptySlots.span(), storage);
+    auto allocate = [&] {
+        return allocateCell(value, allocation, layout, storage, zeroedBy);
+    };
+    CellPointer cell = mayBeOlderCell ? emitter<DecimalEmitter>().olderCellOr(value, allocation, scopedLambda<CellPointer()>(allocate)) : allocate();
     {
         CodeGenerator::InitializationScope scope(generator(), CodeGenerator::FillsCellOfHeap(storage == AllocationStorage::Heap));
         initializeHiddenFields(cell, layoutID, storage, zeroedBy, storage != AllocationStorage::Heap && initializesFrameObjectInStub(value, layoutID));

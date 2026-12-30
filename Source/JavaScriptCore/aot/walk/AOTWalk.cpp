@@ -4522,7 +4522,7 @@ std::array<uint32_t, numberOfOpcodes> Walker::findStepsOfBuildByOpcode()
         add(Step::isTypedByWhatIsProven, readsTypedByWhatIsProvenOfInput.contains(opcode) || recordsTypedByWhatIsProvenOfContents.contains(opcode) || callsByValueInWalk.contains(opcode));
         add(Step::isCallForStackTests, opcode == Opcode::CallDirect || opcode == Opcode::AwaitCallBySavingFrame || opcode == Opcode::Construct);
         add(Step::isToldToPolls, opcodesThatPollsAreToldOfInWalk.contains(opcode));
-        add(Step::isLookedAtByCopy, opcode == Opcode::Call || opcode == Opcode::CallList || opcode == Opcode::ConstructList || opcode == Opcode::SuperConstructList || opcode == Opcode::StrictEq || opcode == Opcode::ToBoolean || opcode == Opcode::Builtin);
+        add(Step::isLookedAtByCopy, opcode == Opcode::Call || opcode == Opcode::Construct || opcode == Opcode::CallList || opcode == Opcode::ConstructList || opcode == Opcode::SuperConstructList || opcode == Opcode::StrictEq || opcode == Opcode::ToBoolean || opcode == Opcode::Builtin);
         add(Step::isConstantInFormOfUses, constantsInFormOfUses.contains(opcode));
         add(Step::isConversionOnStraightRoad, conversionsOnStraightRoadInWalk.contains(opcode) && hasPureBound && !hasNoEmitter && !takesTextsAsKeys && takesOperandsAsBuilt && operandKindOf(opcode, 0) == OperandKind::Convertible);
 
@@ -4665,8 +4665,10 @@ NEVER_INLINE bool Walker::exitsIterationAtEffects(const Draft& draft, const Effe
     bool mayRestart = m_code.at(m_block).frequency == BlockFrequency::Rare ? canRestartIteration() : isUncaughtIterationEffectFree();
     bool isOnUsualWay = m_code.at(m_block).frequency == BlockFrequency::Normal;
     bool isInRareBlock = m_code.at(m_block).frequency == BlockFrequency::Rare;
+    bool isAtDecimals = program().expectsDecimals && isOnUsualWay && isPartOfCallOnDecimals(draft);
     if (!m_isWalkingAccess && mayRestart && (isInRareBlock || !looksAtLoopsAroundHaveCounted(draft, effects))) {
         isOnUsualWay &= !effects.maySuspend;
+        m_versionedLoops.last().isLeftAtDecimalsOnUsualWay |= isAtDecimals;
         m_turnOfTypedBuildLeavesWithoutTest |= isOnUsualWay;
         m_innerLoopExitsOnLikelyPath |= isOnUsualWay && isInLoopOfIteration();
         m_versionedLoops.last().isLeftAtOtherCodeOnUsualWay |= isOnUsualWay;
@@ -4681,6 +4683,7 @@ NEVER_INLINE bool Walker::exitsIterationAtEffects(const Draft& draft, const Effe
     if (m_isWalkingAccess && mayRestart && (isInRareBlock || !looksAtLoopsAroundHaveSeen(effects))) {
         bool isInInlinedLoop = isOnUsualWay && isInLoopOfInlinedCallee();
         m_versionedLoops.last().isLeftAtAccessOnUsualWay |= isOnUsualWay;
+        m_versionedLoops.last().isLeftAtDecimalsOnUsualWay |= isAtDecimals;
         m_innerLoopExitsOnLikelyPath |= isInInlinedLoop || (isOnUsualWay && isInLoopOfIteration());
         if (!isInInlinedLoop) {
             restartIteration();
@@ -5411,6 +5414,8 @@ bool Walker::copy(const BodyValue& value)
         }
         if (draft.opcode == Opcode::Call && has(Mechanism::BuiltinCalls))
             nameMethodOfReceiverAsMade(*this, value, draft);
+        if (program().expectsDecimals && (draft.opcode == Opcode::Call || draft.opcode == Opcode::Construct)) [[unlikely]]
+            sayWhetherCallMeetsDecimals(*this, value, draft);
         if ((draft.opcode == Opcode::CallList || draft.opcode == Opcode::ConstructList || draft.opcode == Opcode::SuperConstructList) && has(Mechanism::EscapeAnalysis))
             elideSpreadCopy(*this, value, draft);
         if (draft.opcode == Opcode::StrictEq && has(Mechanism::Guesses) && m_opensGuesses)

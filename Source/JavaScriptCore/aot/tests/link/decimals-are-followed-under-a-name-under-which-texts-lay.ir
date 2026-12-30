@@ -1,0 +1,63 @@
+# What is asked for a method of texts is no other object. It is no result of a method of Decimal either.
+# const one = new Decimal("1"); sink(row => { row.price = new Decimal(row.price.trim()); }, row => row.price.toString(), x => x.add(one).length);
+# JSC-OPTIONS: --useDecimal=1
+# RUN(HELD): link calls held mechanisms=all
+# HELD-NOT: decimals
+# HELD: call f2 v3 meets decimals alone
+# HELD-NOT: decimals
+# RUN(OLDEST): link calls held oldest-first mechanisms=all
+# OLDEST-NOT: decimals
+# OLDEST: call f2 v3 meets decimals alone
+# OLDEST-NOT: decimals
+# RUN(SCATTERED): link calls held scattered mechanisms=all
+# SCATTERED-NOT: decimals
+# SCATTERED: call f2 v3 meets decimals alone
+# SCATTERED-NOT: decimals
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+variable g0 name="one" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=1
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="Decimal" [isFreeName]
+    v2 = String string="1"
+    v3 = Construct v1, -, v2 calleeName="Decimal"
+    PutModuleVariable v3 variable=g0
+    v5 = Builtin builtin=GlobalThis
+    v6 = PropGet v5 key="sink" [isFreeName]
+    v7 = NewClosure function=f1
+    v8 = NewClosure function=f2
+    v9 = NewClosure function=f3
+    v10 = Call v6, -, v7, v8, v9 calleeName="sink"
+    v11 = Undefined
+    Return v11
+}
+function f1 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = Builtin builtin=GlobalThis
+    v2 = PropGet v1 key="Decimal" [isFreeName]
+    v3 = PropGet v0 key="price"
+    v4 = PropGet v3 key="trim"
+    v5 = Call v4, v3 calleeKey="trim" calleeName="row.price.trim"
+    v6 = Construct v2, -, v5 calleeName="Decimal"
+    PropSet v0, v6 key="price"
+    v8 = Undefined
+    Return v8
+}
+function f2 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="price"
+    v2 = PropGet v1 key="toString"
+    v3 = Call v2, v1 calleeKey="toString" calleeName="row.price.toString"
+    ReturnCall v3
+}
+function f3 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="add"
+    v2 = GetModuleVariable variable=g0
+    v3 = CheckInitialized v2 name="one"
+    v4 = Call v1, v0, v3 calleeKey="add" calleeName="x.add"
+    v5 = PropGet v4 key="length"
+    Return v5
+}

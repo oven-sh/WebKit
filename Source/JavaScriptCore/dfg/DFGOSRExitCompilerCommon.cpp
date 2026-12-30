@@ -39,8 +39,29 @@
 
 namespace JSC::DFG {
 
+static bool mayLeadToCatchInlinedForDecimals(const OSRExitBase& exit)
+{
+    if (!exit.isOSRExitDueToException() && exit.m_kind != BadDecimalArgument)
+        return false;
+    for (CodeOrigin origin = exit.m_codeOriginForExitProfile; InlineCallFrame* frame = origin.inlineCallFrame(); origin = frame->directCaller) {
+        if (frame->isInlinedForDecimals && frame->baselineCodeBlock->mayEndExceptions(origin.bytecodeIndex()))
+            return true;
+    }
+    return false;
+}
+
 void handleExitCounts(VM& vm, CCallHelpers& jit, const OSRExitBase& exit)
 {
+    if (mayLeadToCatchInlinedForDecimals(exit)) {
+        jit.setupArguments<decltype(operationDidExitForCatchInlinedForDecimals)>(AssemblyHelpers::TrustedImmPtr(jit.codeBlock()));
+        jit.prepareCallOperation(vm);
+        jit.move(AssemblyHelpers::TrustedImmPtr(tagCFunction<OperationPtrTag>(operationDidExitForCatchInlinedForDecimals)), GPRInfo::nonArgGPR0);
+        jit.call(GPRInfo::nonArgGPR0, OperationPtrTag);
+    }
+
+    if (exit.m_kind == BadDecimalArgument)
+        jit.codeBlock()->jitCode()->dfgCommon()->m_hasRefusedDecimalArgument = true;
+
     if (!exitKindMayJettison(exit.m_kind)) {
         // FIXME: We may want to notice that we're frequently exiting
         // at an op_catch that we didn't compile an entrypoint for, and

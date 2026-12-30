@@ -40,6 +40,7 @@ struct SweepTotals {
     uint32_t doorsDroppedWithTheirValues { 0 };
     uint32_t overwrittenSlotStoresDropped { 0 };
     uint32_t allocationsSunk { 0 };
+    uint32_t holdersOfDecimalsMadeBehindLoops { 0 };
 };
 
 inline constexpr uint8_t neededMarkOfSweep = static_cast<uint8_t>(SweepMark::IsNeeded);
@@ -140,6 +141,8 @@ private:
     bool canMoveAllocation(ValueID, const Operation&) const;
     bool moveBirthsToWhereCellsAreNeeded();
     SweepTotals sweepAgainBehindMovedBirths(const SweepInputs&, Code&);
+    class HolderThatGoesRound;
+    bool putOffBirthOfHolderThatGoesRound();
 
     void beginFollowingLiveness();
     void noteNeededOperationForLiveness(ValueID, const Operation&);
@@ -289,6 +292,8 @@ struct RoomsOfSweep {
 
 bool staysInSweptCodeByItself(const Operation&);
 
+bool birthMayMoveInSweep(const Program&, const Facts&, const Code&, const Operation& made);
+
 bool objectOfLayoutMayLieInFrame(const PlannedLayout&);
 
 NEVER_INLINE inline ValueID cellBehindNames(const Code& code, ValueID name)
@@ -362,6 +367,7 @@ bool newArrayFencesBeforeHandingCellOn(const Operation& newArray);
 
 bool stubOfMethodEntersFunctionsThatOnlyCallFirstArgument(const Program&, const Facts&, BuiltinID method);
 bool unitMayLendWhatItMakes(const Program&, CodeUnit);
+bool sweptTerminatorMayThrowToHandler(const Code&, const Terminator&);
 ValueID ownerThatSweptStoreAlwaysRemembers(const Code&, const TypeArena&, const Operation&);
 String findMarkOfSweepThatNothingCovers(const SweepInputs&, Code&);
 bool closuresOfFunctionMayBeLent(const Program&, FunctionID);

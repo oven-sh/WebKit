@@ -1,0 +1,54 @@
+# Nothing is collected, and 40000 turns leave the heap as large as it was.
+# PROGRAM-OF: decimals-are-computed-in-the-usual-copy-of-their-loop.ir
+# LIBRARY: own
+# JSC-OPTIONS: --useDecimal=1
+# RUN: run-in-shell --useDecimal=1 --useGC=0 globalThis.sink = async (...all) => { for (const k of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]) { for (let round = 0; round < 2; ++round) { const before = heapCapacity(); try { await all[k](); } catch { } if (round) print(k, heapCapacity() - before < 300000); } } }; sink.turns = 40000; sink.every = 15000; sink.collect = () => { edenGC(); for (let i = 0; i < 300; ++i) sink.last = [new Decimal(i), { a: i, b: i }, { a: i, b: i, c: i, d: i }, "-" + i]; }; sink.nothing = () => { };
+# CHECK: 0 true
+# CHECK-NEXT: 1 true
+# CHECK-NEXT: 2 true
+# CHECK-NEXT: 3 true
+# CHECK-NEXT: 4 true
+# CHECK-NEXT: 5 true
+# CHECK-NEXT: 6 true
+# CHECK-NEXT: 7 true
+# CHECK-NEXT: 8 true
+# CHECK-NEXT: 9 true
+# CHECK-NEXT: 10 true
+# CHECK-NEXT: 11 true
+# CHECK-NEXT: 12 true
+# CHECK-NEXT: 13 true
+# CHECK-NEXT: 14 true
+# CHECK-NEXT: 15 true
+# CHECK-NEXT: 16 true
+# CHECK-NEXT: 17 true
+# CHECK-NEXT: 18 true
+# CHECK-NEXT: 19 true
+# CHECK-NEXT: 20 true
+# CHECK-NEXT: 21 true
+# CHECK-NEXT: 22 true
+# CHECK-NEXT: 23 true
+# CHECK-NEXT: 24 true
+# CHECK-NEXT: 25 true
+# CHECK-NEXT: 26 true
+# CHECK-NEXT: 27 true
+# CHECK-NEXT: 28 true
+# CHECK-NEXT: 29 true
+# CHECK-NEXT: 30 true
+# CHECK-NEXT: 31 true
+# CHECK-NEXT: 32 true
+# CHECK-NEXT: 33 true
+# CHECK-NEXT: 34 true
+# CHECK-NEXT: 35 true
+# CHECK-NEXT: 36 true
+# CHECK-NEXT: 37 true
+# CHECK-NEXT: 38 true
+# CHECK-NEXT: 39 true
+# CHECK-NEXT: 40 true
+# CHECK-NEXT: 41 true
+# CHECK-NEXT: 42 true
+# CHECK-NEXT: 43 true
+# CHECK-NEXT: 44 true
+# CHECK-NEXT: 45 true
+# CHECK-NEXT: 46 true
+# CHECK-NEXT: 47 true
+# CHECK-NEXT: exited with 0

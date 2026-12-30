@@ -279,6 +279,10 @@ private:
                     }
                 }
 
+                // LICM would not know what is left of it.
+                if (node->op() == CheckStructure && node->isCheckOfDecimalPhi() && !value.isType(SpecCellCheck))
+                    break;
+
                 if (value.m_structure.isSubsetOf(set)) {
                     m_interpreter.execute(indexInBlock); // Catch the fact that we may filter on cell.
                     node->remove(m_graph);
@@ -2344,6 +2348,7 @@ private:
             case PhantomNewAsyncGeneratorFunction:
             case PhantomNewAsyncFunction:
             case PhantomNewInternalFieldObject:
+            case PhantomNewDecimal:
             case PhantomNewPromise:
             case PhantomCreateActivation:
             case PhantomDirectArguments:

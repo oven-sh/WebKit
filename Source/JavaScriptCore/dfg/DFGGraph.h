@@ -1620,6 +1620,7 @@ public:
     unsigned m_tmps;
     unsigned m_localVars;
     unsigned m_nextMachineLocal;
+    unsigned m_numberOfReusedDecimals { 0 };
     unsigned m_parameterSlots;
 
     // This is the number of logical entrypoints that we're compiling. This is only used
@@ -1649,6 +1650,7 @@ public:
     bool m_isInSSAConversion { false };
     bool m_isValidating { false };
     bool m_shouldFixAvailability { false };
+    bool m_learnsFromExitSitesAlone { false }; // There are checks whose failure no profile shows.
     std::optional<uint32_t> m_maxLocalsForCatchOSREntry;
     std::unique_ptr<FlowIndexing> m_indexingCache;
     std::unique_ptr<FlowMap<AbstractValue>> m_abstractValuesCache;

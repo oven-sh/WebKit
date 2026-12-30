@@ -1,0 +1,44 @@
+# Its methods are not in sight.
+# globalThis.Decimal = sink.other; sink(new Decimal("1"), (t, x) => t.add(x));
+# JSC-OPTIONS: --useDecimal=1
+# RUN(HELD): link calls held mechanisms=all
+# HELD-NOT: decimals
+# HELD: call f1 v3 may meet decimals
+# HELD-NOT: decimals
+# RUN(OLDEST): link calls held oldest-first mechanisms=all
+# OLDEST-NOT: decimals
+# OLDEST: call f1 v3 may meet decimals
+# OLDEST-NOT: decimals
+# RUN(SCATTERED): link calls held scattered mechanisms=all
+# SCATTERED-NOT: decimals
+# SCATTERED: call f1 v3 may meet decimals
+# SCATTERED-NOT: decimals
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="globalThis" [isFreeName]
+    v2 = Convert v1 declared={type=builtin(GlobalThis) flags=[IsExpected]}
+    v3 = Builtin builtin=GlobalThis
+    v4 = PropGet v3 key="sink" [isFreeName]
+    v5 = PropGet v4 key="other" @21
+    PropSet v2, v5 key="Decimal" @0
+    v7 = Builtin builtin=GlobalThis
+    v8 = PropGet v7 key="sink" [isFreeName]
+    v9 = Builtin builtin=GlobalThis
+    v10 = PropGet v9 key="Decimal" [isFreeName]
+    v11 = String string="1"
+    v12 = Construct v10, -, v11 calleeName="Decimal" @42 @38
+    v13 = NewClosure function=f1
+    v14 = Call v8, -, v12, v13 calleeName="sink" @33
+    v15 = Undefined
+    Return v15
+}
+function f1 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="add" @66
+    v3 = Call v2, v0, v1 calleeKey="add" calleeName="t.add" @68
+    ReturnCall v3
+}

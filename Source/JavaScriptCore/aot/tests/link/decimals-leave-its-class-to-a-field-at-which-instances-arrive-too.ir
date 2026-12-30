@@ -1,0 +1,130 @@
+# All that the helper is passed comes out at each of its calls: points and Decimals. No size does.
+# class Point { constructor(readonly x: number) {} } class Size { constructor(readonly width: number) {} } let last: any; function kept(value: any): any { last = value; return last; } interface Marked { origin: Point; mark?: Point; extent?: Size; } class Shape implements Marked { origin: Point; size: Size; constructor(point: Point) { this.origin = kept(point); this.size = kept(point); } } function marked(shape: Marked): Marked { shape.extent = last; shape.mark = last; return shape; } sink(() => kept(new Decimal("1")), () => marked(new Shape(new Point(2))), new Size(1));
+# JSC-OPTIONS: --useDecimal=1
+# RUN: facts enforced
+# CHECK: field L2.0 "origin" source=written
+# CHECK-NEXT: field L2.3 "mark" appended source=family
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+layout L0 kind=Instance name="Point" module=m0 constructor=f3 fields=[{key="x" declared={type=number} flags=[IsRequired]}] place=45 ownFieldCount=1
+layout L1 kind=Instance name="Size" module=m0 constructor=f4 fields=[{key="width" declared={type=number} flags=[IsRequired]}] place=96 ownFieldCount=1
+layout L2 kind=Instance name="Shape" module=m0 constructor=f5 fields=[{key="origin" declared={type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]} flags=[IsRequired] originLayout=L3 originField=2}, {key="size" declared={type=undefined|null|L1 flags=[OmitsNull, OmitsUndefined]} flags=[IsRequired]}] supertypes=[L3] place=292 ownFieldCount=2
+layout L3 module=m0 fields=[{key="extent" declared={type=undefined|null|L1 flags=[OmitsNull]}}, {key="mark" declared={type=undefined|null|L0 flags=[OmitsNull]}}, {key="origin" declared={type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]} flags=[IsRequired]}] flags=[IsNeverAllocated] declaredOrder=[2, 1, 0] place=231 ownFieldCount=3
+variable g0 name="kept" module=m0 declared={type=f1 flags=[IsFromCompiler]} initialization=Function function=f1 flags=[IsImmutable] place=1
+variable g1 name="marked" module=m0 declared={type=f2 flags=[IsFromCompiler]} initialization=Function function=f2 flags=[IsImmutable] place=2
+variable g2 name="Point" module=m0 declared={type=absent|f3 flags=[IsFromCompiler]} flags=[IsImmutable] place=5
+variable g3 name="last" module=m0 declared={type=anything|absent} place=13
+variable g4 name="Shape" module=m0 declared={type=absent|f5 flags=[IsFromCompiler]} flags=[IsImmutable] place=18
+variable g5 module=m0 declared={type=f3 flags=[IsFromCompiler]} flags=[IsImmutable] place=46
+variable g6 module=m0 declared={type=f4 flags=[IsFromCompiler]} flags=[IsImmutable] place=54
+variable g7 module=m0 declared={type=f5 flags=[IsFromCompiler]} flags=[IsImmutable] place=62
+function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f3
+    v1 = NewClass v0 layout=L0
+    PutModuleVariable v1 variable=g5
+    v3 = FinishClass v1 layout=L0
+    v4 = Convert v3 declared={type=f3 flags=[IsFromCompiler]}
+    v5 = Convert v3 declared={type=f3 flags=[IsFromCompiler]}
+    PutModuleVariable v5 variable=g2
+    v7 = NewClosure function=f4
+    v8 = NewClass v7 layout=L1
+    PutModuleVariable v8 variable=g6
+    v10 = FinishClass v8 layout=L1
+    v11 = Convert v10 declared={type=f4 flags=[IsFromCompiler]}
+    v12 = Convert v10 declared={type=f4 flags=[IsFromCompiler]}
+    v13 = NewClosure function=f5
+    v14 = NewClass v13 layout=L2
+    PutModuleVariable v14 variable=g7
+    v16 = FinishClass v14 layout=L2
+    v17 = Convert v16 declared={type=f5 flags=[IsFromCompiler]}
+    v18 = Convert v16 declared={type=f5 flags=[IsFromCompiler]}
+    PutModuleVariable v18 variable=g4
+    v20 = Undefined
+    PutModuleVariable v20 variable=g3
+    v22 = Builtin builtin=GlobalThis
+    v23 = PropGet v22 key="sink" [isFreeName]
+    v24 = NewClosure function=f6
+    v25 = NewClosure function=f7
+    v26 = Integer integer=1
+    v27 = Construct v12, -, v26 calleeName="Size"
+    v28 = Call v23, -, v24, v25, v27 calleeName="sink"
+    v29 = Undefined
+    Return v29
+}
+function f1 name="kept" module=m0 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = GetModuleVariable variable=g3
+    v2 = CheckInitialized v1 name="last"
+    PutModuleVariable v0 variable=g3
+    v4 = GetModuleVariable variable=g3
+    v5 = CheckInitialized v4 name="last"
+    Return v5
+}
+function f2 name="marked" module=m0 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|L2 flags=[OmitsNull, OmitsUndefined]}] results=[{type=undefined|null|L2 flags=[OmitsNull, OmitsUndefined]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L2):
+    v1 = GetModuleVariable variable=g3
+    v2 = CheckInitialized v1 name="last"
+    PropSet v0, v2 key="extent"
+    v4 = GetModuleVariable variable=g3
+    v5 = CheckInitialized v4 name="last"
+    PropSet v0, v5 key="mark"
+    v7 = Convert v0 declared={type=undefined|null|L2 flags=[OmitsNull, OmitsUndefined]}
+    Return v7
+}
+function f3 name="Point" module=m0 kind=BaseConstructor flags=[HasNewTarget, IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=number}] results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: anything, v1: number):
+    v2 = GetConstructPrototype v0 layout=L0
+    v3 = NewObject v2 layout=L0
+    v4 = Convert v3 declared={type=L0}
+    PropDefine v4, v1 key="x"
+    v6 = Undefined
+    Return v4
+}
+function f4 name="Size" module=m0 kind=BaseConstructor flags=[HasNewTarget, IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=number}] results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L1 {
+  b0(v0: anything, v1: number):
+    v2 = GetConstructPrototype v0 layout=L1
+    v3 = NewObject v2 layout=L1
+    v4 = Convert v3 declared={type=L1}
+    PropDefine v4, v1 key="width"
+    v6 = Undefined
+    Return v4
+}
+function f5 name="Shape" module=m0 kind=BaseConstructor flags=[HasNewTarget, IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}] results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L2 {
+  b0(v0: anything, v1: undefined|null|L0):
+    v2 = GetConstructPrototype v0 layout=L2
+    v3 = GetModuleVariable variable=g0
+    v4 = Call v3, -, v1 calleeName="kept"
+    v5 = GetModuleVariable variable=g0
+    v6 = Call v5, -, v1 calleeName="kept"
+    v7 = NewObject v2 layout=L2
+    v8 = Convert v7 declared={type=L2}
+    PropDefine v8, v4 key="origin"
+    PropDefine v8, v6 key="size"
+    v11 = Undefined
+    Return v8
+}
+function f6 module=m0 kind=Arrow flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g0
+    v1 = Builtin builtin=GlobalThis
+    v2 = PropGet v1 key="Decimal" [isFreeName]
+    v3 = String string="1"
+    v4 = Construct v2, -, v3 calleeName="Decimal"
+    v5 = Call v0, -, v4 calleeName="kept"
+    ReturnCall v5
+}
+function f7 module=m0 kind=Arrow flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g1
+    v1 = GetModuleVariable variable=g4
+    v2 = CheckInitialized v1 name="Shape"
+    v3 = GetModuleVariable variable=g2
+    v4 = CheckInitialized v3 name="Point"
+    v5 = Integer integer=2
+    v6 = Construct v4, -, v5 calleeName="Point"
+    v7 = Construct v2, -, v6 calleeName="Shape"
+    v8 = Call v0, -, v7 calleeName="marked"
+    ReturnCall v8
+}

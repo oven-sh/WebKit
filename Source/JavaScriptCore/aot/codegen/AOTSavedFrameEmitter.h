@@ -55,6 +55,11 @@ public:
     bool layOutHeapFrame();
     bool standsBehindFirstYield(BlockID block) const { return m_blocksBehindFirstYield.get(block.index()) || (block == m_blockOfFirstYield && m_hasPassedFirstYield); }
     void keepInHeapFrame(const ValueContext& defined);
+    void nameHeapFrameInFrontOfFork(BlockID block, ValueID definedInBothWays)
+    {
+        if (isKeptInHeapFrame(definedInBothWays) && standsBehindFirstYield(block))
+            heapFrame();
+    }
     void beginStretchOfHeapFrame(BlockID, LValue frameHandedIn = nullptr);
     ValueID readBackOutOfHeapFrame(BlockID, ValueID yieldInFront);
     void passHandlerArgumentsInLandingPad(BlockID site, const Edge& handler);

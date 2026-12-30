@@ -703,6 +703,17 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileFTLOSRExit, void*, (CallFrame*
         }
     }
 
+    if (CodeBlock* enteringCodeBlock = jitCode->m_enteringCodeBlock.get()) {
+        // Such code is not jettisoned with the rest.
+        if (!exit.isLetOff(codeBlock->baselineAlternative(), enteringCodeBlock, true))
+            exit.considerAddingAsFrequentExitSite(codeBlock->baselineAlternative());
+        // Only what comes again is worth a round of compilations.
+        if (exitKindMayJettison(exit.m_kind)) {
+            codeBlock->discountNextOSRExit();
+            jitCode->m_hasExitedToCheckpoint |= exit.isExitingToCheckpointHandler();
+        }
+    }
+
     jitCode->m_osrExitStubs.append({ exitID, compileStub(vm, exitID, jitCode, exit, exitValues, valueReps, codeBlock) });
     CodePtr<OSRExitPtrTag> code = jitCode->m_osrExitStubs.last().code.code();
 

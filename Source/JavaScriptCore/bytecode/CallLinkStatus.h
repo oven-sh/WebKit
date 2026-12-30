@@ -56,6 +56,15 @@ public:
         return result;
     }
     
+    static CallLinkStatus likely(CallVariant variant)
+    {
+        CallLinkStatus result(variant);
+        result.m_couldTakeSlowPath = true;
+        result.m_isBasedOnStub = true;
+        result.m_isGuess = true;
+        return result;
+    }
+
     explicit CallLinkStatus(JSValue);
     
     CallLinkStatus(CallVariant variant)
@@ -101,6 +110,7 @@ public:
     CallVariant operator[](unsigned i) const { return at(i); }
     bool isProved() const { return m_isProved; }
     bool isBasedOnStub() const { return m_isBasedOnStub; }
+    bool isGuess() const { return m_isGuess; }
     bool canOptimize() const { return !m_variants.isEmpty(); }
 
     NODELETE bool isClosureCall() const; // Returns true if any callee is a closure call.
@@ -130,6 +140,7 @@ private:
     bool m_couldTakeSlowPath { false };
     bool m_isProved { false };
     bool m_isBasedOnStub { false };
+    bool m_isGuess { false };
     uint8_t m_maxArgumentCountIncludingThisForVarargs { 0 }; // More than UINT8_MAX will be recorded as UINT8_MAX.
 };
 

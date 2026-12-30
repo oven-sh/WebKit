@@ -1,0 +1,21 @@
+# Nothing is put off or made in an older cell, and the answers stay.
+# PROGRAM-OF: holders-of-decimals-are-made-in-older-cells.ir
+# STATISTIC: HoldersOfDecimalsMadeBehindLoops = 0
+# STATISTIC: HoldersOfDecimalsReused = 0
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (...all) => { for (const f of all) { try { print(await f()); } catch (error) { print("threw " + error); } } }; sink.turns = 6; sink.every = 3; sink.collect = () => { edenGC(); for (let i = 0; i < 300; ++i) sink.last = [new Decimal(i), { a: i, b: i }, { a: i, b: i, c: i, d: i }, "-" + i]; }; sink.nothing = () => { }; sink.fail = fails => { if (fails) throw 1; };
+# CHECK: 22164
+# CHECK-NEXT: 22164
+# CHECK-NEXT: 2211
+# CHECK-NEXT: 22undefinedundefined1undefinedundefined4c5undefinedundefinedundefinedoc
+# CHECK-NEXT: 22undefined26
+# CHECK-NEXT: 22558
+# CHECK-NEXT: 227113
+# CHECK-NEXT: 2211
+# CHECK-NEXT: 2211
+# CHECK-NEXT: 22-2011-9
+# CHECK-NEXT: 228113
+# CHECK-NEXT: -62
+# CHECK-NEXT: 2115103
+# CHECK-NEXT: 2211
+# CHECK-NEXT: 2211
+# CHECK-NEXT: exited with 0

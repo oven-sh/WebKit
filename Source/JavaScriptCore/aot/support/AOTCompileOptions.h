@@ -67,7 +67,7 @@ struct RecordedOptions {
     uint8_t admittedCode { 0 };
     uint8_t unused { 0 };
     bool verifiesFastPathAnswers { false };
-    uint8_t reserved { 0 };
+    bool takesDecimalForAbsent { false };
 
     bool useWideReferences() const { return referenceWidth == static_cast<uint8_t>(ReferenceWidth::Wide); }
     AdmittedCode admitted() const { return static_cast<AdmittedCode>(admittedCode); }
@@ -95,6 +95,7 @@ struct CompileOptions {
     double sizeClassProgression { 0 };
     unsigned threadCount { 1 };
     CompileAction action { CompileAction::Compile };
+    bool expectsDecimals { false };
     bool verifiesCode { false };
     bool verifiesMachineCode { false };
     bool checksFlowFixpoint { false };

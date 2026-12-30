@@ -1,0 +1,250 @@
+# The call that passes what comes from outside is shared by the members of the family.
+# class Money { negate(): any { return 1; } } class Root { take(a: Money): any { return a.negate(); } } class A extends Root { take(a: Money): any { return 1; } } class B extends Root { take(a: Money): any { return 2; } } class C extends Root { take(a: Money): any { return 3; } } class D extends Root { take(a: Money): any { return 4; } } class E extends Root { take(a: Money): any { return 5; } } const takers: Root[] = [new Root(), new A(), new B(), new C(), new D(), new E()]; sink(new Money(), () => typeof new Root().take(new Decimal("1")), (value: any) => typeof takers[sink.index | 0].take(value));
+# JSC-OPTIONS: --useDecimal=1
+# RUN(HELD): link calls held mechanisms=all
+# HELD-NOT: decimals
+# HELD: call f4 v2 may meet decimals
+# HELD-NOT: decimals
+# RUN(OLDEST): link calls held oldest-first mechanisms=all
+# OLDEST-NOT: decimals
+# OLDEST: call f4 v2 may meet decimals
+# OLDEST-NOT: decimals
+# RUN(SCATTERED): link calls held scattered mechanisms=all
+# SCATTERED-NOT: decimals
+# SCATTERED: call f4 v2 may meet decimals
+# SCATTERED-NOT: decimals
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+layout L0 kind=Instance name="Money" module=m0 constructor=f1 place=45
+layout L1 kind=Instance name="Root" module=m0 constructor=f3 place=89
+layout L2 kind=Instance name="A" module=m0 base=L1 constructor=f5 supertypes=[L1] flags=[HasHeritage] place=147
+layout L3 kind=Instance name="B" module=m0 base=L1 constructor=f7 supertypes=[L1] flags=[HasHeritage] place=206
+layout L4 kind=Instance name="C" module=m0 base=L1 constructor=f9 supertypes=[L1] flags=[HasHeritage] place=265
+layout L5 kind=Instance name="D" module=m0 base=L1 constructor=f11 supertypes=[L1] flags=[HasHeritage] place=324
+layout L6 kind=Instance name="E" module=m0 base=L1 constructor=f13 supertypes=[L1] flags=[HasHeritage] place=383
+variable g0 name="Root" module=m0 declared={type=absent|f3 flags=[IsFromCompiler]} flags=[IsImmutable] place=6
+variable g1 name="takers" module=m0 declared={type=undefined|null|absent|Array<undefined|null|L1> flags=[OmitsNull, OmitsUndefined]} flags=[IsImmutable] place=24
+variable g2 module=m0 declared={type=f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=52
+variable g3 module=m0 declared={type=f3 flags=[IsFromCompiler]} flags=[IsImmutable] place=60
+variable g4 module=m0 declared={type=f5 flags=[IsFromCompiler]} flags=[IsImmutable] place=68
+variable g5 module=m0 declared={type=f7 flags=[IsFromCompiler]} flags=[IsImmutable] place=76
+variable g6 module=m0 declared={type=f9 flags=[IsFromCompiler]} flags=[IsImmutable] place=84
+variable g7 module=m0 declared={type=f11 flags=[IsFromCompiler]} flags=[IsImmutable] place=92
+variable g8 module=m0 declared={type=f13 flags=[IsFromCompiler]} flags=[IsImmutable] place=100
+function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = NewClass v0 layout=L0
+    PutModuleVariable v1 variable=g2
+    v3 = NewClosure function=f2
+    DefineMethod v1, v3 layout=L0 key="negate"
+    v5 = FinishClass v1 layout=L0
+    v6 = Convert v5 declared={type=f1 flags=[IsFromCompiler]}
+    v7 = Convert v5 declared={type=f1 flags=[IsFromCompiler]}
+    v8 = NewClosure function=f3
+    v9 = NewClass v8 layout=L1
+    PutModuleVariable v9 variable=g3
+    v11 = NewClosure function=f4
+    DefineMethod v9, v11 layout=L1 key="take"
+    v13 = FinishClass v9 layout=L1
+    v14 = Convert v13 declared={type=f3 flags=[IsFromCompiler]}
+    v15 = Convert v13 declared={type=f3 flags=[IsFromCompiler]}
+    PutModuleVariable v15 variable=g0
+    v17 = ResolveHeritage v15
+    v18 = NewClosure function=f5
+    v19 = NewClass v18, v15, v17 layout=L2
+    PutModuleVariable v19 variable=g4
+    v21 = NewClosure function=f6
+    DefineMethod v19, v21 layout=L2 key="take"
+    v23 = FinishClass v19 layout=L2
+    v24 = Convert v23 declared={type=f5 flags=[IsFromCompiler]}
+    v25 = Convert v23 declared={type=f5 flags=[IsFromCompiler]}
+    v26 = ResolveHeritage v15
+    v27 = NewClosure function=f7
+    v28 = NewClass v27, v15, v26 layout=L3
+    PutModuleVariable v28 variable=g5
+    v30 = NewClosure function=f8
+    DefineMethod v28, v30 layout=L3 key="take"
+    v32 = FinishClass v28 layout=L3
+    v33 = Convert v32 declared={type=f7 flags=[IsFromCompiler]}
+    v34 = Convert v32 declared={type=f7 flags=[IsFromCompiler]}
+    v35 = ResolveHeritage v15
+    v36 = NewClosure function=f9
+    v37 = NewClass v36, v15, v35 layout=L4
+    PutModuleVariable v37 variable=g6
+    v39 = NewClosure function=f10
+    DefineMethod v37, v39 layout=L4 key="take"
+    v41 = FinishClass v37 layout=L4
+    v42 = Convert v41 declared={type=f9 flags=[IsFromCompiler]}
+    v43 = Convert v41 declared={type=f9 flags=[IsFromCompiler]}
+    v44 = ResolveHeritage v15
+    v45 = NewClosure function=f11
+    v46 = NewClass v45, v15, v44 layout=L5
+    PutModuleVariable v46 variable=g7
+    v48 = NewClosure function=f12
+    DefineMethod v46, v48 layout=L5 key="take"
+    v50 = FinishClass v46 layout=L5
+    v51 = Convert v50 declared={type=f11 flags=[IsFromCompiler]}
+    v52 = Convert v50 declared={type=f11 flags=[IsFromCompiler]}
+    v53 = ResolveHeritage v15
+    v54 = NewClosure function=f13
+    v55 = NewClass v54, v15, v53 layout=L6
+    PutModuleVariable v55 variable=g8
+    v57 = NewClosure function=f14
+    DefineMethod v55, v57 layout=L6 key="take"
+    v59 = FinishClass v55 layout=L6
+    v60 = Convert v59 declared={type=f13 flags=[IsFromCompiler]}
+    v61 = Convert v59 declared={type=f13 flags=[IsFromCompiler]}
+    v62 = Construct v15 calleeName="Root"
+    v63 = Convert v62 declared={type=undefined|null|L1 flags=[OmitsNull, OmitsUndefined]} illTypedCause=UnprovenCallee
+    v64 = Construct v25 calleeName="A"
+    v65 = Convert v64 declared={type=undefined|null|L2 flags=[OmitsNull, OmitsUndefined]} illTypedCause=UnprovenCallee
+    v66 = Construct v34 calleeName="B"
+    v67 = Convert v66 declared={type=undefined|null|L3 flags=[OmitsNull, OmitsUndefined]} illTypedCause=UnprovenCallee
+    v68 = Construct v43 calleeName="C"
+    v69 = Convert v68 declared={type=undefined|null|L4 flags=[OmitsNull, OmitsUndefined]} illTypedCause=UnprovenCallee
+    v70 = Construct v52 calleeName="D"
+    v71 = Convert v70 declared={type=undefined|null|L5 flags=[OmitsNull, OmitsUndefined]} illTypedCause=UnprovenCallee
+    v72 = Construct v61 calleeName="E"
+    v73 = Convert v72 declared={type=undefined|null|L6 flags=[OmitsNull, OmitsUndefined]} illTypedCause=UnprovenCallee
+    v74 = NewArray v63, v65, v67, v69, v71, v73 contents=undefined|null|L1
+    v75 = Convert v74 declared={type=undefined|null|Array<undefined|null|L1> flags=[OmitsNull, OmitsUndefined]}
+    PutModuleVariable v75 variable=g1
+    v77 = Builtin builtin=GlobalThis
+    v78 = PropGet v77 key="sink" [isFreeName]
+    v79 = Construct v7 calleeName="Money"
+    v80 = Convert v79 declared={type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]} illTypedCause=UnprovenCallee
+    v81 = NewClosure function=f15
+    v82 = NewClosure function=f16
+    v83 = Call v78, -, v80, v81, v82 calleeName="sink"
+    v84 = Undefined
+    Return v84
+}
+function f1 name="Money" module=m0 kind=BaseConstructor flags=[HasNewTarget, IsChecked, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L0
+    v2 = NewObject v1 layout=L0
+    v3 = Convert v2 declared={type=L0}
+    Return v3
+}
+function f2 name="negate" module=m0 kind=Method flags=[IsChecked, HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Integer integer=1
+    Return v0
+}
+function f3 name="Root" module=m0 kind=BaseConstructor flags=[HasNewTarget, IsChecked, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] functionTypes=[f23] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L1 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L1
+    v2 = NewObject v1 layout=L1
+    v3 = Convert v2 declared={type=L1}
+    Return v3
+}
+function f4 name="take" module=m0 kind=Method flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] functionTypes=[f17] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0):
+    v1 = PropGet v0 key="negate"
+    v2 = Call v1, v0 calleeKey="negate" calleeName="a.negate"
+    ReturnCall v2
+}
+function f5 name="A" module=m0 kind=DerivedConstructor flags=[HasRestParameter, HasNewTarget, TakesCallee, IsChecked, HasExplicitName] thisType={type=anything} parameters=[{type=Array flags=[IsFromCompiler]}] results=[{type=object flags=[IsFromCompiler]}] functionTypes=[f24] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L2 {
+  b0(v0: function, v1: anything, v2: Array):
+    v3 = GetSuperBase v0
+    v4 = SuperConstructList v3, v1, v2 layout=L2
+    v5 = Convert v4 declared={type=L2}
+    Return v5
+}
+function f6 name="take" module=m0 kind=Method flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] functionTypes=[f18] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0):
+    v1 = Integer integer=1
+    Return v1
+}
+function f7 name="B" module=m0 kind=DerivedConstructor flags=[HasRestParameter, HasNewTarget, TakesCallee, IsChecked, HasExplicitName] thisType={type=anything} parameters=[{type=Array flags=[IsFromCompiler]}] results=[{type=object flags=[IsFromCompiler]}] functionTypes=[f25] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L3 {
+  b0(v0: function, v1: anything, v2: Array):
+    v3 = GetSuperBase v0
+    v4 = SuperConstructList v3, v1, v2 layout=L3
+    v5 = Convert v4 declared={type=L3}
+    Return v5
+}
+function f8 name="take" module=m0 kind=Method flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] functionTypes=[f19] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0):
+    v1 = Integer integer=2
+    Return v1
+}
+function f9 name="C" module=m0 kind=DerivedConstructor flags=[HasRestParameter, HasNewTarget, TakesCallee, IsChecked, HasExplicitName] thisType={type=anything} parameters=[{type=Array flags=[IsFromCompiler]}] results=[{type=object flags=[IsFromCompiler]}] functionTypes=[f26] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L4 {
+  b0(v0: function, v1: anything, v2: Array):
+    v3 = GetSuperBase v0
+    v4 = SuperConstructList v3, v1, v2 layout=L4
+    v5 = Convert v4 declared={type=L4}
+    Return v5
+}
+function f10 name="take" module=m0 kind=Method flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] functionTypes=[f20] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0):
+    v1 = Integer integer=3
+    Return v1
+}
+function f11 name="D" module=m0 kind=DerivedConstructor flags=[HasRestParameter, HasNewTarget, TakesCallee, IsChecked, HasExplicitName] thisType={type=anything} parameters=[{type=Array flags=[IsFromCompiler]}] results=[{type=object flags=[IsFromCompiler]}] functionTypes=[f27] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L5 {
+  b0(v0: function, v1: anything, v2: Array):
+    v3 = GetSuperBase v0
+    v4 = SuperConstructList v3, v1, v2 layout=L5
+    v5 = Convert v4 declared={type=L5}
+    Return v5
+}
+function f12 name="take" module=m0 kind=Method flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] functionTypes=[f21] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0):
+    v1 = Integer integer=4
+    Return v1
+}
+function f13 name="E" module=m0 kind=DerivedConstructor flags=[HasRestParameter, HasNewTarget, TakesCallee, IsChecked, HasExplicitName] thisType={type=anything} parameters=[{type=Array flags=[IsFromCompiler]}] results=[{type=object flags=[IsFromCompiler]}] functionTypes=[f28] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L6 {
+  b0(v0: function, v1: anything, v2: Array):
+    v3 = GetSuperBase v0
+    v4 = SuperConstructList v3, v1, v2 layout=L6
+    v5 = Convert v4 declared={type=L6}
+    Return v5
+}
+function f14 name="take" module=m0 kind=Method flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]}] results=[{type=anything}] functionTypes=[f22] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0):
+    v1 = Integer integer=5
+    Return v1
+}
+function f15 module=m0 kind=Arrow flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g0
+    v1 = CheckInitialized v0 name="Root"
+    v2 = Construct v1 calleeName="Root"
+    v3 = Convert v2 declared={type=undefined|null|L1 flags=[OmitsNull, OmitsUndefined]} illTypedCause=UnprovenCallee
+    v4 = PropGet v3 key="take"
+    v5 = Builtin builtin=GlobalThis
+    v6 = PropGet v5 key="Decimal" [isFreeName]
+    v7 = String string="1"
+    v8 = Construct v6, -, v7 calleeName="Decimal"
+    v9 = Call v4, v3, v8 calleeKey="take" calleeName="take"
+    v10 = TypeOf v9
+    Return v10
+}
+function f16 module=m0 kind=Arrow flags=[IsChecked] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = GetModuleVariable variable=g1
+    v2 = CheckInitialized v1 name="takers"
+    v3 = Builtin builtin=GlobalThis
+    v4 = PropGet v3 key="sink" [isFreeName]
+    v5 = PropGet v4 key="index"
+    v6 = Integer
+    v7 = BitOr v5, v6
+    v8 = ElemGet v2, v7
+    v9 = PropGet v8 key="take"
+    v10 = Call v9, v8, v0 calleeKey="take" calleeName="take"
+    v11 = TypeOf v10
+    Return v11
+}
+function f17 module=m0 role=Signature thisType={type=anything} results=[{type=anything}]
+function f18 module=m0 role=Signature thisType={type=anything} results=[{type=anything}] functionTypes=[f17]
+function f19 module=m0 role=Signature thisType={type=anything} results=[{type=anything}] functionTypes=[f17]
+function f20 module=m0 role=Signature thisType={type=anything} results=[{type=anything}] functionTypes=[f17]
+function f21 module=m0 role=Signature thisType={type=anything} results=[{type=anything}] functionTypes=[f17]
+function f22 module=m0 role=Signature thisType={type=anything} results=[{type=anything}] functionTypes=[f17]
+function f23 module=m0 role=Signature thisType={type=anything} results=[{type=anything}]
+function f24 module=m0 role=Signature thisType={type=anything} results=[{type=anything}] functionTypes=[f23]
+function f25 module=m0 role=Signature thisType={type=anything} results=[{type=anything}] functionTypes=[f23]
+function f26 module=m0 role=Signature thisType={type=anything} results=[{type=anything}] functionTypes=[f23]
+function f27 module=m0 role=Signature thisType={type=anything} results=[{type=anything}] functionTypes=[f23]
+function f28 module=m0 role=Signature thisType={type=anything} results=[{type=anything}] functionTypes=[f23]

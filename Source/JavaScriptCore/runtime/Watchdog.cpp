@@ -26,6 +26,7 @@
 #include "config.h"
 #include "Watchdog.h"
 
+#include "AOTRuntimeHooks.h"
 #include "VM.h"
 #include <wtf/CPUTime.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -47,6 +48,10 @@ void Watchdog::setTimeLimit(Seconds limit, ShouldTerminateCallback callback, voi
     m_callback = callback;
     m_callbackData1 = data1;
     m_callbackData2 = data2;
+#if ENABLE(AOT)
+    if (callback && m_vm->hasCompiledCode())
+        AOT::RuntimeHooks::didSetWatchdogCallback(*m_vm);
+#endif
 
     if (m_hasEnteredVM && hasTimeLimit())
         startTimer(m_timeLimit);

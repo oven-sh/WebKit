@@ -1,0 +1,7 @@
+# The names mean nothing.
+# PROGRAM-OF: list-callback-with-decimals-in-the-body-of-a-module.ir
+# RUN: walk f0 mechanisms=all
+# CHECK-NOT: callee=f1 
+# CHECK: = CallDirect {{*}}function=f1 
+# CHECK: = CallDirect {{*}}function=f1 
+

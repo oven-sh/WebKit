@@ -1,0 +1,30 @@
+# Nothing is put off or made in an older cell, and the answers stay.
+# PROGRAM-OF: copies-with-new-decimals-are-made-behind-their-values.ir
+# LIBRARY: own
+# STATISTIC: HoldersOfDecimalsMadeBehindLoops = 0
+# STATISTIC: HoldersOfDecimalsReused = 0
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (...all) => { for (const f of all) { try { print(await f()); } catch (error) { print("threw " + error); } } }; sink.turns = 6; sink.every = 3; sink.collect = () => { edenGC(); for (let i = 0; i < 300; ++i) sink.last = [new Decimal(i), { a: i, b: i }, { a: i, b: i, c: i, d: i }, "-" + i]; }; sink.nothing = () => { };
+# CHECK: x022x20y022y20z022z20aa22ab15ac1
+# CHECK-NEXT: a22a20a20a22a22a20extra1a1a20
+# CHECK-NEXT: b22b20b20b22more1b1b20
+# CHECK-NEXT: c22c20c20c22
+# CHECK-NEXT: d22d216d31d31d216d22
+# CHECK-NEXT: e1e27e27e1
+# CHECK-NEXT: f22f20
+# CHECK-NEXT: tg22g20u62tg20g22u62
+# CHECK-NEXT: th22h2falseu3th2falseh22u3
+# CHECK-NEXT: i22i20
+# CHECK-NEXT: j16j20
+# CHECK-NEXT: k1k20
+# CHECK-NEXT: tl22l20u-0-1-2-3-4-5
+# CHECK-NEXT: m015m20m02m20
+# CHECK-NEXT: n022n2a
+# CHECK-NEXT: o22o2a
+# CHECK-NEXT: p1p27p21p0
+# CHECK-NEXT: tq22q20u22
+# CHECK-NEXT: r22r21
+# CHECK-NEXT: 22s022s20
+# CHECK-NEXT: u03u20
+# CHECK-NEXT: v022v20v016v20
+# CHECK-NEXT: w022w25
+# CHECK-NEXT: exited with 0

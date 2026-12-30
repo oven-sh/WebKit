@@ -68,6 +68,10 @@ void ToFTLForOSREntryDeferredCompilationCallback::compilationDidComplete(
     switch (result) {
     case CompilationResult::CompilationSuccessful: {
         jitCode->setOSREntryBlock(codeBlock->vm(), profiledDFGCodeBlock, codeBlock);
+        if (profiledDFGCodeBlock->nextCodeBlockInLoops()) {
+            profiledDFGCodeBlock->forgetOSRExitsOfDFG();
+            jitCode->frameThatMissedOSREntry = nullptr;
+        }
         BytecodeIndex osrEntryBytecode = codeBlock->jitCode()->ftlForOSREntry()->bytecodeIndex();
         jitCode->tierUpEntryTriggers.set(osrEntryBytecode, JITCode::TriggerReason::CompilationDone);
         break;

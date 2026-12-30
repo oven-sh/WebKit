@@ -38,6 +38,7 @@
 #include "JSCInlines.h"
 #include "JSCellButterfly.h"
 #include "JSTemplateObjectDescriptor.h"
+#include "LinkTimeConstant.h"
 #include "ScopedArgumentsTable.h"
 #include "SourceCodeKey.h"
 #include "StrongInlines.h"
@@ -5350,7 +5351,12 @@ protected:
     // from the property the function is assigned to, which is not the function's name. Upstream's link-time constant
     // functionProtoToString (329149@main; the numbering of the link-time constants after it).
     static constexpr uint32_t cachedTypesFormatRevision = 19;
-    static uint32_t currentCacheVersion() { return computeJSCBytecodeCacheVersion() ^ (cachedTypesFormatRevision * 0x9E3779B9u); }
+    static uint32_t currentCacheVersion()
+    {
+        // What the cache lacks is parsed later, like the code of a function for new. What it has names the constant by its number.
+        uint32_t decimalLiterals = Options::useDecimal() && Options::useDecimalLiterals() ? static_cast<uint32_t>(LinkTimeConstant::decimalLiteral) * 0xC2B2AE35u : 0;
+        return computeJSCBytecodeCacheVersion() ^ (cachedTypesFormatRevision * 0x9E3779B9u) ^ decimalLiterals;
+    }
 
     GenericCacheEntry(Encoder& encoder, CachedCodeBlockTag tag)
         : m_cacheVersion(currentCacheVersion())

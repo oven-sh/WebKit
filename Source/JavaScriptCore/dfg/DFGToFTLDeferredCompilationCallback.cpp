@@ -70,6 +70,11 @@ void ToFTLDeferredCompilationCallback::compilationDidComplete(
     if (result == CompilationResult::CompilationSuccessful) {
         codeBlock->ownerExecutable()->installCode(codeBlock);
         codeBlock->didInstallFTLCode();
+        if (codeBlock->nextCodeBlockInLoops()) {
+            profiledDFGCodeBlock->forgetOSRExitsOfDFG();
+            profiledDFGCodeBlock->jitCode()->dfg()->isKeptForReplacement = true;
+            profiledDFGCodeBlock->jitCode()->dfg()->frameThatMissedOSREntry = nullptr;
+        }
     }
 
     profiledDFGCodeBlock->jitCode()->dfg()->setOptimizationThresholdBasedOnCompilationResult(

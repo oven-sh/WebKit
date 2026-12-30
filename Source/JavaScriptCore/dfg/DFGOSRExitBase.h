@@ -90,6 +90,9 @@ struct OSRExitBase {
         return m_codeOrigin.bytecodeIndex().checkpoint();
     }
 
+    // A site that makes an access or a call generic is let off in one round of compilations, if an inline cache learns.
+    bool isLetOff(CodeBlock* profiledCodeBlock, CodeBlock* dfgCodeBlock, bool mayBeOnlyExit);
+
 protected:
     void considerAddingAsFrequentExitSite(CodeBlock* profiledCodeBlock, ExitingJITType);
 };

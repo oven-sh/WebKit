@@ -35,6 +35,7 @@
 #include "DFGInsertionSet.h"
 #include "DFGLazyNode.h"
 #include "DFGLivenessAnalysisPhase.h"
+#include "DFGNaturalLoops.h"
 #include "DFGOSRAvailabilityAnalysisPhase.h"
 #include "DFGPhase.h"
 #include "DFGPromotedHeapLocation.h"
@@ -54,6 +55,7 @@
 #include "JSStringIterator.h"
 #include "JSWrapForValidIterator.h"
 #include <wtf/IndexMap.h>
+#include <wtf/ScopedLambda.h>
 
 namespace JSC::DFG {
 
@@ -148,7 +150,7 @@ public:
     // once it is escaped if it still has pointers to it in order to
     // replace any use of those pointers by the corresponding
     // materialization
-    enum class Kind { Escaped, Array, ArrayButterfly, Object, Activation, Function, GeneratorFunction, AsyncFunction, AsyncGeneratorFunction, InternalFieldObject, RegExpObject, Promise };
+    enum class Kind { Escaped, Array, ArrayButterfly, Object, Activation, Function, GeneratorFunction, AsyncFunction, AsyncGeneratorFunction, InternalFieldObject, RegExpObject, Promise, Decimal };
 
     using Fields = HashMap<PromotedLocationDescriptor, Node*>;
 
@@ -817,8 +819,11 @@ private:
 
 class ObjectAllocationSinkingPhase : public Phase {
 public:
-    ObjectAllocationSinkingPhase(Graph& graph)
+    enum class SinksDecimals : bool { No, Yes };
+
+    ObjectAllocationSinkingPhase(Graph& graph, SinksDecimals sinksDecimals = SinksDecimals::Yes)
         : Phase(graph, "object allocation elimination"_s)
+        , m_sinksDecimals(sinksDecimals == SinksDecimals::Yes)
         , m_pointerSSA(graph)
         , m_allocationSSA(graph)
         , m_insertionSet(graph)
@@ -852,6 +857,7 @@ private:
                 case NewAsyncFunction:
                 case NewInternalFieldObject:
                 case NewRegExp:
+                case NewDecimal:
                 case NewPromise:
                 case CreateActivation:
                     return true;
@@ -893,7 +899,12 @@ private:
         performAnalysis();
         ASSERT(m_rootInsertionSet.isEmpty());
 
-        if (!determineSinkCandidates())
+        bool hasWork = determineSinkCandidates();
+        if (!m_allocationsLeftAlone.isEmpty()) {
+            performAnalysis();
+            hasWork = determineSinkCandidates();
+        }
+        if (!hasWork)
             return false;
 
         if (Options::verboseObjectAllocationSinking()) {
@@ -1095,11 +1106,10 @@ private:
         return true;
     }
 
-    template<typename WriteFunctor, typename ResolveFunctor>
     void handleNode(
         Node* node,
-        NOESCAPE const WriteFunctor& heapWrite,
-        NOESCAPE const ResolveFunctor& heapResolve)
+        NOESCAPE const ScopedLambda<void(PromotedHeapLocation, LazyNode)>& heapWrite,
+        NOESCAPE const ScopedLambda<Node*(PromotedHeapLocation)>& heapResolve)
     {
         m_heap.assertIsValid();
         ASSERT(m_heap.takeEscapees().isEmpty());
@@ -1109,6 +1119,9 @@ private:
         Allocation* target = nullptr;
         HashMap<PromotedLocationDescriptor, LazyNode> writes;
         PromotedLocationDescriptor exactRead;
+
+        if (m_allocationsLeftAlone.contains(node))
+            goto escapeChildren;
 
         switch (node->op()) {
         // We model sinking of Arrays by splitting the allocation of the Butterfly and the Array itself into two nodes.
@@ -1244,6 +1257,8 @@ private:
             target->setStructures(node->structure());
             writes.add(
                 StructurePLoc, LazyNode(m_graph.freeze(node->structure().get())));
+            if (node->mayBeObjectAtHand())
+                writes.add(ObjectAtHandPLoc, LazyNode(node->child1().node()));
             break;
 
         case NewFunction:
@@ -1312,6 +1327,18 @@ private:
 
             writes.add(RegExpObjectRegExpPLoc, LazyNode(node->cellOperand()));
             writes.add(RegExpObjectLastIndexPLoc, LazyNode(node->child1().node()));
+            break;
+        }
+
+        case NewDecimal: {
+            if (!m_sinksDecimals)
+                goto escapeChildren;
+            target = &m_heap.newAllocation(node, Allocation::Kind::Decimal);
+            writes.add(StructurePLoc, LazyNode(m_graph.freeze(node->structure().get())));
+            writes.add(PromotedLocationDescriptor(DecimalWordPLoc, 0), LazyNode(node->child1().node()));
+            writes.add(PromotedLocationDescriptor(DecimalWordPLoc, 1), LazyNode(node->child2().node()));
+            if (node->child3())
+                writes.add(ObjectAtHandPLoc, LazyNode(node->child3().node()));
             break;
         }
 
@@ -1505,6 +1532,14 @@ private:
                 m_heap.escape(node->child1().node());
             break;
 
+        case GetDecimalWord:
+            target = m_heap.onlyLocalAllocation(node->child1().node());
+            if (target && target->kind() == Allocation::Kind::Decimal)
+                exactRead = PromotedLocationDescriptor(DecimalWordPLoc, node->decimalWordIndex());
+            else
+                m_heap.escape(node->child1().node());
+            break;
+
         case GetRegExpObjectLastIndex:
             target = m_heap.onlyLocalAllocation(node->child1().node());
             if (target && target->isRegExpObjectAllocation())
@@ -1608,6 +1643,43 @@ escapeChildren:
         m_heap.assertIsValid();
     }
 
+    __attribute__((minsize)) void findDecimalsAndTheirHolders(const Allocation& allocation, Vector<Node*>& found, unsigned depthLeft = 2)
+    {
+        Node* identifier = allocation.identifier();
+        size_t numberFoundBefore = found.size();
+        if (allocation.isObjectAllocation() && depthLeft && !identifier->mayBeObjectAtHand()) {
+            for (const auto& field : allocation.fields())
+                findDecimalsAndTheirHolders(m_heap.getAllocation(field.value), found, depthLeft - 1);
+        }
+        if (allocation.kind() == Allocation::Kind::Decimal ? !identifier->child3() : found.size() > numberFoundBefore)
+            found.append(identifier);
+    }
+
+    __attribute__((minsize)) Vector<Node*> decimalsAndHoldersStoredBy(BasicBlock* block, Node* node)
+    {
+        Vector<Node*> found;
+        if ((node->op() != PutByOffset && node->op() != PutClosureVar && node->op() != PutGlobalVariable) || !Options::useDecimal() || !Options::useDecimalReuse())
+            return found;
+        Allocation* allocation = m_heap.onlyLocalAllocation(node->children.child(node->op() == PutByOffset ? 2 : 1).node());
+        if (allocation && m_graph.ensureSSANaturalLoops().innerMostLoopOf(block))
+            findDecimalsAndTheirHolders(*allocation, found);
+        return found;
+    }
+
+    // From outside the loop that stores the Decimal.
+    __attribute__((minsize)) Node* holderThatIsFilledBy(BasicBlock* block, Node* node)
+    {
+        if (m_sinksDecimals || (node->op() != PutByOffset && node->op() != PutClosureVar))
+            return nullptr;
+        unsigned placeOfBase = node->op() == PutByOffset;
+        if (NodeType value = node->children.child(placeOfBase + 1)->op(); value != NewDecimal && value != NewObject)
+            return nullptr;
+        Allocation* allocation = m_heap.onlyLocalAllocation(node->children.child(placeOfBase).node());
+        auto& loops = m_graph.ensureSSANaturalLoops();
+        auto* loop = allocation && (allocation->isObjectAllocation() || allocation->isActivationAllocation()) ? loops.innerMostLoopOf(block) : nullptr;
+        return loop && !loops.belongsTo(allocation->identifier()->owner, *loop) ? allocation->identifier() : nullptr;
+    }
+
     bool determineSinkCandidates()
     {
         m_sinkCandidates.clear();
@@ -1667,6 +1739,9 @@ escapeChildren:
             dataLogLnIf(Options::verboseObjectAllocationSinking(), "LocalHeap of ", block, " at head: ", m_heap);
 
             for (Node* node : *block) {
+                Vector<Node*> stored = decimalsAndHoldersStoredBy(block, node);
+                if (Node* holder = holderThatIsFilledBy(block, node))
+                    m_sinkCandidates.addVoid(holder);
                 handleNode(
                     node,
                     [&] (PromotedHeapLocation location, LazyNode value) {
@@ -1681,6 +1756,12 @@ escapeChildren:
                         hasUnescapedReads = true;
                         return nullptr;
                     });
+
+                // With no exit between it and the store, DecimalReusePhase can do without a new object.
+                for (Node* allocation : stored) {
+                    if (m_heap.getAllocation(allocation).isEscapedAllocation())
+                        m_sinkCandidates.addVoid(allocation);
+                }
             }
 
             // The sink candidates are initially the unescaped
@@ -1742,6 +1823,8 @@ escapeChildren:
         };
 
         auto shouldDemote = [] (Node* candidate, Node* where) {
+            if (candidate->op() == NewDecimal || candidate->isObjectMadeOfPhi())
+                return false; // It gets the origin of `where`.
             for (InlineCallFrame* inlineCallFrame = candidate->origin.semantic.inlineCallFrame(); inlineCallFrame; inlineCallFrame = inlineCallFrame->directCaller.inlineCallFrame()) {
                 // Only the innermost closure-call or varargs frame needs checking: if `where` is
                 // inlined into that one, it is inlined into all of its callers as well.
@@ -1764,6 +1847,7 @@ escapeChildren:
         }
 
         bool hasDemotedAnyCandidate = false;
+        NodeSet demoted;
         if (m_sinkCandidates.size()) {
             // If we're moving an allocation to `where` in the program, we need to ensure
             // we can still walk the stack at that point in the program for the
@@ -1781,6 +1865,7 @@ escapeChildren:
                         dataLogLnIf(Options::verboseObjectAllocationSinking(), "Removing candidate because it escapes from a frame that has a closure: ", allocation);
                         m_sinkCandidates.remove(allocation);
                         hasDemotedAnyCandidate = true;
+                        demoted.addVoid(allocation);
                     }
                 }
             });
@@ -1790,6 +1875,7 @@ escapeChildren:
         // (i.e. one removed by the InlineCallFrame check above). Iterate to fixpoint;
         // rule #2's fixpoint is preserved through this loop and doesn't need re-running.
         if (hasDemotedAnyCandidate) [[unlikely]] {
+            bool takesDecimalsAlong = false;
             Vector<Node*> toRemove;
             do {
                 toRemove.shrink(0);
@@ -1802,9 +1888,17 @@ escapeChildren:
                         }
                     }
                 }
-                for (Node* candidate : toRemove)
+                for (Node* candidate : toRemove) {
                     m_sinkCandidates.remove(candidate);
+                    takesDecimalsAlong |= candidate->op() == NewDecimal || candidate->isObjectMadeOfPhi();
+                }
             } while (!toRemove.isEmpty());
+
+            // The total of a loop would be made in each turn. It can as well escape where it is put there.
+            if (takesDecimalsAlong && m_allocationsLeftAlone.isEmpty()) {
+                m_allocationsLeftAlone = WTF::move(demoted);
+                return true;
+            }
         }
 
         if (m_sinkCandidates.isEmpty())
@@ -2067,7 +2161,7 @@ escapeChildren:
 
             return m_graph.addNode(
                 allocation.identifier()->prediction(), Node::VarArg, MaterializeNewObject,
-                where->origin.withSemantic(allocation.identifier()->origin.semantic),
+                allocation.identifier()->isObjectMadeOfPhi() ? where->origin : where->origin.withSemantic(allocation.identifier()->origin.semantic),
                 OpInfo(m_graph.addStructureSet(allocation.structuresForMaterialization())), OpInfo(data), 0, 0);
         }
 
@@ -2106,6 +2200,12 @@ escapeChildren:
                 where->origin.withSemantic(
                     allocation.identifier()->origin.semantic),
                 OpInfo(allocation.identifier()->structure()), OpInfo(data), 0, 0);
+        }
+
+        case Allocation::Kind::Decimal: {
+            return m_graph.addNode(
+                allocation.identifier()->prediction(), NewDecimal, where->origin,
+                OpInfo(allocation.identifier()->structure()));
         }
 
         case Allocation::Kind::Promise: {
@@ -2333,7 +2433,9 @@ escapeChildren:
                 if (location.kind() == ArrayIndexedPropertyPLoc && hasDouble(allocation.indexingType())) {
                     ASSERT(allocation.kind() == Allocation::Kind::Array);
                     phiNode->mergeFlags(NodeResultDouble);
-                } else
+                } else if (location.kind() == DecimalWordPLoc)
+                    phiNode->mergeFlags(NodeResultStorage);
+                else
                     phiNode->mergeFlags(NodeResultJS);
                 return phiNode;
             });
@@ -2539,6 +2641,10 @@ escapeChildren:
 
                     case NewInternalFieldObject:
                         node->convertToPhantomNewInternalFieldObject();
+                        break;
+
+                    case NewDecimal:
+                        node->convertToPhantomNewDecimal();
                         break;
 
                     case NewPromise:
@@ -2818,6 +2924,7 @@ escapeChildren:
                     ASSERT(location == structure);
                     break;
 
+                case ObjectAtHandPLoc:
                 case NamedPropertyPLoc: {
                     ASSERT(location.base() == allocation.identifier());
                     data.m_properties.append(location.descriptor());
@@ -2904,6 +3011,20 @@ escapeChildren:
             ASSERT(locations.contains(activation));
 
             node->child1() = Edge(resolve(block, activation), KnownCellUse);
+            break;
+        }
+
+        case NewDecimal: {
+            auto word = [&](unsigned index) {
+                return Edge(resolve(block, PromotedHeapLocation(allocation.identifier(), PromotedLocationDescriptor(DecimalWordPLoc, index))), KnownStorageUse);
+            };
+            node->child1() = word(0);
+            node->child2() = word(1);
+            PromotedHeapLocation object(ObjectAtHandPLoc, allocation.identifier());
+            bool mayHaveObject = m_locationsForAllocation.get(escapee).contains(object);
+            ASSERT(m_locationsForAllocation.get(escapee).size() == 3u + mayHaveObject);
+            if (mayHaveObject)
+                node->child3() = Edge(resolve(block, object));
             break;
         }
 
@@ -3233,9 +3354,11 @@ escapeChildren:
     }
 
 
+    bool m_sinksDecimals;
     SSACalculator m_pointerSSA;
     SSACalculator m_allocationSSA;
     NodeSet m_sinkCandidates;
+    NodeSet m_allocationsLeftAlone;
     HashMap<PromotedHeapLocation, SSACalculator::Variable*> m_locationToVariable;
     HashMap<Node*, SSACalculator::Variable*> m_nodeToVariable;
     HashMap<PromotedHeapLocation, Node*> m_localMapping;
@@ -3272,6 +3395,11 @@ escapeChildren:
 bool performObjectAllocationSinking(Graph& graph)
 {
     return runPhase<ObjectAllocationSinkingPhase>(graph);
+}
+
+bool performSinkingOfHoldersOfDecimals(Graph& graph)
+{
+    return runPhase<ObjectAllocationSinkingPhase>(graph, ObjectAllocationSinkingPhase::SinksDecimals::No);
 }
 
 } // namespace JSC::DFG

@@ -649,13 +649,15 @@ void Code::retargetSweptEdge(EdgeID edgeID, BlockID to, std::span<const ValueID>
 {
     RELEASE_ASSERT(m_isSwept);
     Edge& edge = m_edges[checkedIndexInCode(edgeID, m_edges.size())];
-    Block& left = m_blocks[checkedIndexInCode(edge.to, m_blocks.size())];
-    EdgeID previous;
-    for (EdgeID each = left.m_firstEdgeIn; each != edgeID; each = m_edges[each.index()].m_nextInto)
-        previous = each;
-    (previous ? m_edges[previous.index()].m_nextInto : left.m_firstEdgeIn) = edge.m_nextInto;
-    if (left.m_lastEdgeIn == edgeID)
-        left.m_lastEdgeIn = previous;
+    if (!edge.isOpen()) {
+        Block& left = m_blocks[checkedIndexInCode(edge.to, m_blocks.size())];
+        EdgeID previous;
+        for (EdgeID each = left.m_firstEdgeIn; each != edgeID; each = m_edges[each.index()].m_nextInto)
+            previous = each;
+        (previous ? m_edges[previous.index()].m_nextInto : left.m_firstEdgeIn) = edge.m_nextInto;
+        if (left.m_lastEdgeIn == edgeID)
+            left.m_lastEdgeIn = previous;
+    }
     Block& entered = m_blocks[checkedIndexInCode(to, m_blocks.size())];
     (entered.m_firstEdgeIn ? m_edges[entered.m_lastEdgeIn.index()].m_nextInto : entered.m_firstEdgeIn) = edgeID;
     entered.m_lastEdgeIn = edgeID;

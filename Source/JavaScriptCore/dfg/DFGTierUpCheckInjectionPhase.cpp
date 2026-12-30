@@ -97,6 +97,9 @@ public:
                 if (!canOSREnter)
                     tierUpType = CheckTierUpInLoop;
                 insertionSet.insertNode(nodeIndex + 1, SpecNone, tierUpType, origin);
+                // The check may jettison this code, also if only the FTL finds Decimals in it.
+                if (Options::useDecimal() && (Options::usePollingTraps() || m_graph.m_plan.isUnlinked()))
+                    insertionSet.insertNode(nodeIndex + 1, SpecNone, InvalidationPoint, origin);
 
                 auto bytecodeIndex = origin.semantic.bytecodeIndex();
                 if (canOSREnter)

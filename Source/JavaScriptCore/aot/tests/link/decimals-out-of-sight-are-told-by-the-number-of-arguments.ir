@@ -1,0 +1,121 @@
+# Only the forms for which there is code are worth a guess.
+# sink(new Decimal("1"), x => x.abs(), (x, y) => x.abs(y), x => x.isNaN(), (x, y) => x.isNaN(y), x => x.round(), x => x.round(2), x => x.round(2, "floor"), x => x.round(1, 2, 3), x => x.scale10(2), x => x.scale10(1, 2));
+# JSC-OPTIONS: --useDecimal=1
+# RUN(HELD): link calls held mechanisms=all
+# HELD-NOT: decimals
+# HELD: call f1 v2 may meet decimals
+# HELD-NEXT: call f3 v2 may meet decimals
+# HELD-NEXT: call f6 v3 may meet decimals
+# HELD-NEXT: call f7 v4 may meet decimals
+# HELD-NEXT: call f9 v3 may meet decimals
+# HELD-NOT: decimals
+# RUN(OLDEST): link calls held oldest-first mechanisms=all
+# OLDEST-NOT: decimals
+# OLDEST: call f1 v2 may meet decimals
+# OLDEST-NEXT: call f3 v2 may meet decimals
+# OLDEST-NEXT: call f6 v3 may meet decimals
+# OLDEST-NEXT: call f7 v4 may meet decimals
+# OLDEST-NEXT: call f9 v3 may meet decimals
+# OLDEST-NOT: decimals
+# RUN(SCATTERED): link calls held scattered mechanisms=all
+# SCATTERED-NOT: decimals
+# SCATTERED: call f1 v2 may meet decimals
+# SCATTERED-NEXT: call f3 v2 may meet decimals
+# SCATTERED-NEXT: call f6 v3 may meet decimals
+# SCATTERED-NEXT: call f7 v4 may meet decimals
+# SCATTERED-NEXT: call f9 v3 may meet decimals
+# SCATTERED-NOT: decimals
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="Decimal" [isFreeName]
+    v4 = String string="1"
+    v5 = Construct v3, -, v4 calleeName="Decimal"
+    v6 = NewClosure function=f1
+    v7 = NewClosure function=f2
+    v8 = NewClosure function=f3
+    v9 = NewClosure function=f4
+    v10 = NewClosure function=f5
+    v11 = NewClosure function=f6
+    v12 = NewClosure function=f7
+    v13 = NewClosure function=f8
+    v14 = NewClosure function=f9
+    v15 = NewClosure function=f10
+    v16 = Call v1, -, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15 calleeName="sink"
+    v17 = Undefined
+    Return v17
+}
+function f1 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="abs"
+    v2 = Call v1, v0 calleeKey="abs" calleeName="x.abs"
+    ReturnCall v2
+}
+function f2 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="abs"
+    v3 = Call v2, v0, v1 calleeKey="abs" calleeName="x.abs"
+    ReturnCall v3
+}
+function f3 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="isNaN"
+    v2 = Call v1, v0 calleeKey="isNaN" calleeName="x.isNaN"
+    ReturnCall v2
+}
+function f4 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="isNaN"
+    v3 = Call v2, v0, v1 calleeKey="isNaN" calleeName="x.isNaN"
+    ReturnCall v3
+}
+function f5 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="round"
+    v2 = Call v1, v0 calleeKey="round" calleeName="x.round"
+    ReturnCall v2
+}
+function f6 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="round"
+    v2 = Integer integer=2
+    v3 = Call v1, v0, v2 calleeKey="round" calleeName="x.round"
+    ReturnCall v3
+}
+function f7 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="round"
+    v2 = Integer integer=2
+    v3 = String string="floor"
+    v4 = Call v1, v0, v2, v3 calleeKey="round" calleeName="x.round"
+    ReturnCall v4
+}
+function f8 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="round"
+    v2 = Integer integer=1
+    v3 = Integer integer=2
+    v4 = Integer integer=3
+    v5 = Call v1, v0, v2, v3, v4 calleeKey="round" calleeName="x.round"
+    ReturnCall v5
+}
+function f9 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="scale10"
+    v2 = Integer integer=2
+    v3 = Call v1, v0, v2 calleeKey="scale10" calleeName="x.scale10"
+    ReturnCall v3
+}
+function f10 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="scale10"
+    v2 = Integer integer=1
+    v3 = Integer integer=2
+    v4 = Call v1, v0, v2, v3 calleeKey="scale10" calleeName="x.scale10"
+    ReturnCall v4
+}

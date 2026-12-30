@@ -159,6 +159,13 @@ inline CapabilityLevel inlineFunctionForCapabilityLevel(JITType jitType, CodeBlo
     return inlineFunctionForConstructCapabilityLevel(jitType, codeBlock);
 }
 
+// A fold, its callback, a method and a constructor use up the usual depth. What makes the object has to be inlined for it to be sunk.
+inline unsigned maximumInliningDepthForHoldersOfDecimals()
+{
+    unsigned depth = Options::maximumInliningDepth();
+    return depth > 1 ? depth + 2 : depth;
+}
+
 inline bool isSmallEnoughToInlineCodeInto(CodeBlock* codeBlock)
 {
     return codeBlock->bytecodeCost() <= Options::maximumInliningCallerBytecodeCost();

@@ -485,6 +485,12 @@
 - isWellFormed
 - toWellFormed
 
+# JavaScriptCore: names of Bun, for the options of the methods of Decimal
+- halfEven
+- halfExpand
+- precision
+- digits
+
 # JavaScriptCore: keywords
 - await
 - break
@@ -809,6 +815,7 @@
 - ReferenceError
 - enqueueJob
 - resizeAsyncFunctionGenerator
+- decimalLiteral
 
 # JavaScriptCore: builtin function names
 - addDisposableResource

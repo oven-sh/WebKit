@@ -67,6 +67,8 @@ bool Walker::isPassedToCopiesAlone(ValueID cell) const
         if (timesPassed != 1)
             return false;
         ValueID root = index.stripCasts(passed);
+        if (program().expectsDecimals && !index.isParameter(root) && index.opcodeOf(root) == Opcode::FinishObject) [[unlikely]]
+            root = index.value(root).operand(0);
         for (; passed != root; passed = index.value(passed).operand(0)) {
             if (!index.hasOneUse(passed))
                 return false;

@@ -1,0 +1,58 @@
+# What is awaited is no promise.
+# async function ticks(list, seen) { let total = new Decimal(0); for (const x of list) { total = total.add(x); await null; } seen.push(total); } sink(ticks);
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalsReused >= 1
+# RUN(AWAIT): emit f1:CoroutineBody
+# AWAIT: Load({{*}}offset = 16, reusedDecimals)
+# AWAIT: Store({{*}}offset = 24, reusedDecimals)
+# AWAIT-NOT: offset = 16, reusedDecimals)
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (f) => { const amounts = []; for (const text of ["0.25", "0.75", "1.5", "2.5", "0.05", "0.95"]) amounts.push(new Decimal(text)); const fresh = [], pause = async () => { await null; fullGC(); for (let i = 0; i < 3000; i++) fresh.push(new Decimal(fresh.length)); }, show = async f => { const seen = [], ids = new Map, texts = []; await f(seen); for (const x of seen) { if (!ids.has(x)) ids.set(x, ids.size); texts.push(ids.get(x) + ":" + x.toString()); } let spoiled = 0; for (let i = 0; i < fresh.length; i++) spoiled += fresh[i].toString() !== String(i); print(texts.join(" ") + " spoiled " + spoiled); }; await show(async seen => { const other = f(amounts, seen); await f(amounts, seen); await other; }); };
+# CHECK: 0:6 1:6 spoiled 0
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]}
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="sink" [isFreeName]
+    v4 = Call v3, -, v1 calleeName="sink"
+    v5 = Undefined
+    Return v5
+}
+function f1 name="ticks" module=m0 flags=[IsAsync, HasThis, HasExplicitName] length=2 syntax=[HasLiveAwait] thisType={type=anything} parameters=[{type=undefined|null|string|Array flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|string|Array, v2: anything):
+    v3 = Builtin builtin=GlobalThis
+    v4 = PropGet v3 key="Decimal" [isFreeName]
+    v5 = Integer
+    v6 = Construct v4, -, v5 calleeName="Decimal"
+    v7 = Convert v6 declared={type=anything flags=[IsExpected]}
+    v8 = IteratorOpen v1
+    Jump -> next b1(v7)
+  b1(v9):
+    LoopHint
+    v11 = IteratorResume v8
+    v12 = ResultAt v11
+    v13 = ResultAt v11 index=1
+    Branch v12 -> taken b2(), notTaken b3()
+  b2():
+    v14 = PropGet v2 key="push"
+    v15 = Call v14, v2, v9 calleeKey="push" calleeName="seen.push"
+    v16 = Undefined
+    Return v16
+  b3():
+    Jump -> next b4()
+  b4() handler=b5():
+    v17 = PropGet v9 key="add"
+    v18 = Call v17, v9, v13 calleeKey="add" calleeName="total.add"
+    v19 = Convert v18 declared={type=anything flags=[IsExpected]}
+    v20 = Null
+    v21 = Await v20, v1, v2, v0
+    Jump -> next b1(v19)
+  b5() role=IterationCleanup subject=v8:
+    v22 = CatchException
+    IteratorClose v8 completion=Throw
+    Rethrow v22
+}

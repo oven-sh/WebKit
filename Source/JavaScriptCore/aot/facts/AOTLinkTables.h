@@ -322,6 +322,32 @@ struct LinkedGetterAtRead {
     friend constexpr auto operator<=>(const LinkedGetterAtRead&, const LinkedGetterAtRead&) = default;
 };
 
+struct LinkedCallOnDecimals {
+    FunctionID function;
+    ValueID site;
+    bool mayMeetOtherObjects { false };
+};
+
+struct LinkedCallback {
+    FunctionID function;
+    ValueID site;
+    PropertyKeyID method;
+    FunctionID callback;
+};
+
+struct LinkedDecimals {
+    static uint64_t placeOfAppendedField(LayoutID layout, PropertyKeyID key) { return static_cast<uint64_t>(layout.index()) << 32 | key.bits(); }
+
+    Vector<LinkedCallOnDecimals> calls;
+    Vector<uint64_t> constructions;
+    Vector<FieldReference> fields;
+    Vector<uint64_t> appendedFields;
+    Vector<LinkedCallback> callbacks;
+    BitVector layoutsOfSubstitutes;
+    BitVector codeOfSubstitutes;
+    bool constructorIsStoredAgain { false };
+};
+
 struct LinkedKeyOfAccessor {
     FunctionID accessor;
     uint32_t capture { 0 };
@@ -705,6 +731,7 @@ struct LinkTables : LinkedFirstStores {
     bool takesNamesFromTables { false };
     bool lookupUnderKeyMayRunPreparation(const Program&, PropertyKeyID) const;
     Vector<LinkedGetterAtRead> gettersExpectedAtReads;
+    LinkedDecimals decimals;
     Vector<LinkedKeyOfAccessor> keysOfAccessors;
     Vector<LinkedTextOfCapture> textsOfCaptures;
     Vector<LinkedAccessorOfLayout> accessorsOfLayouts;
@@ -1224,6 +1251,28 @@ struct LinkTables : LinkedFirstStores {
     {
         auto found = std::ranges::equal_range(storesOfFunctionNames, function, { }, &LinkedFunctionNameStore::function);
         return { found.begin(), found.end() };
+    }
+    std::span<const LinkedCallOnDecimals> callsOnDecimalsIn(FunctionID function) const LIFETIME_BOUND
+    {
+        auto found = std::ranges::equal_range(decimals.calls, function, { }, &LinkedCallOnDecimals::function);
+        return { found.begin(), found.end() };
+    }
+    std::span<const LinkedCallback> callbacksPassedIn(FunctionID function) const LIFETIME_BOUND
+    {
+        auto found = std::ranges::equal_range(decimals.callbacks, function, { }, &LinkedCallback::function);
+        return { found.begin(), found.end() };
+    }
+    bool constructsDecimal(FunctionID function, ValueID site) const { return std::ranges::binary_search(decimals.constructions, placeOfSite(function, site)); }
+    bool callMeetsDecimalsAlone(FunctionID function, ValueID site) const
+    {
+        const LinkedCallOnDecimals* seen = findCallOnDecimals(function, site);
+        return seen && !seen->mayMeetOtherObjects;
+    }
+    const LinkedCallOnDecimals* findCallOnDecimals(FunctionID function, ValueID site) const LIFETIME_BOUND
+    {
+        return findListedUnder(decimals.calls.span(), placeOfSite(function, site), [](const LinkedCallOnDecimals& call) {
+            return placeOfSite(call.function, call.site);
+        });
     }
     BitVector keysNamedOnFunctions;
     const LinkedNameOnFunction* findNameOnFunction(FunctionID holder, PropertyKeyID) const LIFETIME_BOUND;

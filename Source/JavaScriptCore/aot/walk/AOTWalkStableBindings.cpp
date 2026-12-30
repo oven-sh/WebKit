@@ -105,7 +105,27 @@ bool Walker::readsStableField(const Draft& read) const
     const Operation& holder = m_code.at(underlyingCellOf(m_code, object.id()));
     if (resultRuleOf(holder.opcode) == ResultRule::Allocation || interpretedOf(holder.opcode) == Interpretation::Allocation)
         return false;
-    return holder.opcode != Opcode::Parameter || (holder.block() && m_code.at(holder.block()).isEntry);
+    if (holder.opcode != Opcode::Parameter || (holder.block() && m_code.at(holder.block()).isEntry))
+        return true;
+    return program().expectsDecimals && stableFieldThatCameRound(m_state, object, read.key());
+}
+
+Reference Walker::stableFieldThatCameRound(const WalkState& state, Reference object, PropertyKeyID key) const
+{
+    std::optional<uint64_t> noted = findKnown(*this, state, KnownNote::ValueKeptByPlace, Reference::value(underlyingCellOf(m_code, object.id())), { }, key.index());
+    return noted ? Reference::fromBits(static_cast<uint32_t>(*noted)) : Reference();
+}
+
+// The scan takes no store for a part of the birth of an object that has been handed to the head of a loop.
+#if COMPILER(CLANG)
+__attribute__((minsize))
+#endif
+void Walker::noteStableFieldsThatComeRound(std::span<const FieldOfScope> fields)
+{
+    for (const FieldOfScope& field : fields) {
+        if (field.slotKey && field.typeOfHolders && !field.isOfMergedObject && isStableFieldOf(field.receivers, field.slotKey, false) && framesKeepFields() && has(Mechanism::Folding) && m_state.remembersPlaces())
+            noteKnown(*this, KnownNote::ValueKeptByPlace, field.scope, { }, field.slotKey.index(), LocationMasks(), field.parameter.bits(), true);
+    }
 }
 
 bool numberReadOutOfVariableStays(const Walker& walker, VariableID variable)

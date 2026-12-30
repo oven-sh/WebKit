@@ -150,6 +150,13 @@ public:
 
     unsigned frameRegisterCount { std::numeric_limits<unsigned>::max() };
     unsigned requiredRegisterCountForExit { std::numeric_limits<unsigned>::max() };
+    bool m_learnsFromExitSitesAlone { false };
+    uint8_t m_failedEntries { 0 };
+    bool m_hasRefusedDecimalArgument { false };
+    bool m_isWaitingForCatch { false };
+    uint8_t m_waitsForCatch { 0 };
+    unsigned m_missedCatches { 0 }; // Since Baseline code last got hot in a loop.
+    unsigned m_waitsBehindMissedCatches { 0 };
 
 private:
     bool m_isUnlinked { false };

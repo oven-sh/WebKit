@@ -1,0 +1,327 @@
+# The list is out of sight. What the fold starts with and what the callback gives is what the callback gets first, and what may come out. That holds for other objects too, and not for a coroutine.
+# class Money { add() { return new Money; } negate() { return 1; } } function both() { const v = sink.has ? new Money : new Decimal("1"); return typeof v.add(v).negate(); } const shared = (t, x) => t.add(x); sink(new Money, both, list => list.reduce((t, x) => t.add(x), new Decimal("0")), list => list.reduceRight((t, x) => t.add(x), new Decimal("0")), list => list.reduce((t, x) => t.add(x)), list => list.map((t, x) => t.add(x), new Decimal("0")), list => typeof list.reduce((t, x) => x, new Decimal("0")).negate(), list => list.reduce(shared, new Decimal("0")), list => list.reduce(shared, new Money), list => list.reduce(() => 1, new Decimal("0")), list => typeof list.reduce((t, x) => t.isNaN() ? t : new Money, new Decimal("0")).negate(), list => typeof list.reduce((t, x) => new Decimal(x), null).negate(), list => list.reduce(async (t, x) => t.negate(), new Decimal("0")));
+# JSC-OPTIONS: --useDecimal=1
+# RUN(HELD): link calls held mechanisms=all
+# HELD-NOT: decimals
+# HELD: call f1 v15 may meet decimals
+# HELD-NEXT: call f1 v17 may meet decimals
+# HELD-NEXT: call f5 v3 may meet decimals
+# HELD-NEXT: call f10 v9 meets decimals alone
+# HELD-NEXT: call f14 v9 may meet decimals
+# HELD-NEXT: call f15 v6 meets decimals alone
+# HELD-NEXT: call f17 v3 meets decimals alone
+# HELD-NEXT: call f18 v3 meets decimals alone
+# HELD-NEXT: call f19 v3 may meet decimals
+# HELD-NEXT: call f20 v3 may meet decimals
+# HELD-NEXT: call f23 v3 may meet decimals
+# HELD-NEXT: call f25 v3 may meet decimals
+# HELD-NOT: decimals
+# RUN(OLDEST): link calls held oldest-first mechanisms=all
+# OLDEST-NOT: decimals
+# OLDEST: call f1 v15 may meet decimals
+# OLDEST-NEXT: call f1 v17 may meet decimals
+# OLDEST-NEXT: call f5 v3 may meet decimals
+# OLDEST-NEXT: call f10 v9 meets decimals alone
+# OLDEST-NEXT: call f14 v9 may meet decimals
+# OLDEST-NEXT: call f15 v6 meets decimals alone
+# OLDEST-NEXT: call f17 v3 meets decimals alone
+# OLDEST-NEXT: call f18 v3 meets decimals alone
+# OLDEST-NEXT: call f19 v3 may meet decimals
+# OLDEST-NEXT: call f20 v3 may meet decimals
+# OLDEST-NEXT: call f23 v3 may meet decimals
+# OLDEST-NEXT: call f25 v3 may meet decimals
+# OLDEST-NOT: decimals
+# RUN(SCATTERED): link calls held scattered mechanisms=all
+# SCATTERED-NOT: decimals
+# SCATTERED: call f1 v15 may meet decimals
+# SCATTERED-NEXT: call f1 v17 may meet decimals
+# SCATTERED-NEXT: call f5 v3 may meet decimals
+# SCATTERED-NEXT: call f10 v9 meets decimals alone
+# SCATTERED-NEXT: call f14 v9 may meet decimals
+# SCATTERED-NEXT: call f15 v6 meets decimals alone
+# SCATTERED-NEXT: call f17 v3 meets decimals alone
+# SCATTERED-NEXT: call f18 v3 meets decimals alone
+# SCATTERED-NEXT: call f19 v3 may meet decimals
+# SCATTERED-NEXT: call f20 v3 may meet decimals
+# SCATTERED-NEXT: call f23 v3 may meet decimals
+# SCATTERED-NEXT: call f25 v3 may meet decimals
+# SCATTERED-NOT: decimals
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+layout L0 kind=Instance name="Money" module=m0 constructor=f2 place=6
+variable g0 name="Money" module=m0 declared={type=absent|f2 flags=[IsFromCompiler]} flags=[IsImmutable] place=2
+variable g1 name="shared" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=6
+variable g2 name="Money" module=m0 declared={type=absent|f2 flags=[IsFromCompiler]} flags=[IsImmutable] place=7
+variable g3 module=m0 declared={type=f2 flags=[IsFromCompiler]} flags=[IsImmutable] place=28
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]}
+    v2 = NewClosure function=f2
+    v3 = NewClass v2 layout=L0
+    PutModuleVariable v3 variable=g3
+    v5 = NewClosure function=f3
+    DefineMethod v3, v5 layout=L0 key="add"
+    v7 = NewClosure function=f4
+    DefineMethod v3, v7 layout=L0 index=1 key="negate"
+    v9 = FinishClass v3 layout=L0
+    v10 = Convert v9 declared={type=f2 flags=[IsFromCompiler]}
+    PutModuleVariable v10 variable=g2
+    v12 = Convert v9 declared={type=f2 flags=[IsFromCompiler]}
+    PutModuleVariable v12 variable=g0
+    v14 = NewClosure function=f5
+    PutModuleVariable v14 variable=g1
+    v16 = Builtin builtin=GlobalThis
+    v17 = PropGet v16 key="sink" [isFreeName]
+    v18 = Construct v12 calleeName="Money" @211
+    v19 = NewClosure function=f6
+    v20 = NewClosure function=f7
+    v21 = NewClosure function=f8
+    v22 = NewClosure function=f9
+    v23 = NewClosure function=f10
+    v24 = NewClosure function=f11
+    v25 = NewClosure function=f12
+    v26 = NewClosure function=f13
+    v27 = NewClosure function=f14
+    v28 = NewClosure function=f15
+    v29 = NewClosure function=f16
+    v30 = Call v17, -, v18, v1, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29 calleeName="sink" @206
+    v31 = Undefined
+    Return v31
+}
+function f1 name="both" module=m0 flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+    v2 = PropGet v1 key="has" @95
+    v3 = ToBoolean v2
+    Branch v3 -> taken b1(| 0), notTaken b2(| 0)
+  b1(v4):
+    v5 = GetModuleVariable variable=g0
+    v6 = CheckInitialized v5 name="Money"
+    v7 = Construct v6 calleeName="Money" @106
+    Jump -> next b3(v7)
+  b2(v8):
+    v9 = Builtin builtin=GlobalThis
+    v10 = PropGet v9 key="Decimal" [isFreeName]
+    v11 = String string="1"
+    v12 = Construct v10, -, v11 calleeName="Decimal" @122 @118
+    Jump -> next b3(v12)
+  b3(v13):
+    v14 = PropGet v13 key="add" @150
+    v15 = Call v14, v13, v13 calleeKey="add" calleeName="v.add" @152
+    v16 = PropGet v15 key="negate" @157
+    v17 = Call v16, v15 calleeKey="negate" calleeName="negate" @159
+    v18 = TypeOf v17
+    Return v18
+}
+function f2 name="Money" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L0
+    v2 = NewObject v1 layout=L0
+    v3 = Convert v2 declared={type=L0}
+    Return v3
+}
+function f3 name="add" module=m0 kind=Method flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g2
+    v1 = CheckInitialized v0 name="Money"
+    v2 = Construct v1 calleeName="Money" @29
+    Return v2
+}
+function f4 name="negate" module=m0 kind=Method flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Integer integer=1
+    Return v0
+}
+function f5 name="shared" module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0, v1: anything):
+    v2 = PropGet v0 key="add" @196
+    v3 = Call v2, v0, v1 calleeKey="add" calleeName="t.add" @198
+    ReturnCall v3
+}
+function f6 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="reduce" @238
+    v2 = NewClosure function=f17
+    v3 = Builtin builtin=GlobalThis
+    v4 = PropGet v3 key="Decimal" [isFreeName]
+    v5 = String string="0"
+    v6 = Construct v4, -, v5 calleeName="Decimal" @274 @270
+    v7 = Call v1, v0, v2, v6 calleeKey="reduce" calleeName="list.reduce" @243
+    ReturnCall v7
+}
+function f7 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="reduceRight" @299
+    v2 = NewClosure function=f18
+    v3 = Builtin builtin=GlobalThis
+    v4 = PropGet v3 key="Decimal" [isFreeName]
+    v5 = String string="0"
+    v6 = Construct v4, -, v5 calleeName="Decimal" @340 @336
+    v7 = Call v1, v0, v2, v6 calleeKey="reduceRight" calleeName="list.reduceRight" @304
+    ReturnCall v7
+}
+function f8 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="reduce" @365
+    v2 = NewClosure function=f19
+    v3 = Call v1, v0, v2 calleeKey="reduce" calleeName="list.reduce" @370
+    ReturnCall v3
+}
+function f9 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="map" @408
+    v2 = NewClosure function=f20
+    v3 = Builtin builtin=GlobalThis
+    v4 = PropGet v3 key="Decimal" [isFreeName]
+    v5 = String string="0"
+    v6 = Construct v4, -, v5 calleeName="Decimal" @441 @437
+    v7 = Call v1, v0, v2, v6 calleeKey="map" calleeName="list.map" @413
+    ReturnCall v7
+}
+function f10 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="reduce" @473
+    v2 = NewClosure function=f21
+    v3 = Builtin builtin=GlobalThis
+    v4 = PropGet v3 key="Decimal" [isFreeName]
+    v5 = String string="0"
+    v6 = Construct v4, -, v5 calleeName="Decimal" @502 @498
+    v7 = Call v1, v0, v2, v6 calleeKey="reduce" calleeName="list.reduce" @478
+    v8 = PropGet v7 key="negate" @514
+    v9 = Call v8, v7 calleeKey="negate" calleeName="negate" @516
+    v10 = TypeOf v9
+    Return v10
+}
+function f11 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="reduce" @536
+    v2 = GetModuleVariable variable=g1
+    v3 = CheckInitialized v2 name="shared"
+    v4 = Builtin builtin=GlobalThis
+    v5 = PropGet v4 key="Decimal" [isFreeName]
+    v6 = String string="0"
+    v7 = Construct v5, -, v6 calleeName="Decimal" @560 @556
+    v8 = Call v1, v0, v3, v7 calleeKey="reduce" calleeName="list.reduce" @541
+    ReturnCall v8
+}
+function f12 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="reduce" @585
+    v2 = GetModuleVariable variable=g1
+    v3 = CheckInitialized v2 name="shared"
+    v4 = GetModuleVariable variable=g0
+    v5 = CheckInitialized v4 name="Money"
+    v6 = Construct v5 calleeName="Money" @605
+    v7 = Call v1, v0, v3, v6 calleeKey="reduce" calleeName="list.reduce" @590
+    ReturnCall v7
+}
+function f13 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="reduce" @627
+    v2 = NewClosure function=f22
+    v3 = Builtin builtin=GlobalThis
+    v4 = PropGet v3 key="Decimal" [isFreeName]
+    v5 = String string="0"
+    v6 = Construct v4, -, v5 calleeName="Decimal" @652 @648
+    v7 = Call v1, v0, v2, v6 calleeKey="reduce" calleeName="list.reduce" @632
+    ReturnCall v7
+}
+function f14 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="reduce" @684
+    v2 = NewClosure function=f23
+    v3 = Builtin builtin=GlobalThis
+    v4 = PropGet v3 key="Decimal" [isFreeName]
+    v5 = String string="0"
+    v6 = Construct v4, -, v5 calleeName="Decimal" @737 @733
+    v7 = Call v1, v0, v2, v6 calleeKey="reduce" calleeName="list.reduce" @689
+    v8 = PropGet v7 key="negate" @749
+    v9 = Call v8, v7 calleeKey="negate" calleeName="negate" @751
+    v10 = TypeOf v9
+    Return v10
+}
+function f15 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="reduce" @778
+    v2 = NewClosure function=f24
+    v3 = Null
+    v4 = Call v1, v0, v2, v3 calleeKey="reduce" calleeName="list.reduce" @783
+    v5 = PropGet v4 key="negate" @820
+    v6 = Call v5, v4 calleeKey="negate" calleeName="negate" @822
+    v7 = TypeOf v6
+    Return v7
+}
+function f16 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="reduce" @842
+    v2 = NewClosure function=f25
+    v3 = Builtin builtin=GlobalThis
+    v4 = PropGet v3 key="Decimal" [isFreeName]
+    v5 = String string="0"
+    v6 = Construct v4, -, v5 calleeName="Decimal" @886 @882
+    v7 = Call v1, v0, v2, v6 calleeKey="reduce" calleeName="list.reduce" @847
+    ReturnCall v7
+}
+function f17 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0, v1: anything):
+    v2 = PropGet v0 key="add" @260
+    v3 = Call v2, v0, v1 calleeKey="add" calleeName="t.add" @262
+    ReturnCall v3
+}
+function f18 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0, v1: anything):
+    v2 = PropGet v0 key="add" @326
+    v3 = Call v2, v0, v1 calleeKey="add" calleeName="t.add" @328
+    ReturnCall v3
+}
+function f19 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0, v1: anything):
+    v2 = PropGet v0 key="add" @387
+    v3 = Call v2, v0, v1 calleeKey="add" calleeName="t.add" @389
+    ReturnCall v3
+}
+function f20 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0, v1: anything):
+    v2 = PropGet v0 key="add" @427
+    v3 = Call v2, v0, v1 calleeKey="add" calleeName="t.add" @429
+    ReturnCall v3
+}
+function f21 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    Return v1
+}
+function f22 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Integer integer=1
+    Return v0
+}
+function f23 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="isNaN" @706
+    v3 = Call v2, v0 calleeKey="isNaN" calleeName="t.isNaN" @708
+    v4 = ToBoolean v3
+    Branch v4 -> taken b2(v0), notTaken b1(| 0)
+  b1(v5):
+    v6 = GetModuleVariable variable=g0
+    v7 = CheckInitialized v6 name="Money"
+    v8 = Construct v7 calleeName="Money" @722
+    Jump -> next b2(v8)
+  b2(v9):
+    Return v9
+}
+function f24 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="Decimal" [isFreeName]
+    v4 = Construct v3, -, v1 calleeName="Decimal" @804 @800
+    Return v4
+}
+function f25 module=m0 kind=Arrow flags=[IsAsync] length=2 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0, v1: anything):
+    v2 = PropGet v0 key="negate" @870
+    v3 = Call v2, v0 calleeKey="negate" calleeName="t.negate" @872
+    Return v3
+}

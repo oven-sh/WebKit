@@ -1,0 +1,12 @@
+# The names mean nothing.
+# PROGRAM-OF: list-callback-with-decimals.ir
+# RUN(WRITTEN): walk f5 mechanisms=all
+# WRITTEN-NOT: callee=f20 
+# WRITTEN: = CallDirect {{*}}function=f20 
+# RUN(NAMED): walk f6 mechanisms=all
+# NAMED-NOT: callee=f20 
+# NAMED: = CallDirect {{*}}function=f20 
+# RUN(HELPER): walk f7 mechanisms=all
+# HELPER-NOT: callee=f20 
+# HELPER: = CallDirect {{*}}function=f20 
+

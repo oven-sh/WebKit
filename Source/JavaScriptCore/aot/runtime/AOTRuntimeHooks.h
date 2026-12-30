@@ -74,6 +74,7 @@ void didStartWatchingReplacements(VM&);
 void didChangeMicrotaskQueueing(VM&);
 void didMoveStorageOf(VM&, JSCell* view);
 void willRecompileRegExp(VM&);
+void didSetWatchdogCallback(VM&);
 void didChangeGlobalLexicalBindings(JSGlobalObject*);
 void setLoopPollsEnabled(VM&, bool);
 JSObject* proxyDefinePropertyTarget(VM&, JSValue receiver);

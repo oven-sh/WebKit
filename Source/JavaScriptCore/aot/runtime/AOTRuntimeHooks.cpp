@@ -287,6 +287,12 @@ void willRecompileRegExp(VM& vm)
         instance->regExpsAreRecompiled = true;
 }
 
+void didSetWatchdogCallback(VM& vm)
+{
+    for (Instance* instance : vm.aotState().instances)
+        instance->decimals.forgetClass();
+}
+
 void didMoveStorageOf(VM& vm, JSCell* view)
 {
     for (Instance* instance : vm.aotState().instances)

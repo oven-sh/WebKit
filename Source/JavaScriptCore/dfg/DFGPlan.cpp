@@ -40,6 +40,8 @@
 #include "DFGConstantHoistingPhase.h"
 #include "DFGCriticalEdgeBreakingPhase.h"
 #include "DFGDCEPhase.h"
+#include "DFGDecimalPhiUnboxingPhase.h"
+#include "DFGDecimalReusePhase.h"
 #include "DFGFailedFinalizer.h"
 #include "DFGFixupPhase.h"
 #include "DFGGraphSafepoint.h"
@@ -145,6 +147,10 @@ Plan::Plan(CodeBlock* passedCodeBlock, CodeBlock* profiledDFGCodeBlock,
 {
     RELEASE_ASSERT(m_codeBlock->alternative()->jitCode());
     m_inlineCallFrames->disableThreadingChecks();
+#if ENABLE(FTL_JIT)
+    if (mode == JITCompilationMode::FTLForOSREntry)
+        m_mayEnterLoopBehindCatch = profiledDFGCodeBlock->learnsFromExitSitesAlone() || profiledDFGCodeBlock->jitCode()->dfg()->isKeptForReplacement;
+#endif
 }
 
 Plan::~Plan() = default;
@@ -416,6 +422,18 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         }
         if (Options::useObjectAllocationSinking()) {
             RUN_PHASE(performCriticalEdgeBreaking);
+            if (Options::useDecimal()) {
+                // The second time is for those that were held by others.
+                for (unsigned depth = 0; depth < 2; ++depth) {
+                    bool changedBefore = std::exchange(changed, false);
+                    RUN_PHASE(performDecimalHolderPhiUnboxing);
+                    if (changed)
+                        RUN_PHASE(performSinkingOfHoldersOfDecimals);
+                    if (!std::exchange(changed, changed || changedBefore))
+                        break;
+                }
+                RUN_PHASE(performDecimalPhiUnboxing);
+            }
             RUN_PHASE(performObjectAllocationSinking);
         }
         if (Options::useValueRepElimination()) {
@@ -459,6 +477,8 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         // about code motion assumes that it's OK to insert GC points in random places.
         dfg.m_fixpointState = FixpointConverged;
 
+        if (Options::useDecimal() && Options::useDecimalReuse())
+            RUN_PHASE(performDecimalReuse);
         RUN_PHASE(performGraphPackingAndLivenessAnalysis);
         RUN_PHASE(performCFA);
         RUN_PHASE(performGlobalStoreBarrierInsertion);
