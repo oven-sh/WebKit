@@ -533,7 +533,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   A `load()` without the lock gained little. A failing `compareExchange()` without it cost a loop of them beside plain stores up to 12 times. Single cells differ by almost 3 times between runs of the same code.
 - **`Object.keys()` and `for`-`in`** take the list that the structure has cached only if the object is unlocked at the same moment, or under its lock, in every tier. A read without the lock can have given the new value of a property
   whose attributes another thread is changing. So nothing is folded from a structure that has been proven.
-  The same goes for the keys that `for`-`in` finds in prototypes. Where watchpoints guard the cached list, they fire before the value is stored. Where only the chain's structures do, C++ waits for each prototype's lock first, if `numberOfAttributeChanges` says that some thread is changing attributes.
+  The same goes for the keys that `for`-`in` finds in prototypes. Where watchpoints guard the cached list, they fire before the value is stored. Where only the chain's structures do, C++ waits for each prototype's lock first, if `numberOfAttributeChangesOfPrototypes` says that some thread is changing attributes of one.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
