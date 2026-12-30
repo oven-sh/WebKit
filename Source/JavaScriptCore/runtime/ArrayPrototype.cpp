@@ -1201,7 +1201,7 @@ static inline void sortImpl(JSGlobalObject* globalObject, JSObject* thisObject, 
             String string = JSValue::decode(compacted[index]).toWTFString(globalObject);
             RETURN_IF_EXCEPTION(scope, void());
             all8Bit &= string.is8Bit();
-            entries.append({ WTF::move(string), index });
+            entries.constructAndAppend(WTF::move(string), index);
         }
         SortEntryVector scratchEntries;
         if (entries.size() >= radixSortThreshold && !scratchEntries.tryGrow(entries.size())) [[unlikely]] {
