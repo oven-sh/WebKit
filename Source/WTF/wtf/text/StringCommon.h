@@ -1741,8 +1741,9 @@ inline void copyElements(std::span<uint32_t> destinationSpan, std::span<const ui
         } while (destination != simdEnd);
     }
 #endif
-    while (destination != end)
-        *destination++ = *source++;
+    // Counted, or whether it is unrolled depends on the caller.
+    for (size_t i = 0, count = end - destination; i < count; ++i)
+        destination[i] = source[i];
 }
 
 inline void copyElements(std::span<uint16_t> destinationSpan, std::span<const uint64_t> sourceSpan)
@@ -1771,8 +1772,9 @@ inline void copyElements(std::span<uint16_t> destinationSpan, std::span<const ui
         } while (destination != simdEnd);
     }
 #endif
-    while (destination != end)
-        *destination++ = *source++;
+    // Counted, or whether it is unrolled depends on the caller.
+    for (size_t i = 0, count = end - destination; i < count; ++i)
+        destination[i] = source[i];
 }
 
 inline void copyElements(std::span<uint8_t> destinationSpan, std::span<const uint64_t> sourceSpan)
