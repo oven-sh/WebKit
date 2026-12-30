@@ -1519,7 +1519,7 @@ JSValue stringMatchAllSlow(JSGlobalObject* globalObject, JSString* thisString, J
         auto* iterator = JSRegExpStringIterator::createWithInitialValues(vm, globalObject->regExpStringIteratorStructure());
         iterator->setRegExp(vm, matcher);
         iterator->setString(vm, thisString);
-        iterator->setFlags(true, fullUnicode);
+        iterator->setFlagsForOwnMatcher(true, fullUnicode);
         return iterator;
     }
 
@@ -1615,7 +1615,7 @@ JSC_DEFINE_HOST_FUNCTION(stringProtoFuncMatchAll, (JSGlobalObject* globalObject,
                 auto* iterator = JSRegExpStringIterator::createWithInitialValues(vm, globalObject->regExpStringIteratorStructure());
                 iterator->setRegExp(vm, matcher);
                 iterator->setString(vm, thisString);
-                iterator->setFlags(global, fullUnicode);
+                iterator->setFlagsForOwnMatcher(global, fullUnicode);
                 return JSValue::encode(iterator);
             }
 
