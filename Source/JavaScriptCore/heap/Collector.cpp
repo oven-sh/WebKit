@@ -779,11 +779,6 @@ bool Collector::marksAlone(const SlotVisitor& visitor)
     return !m_group && &visitor == heap().m_mutatorSlotVisitor.get() && (heap().m_worldState.load() & Heap::mutatorHasConnBit);
 }
 
-unsigned Collector::numberOfRounds() const
-{
-    return m_constraintSet->iteration() - 1;
-}
-
 bool Collector::marksAloneBesideMutators(const SlotVisitor& visitor)
 {
     // The mutators of a group only mark in pauses.
