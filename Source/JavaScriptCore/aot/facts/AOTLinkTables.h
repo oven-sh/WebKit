@@ -762,6 +762,7 @@ struct LinkTables : LinkedFirstStores {
     BitVector functionsCalledByComparators;
     BitVector constructorsCalledInLoops;
     BitVector constructorsCalledInNestedIterations;
+    bool holdsInt32PromiseOutsideLibrary { false };
     BitVector mixedClassesConstructed;
     BitVector functionsCalledInLoopsOfOwnFile;
     FieldsOfNumbers fieldsStoredCounts;

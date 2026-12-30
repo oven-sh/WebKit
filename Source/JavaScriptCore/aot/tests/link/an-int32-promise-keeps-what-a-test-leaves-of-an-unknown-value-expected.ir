@@ -1,0 +1,47 @@
+# Where the program reaches an int32 promise, both readings expect the primitives that a test leaves: no guess by uses may narrow what a callee is handed.
+# function behindTest(value) { return value; }
+# function promises() { const size: int32 = 64; return size; }
+# sink(function main(unknown) { if (unknown !== null) behindTest(unknown); return promises(); });
+# RUN: link functions
+# CHECK-LABEL: function f1
+# CHECK-NEXT: parameter 0 expected=undefined|boolean|number|string|symbol|bigint
+# RUN(HELD): link held functions mechanisms=all
+# HELD-LABEL: function f1
+# HELD-NEXT: parameter 0 expected=undefined|boolean|number|string|symbol|bigint
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+entry module=m0
+variable g0 name="behindTest" module=m0 declared={type=f1 flags=[IsFromCompiler]} initialization=Function function=f1 flags=[IsImmutable] place=1
+variable g1 name="promises" module=m0 declared={type=f3 flags=[IsFromCompiler]} initialization=Function function=f3 flags=[IsImmutable] place=2
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = NewClosure function=f2
+    v1 = Builtin builtin=GlobalThis
+    v2 = PropGet v1 key="sink" [isFreeName]
+    v3 = Call v2, -, v0 calleeName="sink"
+    v4 = Undefined
+    Return v4
+}
+function f1 name="behindTest" module=m0 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    Return v0
+}
+function f2 name="main" module=m0 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = TypeTest v0 testedType=null
+    Branch v1 -> taken b2(), notTaken b1(| 0)
+  b1(v2):
+    v3 = NarrowByTest v0, v2
+    v4 = GetModuleVariable variable=g0
+    v5 = Call v4, -, v3 calleeName="behindTest"
+    Jump -> next b2()
+  b2():
+    v6 = GetModuleVariable variable=g1
+    v7 = Call v6 calleeName="promises"
+    Return v7
+}
+function f3 name="promises" module=m0 flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Integer integer=64
+    v1 = Convert v0 declared={type=i32 flags=[IsInt32Promise]}
+    Return v1
+}

@@ -253,10 +253,11 @@ void ChainDependents::add(std::span<JSObject* const> chainObjects, const ChainDe
         DependentSet& set = dependent.uidOrNull ? dependents.byName.ensure(dependent.uidOrNull, [] {
             return DependentSet();
         }).iterator->value : dependents.onAnyName;
-        if (set.add(dependent))
+        if (set.add(dependent)) {
             ++m_numberOfDependentsAddedSinceOwnersWereAsked;
+            m_writtenSinceCollection.recordAll();
+        }
     }
-    m_writtenSinceCollection.recordAll();
 }
 
 void ChainDependents::addStateOfStructure(std::span<JSObject* const> chainObjects, Structure* structure, UniquedStringImpl* uid)

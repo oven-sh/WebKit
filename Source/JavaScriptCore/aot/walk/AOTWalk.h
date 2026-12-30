@@ -141,6 +141,8 @@ bool inlineCallee(Walker&, const BodyValue&);
 bool callDirectly(Walker&, const BodyValue&);
 bool buildTypedOperation(Walker&, const BodyValue&);
 bool someLoopGivesSlowVersionSomethingToReckon(const BodyIndex&);
+bool slowBodyMayConstructUnseenClasses(const Program&, const Facts&, FunctionID);
+bool slowBodyConstructsUnseenClasses(const Program&, const Facts&, const Plan&, FunctionID);
 bool slowBodyGoesByWhatCallersLeave(const Program&, const Facts&, const Plan&, FunctionID);
 enum class GuessOpened : uint8_t {
     None,
@@ -2032,7 +2034,7 @@ public:
     }
     uint32_t numberOfValuesWalked() const { return m_numberOfValuesWalked; }
     uint32_t numberOfValuesWalkedAndKept() const { return m_numberOfValuesWalkedAndKept; }
-    bool walksBodyWhoseProofsAreChecked() const { return unit().role == CodeRole::Body || unit().role == CodeRole::CoroutineBody || m_restArrayAllocator; }
+    bool walksBodyWhoseProofsAreChecked() const { return unit().role == CodeRole::Body || unit().role == CodeRole::CoroutineBody || m_isSlowBodyThatGoesByProofs || m_restArrayAllocator; }
     ALWAYS_INLINE bool checksProofs() const { return m_positionsWithoutProofs && m_inputs.options.sourcesOfProofsChecked == everySourceOfProofs && walksBodyWhoseProofsAreChecked(); }
     bool checksProofsOf(ProofSource source) const { return m_positionsWithoutProofs && (m_inputs.options.sourcesOfProofsChecked & bitOfSourceOfProofs(source)); }
     bool checksWalk() const { return m_inputs.options.checksWalk; }
@@ -2389,7 +2391,7 @@ public:
     }
     const PositionTypes& positions() const { return *m_positions; }
     const PositionTypes& positionsKnowingWhatFunctionsHandBack() const { return *m_positionsKnowingWhatFunctionsHandBack; }
-    const PositionTypes& positionsOf(CodeRole role) const { return role == CodeRole::SlowBody && !facts().beforeEvaluation().holdsIn(unit().function) ? *m_positionsOfSlowBody : *m_positionsOfBuild; }
+    const PositionTypes& positionsOf(CodeUnit) const;
     const LinkedFirstStores& firstStores() const { return m_noTextWasEvaluated ? facts().beforeEvaluation().firstStores : facts().linked(); }
     bool comparesElementsOfViews() const { return m_comparesElementsOfViews; }
     void noteComparisonOfElementsOfViews() { m_comparesElementsOfViews = true; }
@@ -3994,6 +3996,7 @@ private:
     bool m_ignoresNameGuesses { false };
     bool m_checksKeysOneByOne { false };
     bool m_expectsNamesDefinedAbove { false };
+    bool m_isSlowBodyThatGoesByProofs { false };
     bool m_keepsNameGuesses { false };
     bool m_ignoredNameGuessesInVain { false };
     bool m_walksCopyForAnotherKindOfStorage { false };

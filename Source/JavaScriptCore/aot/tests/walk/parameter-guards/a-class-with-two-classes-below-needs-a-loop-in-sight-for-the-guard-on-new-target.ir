@@ -1,0 +1,93 @@
+# Only Seen is seen to enter Base. A guard that let it pass would send every Sibling to the slow body.
+# class Base { constructor() { this.kind = 1; this.id = 0; } }
+# class Seen extends Base { constructor() { super(); this.offset = 2; } }
+# class Sibling extends Base { constructor() { super(); this.width = 3; } }
+# sink(() => new Seen(), Sibling);
+# RUN: walk f2:Body f3:Body mechanisms=all
+# CHECK-LABEL: code f2:Body
+# CHECK-NOT: role=SlowBody
+# CHECK-LABEL: code f3:Body
+# CHECK-NOT: role=SlowBody
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 kind=Instance name="Base" module=m0 constructor=f1 fields=[{key="kind" declared={type=anything} flags=[IsRequired]}, {key="id" declared={type=anything} flags=[IsRequired]}] place=6 ownFieldCount=2
+layout L1 kind=Instance name="Seen" module=m0 base=L0 constructor=f2 fields=[{key="offset" declared={type=anything} flags=[IsRequired]}, {key="kind" declared={type=anything} flags=[IsRequired, IsInherited] originLayout=L0 originField=0}, {key="id" declared={type=anything} flags=[IsRequired, IsInherited] originLayout=L0 originField=1}] supertypes=[L0] flags=[HasHeritage] place=67 ownFieldCount=1
+layout L2 kind=Instance name="Sibling" module=m0 base=L0 constructor=f3 fields=[{key="width" declared={type=anything} flags=[IsRequired]}, {key="kind" declared={type=anything} flags=[IsRequired, IsInherited] originLayout=L0 originField=0}, {key="id" declared={type=anything} flags=[IsRequired, IsInherited] originLayout=L0 originField=1}] supertypes=[L0] flags=[HasHeritage] place=139 ownFieldCount=1
+variable g0 name="Seen" module=m0 declared={type=absent|f2 flags=[IsFromCompiler]} flags=[IsImmutable] place=6
+variable g1 module=m0 declared={type=f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=37
+variable g2 module=m0 declared={type=f2 flags=[IsFromCompiler]} flags=[IsImmutable] place=45
+variable g3 module=m0 declared={type=f3 flags=[IsFromCompiler]} flags=[IsImmutable] place=53
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = NewClass v0 layout=L0
+    PutModuleVariable v1 variable=g1
+    v3 = FinishClass v1 layout=L0
+    v4 = Convert v3 declared={type=f1 flags=[IsFromCompiler]}
+    v5 = Convert v3 declared={type=f1 flags=[IsFromCompiler]}
+    v6 = ResolveHeritage v5
+    v7 = NewClosure function=f2
+    v8 = NewClass v7, v5, v6 layout=L1
+    PutModuleVariable v8 variable=g2
+    v10 = FinishClass v8 layout=L1
+    v11 = Convert v10 declared={type=f2 flags=[IsFromCompiler]}
+    v12 = Convert v10 declared={type=f2 flags=[IsFromCompiler]}
+    PutModuleVariable v12 variable=g0
+    v14 = ResolveHeritage v5
+    v15 = NewClosure function=f3
+    v16 = NewClass v15, v5, v14 layout=L2
+    PutModuleVariable v16 variable=g3
+    v18 = FinishClass v16 layout=L2
+    v19 = Convert v18 declared={type=f3 flags=[IsFromCompiler]}
+    v20 = Convert v18 declared={type=f3 flags=[IsFromCompiler]}
+    v21 = Builtin builtin=GlobalThis
+    v22 = PropGet v21 key="sink" [isFreeName]
+    v23 = NewClosure function=f4
+    v24 = Call v22, -, v23, v20 calleeName="sink"
+    v25 = Undefined
+    Return v25
+}
+function f1 name="Base" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] functionTypes=[f5] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L0
+    v2 = NewObject v1 layout=L0
+    v3 = Convert v2 declared={type=L0}
+    v4 = Integer integer=1
+    PropSet v3, v4 key="kind"
+    v6 = Integer
+    PropSet v3, v6 key="id"
+    v8 = Undefined
+    Return v3
+}
+function f2 name="Seen" module=m0 kind=DerivedConstructor flags=[HasNewTarget, TakesCallee, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] functionTypes=[f6] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L1 {
+  b0(v0: function, v1: anything):
+    v2 = Absent
+    v3 = GetSuperBase v0
+    v4 = SuperConstruct v3, v1 layout=L1
+    v5 = Convert v4 declared={type=L1}
+    v6 = Integer integer=2
+    PropSet v5, v6 key="offset"
+    v8 = Undefined
+    Return v5
+}
+function f3 name="Sibling" module=m0 kind=DerivedConstructor flags=[HasNewTarget, TakesCallee, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] functionTypes=[f7] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L2 {
+  b0(v0: function, v1: anything):
+    v2 = Absent
+    v3 = GetSuperBase v0
+    v4 = SuperConstruct v3, v1 layout=L2
+    v5 = Convert v4 declared={type=L2}
+    v6 = Integer integer=3
+    PropSet v5, v6 key="width"
+    v8 = Undefined
+    Return v5
+}
+function f4 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g0
+    v1 = CheckInitialized v0 name="Seen"
+    v2 = Construct v1 calleeName="Seen"
+    Return v2
+}
+function f5 module=m0 role=Signature thisType={type=anything} results=[{type=anything}]
+function f6 module=m0 role=Signature thisType={type=anything} results=[{type=anything}] functionTypes=[f5]
+function f7 module=m0 role=Signature thisType={type=anything} results=[{type=anything}] functionTypes=[f5]

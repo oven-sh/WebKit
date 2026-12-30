@@ -358,6 +358,9 @@ struct ReadGroupCache {
     static constexpr uint32_t markOfHiddenRow = 1;
     static constexpr uint32_t markOfExtension = 1;
     static constexpr uint32_t markOfStorage = 2;
+    // The object lacks a name that the code expects to find. Such a row has a way of its own, so that the other ways need not ask.
+    static constexpr uint32_t markOfUnexpectedAbsence = 3;
+    static constexpr uint8_t someAbsentReadIsUnexpected = 1 << numberOfPlaces;
 
     struct Row {
         uint32_t structure;
@@ -373,6 +376,7 @@ struct ReadGroupCache {
     };
 
     void giveUp();
+    bool saysAbsence() const;
 
     uint32_t hasGivenUp;
     uint32_t missesLeft;
@@ -412,7 +416,9 @@ inline void ReadGroupCache::Row::show()
         allLieInCell &= isAbsent || places[index] > 0;
     }
     structureThatHoldsAll = 0;
-    if (knowsAll && allLieInCell)
+    if (knowsAll && (absentReads & someAbsentReadIsUnexpected))
+        structureThatHoldsAll = structure | markOfUnexpectedAbsence;
+    else if (knowsAll && allLieInCell)
         structureThatHoldsAll = structure | (wordOfExtension ? markOfExtension : 0);
     else if (knowsAll && !wordOfExtension)
         structureThatHoldsAll = structure | markOfStorage;
@@ -423,6 +429,11 @@ inline void ReadGroupCache::giveUp()
     hasGivenUp = 1;
     for (Row& row : rows)
         row.structureThatHoldsAll = 0;
+}
+
+inline bool ReadGroupCache::saysAbsence() const
+{
+    return std::ranges::any_of(rows, [](const Row& row) { return !!row.absentReads; });
 }
 
 struct FrontWords {
@@ -545,7 +556,6 @@ struct PropertyCacheWords {
     const NameOfText* namesOfTexts;
     uint8_t missIsDueForFiling;
     uint8_t placesSayAbsence;
-    uint8_t readGroupsSayAbsence;
     uint8_t placesTakeReplacementsAsUnwatched;
     uint8_t pairsHavePlaces;
     uint8_t hasCachedSlotValues;

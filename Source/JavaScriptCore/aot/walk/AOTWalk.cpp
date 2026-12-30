@@ -998,11 +998,42 @@ static bool constructsNamesDefinedAbove(const Program& program, const Function& 
     });
 }
 
+// The body is compiled twice, so it must be small. Where names may be defined above, the slow body has a purpose of its own and goes by no tables.
+bool slowBodyMayConstructUnseenClasses(const Program& program, const Facts& facts, FunctionID id)
+{
+    constexpr uint32_t mostValuesOfBody = 64;
+    const Function& function = program.at(id);
+    if (function.kind != FunctionKind::BaseConstructor || constructsNamesDefinedAbove(program, function))
+        return false;
+    // Wherever the guard or this slow body narrows a parameter, checkInt32Promise() goes by the written types and may refuse the program, or warn of a dependency. The library's promises must hold as written.
+    if (facts.linked().holdsInt32PromiseOutsideLibrary)
+        return false;
+    const BodyIndex* body = facts.bodies().find(id);
+    return body && !body->hasLoops() && body->numberOfValues() <= mostValuesOfBody;
+}
+
+// A class below that nobody has seen fails a guard on new.target every time. Closed code would not end the births of its objects, and they would stay slow.
+bool slowBodyConstructsUnseenClasses(const Program& program, const Facts& facts, const Plan& plan, FunctionID function)
+{
+    std::optional<unsigned> newTarget = program.at(function).newTargetParameterIndex();
+    return newTarget && plan.conventions().typeBehindGuard(function, *newTarget) && slowBodyMayConstructUnseenClasses(program, facts, function);
+}
+
+static bool slowBodyGoesByTablesOfLink(const Program& program, const Facts& facts, const Plan& plan, FunctionID function)
+{
+    bool hasVersionBeforeEvaluation = facts.beforeEvaluation().holdsIn(function) && plan.conventions().hasParameterGuard(function);
+    return hasVersionBeforeEvaluation || slowBodyConstructsUnseenClasses(program, facts, plan, function);
+}
+
 // It is walked as any other body.
 bool slowBodyGoesByWhatCallersLeave(const Program& program, const Facts& facts, const Plan& plan, FunctionID function)
 {
-    bool hasVersionBeforeEvaluation = facts.beforeEvaluation().holdsIn(function) && plan.conventions().hasParameterGuard(function);
-    return hasVersionBeforeEvaluation || constructsNamesDefinedAbove(program, program.at(function));
+    return slowBodyGoesByTablesOfLink(program, facts, plan, function) || constructsNamesDefinedAbove(program, program.at(function));
+}
+
+const PositionTypes& Walker::positionsOf(CodeUnit unit) const
+{
+    return unit.role == CodeRole::SlowBody && !slowBodyGoesByTablesOfLink(program(), facts(), plan(), unit.function) ? *m_positionsOfSlowBody : *m_positionsOfBuild;
 }
 
 void Walker::beginUnit(CodeUnit unit)
@@ -1017,13 +1048,14 @@ void Walker::beginUnit(CodeUnit unit)
     if (m_noTextWasEvaluated)
         static_cast<PositionsOfWalk&>(*m_positionsOfBuild).noteThatNoTextWasEvaluated();
     m_expectsNamesDefinedAbove = unit.role == CodeRole::SlowBody && !hasVersionBeforeEvaluation && constructsNamesDefinedAbove(program(), function);
-    bool isSlowBody = unit.role == CodeRole::SlowBody && !hasVersionBeforeEvaluation && !m_expectsNamesDefinedAbove;
+    m_isSlowBodyThatGoesByProofs = unit.role == CodeRole::SlowBody && slowBodyGoesByTablesOfLink(program(), facts(), plan(), unit.function);
+    bool isSlowBody = unit.role == CodeRole::SlowBody && !slowBodyGoesByWhatCallersLeave(program(), facts(), plan(), unit.function);
     const BodyIndex* bodyOfSlowVersion = isSlowBody ? facts().bodies().find(unit.function) : nullptr;
     Mechanisms mechanismsOfSlowVersion { Mechanism::Folding, Mechanism::DirectCalls };
     if (bodyOfSlowVersion && someLoopGivesSlowVersionSomethingToReckon(*bodyOfSlowVersion))
         mechanismsOfSlowVersion = mechanismsOfSlowVersion | Mechanisms { Mechanism::UnboxedNumbers };
     m_mechanisms = isSlowBody ? m_mechanismsOfBuild & mechanismsOfSlowVersion : mechanismsOfWay(m_way, m_mechanismsOfBuild);
-    m_positions = isSlowBody || m_expectsNamesDefinedAbove || m_way == WalkMode::Closed ? m_positionsOfSlowBody.get() : m_positionsOfBuild.get();
+    m_positions = m_way == WalkMode::Closed ? m_positionsOfSlowBody.get() : &positionsOf(unit);
     if (isSlowBody || m_way == WalkMode::Closed)
         m_numbersOfStates.rememberNoPlace();
 
@@ -1371,7 +1403,7 @@ bool Walker::walkBodyBehindItsParameters()
     if (has(Mechanism::Arrivals))
         takeArrivals(*this);
     takeWhatIsNoLongerCaptured(*this);
-    if (checksProofsOf(ProofSource::EntryParameter) && (unit().role == CodeRole::Body || unit().role == CodeRole::CoroutineBody))
+    if (checksProofsOf(ProofSource::EntryParameter) && (unit().role == CodeRole::Body || unit().role == CodeRole::CoroutineBody || m_isSlowBodyThatGoesByProofs))
         checkProofsOfWhatComesThroughFusedEntry();
     beginModuleInBody();
     if (facts().isTakenToRunOnce(unit().function) && !isUnreachable()) {
@@ -2173,7 +2205,7 @@ void Walker::checkProofThatSlotIsFilled(const Draft& read)
 void Walker::checkProofsOfWhatComesThroughFusedEntry()
 {
     const CallingConventions& conventions = plan().conventions();
-    if (!checksProofs() && !conventions.holdsFusedCallEntry(unit()) && !(unit().role == CodeRole::Body && conventions.hasParameterGuard(unit().function)))
+    if (!checksProofs() && !conventions.holdsFusedCallEntry(unit()) && !(unit().role == CodeRole::Body && conventions.hasParameterGuard(unit().function)) && !m_isSlowBodyThatGoesByProofs)
         return;
     BodyBlock entry = m_frames[0].index->block(entryBlock);
     for (unsigned index = 0; index < entry.numberOfParameters() && !isUnreachable(); ++index)

@@ -152,7 +152,7 @@ static void runVerifyCodeCommand(TestCommandContext& context)
     String brokenRule = verifyCode(walks.contextOfVerifier(), code, &kindOfBrokenRule);
     if (brokenRule.isNull()) {
         kindOfBrokenRule = InternalErrorKind::TypeOutOfDate;
-        brokenRule = verifyTypesOfCode(TypingContext { walks.program(), walks.types(), walks.walker().positionsOf(code.role()) }, walks.plan().conventions(), walks.arrivals(), code);
+        brokenRule = verifyTypesOfCode(TypingContext { walks.program(), walks.types(), walks.walker().positionsOf(code.unit()) }, walks.plan().conventions(), walks.arrivals(), code);
     }
     if (brokenRule.isNull())
         brokenRule = findCallThatHandsOverWhatItsUnitHasNotLeft(walks.inputs(), walks.types(), code, held.span(), &walks.walker().positionsKnowingWhatFunctionsHandBack());

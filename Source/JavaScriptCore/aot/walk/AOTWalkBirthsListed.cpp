@@ -230,12 +230,6 @@ bool Walker::isInlinedAtSuperCall() const
     return call.index() < caller.numberOfValues() && !caller.isParameter(call) && superCalls.contains(caller.opcodeOf(call));
 }
 
-static bool isConstructedInLoops(const Walker& walker)
-{
-    const LinkTables& linked = walker.facts().linked();
-    return walker.isDoneInIterations() || linked.constructorsCalledInLoops.get(walker.currentFunction().index()) || linked.functionsReachedByRecursion.get(walker.currentFunction().index());
-}
-
 void finishBirthAtReturnOfClassConstructor(Walker& walker, Reference returned, Origin origin)
 {
     if (!returned || !returned.isValue() || walker.isUnreachable() || !walker.has(Mechanism::TypedOperations) || walker.isInlinedAtSuperCall())
@@ -271,7 +265,8 @@ void finishBirthAtReturnOfClassConstructor(Walker& walker, Reference returned, O
     Reference test = buildTestInFrontOfLoop(walker, isOfOwnClass, origin);
     if (!test)
         return;
-    bool isHot = isConstructedInLoops(walker);
+    // The loop need not be in sight: a request handler has none around it.
+    bool isHot = !walker.facts().runsAtMostOnce(walker.currentFunction());
     if (isHot)
         walker.count(StatisticID::BirthsFinishedInline);
     BlockID finishes = walker.addBlock(isHot ? BlockFrequency::Normal : BlockFrequency::Rare);

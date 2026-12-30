@@ -1246,11 +1246,14 @@ void AccessEmitter::readGroupOffOneValue(const ValueContext& value, Boxed receiv
         LBasicBlock noneIsProvenInStorage = newBlock();
         m_out.branch(equal(Word32(mark), word32(ReadGroupCache::markOfStorage)).value(), normalEdge(someLieInStorage), normalEdge(noneIsProvenInStorage));
 
+        auto placeInFirstRow = [&](unsigned index) {
+            return signExtended(Word32(m_out.load16SignExt32(m_out.address(m_heaps.root, group, offsetOfFirstRow + OBJECT_OFFSETOF(ReadGroupCache::Row, places) + index * sizeof(int16_t))))).value();
+        };
         m_out.appendTo(someLieInStorage);
         {
             LValue storage = loadField<Pointer>(record, m_heaps.JSObject_butterfly).value();
             for (unsigned index = 0; index < reads.size(); ++index) {
-                LValue place = signExtended(Word32(m_out.load16SignExt32(m_out.address(m_heaps.root, group, offsetOfFirstRow + OBJECT_OFFSETOF(ReadGroupCache::Row, places) + index * sizeof(int16_t))))).value();
+                LValue place = placeInFirstRow(index);
                 LValue holder = reads.size() == 1 ? storage : m_out.select(m_out.lessThan(place, m_out.int64Zero), storage, record.value());
                 results[index].append(m_out.anchor(undefinedIfAbsent(index, m_out.isZero64(place), m_out.load64(m_out.baseIndex(m_heaps.root, holder, place, ScaleEight)))));
             }
@@ -1258,10 +1261,15 @@ void AccessEmitter::readGroupOffOneValue(const ValueContext& value, Boxed receiv
         }
 
         m_out.appendTo(noneIsProvenInStorage);
+        LBasicBlock someIsAbsent = newBlock();
+        LBasicBlock hasOtherMark = mayLieInExtension ? newBlock() : someIsAbsent;
+        // The marks take the low bits, in which no two structures differ.
+        m_out.branch(m_out.belowOrEqual(mark, m_out.constInt32(ReadGroupCache::markOfUnexpectedAbsence)), normalEdge(hasOtherMark), normalEdge(asksRows));
+
         if (mayLieInExtension) {
             LBasicBlock allLieInExtension = newBlock();
-            LBasicBlock someLieOutside = newBlock();
-            m_out.branch(equal(Word32(mark), word32(ReadGroupCache::markOfExtension)).value(), normalEdge(allLieInExtension), normalEdge(someLieOutside));
+            m_out.appendTo(hasOtherMark);
+            m_out.branch(equal(Word32(mark), word32(ReadGroupCache::markOfExtension)).value(), normalEdge(allLieInExtension), unlikelyEdge(someIsAbsent));
             m_out.appendTo(allLieInExtension);
             CellPointer extension = loadHolderInExtension(m_out.load16ZeroExt32(m_out.address(m_heaps.root, group, offsetOfFirstRow + OBJECT_OFFSETOF(ReadGroupCache::Row, wordOfExtension))));
             for (unsigned index = 0; index < reads.size(); ++index) {
@@ -1269,9 +1277,20 @@ void AccessEmitter::readGroupOffOneValue(const ValueContext& value, Boxed receiv
                 results[index].append(m_out.anchor(m_out.load64(m_out.baseIndex(m_heaps.root, extension.value(), m_out.zeroExtPtr(place), ScaleEight))));
             }
             m_out.jump(done);
-            m_out.appendTo(someLieOutside);
         }
-        m_out.jump(asksRows);
+
+        m_out.appendTo(someIsAbsent);
+        if (reads.size() == 1)
+            results[0].append(m_out.anchor(undefined().value()));
+        else {
+            LValue storage = loadField<Pointer>(record, m_heaps.JSObject_butterfly).value();
+            for (unsigned index = 0; index < reads.size(); ++index) {
+                LValue place = placeInFirstRow(index);
+                LValue holder = m_out.select(m_out.lessThan(place, m_out.int64Zero), storage, record.value());
+                results[index].append(m_out.anchor(m_out.select(m_out.isZero64(place), undefined().value(), m_out.load64(m_out.baseIndex(m_heaps.root, holder, place, ScaleEight)))));
+            }
+        }
+        m_out.jump(done);
 
         m_out.appendTo(asksRows);
         for (unsigned step = 1; step <= ReadGroupCache::numberOfRows; ++step) {
@@ -1338,14 +1357,12 @@ void AccessEmitter::readGroupOffOneValue(const ValueContext& value, Boxed receiv
             join.add(Boxed(m_out.load64(m_out.baseIndex(m_heaps.root, base, place, ScaleEight))));
 
             m_out.appendTo(asksStub);
-            if (optionalReads >> index & 1) {
-                LBasicBlock isAbsent = newBlock();
-                LBasicBlock isNotKnown = newBlock();
-                m_out.branch(m_out.testIsZero32(m_out.load8ZeroExt32(m_out.address(m_heaps.root, row, OBJECT_OFFSETOF(ReadGroupCache::Row, absentReads))), m_out.constInt32(1 << index)), unlikelyEdge(isNotKnown), normalEdge(isAbsent));
-                m_out.appendTo(isAbsent);
-                join.add(undefined());
-                m_out.appendTo(isNotKnown);
-            }
+            LBasicBlock isAbsent = newBlock();
+            LBasicBlock isNotKnown = newBlock();
+            m_out.branch(m_out.testIsZero32(m_out.load8ZeroExt32(m_out.address(m_heaps.root, row, OBJECT_OFFSETOF(ReadGroupCache::Row, absentReads))), m_out.constInt32(1 << index)), unlikelyEdge(isNotKnown), normalEdge(isAbsent));
+            m_out.appendTo(isAbsent);
+            join.add(undefined());
+            m_out.appendTo(isNotKnown);
             join.add(Boxed(callStub(value, stubOfEffectFreeRead(m_code.at(reads[index].id)), { receiver.value() }, { .numberedImmediate = reads[index].answers }).first));
             outOfRow.append(join.finish().value());
         }

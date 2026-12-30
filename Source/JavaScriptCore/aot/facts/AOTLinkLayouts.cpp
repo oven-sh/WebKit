@@ -4417,7 +4417,6 @@ private:
     enum class Numbers : uint8_t { AsHeld, ByKindAlone, AsSlotHolds, AsVariableHolds };
     TypeID claimedTypeAt(FlowNodeID, Numbers = Numbers::AsHeld);
     bool claimLeavesOutWhatArrivesAt(FlowNodeID) const;
-    bool holdsSeveralKindsOfPrimitives(TypeID);
     TypeID namingSymbolAt(FlowNodeID, TypeID);
     TypeID claimedTypeAtEither(FlowNodeID, FlowNodeID);
     TypeID typeEstablishedOf(const DeclaredType&) const;
@@ -5144,19 +5143,8 @@ TypeID WriterOfLinkLayouts::claimedTypeAt(FlowNodeID node, Numbers numbers)
             type.function = { };
         }
     }
-    return type.isNever() ? TypeID() : typesTurned().turnUnlessAnything(m_flow, types(), type);
-}
-
-bool WriterOfLinkLayouts::holdsSeveralKindsOfPrimitives(TypeID type)
-{
-    if (!type || !holdsOnlyPrimitives(type))
-        return false;
-    // One `+` gives a number, a BigInt or a string.
-    constexpr uint16_t sums = Primitive::Number | Primitive::BigInt | Primitive::AnyString;
-    unsigned numberOfKinds = 0;
-    for (uint16_t kind : { sums, uint16_t(Primitive::Boolean), uint16_t(Primitive::AnySymbol) })
-        numberOfKinds += !!(types().at(type).primitives & kind);
-    return numberOfKinds > 1;
+    TypeID claimed = type.isNever() ? TypeID() : typesTurned().turnUnlessAnything(m_flow, types(), type);
+    return readsAnything ? claimed : unlessRestOfUnknownValue(m_tables, claimed, m_flow.typeAt(node));
 }
 
 bool WriterOfLinkLayouts::claimLeavesOutWhatArrivesAt(FlowNodeID node) const

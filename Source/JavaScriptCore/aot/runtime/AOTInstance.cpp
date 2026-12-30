@@ -2028,16 +2028,6 @@ ProgramStatics::ProgramStatics(State& state)
         state.caches->addClearedAndGivenBackEachCollection("statics cleared each collection"_s, { statics + range.offset, range.size });
 }
 
-void ProgramStatics::clearCaches()
-{
-    for (const StaticsRange& range : m_tables.staticsClearedEachCollection()) {
-        for (uint64_t& word : std::span { reinterpret_cast<uint64_t*>(m_instance.statics() + range.offset), range.size / sizeof(uint64_t) }) {
-            if (word)
-                word = 0;
-        }
-    }
-}
-
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 } } // namespace JSC::AOT

@@ -649,6 +649,27 @@ struct DeleterOfWriterOfLinkLayouts {
     void operator()(WriterOfLinkLayouts*) const;
 };
 
+inline bool holdsSeveralKindsOfPrimitives(TypeID type)
+{
+    if (!type || !holdsOnlyPrimitives(type))
+        return false;
+    // One `+` gives a number, a BigInt or a string.
+    constexpr uint16_t sums = Primitive::Number | Primitive::BigInt | Primitive::AnyString;
+    unsigned numberOfKinds = 0;
+    for (uint16_t kind : { sums, uint16_t(Primitive::Boolean), uint16_t(Primitive::AnySymbol) })
+        numberOfKinds += !!(primitivesInID(type) & kind);
+    return numberOfKinds > 1;
+}
+
+// `seen` is what `arriving` holds beside its unknown objects. What a test like `!== null` has left of an unknown value says nothing of what to expect.
+// A program with an int32 promise keeps `seen`: a guess by the value's uses would narrow the parameters of callees, and checkInt32Promise() would refuse their promises.
+inline TypeID unlessRestOfUnknownValue(const LinkTables& tables, TypeID seen, const LinkType& arriving)
+{
+    if (tables.holdsInt32PromiseOutsideLibrary)
+        return seen;
+    return arriving.hasUnknownObjects && holdsSeveralKindsOfPrimitives(seen) ? TypeID() : seen;
+}
+
 ALWAYS_INLINE bool isPrivateNameInLink(const Program& program, PropertyKeyID key) { return key && program.at(key).kind == PropertyKeyKind::PrivateName; }
 FunctionID parentConstructorOf(const Program&, FunctionID);
 

@@ -11,6 +11,9 @@
 # BODY: [[view]]: {{*}}Int32Array @JSValue = GetModuleVariable variable=g0
 # BODY-NOT: expectedElements=
 # BODY: = GetTypedArrayElement
+# The version for what comes after goes by proofs too, so they are checked in it.
+# RUN(HELD): walk f2:SlowBody mechanisms=all testing=CheckProofsAtRunTime
+# HELD: CheckProof
 
 module m0 path="main.js" displayPath="main.js" body=f0
 variable g0 name="view" module=m0 declared={type=anything} initialization=Undefined
