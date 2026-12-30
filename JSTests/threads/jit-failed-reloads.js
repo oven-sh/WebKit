@@ -27,3 +27,14 @@ for (const reads of [["o.a", "o.b", "o.c"], ["readA(o)", "readB(o)", "readC(o)"]
     test(reads.map(read => `${read}[0] + ${read}[1]`).join(" + "), () => ({ a: ones(), b: ones(), c: ones() }), o => { o.a = o.b = o.c = ones(); });
 
 test("o.items[0] + o.items[1] + o.items[2] + o.items[3] + o.items[4]", () => ({ items: Array.of(1, 1, 1, 1, 1) }), ({ items }) => { items.push(...new Array(50).fill(1)); });
+
+// Each read converts these arrays, so their butterflies are only merged once the repeated conversions are gone.
+let made = 0;
+function integersOrDoubles()
+{
+    const items = JSON.parse("[1, 1, 1, 1, 1]");
+    if (made++ & 1)
+        items.push(0.5);
+    return { items };
+}
+test("o.items[4] + o.items[3] + o.items[2] + o.items[1] + o.items[0]", integersOrDoubles, ({ items }) => { items.push(...new Array(50).fill(1)); });

@@ -431,6 +431,7 @@ private:
         // The end of a write is as good as a test.
         Node* objectOfWrite = nullptr;
         bool isInWrite = false;
+        bool writeIsShared = false;
         Node* watchedObject = nullptr;
         bool hasPointInWrite = false;
         for (Node* node : *block) {
@@ -470,7 +471,10 @@ private:
             switch (node->op()) {
             case ExpectAccess: {
                 Node* last = m_state.lastAccess;
-                if (!isAllocation(node->child1().node()) && !((!heapsOf(node).second || heapsOf(node).first == JSCell_structureID) && hasTest(node->child1().node())) && !(last && !clobbersHeap(m_graph, last) && answers(last, node)))
+                // The test in a write can fold a polymorphic read.
+                if (isInWrite && !writeIsShared && heapsOf(node).first == JSCell_structureID && isSame(node->child1().node(), objectOfWrite) && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
+                    break;
+                if (!isAllocation(node->child1().node()) && !(!heapsOf(node).second && hasTest(node->child1().node())) && !(last && !clobbersHeap(m_graph, last) && answers(last, node)))
                     marks.append(node);
                 break;
             }
@@ -485,6 +489,7 @@ private:
             case BeginWrite:
                 objectOfWrite = node->child1().node();
                 isInWrite = true;
+                writeIsShared = node->writeIsShared();
                 break;
             case EndWrite:
                 isInWrite = false;

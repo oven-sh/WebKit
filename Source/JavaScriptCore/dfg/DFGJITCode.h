@@ -163,7 +163,6 @@ struct OSREntryState {
     unsigned osrEntryRetry { 0 };
     unsigned entryFailureCount { 0 };
     bool abandonOSREntry { false };
-    bool waitsForSharedReplacement { false };
 };
 
 class JITData final : public ButterflyArray<JITData, HandlerPropertyInlineCache, void*> {
