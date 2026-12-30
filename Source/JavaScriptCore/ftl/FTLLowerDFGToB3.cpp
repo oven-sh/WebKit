@@ -13510,7 +13510,7 @@ IGNORE_CLANG_WARNINGS_END
     void compileCheckReload()
     {
         auto bitsOf = [&](Edge edge) { return edge->hasDoubleResult() ? m_out.bitCast(lowDouble(edge), Int64) : lowJSValue(edge); };
-        speculate(BadConstantValue, noValue(), nullptr, m_out.notEqual(bitsOf(m_node->child1()), bitsOf(m_node->child2())));
+        speculate(FailedReload, noValue(), nullptr, m_out.notEqual(bitsOf(m_node->child1()), bitsOf(m_node->child2())));
     }
 
     void compileStripGoesOn()

@@ -1071,7 +1071,7 @@ bool performGlobalCSE(Graph& graph)
 
 bool performGlobalCSEWithReloads(Graph& graph)
 {
-    return runPhase<GlobalCSEPhase>(graph, true);
+    return SharedHeap::usesReloads(graph) && runPhase<GlobalCSEPhase>(graph, true);
 }
 
 } // namespace JSC::DFG
