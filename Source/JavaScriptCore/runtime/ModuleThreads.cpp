@@ -466,7 +466,7 @@ static CyclicModuleRecord* rootOfCycle(AbstractModuleRecord* record)
 }
 
 // The first one for which the function returns true, of the module and all that has to finish before the module can.
-static CyclicModuleRecord* findUnfinished(VM& vm, CyclicModuleRecord* start, NOESCAPE const Invocable<bool(CyclicModuleRecord*)> auto& function)
+static NEVER_INLINE CyclicModuleRecord* findUnfinished(VM& vm, CyclicModuleRecord* start, const ScopedLambda<bool(CyclicModuleRecord*)>& function)
 {
     HashSet<CyclicModuleRecord*> seen;
     Vector<CyclicModuleRecord*, 16> work { start };

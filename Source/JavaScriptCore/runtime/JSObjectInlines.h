@@ -622,10 +622,17 @@ template<JSObject::PutMode mode>
 NEVER_INLINE ASCIILiteral JSObject::putDirectInternalWithThreads(VM& vm, PropertyName propertyName, JSValue value, unsigned newAttributes, PutPropertySlot& slot)
 {
     assumeThreadsEnabledIs<true>();
+#if ENABLE(AOT)
+    // The two modes that define share one copy. No cell becomes a compiled closure or stops being one, so this needs no lock.
+    if (mode == PutModeDefineOwnProperty && type() != CompiledClosureType) [[likely]]
+        return putDirectInternalWithThreads<PutModeDefineOwnPropertyWithoutClosureHooks>(vm, propertyName, value, newAttributes, slot);
+#endif
     CellLocker threadLocker { this };
 #if ENABLE(AOT)
     if (mayBePrototype() && vm.hasCompiledCode()) [[unlikely]]
         willPutToPrototypeWithThreads(vm, propertyName, value, mode);
+    if (mode == PutModeDefineOwnProperty)
+        return putDirectToCompiledClosure(vm, propertyName, value, newAttributes, slot);
 #endif
     return putDirectInternalImpl<mode>(vm, propertyName, value, newAttributes, slot);
 }

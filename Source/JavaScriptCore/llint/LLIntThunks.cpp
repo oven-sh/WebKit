@@ -27,6 +27,7 @@
 #include "config.h"
 #include "LLIntThunks.h"
 
+#include "CompileForSize.h"
 #include "Gate.h"
 #include "InPlaceInterpreter.h"
 #include "JITOperations.h"
@@ -111,7 +112,7 @@ static MacroAssemblerCodeRef<tag> generateThunkWithJumpTo(OpcodeID opcodeID, ASC
     return generateThunkWithJumpTo<tag>(LLInt::getCodeFunctionPtr<OperationPtrTag>(opcodeID), thunkKind);
 }
 
-void emitJumpToCodeOfThread(CCallHelpers& jit, ArityCheckMode arity)
+COMPILE_FOR_SIZE void emitJumpToCodeOfThread(CCallHelpers& jit, ArityCheckMode arity)
 {
     using Address = CCallHelpers::Address;
     constexpr GPRReg codeBlockGPR = GPRInfo::regT0;
