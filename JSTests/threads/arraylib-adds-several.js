@@ -59,4 +59,6 @@ asyncTest(async () => {
     shouldKeepLength([0], Object.preventExtensions);
     shouldKeepLength(Object.setPrototypeOf([0], await import.defer("./resources/throws-type-error.js")));
     shouldKeepLength({ get 2() { throw new TypeError; } });
+    for (const exotic of [function () { return arguments; }(0, 1, 2), new String("p")])
+        shouldKeepLength(Object.defineProperty(exotic, 2, { get() { throw new TypeError; } }));
 });
