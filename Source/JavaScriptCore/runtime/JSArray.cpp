@@ -234,6 +234,11 @@ bool otherThreadsMayTakeForPristineArray(VM& vm, JSObject* object)
 // https://tc39.es/ecma262/#sec-array-exotic-objects-defineownproperty-p-desc
 bool JSArray::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool throwException)
 {
+    return JSC_CALL_WITH_COPY_FOR_THREADS(defineOwnPropertyImpl, object, globalObject, propertyName, std::cref(descriptor), throwException);
+}
+
+ALWAYS_INLINE bool JSArray::defineOwnPropertyImpl(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool throwException)
+{
     if (threadsEnabled()) [[unlikely]] {
         VM& vm = globalObject->vm();
         if (descriptor.isAccessorDescriptor() && otherThreadsMayTakeForPristineArray(vm, object)) {
