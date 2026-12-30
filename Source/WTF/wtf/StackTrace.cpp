@@ -40,9 +40,40 @@
 #include <wtf/NeverDestroyed.h>
 #endif
 
+#if OS(FREEBSD) || OS(NETBSD) || OS(OPENBSD)
+#include <unwind.h>
+
+namespace {
+
+struct BacktraceContext {
+    void** stack;
+    int capacity;
+    int size { 0 };
+};
+
+_Unwind_Reason_Code recordFrame(struct _Unwind_Context* frame, void* argument)
+{
+    auto& context = *static_cast<BacktraceContext*>(argument);
+    if (context.size >= context.capacity)
+        return _URC_END_OF_STACK;
+    WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+    context.stack[context.size++] = reinterpret_cast<void*>(_Unwind_GetIP(frame));
+    WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+    return _URC_NO_REASON;
+}
+
+} // anonymous namespace
+#endif
+
 void WTFGetBacktrace(void** stack, int* size)
 {
-#if HAVE(BACKTRACE)
+#if OS(FREEBSD) || OS(NETBSD) || OS(OPENBSD)
+    // This is what libexecinfo's backtrace() does. But that drops the last frame, taking it for one below _start. The
+    // unwinder reports no such frame, and may stop earlier, for want of room or at generated code.
+    BacktraceContext context { stack, *size };
+    _Unwind_Backtrace(recordFrame, &context);
+    *size = context.size;
+#elif HAVE(BACKTRACE)
     *size = backtrace(stack, *size);
 #elif OS(WINDOWS)
     *size = RtlCaptureStackBackTrace(0, *size, stack, nullptr);
@@ -172,7 +203,7 @@ auto StackTraceSymbolResolver::demangle(void* pc) -> std::optional<DemangleEntry
 #if HAVE(BACKTRACE_SYMBOLS)
 void StackTraceSymbolResolver::freeSymbols(char** symbols)
 {
-#if USE(BUN_JSC_ADDITIONS) && OS(LINUX)
+#if USE(BUN_JSC_ADDITIONS) && (OS(LINUX) || OS(FREEBSD))
     // backtrace_symbols() is code of the C library and allocates with the malloc that the library is bound to. An executable
     // that defines malloc and free and does not export them (bun does so with mimalloc's, and with AddressSanitizer's) has
     // a pair of its own. This finds free as the library finds it.

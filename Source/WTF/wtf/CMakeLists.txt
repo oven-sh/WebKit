@@ -844,6 +844,11 @@ if (ATOMICS_REQUIRE_LIBATOMIC)
     list(APPEND WTF_LIBRARIES atomic)
 endif ()
 
+# backtrace() and backtrace_symbols()
+if (CMAKE_SYSTEM_NAME MATCHES "BSD|DragonFly")
+    list(APPEND WTF_LIBRARIES execinfo)
+endif ()
+
 if (USE_OPENSSL)
     list(APPEND WTF_LIBRARIES OpenSSL::Crypto)
 endif ()
