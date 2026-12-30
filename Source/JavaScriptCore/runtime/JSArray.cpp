@@ -455,7 +455,7 @@ void JSArray::getOwnSpecialPropertyNames(JSObject*, JSGlobalObject*, PropertyNam
         propertyNames.add(Identifiers::lengthAtom());
 }
 
-// With threads no compiler reads properties, and arrays that have nothing to do with each other would take turns.
+// With threads a compiler reads properties under the cell's lock, and arrays that have nothing to do with each other would take turns.
 static ConcurrentJSLock* lockForMovingButterfly(Structure* structure)
 {
     return threadsEnabled() ? nullptr : &structure->lock();
@@ -2086,7 +2086,7 @@ ALWAYS_INLINE bool JSArray::shiftCountWithArrayStorageImpl(VM& vm, unsigned star
     if (!oldLength)
         return true;
 
-    bool canMoveHeader = tryPrepareToMoveHeader(vm);
+    bool canMoveHeader = !threadsEnabled() || (startIndex < oldLength - count - startIndex && tryPrepareToMoveHeaderWithThreads(vm));
     unsigned length = oldLength - count;
     
     storage->m_numValuesInVector -= count;
