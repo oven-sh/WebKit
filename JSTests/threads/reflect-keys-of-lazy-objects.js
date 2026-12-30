@@ -37,6 +37,7 @@ const cases = [
     [dictionaryWithChild, Reflect.ownKeys, { deletesName: true, lastly: "object.child.prototype" }],
     // These read the properties of a static table.
     [newReflect, object => Object.keys(Object.getOwnPropertyDescriptors(object))],
+    [newReflect, object => Object.keys(new Proxy(object, { }))],
     [newReflect, object => Object.keys({ ...new Proxy(object, { }) })],
     [newReflect, object => Object.keys({ first: 1, ...new Proxy(object, { }) })],
     [newReflect, object => Object.keys(Object.assign({ }, new Proxy(object, { })))],
