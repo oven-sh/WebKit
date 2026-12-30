@@ -8,6 +8,7 @@
 
 #if ENABLE(DFG_JIT)
 
+#include "CompileForSize.h"
 #include "DFGBasicBlockInlines.h"
 #include "DFGBlockInsertionSet.h"
 #include "DFGBlockWorklist.h"
