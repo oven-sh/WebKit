@@ -272,6 +272,7 @@ public:
     }
 
     CompactTable* tryCopy(JSGlobalObject*) const;
+    CompactTable* tryCopyWithoutExcess(JSGlobalObject*) const;
 
     std::optional<uint32_t> find(JSGlobalObject*, JSValue key) const;
     std::optional<uint32_t> find(std::span<const Latin1Character>) const;

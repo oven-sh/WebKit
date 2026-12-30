@@ -143,13 +143,6 @@ NEVER_INLINE JSValue JSOrderedHashTable<Traits>::findWithThreads(JSGlobalObject*
             return AOT::CompactStorage::has(globalObject, storage(), key) ? key : JSValue();
         });
     }
-    // Stripes have a hash of their own, and take a substring as it is.
-    if (AOT::StripedTable* stripes = AOT::StripedTable::of(this)) {
-        std::optional<JSValue> found = stripes->tryFind(globalObject, key);
-        RETURN_IF_EXCEPTION(scope, { });
-        if (found)
-            return *found;
-    }
 #endif
 
     key = normalizeMapKey(key);
@@ -214,6 +207,29 @@ NEVER_INLINE bool JSOrderedHashTable<Traits>::removeWithThreads(JSGlobalObject* 
     return stepOnSharedTable(globalObject->vm(), this, ThreadLocks::Kind::Cell, [&](auto& stripes) { return stripes.tryRemove(globalObject, key); }, [&] {
         return removeWithoutLocking(globalObject, key);
     });
+}
+
+// A table that has been striped is large however few entries it has. Its copies are not.
+template<typename Traits>
+NEVER_INLINE void JSOrderedHashTable<Traits>::copyWithThreads(JSGlobalObject* globalObject, HashTable* base)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    SharedCellLocker threadLocker { base };
+    if (!base->m_storage)
+        return;
+    JSCell* copy = [&] -> JSCell* {
+#if ENABLE(AOT)
+        if (base->hasCompactStorage())
+            return uncheckedDowncast<AOT::CompactTable>(base->storage())->tryCopyWithoutExcess(globalObject);
+#endif
+        auto& storage = base->storageRef();
+        const uint32_t enough = std::max<uint32_t>(2 * std::bit_ceil(Helper::aliveEntryCount(storage) + 1), Helper::InitialCapacity);
+        return enough < Helper::capacity(storage) / 4 ? Helper::template copyImpl<>(globalObject, storage, enough) : Helper::copy(globalObject, storage);
+    }();
+    RETURN_IF_EXCEPTION(scope, void());
+    m_storage.set(vm, this, copy);
 }
 
 template class JSOrderedHashTable<MapTraits>;

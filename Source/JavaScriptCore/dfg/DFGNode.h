@@ -109,6 +109,7 @@ struct StorageAccessData {
 struct MultiPutByOffsetData {
     unsigned identifierNumber;
     bool initializes { false }; // See StorageAccessData.
+    ExitKind exitKind { BadCache };
     Vector<PutByVariant, 2> variants;
     
     bool writesStructures() const;

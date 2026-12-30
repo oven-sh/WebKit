@@ -997,7 +997,6 @@ void Options::notifyOptionsChanged()
         Options::useUnlinkedCodeBlockJettisoning() = false;
 #if USE(BUN_JSC_ADDITIONS)
         Options::useFFIICStub() = false;
-        Options::useFFICallInDFG() = false;
         // Linked code would read the loader's tables.
         Options::usePrelinkedModuleInfo() = false;
 #endif

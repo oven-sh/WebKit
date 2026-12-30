@@ -206,6 +206,7 @@ struct StripedLastIndices::Property {
         word().store(JSValue::encode(value));
         isRetired.store(true);
         unlockWord();
+        WTF::storeStoreFence();
         clearBit();
         ThreadLocks::unlock(ThreadLocks::wordOf(&object));
         return true;
@@ -394,6 +395,8 @@ JSValue RegExpObject::lastIndexOfCurrentThread() const
         if (JSValue newest = tryLoad(*this))
             return newest;
     }
+    // The word has only been the newest since the bit was cleared.
+    WTF::loadLoadFence();
     return m_lastIndex.get();
 }
 
@@ -520,7 +523,7 @@ JSValue RegExpObject::exec(JSGlobalObject* globalObject, JSString* string)
 // Shared implementation used by test and exec.
 MatchResult RegExpObject::match(JSGlobalObject* globalObject, JSString* string)
 {
-    return matchInline(globalObject, string);
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(matchInline, globalObject, string);
 }
 
 JSValue RegExpObject::matchGlobal(JSGlobalObject* globalObject, JSString* string)

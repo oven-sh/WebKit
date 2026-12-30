@@ -135,6 +135,7 @@
 #include "YarrJITRegisters.h"
 #include "YarrMatchingContextHolder.h"
 #if USE(BUN_JSC_ADDITIONS)
+#include "FFICallHost.h"
 #include "FFIContext.h"
 #include "FFIConversions.h"
 #include "FFISignature.h"
@@ -4229,7 +4230,7 @@ private:
         if (m_node->child1()->hasConstant())
             exitKind = BadConstantCache;
         else
-            exitKind = BadCache;
+            exitKind = m_node->flags() & NodeIsExitOfThreads ? UnstableStructure : BadCache;
 
         switch (m_node->child1().useKind()) {
         case CellUse:
@@ -9305,8 +9306,8 @@ IGNORE_CLANG_WARNINGS_END
         auto hold = m_graph.m_sharedHeap.holdsOfStores.getOptional(m_node);
         if (!hold) {
             if (m_isInWrite) {
-                speculate(UnstableButterfly, noValue(), nullptr, m_out.testNonZero32(m_out.load32(object, m_heaps.JSCell_usefulBytes), m_out.constInt32(ElementAssembler::bitsAgainstOverwriting(shape))));
-                speculate(UnstableButterfly, noValue(), nullptr, m_out.notEqual(m_out.loadPtr(object, m_heaps.JSObject_butterfly), butterfly));
+                speculate(m_graph.m_sharedHeap.exitForOtherButterfly, noValue(), nullptr, m_out.testNonZero32(m_out.load32(object, m_heaps.JSCell_usefulBytes), m_out.constInt32(ElementAssembler::bitsAgainstOverwriting(shape))));
+                speculate(m_graph.m_sharedHeap.exitForOtherButterfly, noValue(), nullptr, m_out.notEqual(m_out.loadPtr(object, m_heaps.JSObject_butterfly), butterfly));
             }
             speculate(OutOfBounds, noValue(), nullptr, m_out.aboveOrEqual(index, m_out.load32(butterfly, m_heaps.Butterfly_publicLength)));
             m_out.store(value, m_out.baseIndex(heap, butterfly, extendedIndex));
@@ -9361,7 +9362,7 @@ IGNORE_CLANG_WARNINGS_END
                 callOperation(state->vm(), registersLiveUpToExit(params, firstExitArgument), jit, nullptr, operationHoldAndOverwriteElement, scratchGPR, vmGPR, arrayGPR, butterflyGPR, indexGPR, scratchGPR, CCallHelpers::TrustedImm32(hold.slot << 8 | shape));
                 jit.branch32(CCallHelpers::Equal, scratchGPR, CCallHelpers::TrustedImm32(ExitKindUnset)).linkTo(done, &jit);
                 auto isOutOfBounds = jit.branch32(CCallHelpers::Equal, scratchGPR, CCallHelpers::TrustedImm32(OutOfBounds));
-                descriptor->emitOSRExit(*state, UnstableButterfly, origin, jit, params, nodeIndex, firstExitArgument);
+                descriptor->emitOSRExit(*state, state->graph.m_sharedHeap.exitForOtherButterfly, origin, jit, params, nodeIndex, firstExitArgument);
                 isOutOfBounds.link(&jit);
                 descriptor->emitOSRExit(*state, OutOfBounds, origin, jit, params, nodeIndex, firstExitArgument);
             });
@@ -9405,7 +9406,7 @@ IGNORE_CLANG_WARNINGS_END
             });
         }
         LValue current = m_out.loadPtr(object, m_heaps.JSObject_butterfly);
-        speculate(UnstableButterfly, noValue(), nullptr, m_out.notEqual(current, lowStorage(m_node->child2())));
+        speculate(m_graph.m_sharedHeap.exitForOtherButterfly, noValue(), nullptr, m_out.notEqual(current, lowStorage(m_node->child2())));
     }
 
     COMPILE_FOR_SIZE void compileAccessSharedElements()
@@ -13510,7 +13511,7 @@ IGNORE_CLANG_WARNINGS_END
     void compileCheckReload()
     {
         auto bitsOf = [&](Edge edge) { return edge->hasDoubleResult() ? m_out.bitCast(lowDouble(edge), Int64) : lowJSValue(edge); };
-        speculate(BadConstantValue, noValue(), nullptr, m_out.notEqual(bitsOf(m_node->child1()), bitsOf(m_node->child2())));
+        speculate(FailedReload, noValue(), nullptr, m_out.notEqual(bitsOf(m_node->child1()), bitsOf(m_node->child2())));
     }
 
     void compileStripGoesOn()
@@ -13660,7 +13661,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(exit, continuation);
         if (!structuresChecked)
-            speculate(BadCache, noValue(), nullptr, m_out.booleanTrue);
+            speculate(data.exitKind, noValue(), nullptr, m_out.booleanTrue);
         m_out.unreachable();
 
         m_out.appendTo(continuation, lastNext);
@@ -13774,7 +13775,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(exit, continuation);
         if (!structuresChecked)
-            speculate(BadCache, noValue(), nullptr, m_out.booleanTrue);
+            speculate(data.exitKind, noValue(), nullptr, m_out.booleanTrue);
         m_out.unreachable();
 
         m_out.appendTo(continuation, lastNext);
@@ -16651,6 +16652,9 @@ IGNORE_CLANG_WARNINGS_END
                 exceptionCheckWithArenaExit(nullptr);
             else
                 operationExceptionCheck<void>(nullptr);
+        } else if (threadsEnabled()) {
+            DFG_ASSERT(m_graph, node, !needsArena);
+            vmCall(Void, operationFFICallWithThreads, m_vmValue, weakPointer(ffiFunction), slots);
         } else if (needsArena) {
             callPreflight();
             m_out.storePtr(m_callFrame, m_out.absolute(&vm().topCallFrame));
@@ -16727,7 +16731,7 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileCallFFI()
     {
-        bool directCall = Options::useFFIDirectCall();
+        bool directCall = Options::useFFIDirectCall() && !threadsEnabled();
 #if OS(WINDOWS)
         directCall = false;
 #elif CPU(ARM64) && OS(DARWIN)
@@ -18060,17 +18064,7 @@ IGNORE_CLANG_WARNINGS_END
         if (m_node->child2().useKind() != UntypedUse)
             speculate(m_node->child2());
 
-        Vector<ValueFromBlock, 4> results;
-        if (!m_node->child3()) {
-            LBasicBlock ropeCase = m_out.newBlock();
-            LBasicBlock resolvedCase = m_out.newBlock();
-            m_out.branch(isRopeString(key, m_node->child2()), unsure(ropeCase), unsure(resolvedCase));
-            m_out.appendTo(ropeCase);
-            results.append(m_out.anchor(vmCall(Int64, operationFindRopeInSharedTable, weakPointer(globalObject), map, key)));
-            m_out.jump(done);
-            m_out.appendTo(resolvedCase);
-        }
-        LValue hash = m_node->child3() ? lowInt32(m_node->child3()) : mapHashString(key, m_node->child2());
+        LValue hash = lowInt32(m_node->child3());
 
         // Get the JSCellButterfly first.
         LValue mapStorage = m_out.loadPtr(map, m_heaps.JSSet_storage);
@@ -18251,8 +18245,7 @@ IGNORE_CLANG_WARNINGS_END
 
         // Done.
         m_out.appendTo(done, lastNext);
-        results.appendList({ entryValueResult, slowPathResult, notPresentResult });
-        setStorage(m_out.phi(Int64, results));
+        setStorage(m_out.phi(Int64, entryValueResult, slowPathResult, notPresentResult));
     }
 
     void compileMapGet()
@@ -21908,9 +21901,9 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(callCase, matchedCase);
         if (m_graph.usesThreads()) {
-            emitSharedCode(Void, { globalObject, length, start }, operationCase, { 2, /* writes */ false, [](CCallHelpers& jit, const SharedBuiltins::Context& r) {
-                auto slowCases = SharedBuiltins::checkCanRecordMatch(jit, r.runningVM, r[0], r[3]);
-                slowCases.append(SharedBuiltins::branchIfSearchMayTakeLong(jit, r.runningVM, r[1], r[2], r[3], r[4]));
+            emitSharedCode(Void, { globalObject, regExp, length, start }, operationCase, { 2, /* writes */ false, [](CCallHelpers& jit, const SharedBuiltins::Context& r) {
+                auto slowCases = SharedBuiltins::checkCanRecordMatch(jit, r.runningVM, r[0], r[4]);
+                slowCases.append(SharedBuiltins::branchIfSearchMayTakeLong(jit, r.runningVM, r[1], r[2], r[3], r[4], r[5]));
                 return slowCases;
             } });
         }

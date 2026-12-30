@@ -309,7 +309,7 @@ inline Butterfly* Butterfly::unshift(Structure* structure, size_t numberOfSlots)
     return IndexingHeader::fromEndOf(propertyStorage() - numberOfSlots)->butterfly();
 }
 
-inline Butterfly* Butterfly::shift(Structure* structure, size_t numberOfSlots)
+ALWAYS_INLINE Butterfly* Butterfly::shift(Structure* structure, size_t numberOfSlots)
 {
     ASSERT(hasAnyArrayStorage(structure->indexingType()));
     unsigned propertyCapacity = structure->outOfLineCapacity();

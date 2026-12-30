@@ -619,7 +619,9 @@ JumpList loadLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg re
 
     isNotRecent.link(&jit);
     JumpList slowCases = jit.branchTest8(CCallHelpers::NonZero, Address(scratch, OwnLastIndices::offsetOfMayHaveOthers()));
-    slowCases.append(branchIfMayBeStriped(jit, object));
+    // The word has only been the newest since this bit was cleared.
+    jit.load8(Address(object, JSCell::typeInfoFlagsOffset()), scratch);
+    slowCases.append(jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(TypeInfoPerCellBit)));
     isNotShared.link(&jit);
     jit.load64(Ordering::behind(jit, scratch, Address(object, RegExpObject::offsetOfLastIndex())), result);
     done.link(&jit);
@@ -701,7 +703,7 @@ JumpList replaceByCopyOfThread(CCallHelpers& jit, RunningVM vm, GPRReg regExp, G
 }
 
 // searchMayTakeLong(), which does the counting.
-JumpList branchIfSearchMayTakeLong(CCallHelpers& jit, RunningVM vm, GPRReg length, GPRReg start, GPRReg member, GPRReg scratch)
+JumpList branchIfSearchMayTakeLong(CCallHelpers& jit, RunningVM vm, GPRReg regExp, GPRReg length, GPRReg start, GPRReg member, GPRReg scratch)
 {
     jit.sub32(length, start, scratch);
     Jump isShort = jit.branch32(CCallHelpers::Below, scratch, TrustedImm32(RegExp::minLengthOfLongSearch));
@@ -709,7 +711,11 @@ JumpList branchIfSearchMayTakeLong(CCallHelpers& jit, RunningVM vm, GPRReg lengt
     loadGroupMember(jit, vm, member);
     static_assert(hasOneBitSet(RegExp::minLengthOfLongSearch));
     jit.urshift32(start, TrustedImm32(std::countr_zero(RegExp::minLengthOfLongSearch)), scratch);
-    mayTakeLong.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(member, OBJECT_OFFSETOF(VMGroupMember, regionOfLastSearch))));
+    Address lastRegion(member, OBJECT_OFFSETOF(VMGroupMember, regionOfLastSearch));
+    Jump isSameRegion = jit.branch32(CCallHelpers::Equal, scratch, lastRegion);
+    mayTakeLong.append(jit.branch32(CCallHelpers::GreaterThan, scratch, lastRegion));
+    mayTakeLong.append(jit.branchTest16(CCallHelpers::Zero, Address(regExp, RegExp::offsetOfFlags()), TrustedImm32(std::to_underlying(Yarr::Flags::Sticky))));
+    isSameRegion.link(&jit);
     mayTakeLong.append(jit.branchTest32(CCallHelpers::NonZero, Address(member, OBJECT_OFFSETOF(VMGroupMember, longSearchesLeftInRegion))));
     isShort.link(&jit);
     return mayTakeLong;
@@ -1549,12 +1555,6 @@ JSC_DEFINE_JIT_OPERATION(operationFindInSharedTable, JSValue*, (JSGlobalObject* 
     JSValue found = table->type() == JSMapType ? uncheckedDowncast<JSMap>(table)->findNormalizedWithThreads(globalObject, JSValue::decode(key), hash)
         : uncheckedDowncast<JSSet>(table)->findNormalizedWithThreads(globalObject, JSValue::decode(key), hash);
     OPERATION_RETURN(scope, std::bit_cast<JSValue*>(JSValue::encode(found)));
-}
-
-JSC_DEFINE_JIT_OPERATION(operationFindRopeInSharedTable, EncodedJSValue, (JSGlobalObject* globalObject, JSCell* table, JSString* key))
-{
-    BEGIN_OPERATION();
-    OPERATION_RETURN(scope, JSValue::encode(table->type() == JSMapType ? uncheckedDowncast<JSMap>(table)->findWithThreads(globalObject, key) : uncheckedDowncast<JSSet>(table)->findWithThreads(globalObject, key)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationMapGetWithThreads, JSValue*, (JSGlobalObject* globalObject, JSCell* table, EncodedJSValue key, int32_t hash))

@@ -34,6 +34,7 @@
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 #include "DFGSlowPathGenerator.h"
+#include "FFICallHost.h"
 #include "FFIContext.h"
 #include "FFIConversions.h"
 #include "FFISignature.h"
@@ -352,12 +353,18 @@ void SpeculativeJIT::compileCallFFI(Node* node)
 
     flushRegisters();
 
-    emitStoreCodeOrigin(node->origin.semantic);
-    storePtr(GPRInfo::callFrameRegister, &vm().topCallFrame);
-    move(TrustedImmPtr(target), GPRInfo::argumentGPR0);
-    move(stackPointerRegister, GPRInfo::argumentGPR1);
-    move(TrustedImmPtr(invokeThunk.taggedPtr()), GPRInfo::nonArgGPR0);
-    call(GPRInfo::nonArgGPR0, OperationPtrTag);
+    if (threadsEnabled()) [[unlikely]] {
+        DFG_ASSERT(m_graph, node, !needsArenaBracket);
+        move(stackPointerRegister, GPRInfo::argumentGPR2);
+        callOperation(operationFFICallWithThreads, TrustedImmPtr(&vm()), LinkableConstant(*this, function), GPRInfo::argumentGPR2);
+    } else {
+        emitStoreCodeOrigin(node->origin.semantic);
+        storePtr(GPRInfo::callFrameRegister, &vm().topCallFrame);
+        move(TrustedImmPtr(target), GPRInfo::argumentGPR0);
+        move(stackPointerRegister, GPRInfo::argumentGPR1);
+        move(TrustedImmPtr(invokeThunk.taggedPtr()), GPRInfo::nonArgGPR0);
+        call(GPRInfo::nonArgGPR0, OperationPtrTag);
+    }
 
     if (needsArenaBracket && signature.returnType() != FFI::Type::CString) {
         setupArguments<decltype(operationFFIArenaExit)>(TrustedImmPtr(frozenGlobalObject));

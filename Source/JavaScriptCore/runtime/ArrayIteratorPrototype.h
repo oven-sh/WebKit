@@ -63,6 +63,5 @@ private:
 
 JSC_DECLARE_HOST_FUNCTION(arrayIteratorPrivateFuncNextUnderLock);
 JSC_DECLARE_HOST_FUNCTION(arrayIteratorPrivateFuncTryAdvance);
-JSC_DECLARE_HOST_FUNCTION(arrayIteratorPrivateFuncAdvanceBehindGetter);
 
 } // namespcae JSc

@@ -11,6 +11,7 @@
 #include "DFGEdge.h"
 #include "DFGNodeFlags.h"
 #include "DFGNodeType.h"
+#include "ExitKind.h"
 #include "Opcode.h"
 #include "Options.h"
 #include "PropertyOffset.h"
@@ -54,6 +55,8 @@ struct State {
     HashMap<Node*, Vector<std::pair<CodeOrigin, SpeculatedType>>> replacedLoads;
     // For validation: the object and structures of each retest that a point stands for.
     HashMap<Node*, std::pair<Node*, const RegisteredStructureSet*>> watchedRetests;
+    // A butterfly that is only kept because of a reload says nothing against the site that finds another.
+    ExitKind exitForOtherButterfly { UnstableButterfly };
 };
 
 // A check goes by the profile of the load that it was made for, so its exit has to tell that profile even if the load is gone.
@@ -131,10 +134,10 @@ using Heaps = Vector<AbstractHeap, 32>;
 Heaps heapsObservedBy(Graph&, Node*);
 
 // An object that has been loaded before can be used again, with all that is known of it, if a second load finds the same.
+bool usesReloads(Graph&);
 bool mayCompareWithOlderValue(Graph&, Node*);
 void insertReload(Graph&, InsertionSet&, unsigned index, NodeOrigin, Node* load, Node* olderValue);
 
-bool tryFoldProperty(Graph&, Structure*, PropertyOffset);
 void describeStore(Graph&, StorageAccessData&, const PutByVariant&);
 
 // See $vm.meetBetweenNodes().

@@ -18,6 +18,7 @@
 #include "ThreadPlatform.h"
 #include "VMGroup.h"
 #include <thread>
+#include <wtf/CompilationThread.h>
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/DoublyLinkedList.h>
 #include <wtf/NeverDestroyed.h>
@@ -715,21 +716,28 @@ private:
 };
 
 static constinit thread_local bool s_spinsLong;
+static constinit std::array<std::atomic<uint16_t>, 61> s_sleepersThatSpinLong;
 
 static Outcome waitFor(Entry& entry, Kind kind, Awaited awaited, NOESCAPE const Invocable<bool()> auto& attempt)
 {
-    for (unsigned round = 0; s_spinsLong && round < 1000; ++round) {
-        if (attempt())
-            return Outcome::Acquired;
-        round < 700 ? spinLoopPause(2) : Thread::yield();
-    }
-    for (unsigned round = 0; round < 16; ++round) {
+    // Threads that spin with Atomics outlast the wake of one of them. If they queued behind it, they would keep each other asleep.
+    auto* sleepers = s_spinsLong ? &s_sleepersThatSpinLong[(std::bit_cast<uintptr_t>(entry.word) >> 4) % s_sleepersThatSpinLong.size()] : nullptr;
+    for (unsigned round = 0, yields = 0; round < 16; ++round) {
         if (attempt())
             return Outcome::Acquired;
         spinLoopPause(std::min(1u << round, 64u));
+        if (sleepers && sleepers->load(std::memory_order_relaxed) && ++yields < 300) [[unlikely]] {
+            Thread::yield();
+            round = 0;
+        }
     }
     Waiter waiter { entry, kind, awaited };
-    return WaitingRoom::singleton().wait(waiter, attempt);
+    if (sleepers)
+        ++*sleepers;
+    Outcome outcome = WaitingRoom::singleton().wait(waiter, attempt);
+    if (sleepers)
+        --*sleepers;
+    return outcome;
 }
 
 static void release(Entry& entry, MayStayAway mayStayAway = MayStayAway::No)
@@ -918,6 +926,9 @@ static ALWAYS_INLINE void didLockCell(JSCell* cell)
 {
 #if ENABLE(AOT)
     if (cell->type() == JSMapType || cell->type() == JSSetType) [[unlikely]] {
+        // To settle allocates. These only look at its properties.
+        if (!VMGroup::currentVM() || isCompilationThread())
+            return;
         s_current.top[-1].isOfTable = true;
         if (AOT::StripedTable::of(cell)) [[unlikely]]
             AOT::StripedTable::settle(cell);

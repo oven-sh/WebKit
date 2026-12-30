@@ -115,18 +115,15 @@ function arrayIteratorNextWithThreads()
     var index = @getArrayIteratorInternalField(this, @arrayIteratorFieldIndex);
     if (index !== -1) {
         var array = @getArrayIteratorInternalField(this, @arrayIteratorFieldIteratedObject);
-        var isArrayLike = !@isTypedArrayView(array) && !@isJSArray(array);
-        var length = isArrayLike ? @toLength(array.length) : @isTypedArrayView(array) ? @typedArrayLength(array) : array.length;
-        var nextIndex = index < length ? index + 1 : -1;
-        var isTaken = !isArrayLike || @getArrayIteratorInternalField(this, @arrayIteratorFieldIndex) === index;
-        isTaken = isTaken && @tryAdvanceArrayIterator(this, index, nextIndex) || isArrayLike && @advanceArrayIteratorBehindGetter(this, nextIndex);
-        if (isTaken && index < length) {
+        // The length of anything else can be a getter, which must not run again if another thread takes the index.
+        var length = @isTypedArrayView(array) ? @typedArrayLength(array) : @isJSArray(array) ? array.length : -1;
+        if (index < length && @tryAdvanceArrayIterator(this, index, index + 1)) {
             done = false;
             var kind = @getArrayIteratorInternalField(this, @arrayIteratorFieldKind);
             value = kind === @iterationKindKey ? index : array[index];
             if (kind === @iterationKindEntries)
                 value = [index, value];
-        } else if (!isTaken) {
+        } else if (length < 0 || !@tryAdvanceArrayIterator(this, index, -1)) {
             var next = @arrayIteratorNextUnderLock(this);
             if (next !== @orderedHashTableSentinel) {
                 done = false;

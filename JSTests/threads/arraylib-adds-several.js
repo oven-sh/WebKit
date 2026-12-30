@@ -39,6 +39,16 @@ shouldBe(entriesAfter(array => array.push(7, 8)), "0,1 2,3 4,7 5,8 of 6");
 shouldBe(entriesAfter(array => array.unshift(7, 8)), "0,7 1,8 2,1 3,a 4,3 of 6");
 shouldBe(entriesAfter(array => array.splice(0, 1, 7, 8, 9)), "0,7 1,8 2,9 3,a 4,3 of 6");
 
+{
+    const prototype = function () { return arguments; }("p", "q");
+    for (const add of [array => [].unshift.call(array, 0), array => [].splice.call(array, 0, 0, 0)]) {
+        const array = Object.setPrototypeOf(Reflect.construct(Array, [2]), prototype);
+        shouldBe($vm.indexingMode(array), "ArrayWithUndecided");
+        add(array);
+        shouldBe(Object.values(array).join(), "0,p,q");
+    }
+}
+
 // The length stays if the first move throws.
 function shouldKeepLength(prototype, adjust = array => array) {
     const array = adjust(Object.setPrototypeOf([1, 2, ,], prototype));

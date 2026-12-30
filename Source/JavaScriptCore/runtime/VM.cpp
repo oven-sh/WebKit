@@ -912,6 +912,8 @@ VM::~VM()
     if (JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull())
         worklist->cancelAllPlansForVM(*this);
     ASSERT(!m_numberOfReadyJITPlans);
+    if (m_group && !isThreadVM())
+        m_group->setConstantExportsWatchpointSet(nullptr);
 #endif // ENABLE(JIT)
     
     // Clear this first to ensure that nobody tries to remove themselves from it.
