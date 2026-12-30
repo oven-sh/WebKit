@@ -5022,8 +5022,8 @@ JSC_DEFINE_HOST_FUNCTION(functionGetConcurrently, (JSGlobalObject* globalObject,
         return JSValue::encode(jsNull());
     String property = callFrame->argument(1).toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
-    auto name = PropertyName(Identifier::fromString(vm, property));
-    auto offset = obj->structure()->getConcurrently(name.uid());
+    auto name = Identifier::fromString(vm, property);
+    auto offset = obj->structure()->getConcurrently(name.impl());
     if (offset != invalidOffset)
         ASSERT(JSValue::encode(obj->getDirect(offset)));
     JSValue result = JSValue(offset != invalidOffset);
