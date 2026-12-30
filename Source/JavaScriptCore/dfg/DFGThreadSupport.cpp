@@ -622,7 +622,7 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(TailCallInlinedCallerWasm, Refused) // Not made.
     ENTRY(CallFFI, HasForm)
     ENTRY(CallCustomAccessorGetter, Generic)
-    ENTRY(CallCustomAccessorSetter, Generic)
+    ENTRY(CallCustomAccessorSetter, Refused) // Not made.
     ENTRY(CallDOMGetter, Generic)
     ENTRY(CallDOM, Generic)
 

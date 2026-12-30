@@ -145,7 +145,7 @@ That holds whether or not Threads are kept apart.
 
 Waiting in that queue is bad for a request, so there is no backlog during *steady input* (`Client::versionOfInput()`). Each look of the monitor that finds new input, after one that found a queue or while the input is steady, adds 100 ms to a level
 that drains in real time and holds a second at most. Above 400 ms the input is steady, and it counts as that until the Threads from that time have left their starter's queue, which may be for that of a thief. In Bun, input is data or a connection on any socket, or data from a streamed pipe or terminal.
-Reads through `node:fs` do not count, nor does the output of a child process. An embedder that cannot tell has no backlogs (`Client::mayAnswerRequests()`).
+So is a signal, or an event of a file watcher, after a second without any. Reads through `node:fs` do not count, nor does the output of a child process. An embedder that cannot tell has no backlogs (`Client::mayAnswerRequests()`).
 How Threads are started would not tell: a bundler starts one whenever it has read a file, as a server does for each request.
 
 - **Credit.** Any other carrier *works off* the backlog while it runs and has credit. Each function that it copies in a Thread's first second adds a time slice, up to 100 ms. Taking the next Thread, after one has ended
@@ -170,9 +170,16 @@ What loses by it is a rare request to an overloaded process, and a Thread behind
 | A rare request beside 8 long ones, in the first 5 s of load | 82 ms | 303 ms |
 | The last of 64 busy Threads that never end, on one core, and on four | 0.5 s, 0.55 s | 2 s, 1 s |
 | The same while a timer keeps starting Threads that do end | 0.9 s, 0.5 s | 7 s, 3 s |
-| 64 Threads of a timer that spin until 300 older jobs have run, on four cores | 0.6 s | 3.8 s |
+| 64 Threads of a timer that spin until 300 older jobs have run, on one core, and on four | 1.8 s, 0.6 s | 30 s, 3.4 s |
+| The same with `Atomics.wait()` | 1.8 s, 0.5 s | 1.8 s, 0.5 s |
+| 64 Threads of which every other ends at once and the rest spin at a barrier, on one core, and on four | 0.8 s, 0.6 s | 8.4 s, 2 s |
+| The same with `Atomics.wait()` | 51 ms, 18 ms | 53 ms, 19 ms |
+| A request that starts 64 Threads behind 32 that run Prettier, on one core, and on four | 80 ms, 25 ms | 1 s, 0.2 s |
+| The last of those 32 if none ends, as in a race that it wins, on one core, and on four | 0.3 s, 0.2 s | 2.9 s, 2 s |
+| The last of 16 Threads that keep calling functions that are new to their VM, on four cores | 0.1 s | 2.2 s |
 
-A request that starts 64 Threads every 70 ms behind two batches at a time has a median of up to nine times that without backlogs, after its first 5 s. That has to be fixed before the JIT is the default.
+A request that starts 64 Threads every 70 ms behind two batches at a time has a median of 0.6 s instead of 0.2 s after the first 5 s, and anything from 0.1 to 1.2 s in a single run of either.
+If it comes every 100 or 300 ms, the slowest can take several seconds, and on a busy machine so can most of those in the first 5 s. The batches end sooner in return.
 
 Spinning Threads that pass those they wait for take the cores from them. All 16 urgent ones can, which on one core makes 2 s of work take 30 s. A remainder doubles the time, or triples it if Threads share carriers. `Atomics.wait()` does not have this cost.
 
@@ -351,7 +358,8 @@ before it uses the element. It has to be the same each time, unlocked, and of an
   offset. A stale pointer to those has garbage for its lengths, so they are only read under the lock. `elementsMayMove()`
   is set for good on an array that gets a start offset or that goes back from `ArrayStorage` to Contiguous.
 - Named properties move with the header, and inline caches read them without the lock. So a short array that has any moves its
-  elements instead, and a long one first becomes an uncacheable dictionary. One that has private names or is a prototype always moves
+  elements instead, and a long one first becomes an uncacheable dictionary if a Thread has started. A cache flattens that only once, so after a second conversion
+  each named access to the array stays slow, also that of a method. An array that has private names or is a prototype always moves
   its elements, because compiled code does not validate those reads.
 - Every slot of any other published butterfly is a hole or a value of its shape at all times, and the butterfly is not freed or
   reallocated in place before the next collection.
@@ -368,7 +376,7 @@ That look cannot tell whose append has raised the length, so none takes back wha
 ## Listing and copying properties
 
 `Object.keys()`, `values()`, `entries()`, `assign()`, `getOwnPropertyDescriptors()` and spread hold the lock of what they read, so they
-see the keys of one moment unless they run a getter, a setter or a trap. `for`-`in` lists the object's own keys that way, and then each prototype's. The
+see the keys of one moment unless they run a getter, a setter or a trap. In a compiled program that moment can be halfway through another thread's `assign()` to the object. `for`-`in` lists the object's own keys that way, and then each prototype's. The
 list is cached only if the prototypes have the same structures before and after, and no poly proto one has changed meanwhile. Compiled code finds the cached keys of a compiled object without the lock,
 and uses them only if the object is then unlocked, has no other owner that can be in a section (`quietOwners`), and still has that structure and order word. A step of `for`-`in` only has to notice
 deletions, which set the held bit, so it does not test the owner. An order word can change and change back, so a list with a compiled prototype in it is
@@ -672,7 +680,8 @@ It waits for nothing. A Thread that is running, or in a system call without a `B
 
 The native functions of `Array.prototype` lock an array for the whole call, and so do spread and `Array.from()`. One that changes
 the array is an atomic step. One that reads it sees no such step half done, but can see single elements being overwritten. Both
-end where JavaScript could run: at a callback, an accessor, the conversion of an object, or a hole that is looked up in a module namespace or an exotic object of the host. The functions that take a callback,
+end where JavaScript could run: at a callback, an accessor, the conversion of an object, or a hole that is looked up in a module namespace or an exotic object of the host.
+`globalThis` counts as one: with it among the prototypes, another thread can see a length in between when `unshift()` or `splice()` adds to an array that ends in a hole. The functions that take a callback,
 `for`-`of`, and any function on an object that is not an array are the sequences of property accesses that the specification gives.
 Threads that share an array iterator get each index once.
 In compiled code `join()`, `new Set()` and the constructors of typed arrays read the elements twice, under the exclusive lock. If they find a lock bit set, they work on a
@@ -992,7 +1001,9 @@ A trap in compiled code changes the protection of the thread's poll page, which 
 pause, a thread that has just been allocating gets up to 200 microseconds to stop by itself, when it needs its next block.
 
 A thread in native code that does not say so is a straggler. It may be waiting for another thread, so only whoever
-wants the stop waits for it: the others are let go, the stragglers are gathered first, and the stop is tried again. Nothing is collected meanwhile. Threads
+wants the stop waits for it: the others are let go, the stragglers are gathered first, and the stop is tried again. Nothing is collected meanwhile.
+Of hundreds of threads on busy cores, a straggler may only lack a core. So once 64 MB have been allocated past the limit, the others are kept for
+5 milliseconds for each thread per core, up to 100, before they are let go (`patienceWithManyThreads()`). Threads
 that allocate are slowed down more and more, and a synchronous collection gives up after three seconds. "Any change" never gives up.
 In a compiled program that goes for each search with a pattern that has code in the image, however long the subject is.
 So stop the others before deferring collections. In the other order, a thread that waits for a collection holds up the stop until it gives up.
@@ -1218,24 +1229,6 @@ operations are optimized as in a program without threads, and so are shared ones
   operation is over or another begins: until then the guards are used for the receiver, which was there before they were asked.
 - **First stores.** A binding that is stored once stays as it is when it has been found filled. Until then another thread may fill it, so its read leaves a
   loop only behind a test. A promoted scope is read without the closure that leads to it, so its reads leave only the loops of functions that have the scope.
-
-## Reads in front of a strip
-
-The FTL keeps plain reads in the program's order, with one exception, which is narrower than that of [bursts](#bursts). An innermost loop that calls nothing runs in strips of up to 1024 turns, or 4096 if it is unrolled. It reads its
-fields, variables and rows (elements that are cells) once in front of each strip, if they are the same places in every turn and all of this holds:
-
-- All else that it accesses are elements of arrays and views, in bounds.
-- None of those *steers* it: no branch, index, `Math.min()` or `Math.max()` in the loop depends on one. That is decided on the code as parsed, since a speculation can remove a branch.
-- No value that is read in front is used behind the loop.
-
-So `s += flags[i] * o.data` can multiply a new flag with old data until the strip ends, and a loop can miss a value that comes and goes in between. These still hold:
-
-- **Nothing is kept across a poll, a call, `Atomics` or a lock.** A loop with one of the last three has no strips, and each poll leads through the reads again. So a flag that ends the loop is seen.
-- **A flag that is read in front comes before its data.** All is read twice there, and the code exits if a value differs. The structures are tested behind that, and each turn has an invalidation point for its folds.
-- **No place is read older behind newer.** Two reads in front that find one holder and position have to agree. The array of a row has to differ from each that the loop accesses. An exit leaves nothing but values that the program has already read.
-- **Storage and lengths are current.** An access in the loop tests them as anywhere else, and the `length` of an array is read in each turn. A view is detached only at a poll, and a loop with a resizable one keeps its order.
-
-`DFGReadsInFront.cpp` has the steps. CSE and LICM first guess the values and compare each read with its guess, which changes no order. The last step moves those comparisons in front.
 
 ## Bursts
 

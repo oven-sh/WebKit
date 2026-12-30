@@ -70,3 +70,15 @@ for (const others of [0, 20]) {
         use: "o.constructor = 2", check: `assert(o.constructor === 1, "stored to a read-only property")`,
     });
 }
+
+// This one overwrites a field, so no change of structure tells that it needs the lock.
+// A new dictionary is rarely cached in time, so those rounds mostly check the generic store.
+globalThis.withSetter = $vm.createStaticCustomAccessor();
+for (const convert of ["", "$vm.toCacheableDictionary(o)"]) {
+    for (let round = 0; round < 5; ++round) {
+        race({
+            others: 0, make: `Object.setPrototypeOf(o, withSetter); o.testField = 0; ${convert}`, change: `Object.defineProperty(o, "testStaticAccessor", { value: 1 }); Object.defineProperty(o, "testField", { value: 1, writable: false })`,
+            use: "o.testStaticAccessor = 2", check: `assert(o.testField === 1, "called a hidden setter")`,
+        });
+    }
+}

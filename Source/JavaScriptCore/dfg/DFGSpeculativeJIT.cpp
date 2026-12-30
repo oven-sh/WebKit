@@ -11415,8 +11415,6 @@ void SpeculativeJIT::compileCallCustomAccessorGetter(Node* node)
 
 void SpeculativeJIT::compileCallCustomAccessorSetter(Node* node)
 {
-    if (hasWeakMemoryOrder && m_graph.usesThreads())
-        storeFence();
     auto setter = node->customAccessor();
     UniquedStringImpl* uid = node->cacheableIdentifier().uid();
 

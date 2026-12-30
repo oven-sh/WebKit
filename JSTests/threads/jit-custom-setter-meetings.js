@@ -2,7 +2,7 @@
 //@ requireOptions("--thresholdForOptimizeAfterWarmUp=1000", "--thresholdForOptimizeAfterLongWarmUp=1000", "--thresholdForOptimizeSoon=1000") # The caches have to fill first.
 load("./resources/meetings.js", "caller relative");
 
-// Optimized code calls a native setter itself. This one stores its receiver in the value. Behind a flag that announces a change, it must not be called.
+// This native setter stores its receiver in the value. Behind a flag that announces a change, it must not be called.
 var holder, middle;
 const hide = object => { Object.defineProperty(object, "customAccessor", { value: 1, writable: true, configurable: true }); };
 for (const change of [hide, () => hide(middle), () => hide(holder), () => delete holder.customAccessor, o => Object.setPrototypeOf(o, null)]) {

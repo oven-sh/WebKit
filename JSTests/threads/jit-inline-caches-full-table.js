@@ -15,10 +15,11 @@ for (const access of [(o, key) => o[key], (o, key) => o[key] = 1]) {
     assert(missesPerKey < 4, `${access} has ${missesPerKey} misses for each key`);
 }
 
-// Names of one letter lie at regular distances, and so do structures that are made in a row. They still have to be spread over the table.
+// Names that are made in a row lie at regular distances, and so do structures. They still have to be spread over the table.
+function shouldBeSpread(what, listsOfNames)
 {
     let misses = 0, reads = 0;
-    for (const names of ["abcdefgh", "ijklmn", "opqrstuv"]) {
+    for (const names of listsOfNames) {
         const objects = Array.from({ length: 20 }, (_, i) => ({ ...Object.fromEntries([...names].map(name => [name, 1])), ["last" + i]: 1 }));
         const read = new Function("o", `return ${[...names].map(name => "o." + name).join(" + ")}`);
         noInline(read);
@@ -31,5 +32,10 @@ for (const access of [(o, key) => o[key], (o, key) => o[key] = 1]) {
             }
         }
     }
-    assert(misses < reads / 5, `${misses} of ${reads} reads missed`);
+    assert(misses < reads / 5, `${misses} of ${reads} reads of ${what} missed`);
 }
+shouldBeSpread("letters", ["abcdefgh", "ijklmn", "opqrstuv"]);
+
+// The allocator decides at which lengths the two distances fit each other. The first names fill its holes.
+const allNames = Array.from({ length: 9 }, (_, size) => Object.fromEntries(Array.from({ length: 300 }, (_, i) => [String(i).padStart(8 + 16 * size, "n"), 1])));
+shouldBeSpread("longer names", allNames.map(names => Object.keys(names).slice(-12)));

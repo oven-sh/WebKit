@@ -1,6 +1,5 @@
 //@ requireOptions("--useJSThreads=1", "--useConcurrentJIT=0", "--validateDoesGC=0", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--thresholdForFTLOptimizeSoon=1000")
 //@ requireOptions("--thresholdForOptimizeAfterWarmUp=1000", "--thresholdForOptimizeAfterLongWarmUp=1000", "--thresholdForOptimizeSoon=1000") # The caches have to fill first.
-//@ requireOptions("--useReadsInFrontOfStrips=0") # These loops have no branch on their flag.
 load("./resources/meetings.js", "caller relative");
 
 // The FTL goes on with the value that it has loaded first, and compares each later load with that.

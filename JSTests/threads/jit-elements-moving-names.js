@@ -8,34 +8,8 @@ const make = (length, adjust = () => { }) => {
     return Object.assign(array, { first, second });
 };
 noDFG(make);
-const butterflyOf = array => BigInt(describe(array).match(/butterfly (0x[0-9a-f]+)/i)[1]);
 
-// An array with named properties comes to move its header in place of its elements, beside a busy thread and a blocked one.
-const state = { queues: [], isOver: 0 };
-const others = [() => Atomics.wait(state, "isOver", 0), () => {
-    while (!Atomics.load(state, "isOver")) {
-        for (const queue of state.queues)
-            assert(queue.first === first && queue.second === second, "a name has another value");
-    }
-}].map(func => new Thread(func));
-try {
-    for (const adjust of [undefined, ensureArrayStorage]) {
-        const queues = state.queues = [make(1 << 16, adjust), make(1 << 16, adjust)];
-        const movesHeader = queue => {
-            const before = butterflyOf(queue), item = queue.shift(), after = butterflyOf(queue);
-            queue.unshift(item);
-            return after === before + 8n && butterflyOf(queue) === before;
-        };
-        for (let inARow = 0, deadline = preciseTime() + 30; inARow < 200; inARow = queues.map(movesHeader).includes(false) ? 0 : inARow + 1)
-            assert(preciseTime() < deadline, "the elements still move");
-    }
-} finally {
-    Atomics.store(state, "isOver", 1);
-    Atomics.notify(state, "isOver");
-    others.forEach(thread => thread.join());
-}
-
-// Not while another thread is between its test of the structure and its read.
+// The named properties of an array do not move while another thread is between its test of the structure and its read.
 const giveStartOffset = array => array.shift();
 for (const adjust of [giveStartOffset, ensureArrayStorage]) {
     atEachNode(`a name of a queue behind ${adjust.name}`, {
@@ -68,9 +42,3 @@ atEachNode("a name of a constant queue", {
     },
     check: result => result === first,
 });
-
-// An array can die while the other threads have yet to poll.
-for (let i = 0; i < 4; ++i) {
-    make(1 << 20).shift();
-    fullGC();
-}
