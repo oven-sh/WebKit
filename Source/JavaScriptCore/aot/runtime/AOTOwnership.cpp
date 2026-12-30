@@ -93,10 +93,6 @@ struct alignas(128) Carrier {
     std::atomic<bool> isMarking { false };
     std::atomic<bool> handsOverPromises { false };
     DataWatchpoint ownersAreAlone;
-    // With the JIT. See reviewBirths().
-    std::atomic<bool> birthsAreUntagged { false };
-    MonotonicTime endOfUntaggedBirths;
-    Seconds lengthOfUntaggedBirths;
 };
 
 static constinit Lock s_lock;
@@ -145,7 +141,7 @@ static void updateWords(Carrier& carrier, MayBeginToMatch mayBeginToMatch = MayB
     expect(words.sharedRead, s_openCellsStayOpen, SharedRead);
     expect(words.sharedWrite, s_openCellsStayOpen, SharedWrite);
     if (!carrier.instance && words.tag != NoTag)
-        WTF::atomicStore<MemoryOrder::Relaxed>(&words.bitsOfBirth, carrier.ownersAreAlone.hasFired || carrier.birthsAreUntagged ? 0 : bitsOfBirthFor(words.tag));
+        WTF::atomicStore<MemoryOrder::Relaxed>(&words.bitsOfBirth, carrier.ownersAreAlone.hasFired ? 0 : bitsOfBirthFor(words.tag));
 }
 
 static void clearWordsThatHaveFired(std::span<Carrier> carriers)
@@ -620,31 +616,13 @@ static void setAgainBetweenBatches(DataWatchpoint& watchpoint)
         watchpoint.setAgain();
 }
 
-// A thread whose watchpoint fires again as soon as it is set hands new cells over all the time. For a while those get no tag, so that its others can keep theirs.
-static void reviewBirths(Carrier& carrier, bool wasJustSet)
-{
-    if (!wasJustSet && !carrier.birthsAreUntagged)
-        return;
-    const MonotonicTime now = MonotonicTime::now();
-    if (wasJustSet) {
-        carrier.lengthOfUntaggedBirths = now - carrier.endOfUntaggedBirths < 100_ms ? std::clamp(carrier.lengthOfUntaggedBirths * 2, 60_ms, 500_ms) : 0_s;
-        carrier.endOfUntaggedBirths = now + carrier.lengthOfUntaggedBirths;
-    }
-    if (bool areUntagged = now < carrier.endOfUntaggedBirths; carrier.birthsAreUntagged.exchange(areUntagged) != areUntagged) {
-        Locker locker { s_lock };
-        updateWords(carrier);
-    }
-}
-
 static bool tryTagForJIT(VM& vm, JSCell* cell, bool isShared)
 {
     OwnershipWords& words = vm.ownership();
     if (words.tag == NoTag)
         return false;
     DataWatchpoint& ownersAreAlone = s_carriers[words.tag].ownersAreAlone;
-    const bool hadFired = ownersAreAlone.hasFired;
     setAgainIfPaid(ownersAreAlone);
-    reviewBirths(s_carriers[words.tag], hadFired && !ownersAreAlone.hasFired);
     setAgainIfPaid(s_openCellsStayOpen);
     catchUpWithWatchpoints(words);
 
