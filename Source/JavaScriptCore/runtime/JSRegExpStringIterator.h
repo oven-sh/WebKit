@@ -50,6 +50,7 @@ public:
         Global = 1 << 0,
         FullUnicode = 1 << 1,
         Done = 1 << 2,
+        MatcherIsOwn = 1 << 3, // No constructor of the program has made it.
     };
 
     static std::array<JSValue, numberOfInternalFields> initialValues()
@@ -82,6 +83,7 @@ public:
 
     bool isGlobal() const { return flags() & static_cast<uint8_t>(FlagBit::Global); }
     bool isFullUnicode() const { return flags() & static_cast<uint8_t>(FlagBit::FullUnicode); }
+    bool matcherIsOwn() const { return flags() & static_cast<uint8_t>(FlagBit::MatcherIsOwn); }
     bool isDone() const { return flags() & static_cast<uint8_t>(FlagBit::Done); }
 
     void setRegExp(VM& vm, JSObject* regExp) { internalField(Field::RegExp).set(vm, this, regExp); }
@@ -89,6 +91,11 @@ public:
     void setGlobal(bool global) { setFlag(FlagBit::Global, global); }
     void setFullUnicode(bool fullUnicode) { setFlag(FlagBit::FullUnicode, fullUnicode); }
     void setDone(bool done) { setFlag(FlagBit::Done, done); }
+    void setFlagsForOwnMatcher(bool global, bool fullUnicode)
+    {
+        setFlags(global, fullUnicode);
+        setFlag(FlagBit::MatcherIsOwn, true);
+    }
     void setFlags(bool global, bool fullUnicode, bool done = false)
     {
         uint8_t flagValue = 0;
