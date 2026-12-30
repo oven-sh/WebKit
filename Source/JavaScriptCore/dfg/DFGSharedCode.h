@@ -55,7 +55,7 @@ public:
     bool withdraw();
     // For all VMs.
     static void invalidate(CodeBlock& instance, Profiler::JettisonReason, ReoptimizationMode);
-    void willJettison(CodeBlock& instance, Profiler::JettisonReason, ReoptimizationMode);
+    void willJettison(CodeBlock& instance, Profiler::JettisonReason, ReoptimizationMode&);
     void willDestroy(CodeBlock& instance);
 
     unsigned numberOfSlots() const { return m_slots.size(); }
