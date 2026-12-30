@@ -327,6 +327,7 @@ public:
     };
     // From any thread.
     void request(uint32_t);
+    bool isInEventLoop() const { return m_inbox.load() & isInEventLoopBit; }
     void requestResume();
     void requestThread();
 
@@ -525,6 +526,7 @@ private:
         ++m_numberOfEntries;
     }
     void ringEventLoop();
+    void willBeInEventLoop();
 
     static inline VMEntryRecord* recordOf(EntryFrame*);
     unsigned numberOfEntriesIntoVM() const;

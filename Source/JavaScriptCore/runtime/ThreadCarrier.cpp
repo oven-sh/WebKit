@@ -2985,6 +2985,16 @@ bool ThreadCarrier::takeRequestsToResume()
     return true;
 }
 
+void ThreadCarrier::willBeInEventLoop()
+{
+    m_inbox.fetch_or(isInEventLoopBit);
+#if ENABLE(JIT)
+    // Nobody has set a timer for it, and the loop does not look at requests.
+    if (m_requests.load() & InstallCode)
+        m_pool.m_group.tryInstallCodeWhileIdle(*m_vm);
+#endif
+}
+
 bool ThreadCarrier::waitForEvents(intptr_t descriptor, Seconds timeout)
 {
     VM& vm = *m_vm;
@@ -3012,7 +3022,7 @@ bool ThreadCarrier::waitForEvents(intptr_t descriptor, Seconds timeout)
             ++m_pool.m_numberOfDedicatedCarriers;
             ++m_numberOfLoopUsers;
             m_isDedicated = true;
-            m_inbox.fetch_or(isInEventLoopBit);
+            willBeInEventLoop();
             mailbox.setVMToPostTo(&vm);
         }
         if (m_isDedicated || !isBetweenTurns)
@@ -3108,7 +3118,7 @@ void ThreadCarrier::runEventLoop(JSThread* thread)
     } else {
         ++m_counts.eventLoops;
         m_fiberInEventLoop = &fiber;
-        m_inbox.fetch_or(isInEventLoopBit);
+        willBeInEventLoop();
         if (hasOtherThreads())
             yieldInNativeCode();
         unsigned requestsToResume = m_requestsToResume.exchange(0);

@@ -148,6 +148,33 @@ extern "C" CodeBlock* SYSV_ABI llint_code_block_of_current_thread(CallFrame* cal
     return codeBlock->createCopyForThread(vm, uncheckedDowncast<JSCallee>(callFrame->jsCallee())->scope());
 }
 
+#if ENABLE(JIT)
+// For a VM that waits in its event loop. A task would keep the loop running, and could make a program end twice.
+class CodeInstaller final : public JSRunLoopTimer {
+public:
+    explicit CodeInstaller(VM& vm)
+        : JSRunLoopTimer(vm)
+    {
+    }
+
+    void ask()
+    {
+        if (!m_isAsked.exchange(true))
+            setTimeUntilFire(1_ms);
+    }
+
+private:
+    void doWork(VM& vm) final
+    {
+        m_isAsked.store(false);
+        // If it cannot yet, the request to the carrier is still there.
+        vm.group()->tryInstallCodeWhileIdle(vm);
+    }
+
+    std::atomic<bool> m_isAsked { false };
+};
+#endif
+
 VMGroupMember::VMGroupMember(VM& vm, Ref<VMGroup>&& group)
     : ownLastIndices(makeUnique<OwnLastIndices>(&vm == &group->rootVM() ? StripedLastIndices::create() : group->rootVM().groupMember()->ownLastIndices->striped.copyRef()))
     , m_vm(vm)
@@ -215,6 +242,10 @@ bool VMGroup::tryPrepareForFirstThread()
     m_rootVM.createCellsThatThreadsShare();
     AtomStringImpl::willBeUsedInParallel();
     m_hasThreads = true;
+#if ENABLE(JIT)
+    if (m_rootVM.numberOfActiveJITPlans())
+        askToInstallCode(m_rootVM);
+#endif
     m_edenIsSmall = heapIsSmall();
     // A stop is slow while threads are starting, and how many will is not known yet.
     if (!m_numberOfCollections.load())
@@ -261,6 +292,9 @@ void VMGroup::didConstruct(VM& vm)
             m_constantExportsWatchpointSet = WatchpointSet::create(IsWatched);
         }
         vm.groupMember()->retiredSlots = makeUnique<RetiredSlots>();
+#if ENABLE(JIT)
+        vm.groupMember()->codeInstaller = adoptRef(*new CodeInstaller(vm));
+#endif
         AOT::Ownership::didCreateVM(vm);
     }
     vm.groupMember()->m_isConstructed.store(true);
@@ -698,6 +732,17 @@ void VMGroup::sweepForAWhile(VM& vm)
 }
 
 #if ENABLE(JIT)
+void VMGroup::askToInstallCode(VM& vm)
+{
+    // Whoever starts the first Thread asks for the code from before that.
+    if (!m_hasThreads.load())
+        return;
+    VMGroupMember& member = *vm.groupMember();
+    member.carrier->request(ThreadCarrier::InstallCode);
+    if (!vm.isThreadVM() || member.carrier->isInEventLoop())
+        member.codeInstaller->ask();
+}
+
 // Until then a compilation can keep alive what the thread has let go of: see DFG::Plan::refersWeakly().
 bool VMGroup::tryInstallCodeWhileIdle(VM& vm)
 {

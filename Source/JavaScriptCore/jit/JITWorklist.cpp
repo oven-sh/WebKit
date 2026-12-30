@@ -317,8 +317,8 @@ void JITWorklist::compileOnSlot(JITWorkerSlot& slot)
         vm.readyJITPlans.append(plan.ptr());
         m_planCompiledOrCancelled.notifyAll();
         // Only its own thread can install it, and that may be asleep. The lock keeps the VM alive.
-        if (threadsEnabled() && vm.isThreadVM()) [[unlikely]]
-            vm.groupMember()->carrier->request(ThreadCarrier::InstallCode);
+        if (threadsEnabled()) [[unlikely]]
+            vm.group()->askToInstallCode(vm);
     }
 }
 

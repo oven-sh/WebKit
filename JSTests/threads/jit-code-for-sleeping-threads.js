@@ -19,6 +19,15 @@ const jobs = {
         const func = new Function("for (let i = 0; i < 600; i++); return (strings => strings)`a`");
         note(func());
     },
+    // It cannot install the code while it defers collections, so it does that the next time it goes to sleep.
+    deferred(note) {
+        jobs.own(note);
+        $vm.withCollectionsDeferred(() => {
+            Atomics.add(state, "asleep", 1);
+            Atomics.wait(state, "compiling", 1);
+            Atomics.sub(state, "asleep", 1);
+        });
+    },
 };
 globalThis.tag = strings => strings;
 function callTwo(functions, count)
@@ -29,20 +38,29 @@ function callTwo(functions, count)
     return sum;
 }
 
-const state = { asleep: 0, over: 0 }, targets = { }, names = Object.keys(jobs);
+const state = { compiling: 1, asleep: 0, over: 0 }, targets = { }, names = Object.keys(jobs);
 const threads = names.map(name => new Thread(() => {
     jobs[name](target => targets[name] = target);
     Atomics.add(state, "asleep", 1);
     Atomics.wait(state, "over", 0);
 }));
-while (Atomics.load(state, "asleep") < names.length)
-    sleepSeconds(0.001);
+function letCompilersFinish(numberOfSleepers)
+{
+    while (Atomics.load(state, "asleep") < numberOfSleepers)
+        sleepSeconds(0.001);
+    for (let looks = 0; looks < 10;) {
+        sleepSeconds(0.01);
+        const { JIT } = $vm.helperThreadPoolStatistics();
+        looks = JIT.running || JIT.demand ? 0 : looks + 1;
+    }
+}
+letCompilersFinish(names.length);
+Atomics.store(state, "compiling", 0);
+Atomics.notify(state, "compiling");
+letCompilersFinish(names.length);
 const references = names.map(name => new WeakRef(targets[name]));
 for (const name of names)
     targets[name] = null;
-const isCompiling = () => { const { JIT } = $vm.helperThreadPoolStatistics(); return JIT.running || JIT.demand; };
-for (let looks = 0; looks < 30; looks = isCompiling() ? 0 : looks + 1)
-    sleepSeconds(0.01);
 // Only one, because an idle Thread tidies up after a collection, which installs the code too.
 releaseWeakRefs();
 fullGC();
