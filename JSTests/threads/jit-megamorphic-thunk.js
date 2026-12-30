@@ -1,4 +1,5 @@
-//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--useConcurrentJIT=0", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--thresholdForOptimizeAfterWarmUp=1000", "--thresholdForOptimizeSoon=1000")
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--useConcurrentJIT=0", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--thresholdForFTLOptimizeSoon=1000")
+//@ requireOptions("--thresholdForOptimizeAfterWarmUp=1000", "--thresholdForOptimizeAfterLongWarmUp=1000", "--thresholdForOptimizeSoon=1000")
 load("./resources/harness.js", "caller relative");
 load("./resources/tiers.js", "caller relative");
 
