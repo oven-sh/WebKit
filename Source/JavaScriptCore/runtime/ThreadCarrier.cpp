@@ -2047,7 +2047,7 @@ void ThreadCarrier::setEarliestDeadline(MonotonicTime deadline)
 Seconds ThreadCarrier::timeUntilDeadline() const
 {
     MonotonicTime deadline = m_earliestDeadline.load();
-    return deadline.isInfinity() ? Seconds::infinity() : deadline - MonotonicTime::now();
+    return !ThreadPlatform::monitorMayDoze || deadline.isInfinity() ? Seconds::infinity() : deadline - MonotonicTime::now();
 }
 
 // If this overwrites a new deadline, the carrier sets that again when it checks its timers.

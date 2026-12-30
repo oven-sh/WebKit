@@ -133,6 +133,13 @@ inline void willCopyFrames(const Stack&, void*) { }
 
 // Waiting.
 
+// If false, carriers sleep without a time limit, and the monitor ends their timed waits. With the long time slices of Windows, dozing may add latency.
+#if OS(WINDOWS)
+constexpr bool monitorMayDoze = false;
+#else
+constexpr bool monitorMayDoze = true;
+#endif
+
 // A program may wait between an FFI call and its look at errno, or on Windows at GetLastError(). Even the guard of a static variable can set errno.
 class KeepLastErrorScope {
 public:

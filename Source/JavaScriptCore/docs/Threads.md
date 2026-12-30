@@ -98,7 +98,8 @@ Outside of this section and the one above, "thread" means a carrier.
   waited long although every core is busy, first on spare carriers.
   It looks every 2 ms while Threads run, but *dozes* once Threads are kept apart and for 10 ms none has been started, queued, on offer or sharing a carrier. It then looks every 50 ms, or 100 if all have run for long, and an idle carrier ends its timed wait by itself.
   New work ends the doze. So does the last Thread to end or become dormant, and one that is woken while cores are short or carriers are many.
-  What only the monitor notices can take one such look longer: a deadlock, a long run, and that a carrier has been idle for long enough to sweep.
+  What only the monitor notices can take one or two such looks longer: a deadlock, a long run, and that a carrier has been idle for long enough to sweep. A root that is not blocked hears of a deadlock only once no carrier has woken between two looks.
+  A carrier that blocks during a doze is replaced about 1 ms later than otherwise. With every core busy, a Thread that works and then sleeps can wake a few milliseconds late, like a native thread.
 
 ### Moving Threads
 
@@ -221,6 +222,7 @@ To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsT
 | --- | --- | --- | --- | --- |
 | Parked event loops are watched by | one epoll | one epoll | one kqueue | the client (`tryWatch()`) |
 | Fence on other threads | `membarrier()` | `membarrier()`, from Android 10 | macOS reads their registers. FreeBSD has `membarrier()`, from 14.1 | `FlushProcessWriteBuffers()` |
+| The monitor dozes | yes | yes | yes | no |
 | Moving Threads, without ThreadSanitizer | unless return addresses are signed | yes | yes | yes |
 
 - macOS has no call that fences a process. `thread_get_register_pointer_values()` takes one thread off its core, which is what .NET uses for that. It costs a call for each thread, so

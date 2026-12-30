@@ -629,6 +629,7 @@ private:
     uint64_t m_stateOfEventLoop { 0 };
     unsigned m_numberOfOwnLoops { 0 };
     unsigned m_quotaOfFibers { 0 };
+    uint64_t m_dormanciesAtLastWait { 0 };
     Published<unsigned> m_numberOfFibersWithFrames;
     Published<unsigned> m_fibersOfLastHelper;
     unsigned m_trapsWithoutPreemption { 0 };

@@ -347,9 +347,13 @@ bool ThreadCarrierPool::trySleepUntilNews(ThreadCarrier& carrier)
 // Without access to the heap. The carrier is no longer idle afterwards.
 void ThreadCarrierPool::waitForWork(ThreadCarrier& carrier)
 {
-    // The monitor lets the root end.
-    if (m_monitorDozes.load() && m_isActive.load() && ((!m_areAllDormant.load() && findThatAllAreDormant()) || (!carrier.numberOfFibers() && !numberOfLiveThreads())))
-        wakeMonitor();
+    // The monitor lets the root end. To count Threads takes a look at every carrier.
+    if (m_monitorDozes.load() && m_isActive.load()) {
+        uint64_t dormancies = m_timesDormancyBegan.load();
+        bool mayBeLast = std::exchange(carrier.m_dormanciesAtLastWait, dormancies) != dormancies || !carrier.numberOfFibers();
+        if (mayBeLast && ((!m_areAllDormant.load() && findThatAllAreDormant()) || (!carrier.numberOfFibers() && !numberOfLiveThreads())))
+            wakeMonitor();
+    }
     if (carrier.m_isPrivate && isSurveySlow() && !carrier.m_unstarted.size() && trySleepUntilNews(carrier))
         return;
     ThreadWorker& worker = carrier.m_worker;
@@ -932,10 +936,14 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
     if (requests & ThreadCarrier::ShareAtPoll)
         carrier.m_vm->traps().fireTrap(VMTraps::NeedSafepoint);
     bool othersWait = carrier.m_released.numberOfOffers || (carrier.hasOtherThreads() && (carrier.m_firstReady || (inbox & ~ThreadCarrier::inboxBits) || (requests & ThreadCarrier::CheckTimers)));
+    bool runsAlone = runsForLong && !carrier.hasOtherThreads();
+    // It was asked just as it took its Thread, and is not preempted for that. Another carrier gets what is still overdue.
+    if (runsAlone)
+        requests &= ~ThreadCarrier::StartOverdue;
     if (!othersWait && !(requests & (ThreadCarrier::StartOverdue | ThreadCarrier::StartRequested))) {
         carrier.m_sightingOfWaiting.forget();
         // There is nobody to preempt it for. New work wakes the monitor, but not always behind a fence, so it still looks.
-        if (runsForLong && !isInEventLoop && !carrier.hasOtherThreads()) {
+        if (runsAlone && !isInEventLoop) {
             next = std::min(next, now + timeBetweenLooksAtLongRun);
             return false;
         }
@@ -1205,7 +1213,7 @@ void ThreadCarrierPool::runMonitor()
         MonotonicTime now = MonotonicTime::now();
         if (wasBusy)
             timeOfLastBusyLook = timeOfLastLook;
-        bool dozes = (wasBusy || wasAnyLongRunning || (hasDozed && timeOfLastLook - timeOfLastBusyLook < timeBetweenLooksWhileDozing)) && !isNeeded && timeOfLastLook >= timeToDoze;
+        bool dozes = ThreadPlatform::monitorMayDoze && (wasBusy || wasAnyLongRunning || (hasDozed && timeOfLastLook - timeOfLastBusyLook < timeBetweenLooksWhileDozing)) && !isNeeded && timeOfLastLook >= timeToDoze;
         const bool wasToDoze = dozes;
         m_monitorDozes.store(dozes);
         if (!wasBusy || dozes) {
@@ -1217,18 +1225,22 @@ void ThreadCarrierPool::runMonitor()
         bool isBacklogWorkedOff = threadsUseJIT() && updateBacklog(now);
         bool isAnyEngrossed = false;
         bool isAnyStuckOutsideLoop = false;
+        bool mayAnyGoOn = false;
         MonotonicTime deadline = MonotonicTime::infinity();
         uint64_t started = 0;
         for (ThreadCarrier* carrier : carriers()) {
             // Or a new Thread would wait until the monitor has seen for itself that the carrier is engrossed.
-            if (uint32_t count = carrier->m_timesOutOfWork + carrier->m_numberOfEntries; hasDozed && !carrier->m_isStoppedForIdling && carrier->m_endOfIdling.get() > timeOfLastLook)
-                carrier->m_sightingOfOwnWork.age(count, carrier->m_endOfIdling);
+            if (uint32_t count = carrier->m_timesOutOfWork + carrier->m_numberOfEntries; hasDozed && !carrier->m_isStoppedForIdling) {
+                if (MonotonicTime end = carrier->m_endOfIdling; end > timeOfLastLook)
+                    carrier->m_sightingOfOwnWork.age(count, end);
+            }
             isBusy |= carrier->m_hasVM && watch(*carrier, now, next);
             if (carrier->m_hasVM)
                 deadline = std::min(deadline, carrier->m_earliestDeadline.load());
             started += carrier->m_numberOfStartedThreads;
-            isNeeded |= carrier->hasOtherThreads() || (carrier->m_requests.load() & (ThreadCarrier::StartOverdue | ThreadCarrier::StartRequested));
+            isNeeded |= carrier->hasOtherThreads() || (carrier->m_requests.load() & ThreadCarrier::StartRequested);
             isAnyEngrossed |= carrier->m_engrossed != Engrossed::No;
+            mayAnyGoOn |= carrier->m_hasVM && (carrier->numberOfOpenWaits || !carrier->isIdle() || (carrier->m_inbox.load() & ~ThreadCarrier::inboxBits));
             isAnyStuckOutsideLoop |= carrier->m_hasVM && carrier->m_isStuck && !(carrier->m_inbox.load() & ThreadCarrier::isInEventLoopBit);
         }
         if (isAnyEngrossed != m_isAnyEngrossed)
@@ -1321,7 +1333,9 @@ void ThreadCarrierPool::runMonitor()
         else
             startOverdueThreads(found, now);
         deactivateIfNoThreadIsLeft();
-        if (!isBusy && !isAnyStuckOutsideLoop)
+        // Between two looks of a doze, some carrier may always wake to sweep or for an old deadline, which counts as busy.
+        // Only a blocked root is asked despite that. Otherwise a sweep could still wake a Thread.
+        if ((!isBusy || (dozes && !mayAnyGoOn && m_root.isIdle() && m_root.mayBeToldOfDeadlock())) && !isAnyStuckOutsideLoop)
             next = std::min(next, askRootToLookForDeadlock(now));
 
         if (isBusy && !dozes)
