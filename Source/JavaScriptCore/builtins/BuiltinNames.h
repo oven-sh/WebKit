@@ -262,7 +262,6 @@ namespace JSC {
     macro(tryClaimDisposableStack) \
     macro(arrayIteratorNextUnderLock) \
     macro(tryAdvanceArrayIterator) \
-    macro(advanceArrayIteratorBehindGetter) \
     macro(claimGenerator) \
     macro(releaseGenerator) \
     macro(beginHold) \
