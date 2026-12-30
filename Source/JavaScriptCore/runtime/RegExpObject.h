@@ -191,7 +191,7 @@ public:
     inline RegExpObject* copyOfSharedLiteral(VM&);
 
     bool test(JSGlobalObject* globalObject, JSString* string) { return !!match(globalObject, string); }
-    bool testInline(JSGlobalObject* globalObject, JSString* string) { return !!matchInline(globalObject, string); }
+    bool testInline(JSGlobalObject* globalObject, JSString* string) { return threadsEnabled() ? test(globalObject, string) : !!matchInline(globalObject, string); }
     JS_EXPORT_PRIVATE JSValue exec(JSGlobalObject*, JSString*);
     JSValue execInline(JSGlobalObject*, JSString*);
     JSValue execInline(JSGlobalObject*, JSString*, MatchResult&);
