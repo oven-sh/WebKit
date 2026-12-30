@@ -1,7 +1,7 @@
 # The JIT with threads
 
-This is a plan for running the Baseline JIT, the DFG and the FTL with `--useJSThreads`. Read [Threads.md](Threads.md) first.
-As each part is built, its section is rewritten to say what the code does.
+With `--useJSThreads` the Baseline JIT, the DFG and the FTL run on every thread. Read [Threads.md](Threads.md) first.
+The usual options choose the tiers. `--useJSThreadsJIT=0` leaves JavaScript to the interpreter, and so do a compiled image and a failure of `CurrentVMSlot::tryInitialize()`.
 
 ## What has to hold
 
@@ -536,17 +536,9 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call goes through its host function, unless it only passes and returns numbers.
   Then `CallFFI` converts them in line, and an operation blocks as the host function does. A pointer is checked not to be a cell, since nothing would pin its buffer.
 
-## Order
+## Known bugs
 
-The temporary option `useJSThreadsJIT` is off by default until the last step, which removes it. The usual options choose the tiers.
-
-1. Every thread runs the same Baseline code, with generic operations for the heap. The tables exist.
-2. Inline caches. The DFG and the FTL run on every thread, with every access standing alone.
-3. Invalidation across threads, and the optimizations that rest on it and on ownership.
-4. No node that real programs use is refused. Warm-up and memory: optimized code is shared too.
-5. On by default with threads.
-
-Known bugs, to be fixed before step 5. In each, optimized code sees a part of what should be one step:
+These have to be fixed before the default ships. In each, optimized code sees a part of what should be one step:
 
 - When `unshift()` or `splice()` adds several elements to an array that ends in a hole, it can see a length in between if a prototype is exotic, such as an `arguments` object.
 

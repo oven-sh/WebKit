@@ -702,7 +702,7 @@ if $testWriter
 end
 
 # We force all tests to use a smaller (1.5M) stack so that stack overflow tests can run faster.
-BASE_OPTIONS = ["--validateOptions=true", "--useFTLJIT=false", "--useFunctionDotArguments=true", "--validateExceptionChecks=true", "--useDollarVM=true", "--maxPerThreadStackUsage=1572864"]
+BASE_OPTIONS = ["--validateOptions=true", "--useFTLJIT=false", "--useJSThreadsJIT=false", "--useFunctionDotArguments=true", "--validateExceptionChecks=true", "--useDollarVM=true", "--maxPerThreadStackUsage=1572864"]
 EAGER_OPTIONS = ["--validateOptions=true", "--thresholdForJITAfterWarmUp=10", "--thresholdForJITSoon=10", "--thresholdForOptimizeAfterWarmUp=20", "--thresholdForOptimizeAfterLongWarmUp=20", "--thresholdForOptimizeSoon=20", "--thresholdForFTLOptimizeAfterWarmUp=20", "--thresholdForFTLOptimizeSoon=20", "--thresholdForOMGOptimizeAfterWarmUp=20", "--thresholdForOMGOptimizeSoon=20", "--maximumEvalCacheableSourceLength=150000", "--useEagerCodeBlockJettisonTiming=true", "--repatchBufferingCountdown=0"]
 # NOTE: Tests rely on this using scribbleFreeCells.
 NO_CJIT_OPTIONS = ["--validateOptions=true", "--useConcurrentJIT=false", "--thresholdForJITAfterWarmUp=100", "--scribbleFreeCells=true"]
@@ -1722,6 +1722,7 @@ THREADS_JIT_MODES = {
     "dfg-eager" => [2, *EAGER_OPTIONS],
     "dfg-eager-no-cjit" => [2, "--validateSharedAccesses=true", *NO_CJIT_OPTIONS, *EAGER_OPTIONS],
     "dfg-warm-no-cjit" => [2, *NO_CJIT_OPTIONS, *WARM_OPTIONS],
+    "ftl" => [3, *FTL_OPTIONS],
     "ftl-eager" => [3, *FTL_OPTIONS, *EAGER_OPTIONS],
     "ftl-eager-no-cjit" => [3, "--validateSharedAccesses=true", *FTL_OPTIONS, *NO_CJIT_OPTIONS, *EAGER_OPTIONS],
     "ftl-warm-no-cjit" => [3, *FTL_OPTIONS, *NO_CJIT_OPTIONS, *WARM_OPTIONS],

@@ -1,8 +1,8 @@
 # Shared-memory threads
 
 With `--useJSThreads`, `new Thread(fn)` runs `fn` on another core, in the same realm and on the same objects. There is no
-global interpreter lock. JavaScript runs in the interpreter or as ahead-of-time compiled code: the option turns the
-JavaScript JIT tiers off, and with them their inline caches. The JITs of regular expressions and of WebAssembly stay on.
+global interpreter lock. JavaScript runs in the interpreter, [in the JIT tiers](ThreadsJIT.md) or as ahead-of-time compiled code.
+With `--useJSThreadsJIT=0` those tiers are off, and with them their inline caches. The JITs of regular expressions and of WebAssembly stay on.
 
 The engine is large and was written for one thread. The design is chosen so that code which knows nothing about threads is
 right by default, and so that the places which do have to know can be found by assertions, without a race having to happen.
@@ -909,7 +909,7 @@ because a module installs its hook only once, on whichever thread loads it. The 
 ## The interpreter
 
 `LowLevelInterpreterThreads.asm` replaces the handlers that use an object's storage or that write to the shared
-`UnlinkedCodeBlock`. Since no JIT takes over, it also installs those handlers of `LowLevelInterpreterAOT.asm` that need no compiled
+`UnlinkedCodeBlock`. If no JIT takes over, it also installs those handlers of `LowLevelInterpreterAOT.asm` that need no compiled
 code. Where one of those goes on to the ordinary handler, it must leave it no case that writes a profile of arithmetic. The prologue swaps in the thread's own `CodeBlock`.
 
 Its property caches have no watchpoints, so no thread has to clear another's. An entry names the structure of every object from

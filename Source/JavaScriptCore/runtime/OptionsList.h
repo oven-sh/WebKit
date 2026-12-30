@@ -537,8 +537,8 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, sleepAroundThreadLocks, 0, Normal, "With useJSThreads and assertions, a thread sleeps before one in this many locks and after as many unlocks, which makes races likely."_s) \
     v(Unsigned, validateCellLocks, 0, Normal, "With useJSThreads and assertions, 1 logs and 2 crashes on a use of an object's storage without its lock."_s) \
     v(Bool, useGlobalGC, false, Normal, nullptr) \
-    v(Bool, useJSThreads, false, Normal, "Expose Thread, Lock, Condition and ThreadLocal. Turns off the JIT tiers for JavaScript."_s) \
-    v(Bool, useJSThreadsJIT, false, Normal, "Unfinished. With useJSThreads, leaves the JIT tiers on, except in a compiled program. See docs/ThreadsJIT.md."_s) \
+    v(Bool, useJSThreads, false, Normal, "Expose Thread, Lock, Condition and ThreadLocal."_s) \
+    v(Bool, useJSThreadsJIT, true, Normal, "With useJSThreads, leaves the JIT tiers on, except in a compiled program. See docs/ThreadsJIT.md."_s) \
     v(Bool, fireNoThreadsWatchpointAtStart, true, Normal, "Optimized code has its forms for threads even before the first Thread."_s) \
     v(Bool, useSharedOptimizedCode, true, Normal, "With useJSThreadsJIT, a function that several VMs run is optimized once for all."_s) \
     v(Bool, forceSharedOptimizedCode, false, Normal, "Also make that kind of code for a function that only one VM has run."_s) \
