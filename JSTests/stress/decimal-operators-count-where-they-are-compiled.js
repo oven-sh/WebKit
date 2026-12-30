@@ -69,7 +69,10 @@ if ($vm.useFTLJIT()) {
     noDFG(callee);
     const f = Function("callee", `return o => { const a = o.a, sum = ${"a + ".repeat(6)}a; return [sum, $vm.dfgTrue(), $vm.ftlTrue(), callee()]; };`)(callee);
     noInline(f);
-    while (!f({ a: 1 })[1]) { }
+    for (let calls = 0; !f({ a: 1 })[1]; ++calls) {
+        if (calls === testLoopCount)
+            throw new Error("not optimized");
+    }
     const decimal = { a: new Decimal(1) };
     f(decimal);
     const [, , hasReachedLastTier, hasInlined] = run(f, [{ a: 1 }]);
