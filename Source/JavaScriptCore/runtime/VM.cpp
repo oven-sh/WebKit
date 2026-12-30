@@ -912,8 +912,6 @@ VM::~VM()
     if (JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull())
         worklist->cancelAllPlansForVM(*this);
     ASSERT(!m_numberOfReadyJITPlans);
-    if (m_group && !isThreadVM())
-        m_group->setConstantExportsWatchpointSet(nullptr);
 #endif // ENABLE(JIT)
     
     // Clear this first to ensure that nobody tries to remove themselves from it.
@@ -963,8 +961,12 @@ VM::~VM()
         m_cachedBytecodeThreeCharacterAtoms = nullptr;
     }
 
-    if (m_group)
+    if (m_group) {
         m_group->waitForOtherVMsToGetHere();
+        // Each VM has cancelled its plans by now.
+        if (!isThreadVM())
+            m_group->setConstantExportsWatchpointSet(nullptr);
+    }
 
     delete clientData;
     m_regExpCache.reset();
