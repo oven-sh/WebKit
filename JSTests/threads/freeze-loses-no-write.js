@@ -28,8 +28,9 @@ function race(source, wrap, action, change) {
     const realm = createGlobalObject();
     const target = realm.loadString(source);
     target[0] = "old";
-    // That store only waits for the stop if the element is in a sparse map.
-    if (change === "store to a receiver")
+    // These only wait for the stop if the element is in a sparse map.
+    const definesValue = change === "store to a receiver" || change === "value alone";
+    if (definesValue)
         Object.defineProperty(target, 0, { enumerable: false, writable: true });
     realm.Object.create(target);
     const object = wrap(target);
@@ -37,7 +38,7 @@ function race(source, wrap, action, change) {
     let thread;
     const hasWaited = withStopsHeldUp(200, release => {
         // A definition needs the same stop, so its thread has to be the first to ask for it.
-        const first = change === "accessor" || change === "store to a receiver" ? started(run) : null;
+        const first = change === "accessor" || definesValue ? started(run) : null;
         if (first)
             pause(10);
         thread = started(() => {
@@ -61,7 +62,7 @@ function race(source, wrap, action, change) {
 
 for (const [name, [source, wrap = target => target]] of Object.entries(makers)) {
     testCase(`${name}: freeze, write`, () => {
-        for (const change of ["store", "store to a receiver", "accessor"])
+        for (const change of ["store", "store to a receiver", "value alone", "accessor"])
             untilAccepted(1, 10, () => race(source, wrap, "freeze", change));
     });
     for (const action of ["freeze", "seal"])

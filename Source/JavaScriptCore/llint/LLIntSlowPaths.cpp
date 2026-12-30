@@ -1582,7 +1582,7 @@ LLINT_SLOW_PATH_WITH_COPY_FOR_THREADS(slow_path_put_by_id)
     const Identifier& ident = codeBlock->identifier(bytecode.m_property);
     
     JSValue baseValue = getOperand(callFrame, bytecode.m_base);
-    CellLocker threadLocker { objectToLock(baseValue) };
+    CellLocker threadLocker { bytecode.m_flags.isDirect() ? objectToLock(baseValue) : baseOfStoreToLock(baseValue) };
     bool siteHasSeenOtherStructure = !!metadata.m_oldStructureID;
 #if ENABLE(AOT)
     if (baseValue.isCell() && baseValue.asCell()->type() == CompiledObjectType && !bytecode.m_flags.isDirect() && !threadsEnabled()) {

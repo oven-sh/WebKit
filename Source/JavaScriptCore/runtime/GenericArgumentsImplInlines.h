@@ -240,6 +240,10 @@ bool GenericArgumentsImpl<Type>::defineOwnProperty(JSObject* object, JSGlobalObj
     } else if (std::optional<uint32_t> optionalIndex = parseIndex(ident)) {
         DeferTerminationForAWhile deferTermination(vm);
         if (threadsEnabled()) [[unlikely]] {
+            auto result = thisObject->tryStoreToElementWithThreads(globalObject, *optionalIndex, descriptor, shouldThrow);
+            EXCEPTION_ASSERT(!scope.exception() || result);
+            if (result)
+                return *result;
             // Before anything is read, because other threads get at a prototype until they are stopped for a bad time.
             if (thisObject->mayBePrototype() && descriptor.attributes() & (PropertyAttribute::ReadOnly | PropertyAttribute::Accessor))
                 thisObject->notifyPresenceOfIndexedAccessors(vm);

@@ -114,6 +114,8 @@ public:
     static bool defineOwnProperty(JSObject*, JSGlobalObject*, PropertyName, const PropertyDescriptor&, bool shouldThrow);
 
 private:
+    static bool putImpl(JSCell*, JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
+
     ModuleNamespace(VM&, Structure*, ModuleID, ModulePhase, const DynamicExports&);
 
     // Locked until the end of the expression.

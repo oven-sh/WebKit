@@ -1,8 +1,8 @@
-//@ requireOptions("--useJSThreads=1")
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1")
 load("./resources/harness.js", "caller relative");
 
-// Object.assign() locks the target and then the proxy. A store to an accessor that locked them the other way round would make it let go halfway.
-function countTornCopies(target, store) {
+// Object.assign() holds the lock of the target. A store through the proxy must not make it let go halfway.
+function countTornCopies(target, store, milliseconds = 60, between = { }) {
     Object.assign(target, { a: 0, b: 0 });
     const proxy = new Proxy(target, { });
     store(proxy);
@@ -23,8 +23,8 @@ function countTornCopies(target, store) {
         }),
     ];
     while (Atomics.load(shared, "started") < threads.length) { }
-    for (let i = 0, end = Date.now() + 60; Date.now() < end; i++)
-        Object.assign(proxy, { a: i, b: i });
+    for (let i = 0, end = Date.now() + milliseconds; Date.now() < end; i++)
+        Object.assign(proxy, { a: i, ...between, b: i });
     Atomics.store(shared, "isDone", true);
     for (const thread of threads)
         thread.join();
@@ -34,3 +34,8 @@ function countTornCopies(target, store) {
 const tornByNativeSetter = countTornCopies(Object.create(RegExp), proxy => shouldThrow(() => { proxy.input = ""; }, TypeError));
 const tornBySetter = countTornCopies(Object.create({ set setter(value) { } }), proxy => { proxy.setter = 1; });
 shouldBe([tornByNativeSetter, tornBySetter].join(), "0,0");
+
+const tornByValue = countTornCopies({ }, proxy => Reflect.set(proxy, "value", 1), 300);
+// This setter locks the proxy.
+const tornAtNativeSetter = countTornCopies(Object.create($vm.createStaticCustomAccessor()), proxy => { proxy.value = 1; }, 100, { testStaticAccessor: 1 });
+shouldBe([tornByValue, tornAtNativeSetter].join(), "0,0");

@@ -468,12 +468,28 @@ ALWAYS_INLINE PropertyOffset JSObject::prepareToPutDirectWithoutTransition(VM& v
     return result;
 }
 
+JS_EXPORT_PRIVATE JSC_THREADS_CALL const JSCell* targetOfReceiverToLock(JSCell* proxy);
+
+// A store through a proxy ends in the target, which must stay as the lookup has found it.
+ALWAYS_INLINE const JSCell* receiverToLock(JSValue receiver)
+{
+    JSCell* cell = objectToLock(receiver);
+    return cell && cell->type() == ProxyObjectType ? targetOfReceiverToLock(cell) : cell;
+}
+
+// For a locker around [[Set]] and the caching of it. Nothing is cached for a proxy, and to lock it before its target would make others back off.
+ALWAYS_INLINE const JSCell* baseOfStoreToLock(JSValue base)
+{
+    JSCell* cell = objectToLock(base);
+    return cell && cell->type() == ProxyObjectType ? nullptr : cell;
+}
+
 // [[Set]] only reads the object that it starts at, which may be a prototype that all threads use.
 ALWAYS_INLINE const JSCell* receiverToLock(const PutPropertySlot& slot, JSObject* base)
 {
     if (!threadsEnabled()) [[likely]]
         return nullptr;
-    return isThisValueAltered(slot, base) ? objectToLock(slot.thisValue()) : base;
+    return isThisValueAltered(slot, base) ? receiverToLock(slot.thisValue()) : base;
 }
 
 // https://tc39.es/ecma262/#sec-ordinaryset

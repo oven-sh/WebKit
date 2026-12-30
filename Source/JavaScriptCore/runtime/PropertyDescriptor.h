@@ -69,7 +69,15 @@ public:
         descriptor.m_value = value;
         return descriptor;
     }
+    // And on one in which it has found none.
+    static PropertyDescriptor forAdding(JSValue value)
+    {
+        PropertyDescriptor descriptor(value, 0);
+        descriptor.m_seenAttributes |= Adds;
+        return descriptor;
+    }
     bool stores() const { return m_seenAttributes & Stores; }
+    bool adds() const { return m_seenAttributes & Adds; }
 
     NODELETE JS_EXPORT_PRIVATE bool writable() const;
     NODELETE JS_EXPORT_PRIVATE bool enumerable() const;
@@ -117,7 +125,7 @@ private:
     }
 
     bool operator==(const PropertyDescriptor&) { return false; }
-    enum { WritablePresent = 1, EnumerablePresent = 2, ConfigurablePresent = 4, Seals = 8, Freezes = 16, Stores = 32 };
+    enum { WritablePresent = 1, EnumerablePresent = 2, ConfigurablePresent = 4, Seals = 8, Freezes = 16, Stores = 32, Adds = 64 };
     // May be a getter/setter
     JSValue m_value;
     JSValue m_getter;

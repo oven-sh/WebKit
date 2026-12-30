@@ -911,7 +911,7 @@ void AccessWithThreads::put(JSValue base, CacheableIdentifier name, JSValue valu
         learnProxy(name);
         learns = false;
     }
-    CellLocker locker { objectToLock(base) };
+    CellLocker locker { isPrivatePut() || isDirectPut() ? objectToLock(base) : baseOfStoreToLock(base) };
     bool viaGlobalProxy = learns && base.asCell()->type() == GlobalProxyType && !isPrivatePut() && !isDirectPut();
     PrototypeChainSnapshot chain(viaGlobalProxy ? uncheckedDowncast<JSGlobalProxy>(base)->target() : learns ? base.asCell() : nullptr);
     // Many keys at one site are a sign of a table.

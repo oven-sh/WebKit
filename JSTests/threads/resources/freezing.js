@@ -69,6 +69,7 @@ var changes = {
     "delete": { run: (target, key) => Reflect.deleteProperty(target, key), state: "absent" },
     "accessor": { run: (target, key) => Reflect.defineProperty(target, key, { get: () => "new" }), state: "accessor new" },
     "value": { run: (target, key) => Reflect.defineProperty(target, key, { value: "new", writable: true }), state: "value new" },
+    "value alone": { run: (target, key) => Reflect.defineProperty(target, key, { value: "new" }), state: "value new" },
     "store to a receiver": { run: (target, key) => Reflect.set({ }, key, "new", target), state: "value new" },
     "store": {
         run(target, key) {
