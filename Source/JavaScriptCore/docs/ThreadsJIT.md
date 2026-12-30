@@ -552,6 +552,10 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 4. No node that real programs use is refused. Warm-up and memory: optimized code is shared too.
 5. On by default with threads.
 
+Known bug: a program can get a false deadlock error if it waits for a `FinalizationRegistry` to report something that a blocked Thread has let go of in a loop.
+The frame that is blocked can still hold it. A variable that has been set to `undefined` and is not read again keeps its old value in the stack, because optimized code leaves such a store out.
+And an optimized `CodeBlock` that is on the stack keeps the structures and cells that its code refers to. Without the DFG neither happens. The same goes for frames without threads, but none of those is blocked for ever.
+
 ## Testing
 
 ```
