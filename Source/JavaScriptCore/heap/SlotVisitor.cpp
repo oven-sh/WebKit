@@ -705,17 +705,16 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
                 // one next cell while accessing the current cell to make memory fetching in flight while handling
                 // the current cell.
                 unsigned countdown = Options::minimumNumberOfScansBetweenRebalance();
-                if (Options::runsCompiledImage() || threadsEnabled()) {
+                if (threadsEnabled()) [[unlikely]] {
                     if (SoloMarker::canDrain(*this)) {
-                        // A batch pushes far more cells than a depth-first drain, so an early donation wakes helpers for a small collection.
-                        size_t bytesBetweenDonations = threadsEnabled() ? 32 * KB : 1 * MB;
+                        constexpr size_t bytesBetweenDonations = 32 * KB;
                         SoloMarker::drain(*this, stack, Options::numberOfGCMarkers() > 1 ? bytesBetweenDonations : SIZE_MAX, timeout);
                         return IterationStatus::Done;
                     }
-                    if (threadsEnabled()) [[unlikely]] {
-                        if (SoloMarker::tryDrainInCompany(*this, stack, timeout))
-                            return IterationStatus::Done;
-                    }
+                    if (SoloMarker::tryDrainInCompany(*this, stack, timeout))
+                        return IterationStatus::Done;
+                }
+                if (Options::runsCompiledImage() || threadsEnabled()) {
                     UnlimitedDrainBudget budget;
                     drainStack(stack, countdown, budget);
                     return IterationStatus::Done;
@@ -816,11 +815,7 @@ size_t SlotVisitor::performIncrementOfDraining(size_t bytesRequested)
                 m_isFirstVisit = (&stack == &m_collectorStack);
 
                 unsigned countdown = Options::minimumNumberOfScansBetweenRebalance();
-                if (Options::runsCompiledImage() || threadsEnabled()) {
-                    if (SoloMarker::canDrain(*this)) {
-                        cellBytesVisited += SoloMarker::drain(*this, stack, bytesRequested - bytesVisited(), MonotonicTime::infinity());
-                        return IterationStatus::Done;
-                    }
+                if (Options::runsCompiledImage()) {
                     ByteDrainBudget budget { bytesRequested, cellBytesVisited };
                     drainStack(stack, countdown, budget);
                     cellBytesVisited = budget.cellBytesVisited;

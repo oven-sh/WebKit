@@ -769,11 +769,7 @@ ALWAYS_INLINE bool Collector::helpersMayMark()
 
 bool Collector::marksAlone(const SlotVisitor& visitor)
 {
-    if (helpersMayMark())
-        return false;
-    if (&visitor == m_collectorSlotVisitor.get())
-        return visitor.mutatorsAreStopped() && !(m_group && m_helpingThreads->size());
-    return !m_group && &visitor == heap().m_mutatorSlotVisitor.get() && (heap().m_worldState.load() & Heap::mutatorHasConnBit);
+    return m_group && !helpersMayMark() && &visitor == m_collectorSlotVisitor.get() && visitor.mutatorsAreStopped() && !m_helpingThreads->size();
 }
 
 bool Collector::marksAloneBesideMutators(const SlotVisitor& visitor)
