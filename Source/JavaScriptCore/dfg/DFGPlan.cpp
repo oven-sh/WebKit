@@ -60,7 +60,6 @@
 #include "DFGPredictionInjectionPhase.h"
 #include "DFGPredictionPropagationPhase.h"
 #include "DFGPutStackSinkingPhase.h"
-#include "DFGReadsInFront.h"
 #include "DFGSSAConversionPhase.h"
 #include "DFGSSALoweringPhase.h"
 #include "DFGSharedAccessValidation.h"
@@ -311,8 +310,6 @@ Plan::CompilationPath Plan::compileInThreadImpl()
     if (usesThreads() && Options::validateSharedAccesses())
         validateOrderOfParsedTests(dfg);
 #endif
-    if (usesThreads() && isFTL() && Options::useReadsInFrontOfStrips()) [[unlikely]]
-        findElementsThatSteerLoops(dfg);
     RUN_PHASE(performFixup);
     RUN_PHASE(performInvalidationPointInjection);
     if (threadsEnabled() && !usesThreads() && usesHeapBeforeInvalidationPoint(dfg)) [[unlikely]] {
@@ -508,10 +505,8 @@ Plan::CompilationPath Plan::compileInThreadImpl()
             RUN_PHASE(performValueRepReduction);
             RUN_PHASE(performStrengthReduction);
         }
-        if (usesThreads()) [[unlikely]] {
-            RUN_PHASE(performInvariantReadMarking);
+        if (usesThreads()) [[unlikely]]
             RUN_PHASE(performGlobalCSEWithReloads);
-        }
         if (changed) {
             // State-at-tail and state-at-head will be invalid if we did strength reduction since
             // it might increase live ranges.
@@ -530,8 +525,6 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         RUN_PHASE(performGraphPackingAndLivenessAnalysis);
         RUN_PHASE(performCFA);
         RUN_PHASE(performLICM);
-        if (usesThreads()) [[unlikely]]
-            RUN_PHASE(performReloadHoisting);
 
         // FIXME: Currently: IntegerRangeOptimization *must* be run after LICM.
         //

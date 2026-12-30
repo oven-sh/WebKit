@@ -167,7 +167,9 @@ Ref<InlineCacheHandler> InlineCacheHandler::createPreCompiled(Ref<InlineCacheHan
     case AccessCase::CustomAccessorSetter:
     case AccessCase::CustomValueGetter:
     case AccessCase::CustomValueSetter: {
-        ASSERT(!threadsEnabled());
+        // The list of prototypes is in the same place.
+        if (threadsEnabled()) [[unlikely]]
+            break;
         result->u.s1.m_holder = nullptr;
         Structure* currStructure = accessCase.structure();
         if (auto* holder = accessCase.tryGetAlternateBase()) {

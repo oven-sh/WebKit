@@ -46,7 +46,7 @@ void RetiredSlots::releaseValues(VM& vm)
     for (VM* other : vm.group()->vms()) {
         if (other == &vm || VMGroup::isStoppedForAnyChange(*other->groupMember()))
             continue;
-        oldestEpochInUse = std::min(oldestEpochInUse, other->groupMember()->retiredSlots->m_epochOfLastPoll.load());
+        oldestEpochInUse = std::min(oldestEpochInUse, other->groupMember()->retiredSlots->m_epochOfLastPoll);
         other->traps().fireTrap(VMTraps::NeedSafepoint);
     }
     m_entries.removeAllMatching([&](const Entry& entry) {
@@ -57,54 +57,8 @@ void RetiredSlots::releaseValues(VM& vm)
     });
 }
 
-// It asks those that have not.
-bool RetiredSlots::allThreadsHavePolledSince(VM& vm, uint64_t epoch)
-{
-    bool result = true;
-    for (VM* each : vm.group()->vms()) {
-        VMGroupMember& member = *each->groupMember();
-        if (member.retiredSlots->m_epochOfLastPoll.load() >= epoch || VMGroup::isStoppedForAnyChange(member))
-            continue;
-        result = false;
-        if (!each->traps().needHandling(VMTraps::NeedSafepoint))
-            each->traps().fireTrap(VMTraps::NeedSafepoint);
-    }
-    return result;
-}
-
-// The per-cell bit of a Structure says that all threads have polled since its object got it. No transition inherits that.
-static Atomic<uint8_t>& flagsOf(Structure* structure)
-{
-    return *std::bit_cast<Atomic<uint8_t>*>(std::bit_cast<uintptr_t>(structure) + JSCell::typeInfoFlagsOffset());
-}
-
-bool RetiredSlots::tryForgetSlotsOf(VM& vm, JSObject* array)
-{
-    auto areForgotten = [&] { return array->structure()->isUncacheableDictionary() && TypeInfo::perCellBit(flagsOf(array->structure()).load()); };
-    if (areForgotten())
-        return true;
-
-    // The polls have to cost much less than the moves.
-    const uint64_t elementsBetweenSteps = m_newDictionary ? 1 << 17 : 1 << 20;
-    m_elementsMoved += std::min(array->getArrayLength(), array->getVectorLength());
-    if (m_elementsMoved < elementsBetweenSteps)
-        return false;
-    m_elementsMoved = 0;
-
-    if (!m_newDictionary) {
-        array->convertToUncacheableDictionary(vm);
-        m_newDictionary = array->structure();
-        m_epochOfNewDictionary = ++s_epoch;
-    }
-    if (allThreadsHavePolledSince(vm, m_epochOfNewDictionary))
-        flagsOf(std::exchange(m_newDictionary, nullptr)).exchangeOr(TypeInfoPerCellBit);
-    return areForgotten();
-}
-
 void RetiredSlots::removeDeadObjects(VM& vm)
 {
-    if (m_newDictionary && !vm.heap.isMarked(m_newDictionary))
-        m_newDictionary = nullptr;
     m_entries.removeAllMatching([&](const Entry& entry) { return !vm.heap.isMarked(entry.object); });
     m_entries.shrinkToFit();
 }

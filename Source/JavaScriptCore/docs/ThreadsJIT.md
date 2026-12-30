@@ -170,7 +170,7 @@ Two facts of different times have no intersection, and a node that is executed f
   in a write, or was tested by the last shared access, or if the structures are watched and an invalidation point lies behind that access. Otherwise it becomes a test. A `CheckArray` leaves none, since each access compares its butterfly. Nor does the test for an element of a typed array, which only asks for its class.
   Such a test exits as `UnstableStructure`, and then that function no longer folds that inlined copy of the node. The exits of FTL code for a loop's entry are never tallied, so a fold that only the FTL makes can keep failing there.
 
-Memory safety never rests on a structure being the current one, only on the object having had it since the last poll or call. So a proof by `transitionWatchpointSet()` or by a `Presence` condition is only a [fold](#three-kinds-of-facts), and can stay.
+Memory safety never rests on a structure being the current one. So a proof by `transitionWatchpointSet()` or by a `Presence` condition is only a [fold](#three-kinds-of-facts), and can stay.
 **An operation must not assume that a structure, a shape or a flag which its node has tested still holds.** Nor `ArrayType`, which `Thread.restrict()` changes: a `SpecArray` is only sure to be a `JSArray`.
 
 `$vm.meetBetweenNodes()` lets another thread make a change between any two nodes, so that a mistake shows without a race.
@@ -182,10 +182,10 @@ With `threadsUseJIT()`, **a slot has one name and one kind for as long as its ob
 - A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties but the private ones, and stops the other threads for the `lastIndex` of a RegExp.
 - **A retired slot keeps its value** until every other thread has polled. So code that has missed the change goes on as if that had not happened yet. The first collection after that lets go of the value.
 - An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary. Once it has been flattened, a change of attributes does that with 1024, or as without threads after 128 transitions in a row. With 1024 it is not flattened again.
-- The slots of an array move with its header, so `shift()` and `unshift()` move the elements at first. After a million of those a long array becomes an uncacheable dictionary. Its header moves once every thread has polled or blocked since then, and for as long as it keeps that structure and is not flattened. Nobody waits for that, and a queue usually takes three such rounds. It is safe because each poll and call has an invalidation point behind it, and a compiler reads an array's slots under `JSCell::cellLock()`.
+- Once a Thread has started, the header of an array with named properties does not move, so its `shift()` moves the elements, and draining it takes quadratic time. The slots would move with the header, in an `ArrayStorage` too.
 - The butterfly and the value are stored before the structure, as today.
 
-So a `GetByOffset` is safe behind any test since the last poll or call. The butterfly is loaded anew for each named access. Inline caches keep their second look at the header.
+So a `GetByOffset` is safe behind a test of any age. The butterfly is loaded anew for each named access. Inline caches keep their second look at the header.
 On ARM64 each read depends on a load of the structure, and each store that needs a write barrier has a store fence in front (`PublicationFence`). The table below does not have those costs.
 
 Only `JSObject::replaceValueAndAttributesAtomically()` moves a property whose kind changes. `putDirect()` and `putDirectAccessor()` call it. To make an existing property a custom one, call it with `CustomValue` or `CustomAccessor`, under the object's lock, and only with threads. It does not look for immutable properties, nor for the objects and prototypes of a compiled program.
@@ -272,7 +272,8 @@ a loop whose only shared access is one load sees a write as late as a [burst](Th
 The estimates below were too low. They had overwrites in the cell as plain stores, loads out of order, and the ordinary inline caches and runtime. As built, with flags at the invalidation points and before B3 had its fences,
 one Thread took 1.82 times the ordinary JIT's time on 19 programs of JetStream 2. Leaving out one cost after another gave 1.70 (a `nop` for each flag), 1.65 (plain stores), 1.35 (no order), 1.26 (no writes) and 1.19 (no polls or points).
 
-The last column is the worst of those programs. A numeric loop can lose far more unless it has its [reads in front](Threads.md#reads-in-front-of-a-strip), because each field and row on the way to a value is loaded for each use: up to 7 times for `this.data[i][j]`.
+The last column is the worst of those programs. A numeric loop can lose far more, because each field and element on the way to a value is loaded for each use: `o.a[i] += o.b[i] * 2` on `Float64Array`s takes about 4 times as long,
+and the decompositions of ml-matrix, whose `get()` is `this.data[i][j]`, about 7 times. Reading the arrays into variables in front of the loop avoids most of that.
 
 The ordinary FTL was made to pay each cost, on Linux x86-64. The times are after warming up. The first two columns are good to about 2%, and the mean of 18 programs of JetStream 2 to 1%.
 
@@ -320,7 +321,7 @@ watchpoint is limited instead, so that this does no harm.
 
 - **`prepareToOverrideExports()` stops the threads at most once,** and only if code has folded a constant of any module by then. That stop waits for a thread that is in native code without a `BlockingScope`.
 - **A fold may be wrong for a moment, but not harmful.** It counts as read at the last invalidation point, which tests a flag. Whatever B has learnt from a call, a lock or a poll comes before such a point.
-- **What memory safety rests on is never a fold.** If a wrong answer could read or write outside of an object, take a double for a pointer, or read an empty slot, it is one of the other two. A structure can be a fold only because [slots](#slots) keep their meaning until the next poll.
+- **What memory safety rests on is never a fold.** If a wrong answer could read or write outside of an object, take a double for a pointer, or read an empty slot, it is one of the other two. A structure can be a fold only because [slots](#slots) keep their meaning.
 - **Nothing is proven about a load that stays in the code.** It can return a newer value than the one that is watched, and whatever uses it would have left out its check. So the parser and `SharedHeap::tryFoldLoad()` fold, because they replace the load,
   and the abstract interpreter does not (`Graph::mayFoldLoads()`). It is the same for an object that a constructor makes: the code asks for the allocation profile again.
 - **What runs no JavaScript is never a fold,** if something would go wrong should it run some after all: an unobservable `toString()`, or a plain store to an object whose prototype has no setter.
@@ -378,7 +379,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 
 - `accessCaseWithThreads()` is the table of cases. `InlineCacheCompiler::CaseWithThreads` emits those that have a form for threads. All tiers use handlers. They get at objects through `ThreadsAccess` and `ElementAssembler`, and take no lock by themselves.
 - A handler's code depends only on `shapeOfHandlerWithThreads()`, and is [shared](#shared-code). Those of custom and intrinsic getters and of custom values belong to a VM.
-- The setter of a custom accessor is called behind a store fence and without a lock, as in compiled code. Those of `Iterator.prototype` are not cached. Of the custom values only the `ErrorSettings` are cached, and need no lock.
+- The receiver's lock makes the lookup and the call of a custom setter one step, or the setter could overwrite what has hidden it since. So the slow operation calls that of a custom accessor, and its case only saves the lookup. Setters still take their own locks. Of the custom values only the `ErrorSettings` are cached, and need no lock.
 - A site has one slow operation for good, in `RepatchWithThreads.cpp`. That notes the structures of the chain before the access (`PrototypeChainSnapshot`), and makes a case only if they are the same afterwards.
   It drops the cases of changed prototypes when it adds one.
 - What `globalThis` lacks or inherits goes by the structure of the global object. So that becomes a dictionary before it gets another variable.
@@ -493,8 +494,6 @@ If the butterfly was not hoisted, that is compared too. The write barrier stays.
 
 - **A hold is only a cache.** Each store asks for it, so any code may release all holds, and must before it waits for another thread. The operations of reads and writes do. So does a `ReleaseHolds`
   on each way out of the strip and in each block that may allocate or lock in another way, and so does an OSR exit. If every turn gets to such a block, the stores are writes.
-- A strip with [reads in front](Threads.md#reads-in-front-of-a-strip) also holds the arrays that it reads, if their butterflies are hoisted. One comparison then stands for the held bit, the butterfly and both looks at the length.
-  A read that gets no hold exits, and the loop is compiled again without such holds. So is one that keeps needing the operation for arrays below 256 elements.
 - An array is held in line by the thread's tag, or by the shared bit if the thread need not fence. Otherwise an operation adopts it or sets that bit. If `LoopHolds` refuses, it makes that one store under the lock.
 
 ## Built-in objects
@@ -538,10 +537,10 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
-- **A built-in constructor** only gets an allocation profile if its `prototype` is not configurable, since another thread could make it an accessor. So the host defines it that way for its classes.
+- **A built-in constructor** only gets an allocation profile if its `prototype` is not configurable, since another thread could make it an accessor. Bun's streams and emitters get none: with such a `prototype`, copying the descriptors of two classes to one object can throw.
 - **`@asyncContext`** is a custom getter with threads. The DFG and the FTL load the tuple of the VM in line (`GetAsyncContextOfThread`).
-- **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call goes through its host function, unless it only passes and returns numbers.
-  Then `CallFFI` converts them in line, and an operation blocks as the host function does. A pointer is checked not to be a cell, since nothing would pin its buffer.
+- **The host.** Custom getters and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call goes through its host function, unless it only passes and returns numbers.
+  Then `CallFFI` converts them in line, and an operation blocks as the host function does. Another boxes a floating-point result, so that a whole number is an int32 in every tier. A pointer is checked not to be a cell, since nothing would pin its buffer.
 
 ## Order
 

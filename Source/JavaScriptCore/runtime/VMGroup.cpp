@@ -836,6 +836,17 @@ bool VMGroup::letGo(VMGroupMember& member, uint8_t wanted, GiveTurn giveTurn)
     }
 }
 
+// Of hundreds of threads on busy cores, one that has not stopped may only lack a core. Once much has been allocated since the collection was asked
+// for, the others wait until it has had one, instead of being let go to allocate more. They are still let go in the end: the straggler may be
+// waiting for one of them.
+Seconds VMGroup::patienceWithManyThreads(uint8_t wanted, size_t numberOfThreads) const
+{
+    constexpr double longest = 20;
+    if (wanted != wantedForCollection || bytesAllocatedThisCycle() < bytesAllowedPerCycle() + 64 * MB)
+        return patienceOfStoppedThreads;
+    return patienceOfStoppedThreads * std::clamp(static_cast<double>(numberOfThreads) / WTF::numberOfProcessorCores(), 1.0, longest);
+}
+
 // A thread can be out of reach for any time: in a regular expression, in WebAssembly, or in a system call that has no
 // BlockingScope, perhaps waiting for one of the stopped threads. So the others do not wait for such stragglers. They are
 // gathered first, and are themselves let go if the rest of them takes too long.
@@ -859,7 +870,7 @@ bool VMGroup::stopThreads(uint8_t wanted, VMGroupMember* self, Members& stopped)
         }
         stopped.removeFirst(self);
         ask(stopped, wanted);
-        Members late = waitFor(stopped, wanted, patienceOfStoppedThreads);
+        Members late = waitFor(stopped, wanted, patienceWithManyThreads(wanted, stopped.size()));
         if (late.isEmpty())
             return true;
         stragglers.appendVector(late);

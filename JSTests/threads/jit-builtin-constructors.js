@@ -2,7 +2,7 @@
 load("./resources/harness.js", "caller relative");
 load("./resources/tiers.js", "caller relative");
 
-// An embedder makes the prototype property of a built-in constructor permanent, so that it gets an allocation profile. That has to follow each change.
+// An embedder can make the prototype property of a built-in constructor permanent, so that it gets an allocation profile. That has to follow each change.
 let id = 0;
 function makeConstructor()
 {

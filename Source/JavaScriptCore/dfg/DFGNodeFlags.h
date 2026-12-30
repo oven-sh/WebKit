@@ -81,7 +81,6 @@ namespace JSC::DFG {
 #define NodeIsTestOfCondition          0x4000000 // For validation: this CheckStructure stands for a condition that is not watched.
 #define NodeEndsOneOfFewTurns          0x8000000 // An ExitOK in front of the back edge of a loop that is too short to need a poll.
 #define NodeIsReload                  0x10000000 // With threads, a load for a CheckReload.
-#define NodeIsInvariantRead           0x20000000 // See performInvariantReadMarking().
 
 typedef uint32_t NodeFlags;
 
