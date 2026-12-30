@@ -118,7 +118,7 @@ public:
     ALWAYS_INLINE void didRace(JSCell* cell, const char* reason) { visitor().didRace(cell, reason); }
     ALWAYS_INLINE CollectionScope collectionScope() const { return visitor().collectionScope(); }
     ALWAYS_INLINE HeapVersion markingVersion() const { return m_markingVersion; }
-    ALWAYS_INLINE bool mutatorsAreStopped() const { return visitor().mutatorsAreStopped(); }
+    ALWAYS_INLINE bool mutatorsAreStopped() const { return !hasCompany || visitor().mutatorsAreStopped(); }
     ALWAYS_INLINE bool isAnalyzingHeap() const { return false; }
 
     JSCell** top;
@@ -319,7 +319,7 @@ NEVER_INLINE void SoloMarker::visitWithoutPlans(std::span<JSCell*> cells)
         Structure* structure = cell->structureID().decontaminate().decode();
         CellVisitKind kind = structure->cellVisitKind();
         m_bytesVisited += cell->isPreciseAllocation() ? cell->preciseAllocation().cellSize() : cell->markedBlock().header().m_cellSize;
-        if (tryVisitInline<CellVisitPlacement::InLoop>(appender, cell, structure, kind))
+        if (tryVisitInLoopWithLessCode(appender, cell, structure, kind))
             continue;
         size_t before = m_visitor.m_nonCellVisitCount;
         m_visitor.visitChildrenOutOfLoop(cell, kind);
