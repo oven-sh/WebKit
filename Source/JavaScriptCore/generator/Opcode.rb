@@ -282,10 +282,12 @@ EOF
     end
 
 
+    # reemit() repeats the wide cases of emitWithSmallestSizeRequirement(), since instantiating that for each size takes 30 KB more.
     def reemitter
         return "" if @section.is_wasm?
         mapped = (@args || []).map { |arg| "        auto __mapped_#{arg.name} = __mapper(BytecodeOperandName::#{arg.name}, #{arg.field_name});" }.join("\n")
         mapped_args = (@args || []).map { |arg| "__mapped_#{arg.name}" }.unshift("").join(", ")
+        metadata_arg = @metadata.empty? ? "" : ", #{@metadata.emitter_local.name}"
         visited = (@args || []).map { |arg| "        __visitor(BytecodeOperandName::#{arg.name}, #{arg.field_name});" }.join("\n")
         <<-EOF
     template<typename Visitor>
@@ -300,17 +302,12 @@ EOF
     {
         UNUSED_PARAM(__mapper);
 #{mapped}
-        switch (__minimumSize) {
-        case OpcodeSize::Narrow:
-            emitWithSmallestSizeRequirement<OpcodeSize::Narrow, BytecodeGenerator>(gen#{mapped_args});
+        if (__minimumSize == OpcodeSize::Narrow)
+            return emitWithSmallestSizeRequirement<OpcodeSize::Narrow, BytecodeGenerator>(gen#{mapped_args});
+        #{@metadata.create_emitter_local}
+        if (__minimumSize == OpcodeSize::Wide16 && emit<OpcodeSize::Wide16, BytecodeGenerator, NoAssert, true>(gen#{mapped_args}#{metadata_arg}))
             return;
-        case OpcodeSize::Wide16:
-            emitWithSmallestSizeRequirement<OpcodeSize::Wide16, BytecodeGenerator>(gen#{mapped_args});
-            return;
-        case OpcodeSize::Wide32:
-            emitWithSmallestSizeRequirement<OpcodeSize::Wide32, BytecodeGenerator>(gen#{mapped_args});
-            return;
-        }
+        emit<OpcodeSize::Wide32, BytecodeGenerator, Assert, true>(gen#{mapped_args}#{metadata_arg});
     }
 EOF
     end
