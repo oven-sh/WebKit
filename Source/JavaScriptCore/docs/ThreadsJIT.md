@@ -518,7 +518,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   It is read with no lock, behind a fence that keeps the test of the structure from passing earlier stores. A `compareExchange()` that fails is such a read, unless it finds a string or a BigInt.
   Such a `compareExchange()` tests the structure again behind its load, because `Object.defineProperty()` stores the last value of a property before the structure that makes it read-only. Optimized code leaves a locked object to C++, which waits only while `numberOfAttributeChanges` says that some thread is between those two stores, on any object.
   Everything else takes the lock, and that `compareExchange()` takes it exclusively: a slot of the butterfly, an element, a dictionary, a prototype, any object that is not plain, and all without `threadsUseJIT()`. So do `wait()`, a read-only slot and a key that is not yet an atom.
-- **`Object.keys()` and `for`-`in`** take the list that the structure has cached only if the object is unlocked at the same moment, in every tier. A read without the lock can have given the new value of a property
+- **`Object.keys()` and `for`-`in`** take the list that the structure has cached only if the object is unlocked at the same moment, or under its lock, in every tier. A read without the lock can have given the new value of a property
   whose attributes another thread is changing. So nothing is folded from a structure that has been proven.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
@@ -538,6 +538,9 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 Known bugs, to be fixed before step 5. In each, a reader without the lock, in any tier, sees a part of what should be one step:
 
 - When `unshift()` or `splice()` adds several elements to an array that ends in a hole, it can see a length in between if a prototype is exotic, such as an `arguments` object.
+- When `Object.defineProperty()` changes the value of a prototype's property and whether it is enumerable, it can read the new value and then get the old keys from `for`-`in` over an object that inherits it.
+
+Also to be fixed: a compilation that finishes while its Thread is blocked keeps alive what its code refers to. A program that waits for a `FinalizationRegistry` to report such an object can get a false deadlock error.
 
 ## Testing
 
