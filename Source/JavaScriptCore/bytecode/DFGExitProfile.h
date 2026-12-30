@@ -71,6 +71,9 @@ public:
             // the fact that they did is not associated with any particular instruction.
             m_bytecodeIndex = BytecodeIndex(0);
         }
+        // If the array that is read is the one that is written, each read would exit in turn.
+        if (m_kind == LockedElements)
+            m_bytecodeIndex = BytecodeIndex(0);
     }
     
     // Use this constructor if you wish for the exit site to be counted globally within its

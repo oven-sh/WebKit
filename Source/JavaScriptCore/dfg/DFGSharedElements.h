@@ -103,7 +103,8 @@ JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationHoldAndOverwriteElement, size_t, (VM
 
 JSCellButterfly* trySpreadShortArray(JSGlobalObject*, VM&, JSCell* iterable);
 
-// ArraySortCompact and ArraySortCommit, each as one step. If the array's structure or length is another, they give the sentinel and false.
+// ArraySortCompact and ArraySortCommit, each as one step. Below two elements they do not look at the array.
+// Otherwise, if the array's structure or length is another, they give the sentinel and false.
 JSC_DECLARE_JIT_OPERATION(operationSortCompactWithThreads, JSCell*, (JSGlobalObject*, JSObject*, uint32_t length, uint32_t shape));
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationSortCommitWithThreads, size_t, (JSGlobalObject*, JSObject*, JSCell* scratch, uint32_t length, uint32_t shape));
 

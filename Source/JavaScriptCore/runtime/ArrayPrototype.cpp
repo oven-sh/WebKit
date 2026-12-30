@@ -1224,7 +1224,7 @@ static inline void sortImpl(JSGlobalObject* globalObject, JSObject* thisObject, 
     sortCommit(globalObject, thisObject, length, indexingType, dest, undefinedCount);
 }
 
-JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncSort, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncSort, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     // https://tc39.es/ecma262/#sec-array.prototype.sort
 

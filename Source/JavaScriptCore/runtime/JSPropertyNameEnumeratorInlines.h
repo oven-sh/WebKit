@@ -80,18 +80,20 @@ inline JSPropertyNameEnumerator* propertyNameEnumerator(JSGlobalObject* globalOb
     // Only the base is locked. Names are cached if its prototypes have the same structures before and after they are listed.
     StructureChain* chainBeforeGettingPropertyNames = nullptr;
     uintptr_t versionOfPolyProtos = 0;
-    bool mayChangeInPlace = false;
+    uint32_t numberOwnProperties = 0;
+    uint32_t* ownPropertyCount = &numberOwnProperties;
     if (threadsEnabled()) [[unlikely]] {
-        mayChangeInPlace = structure->isDictionary();
+        // While its prototypes are listed, a dictionary can lose a key and be flattened, all with one structure.
+        if (structure->isDictionary())
+            ownPropertyCount = nullptr;
         if (structure->canCacheOwnPropertyNames())
             versionOfPolyProtos = versionOfPolyProtosAbove(base);
         chainBeforeGettingPropertyNames = prototypeChainThatDeterminesPropertyNames(vm, globalObject, base);
     }
 
     uint32_t numberStructureProperties = 0;
-    uint32_t numberOwnProperties = 0;
     PropertyNameArrayBuilder propertyNames(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
-    getEnumerablePropertyNames(globalObject, base, propertyNames, indexedLength, numberStructureProperties, &numberOwnProperties);
+    getEnumerablePropertyNames(globalObject, base, propertyNames, indexedLength, numberStructureProperties, ownPropertyCount);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
     ASSERT(propertyNames.size() < UINT32_MAX);
@@ -103,7 +105,7 @@ inline JSPropertyNameEnumerator* propertyNameEnumerator(JSGlobalObject* globalOb
     if (structureAfterGettingPropertyNames != structure)
         numberStructureProperties = 0;
     // Asking any other kind of object whether it has a property may make the property, as a static table does, and whoever walks the names is seen to ask.
-    if (structureAfterGettingPropertyNames != structure || base->type() != FinalObjectType || mayChangeInPlace || !structure->canCacheOwnPropertyNames())
+    if (structureAfterGettingPropertyNames != structure || base->type() != FinalObjectType || !structure->canCacheOwnPropertyNames())
         numberOwnProperties = 0;
 
     JSPropertyNameEnumerator* enumerator = nullptr;
