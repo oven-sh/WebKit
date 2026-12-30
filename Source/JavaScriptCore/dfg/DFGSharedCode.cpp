@@ -295,6 +295,23 @@ bool SharedCode::withdraw()
     return true;
 }
 
+// Whether it has met a type, structure or path that is new to the code, and not just its own closure or key in place of another Thread's.
+static bool needsMoreProfiling(CodeBlock& instance)
+{
+    auto isNew = [](ExitKind kind) { return exitKindMayJettison(kind) && kind != BadConstantValue && kind != BadIdent; };
+#if ENABLE(FTL_JIT)
+    if (instance.jitType() == JITType::FTLJIT) {
+        auto* code = instance.jitCode()->ftl();
+        return std::ranges::any_of(code->osrExitStubsOf(&instance), [&](auto& stub) {
+            // That may be from exitIfOnlyOtherVMsCall().
+            ExitKind kind = code->osrExit(stub.exitIndex).m_kind;
+            return isNew(kind) && kind != InadequateCoverage;
+        });
+    }
+#endif
+    return std::ranges::any_of(instance.dfgJITData()->exitStubs(), [&](auto& stub) { return isNew(instance.jitCode()->dfg()->m_osrExits.at(stub.exitIndex).m_kind); });
+}
+
 void SharedCode::willJettison(CodeBlock& instance, Profiler::JettisonReason reason, ReoptimizationMode& mode)
 {
     // Other VMs may still use the code. Its offer ends when the original dies.
@@ -312,10 +329,9 @@ void SharedCode::willJettison(CodeBlock& instance, Profiler::JettisonReason reas
         if (!isFTL(m_mode))
             instance.jitCode()->dfg()->optimizeAfterWarmUp(&instance);
 #endif
-        // This VM's profiles were not at fault, so it does not collect them for twice as long.
         if (CodeBlock* baseline = instance.baselineAlternative(); &instance != m_original && baseline->numberOfMisfits() < maxMisfitsOfSharedCode) {
             ++baseline->numberOfMisfits();
-            if (!ExecutableAllocator::underMemoryPressure() && std::exchange(mode, DontCountReoptimization) == CountReoptimization)
+            if (!ExecutableAllocator::underMemoryPressure() && !needsMoreProfiling(instance) && std::exchange(mode, DontCountReoptimization) == CountReoptimization)
                 baseline->noteUncountedReoptimization();
         }
         // The function's other code would exit for the same reason.

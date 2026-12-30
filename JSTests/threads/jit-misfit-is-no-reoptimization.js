@@ -3,25 +3,24 @@
 //@ run("default", "--useConcurrentJIT=0")
 load("./resources/harness.js", "caller relative");
 
-const closures = [0, 1].map(() => value => value + 1);
-function call(closure)
+function optimizeWith(func, argument)
 {
-    closure(1);
-    return $vm.dfgTrue();
-}
-noInline(call);
-
-function optimizeWith(closure)
-{
-    for (let calls = 0; !call(closure); ++calls)
+    for (let calls = 0; !func(argument); ++calls)
         assert(calls < 1e6, "it is not optimized");
 }
 noDFG(optimizeWith);
 
-// A Thread compiles for both VMs, with its closure inlined.
-call(closures[0]);
-new Thread(optimizeWith, closures[0]).join();
+// A Thread compiles for both VMs, and the root has to leave that code.
+function reoptimizationsOf(statement, [ofThread, ofRoot])
+{
+    const func = new Function("argument", `${statement}; return $vm.dfgTrue();`);
+    noInline(func);
+    func(ofThread);
+    new Thread(optimizeWith, func, ofThread).join();
+    optimizeWith(func, ofRoot);
+    shouldBe(numberOfDFGCompiles(func), 2);
+    return reoptimizationRetryCount(func);
+}
 
-optimizeWith(closures[1]);
-shouldBe(numberOfDFGCompiles(call), 2);
-shouldBe(reoptimizationRetryCount(call), 0);
+shouldBe(reoptimizationsOf("argument(1)", [0, 1].map(() => value => value + 1)), 0);
+shouldBe(reoptimizationsOf("argument.count++", [{ count: 0 }, { other: 0, count: 0 }]), 1);
