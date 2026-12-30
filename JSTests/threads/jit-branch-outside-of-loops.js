@@ -4,8 +4,8 @@
 //@ run("optimized-bytecode", "--useFTLJIT=1", "--useConcurrentJIT=0", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--useBytecodeOptimizer=1")
 load("./resources/harness.js", "caller relative");
 
-// A call that the compiling VM has never made is worth an exit only in a loop.
-function staysInFTL(body)
+// A call that the compiling VM has never made exits, in a loop or not. The function may be hot for another VM either way.
+function shouldCompileAgain(body)
 {
     const func = new Function(`return function self(isRoot, first, second) { ${body}; return $vm.ftlTrue(); }`)();
     noInline(func);
@@ -25,14 +25,15 @@ function staysInFTL(body)
     assert(new Thread(run, false, 20000).join());
     assert(run(true, 20000));
     shouldBe(reoptimizationRetryCount(func), 0);
-    return numberOfDFGCompiles(func) === 1;
+    assert(numberOfDFGCompiles(func) > 1, `the call stays generic: ${body}`);
 }
-noDFG(staysInFTL);
+noDFG(shouldCompileAgain);
 
 const state = { sum: 0 }, call = "state.sum = isRoot ? first() : second();", loop = "for (let i = 0; i < 2; ++i)";
-shouldBe(staysInFTL(`${loop} { } ${call} ${loop} { }`), true);
-shouldBe(staysInFTL(`for (const x of [1, 2]) { } ${call}`), true);
-shouldBe(staysInFTL(`${loop} ${call}`), false);
-shouldBe(staysInFTL(`for (const x of [1, 2]) ${call}`), false);
-shouldBe(staysInFTL(`for (const x of [1, 2]) { try { state.sum += x; } catch { } } ${call}`), true);
-shouldBe(staysInFTL(`if (!first) return; ${call} self()`), false);
+shouldCompileAgain(call);
+shouldCompileAgain(`${loop} { } ${call} ${loop} { }`);
+shouldCompileAgain(`for (const x of [1, 2]) { } ${call}`);
+shouldCompileAgain(`${loop} ${call}`);
+shouldCompileAgain(`for (const x of [1, 2]) ${call}`);
+shouldCompileAgain(`for (const x of [1, 2]) { try { state.sum += x; } catch { } } ${call}`);
+shouldCompileAgain(`if (!first) return; ${call} self()`);

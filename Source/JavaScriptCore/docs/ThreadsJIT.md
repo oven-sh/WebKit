@@ -135,8 +135,9 @@ Any other function, and code at the top level, gets code for its own VM, with co
   because only its own thread can finalize the plan, and that may be waiting.
 - **An exit goes on in the copies of the VM that takes it.** So a VM that takes code makes a copy of each inlined function. It may have no closure of that, so its variables are resolved as those of the first copy are.
 - **A VM that takes code early has holes in its profiles**, and may inline the function from them later. An exit in front of an instruction fills the hole. The one behind a call that has never returned does not, so it is planted only once.
-- **Predictions are shared, and caches are not.** So the FTL exits at a call in a loop that only other VMs have made, and one that makes it often compiles again. Not over the budget.
-  A property access, a call outside of loops, a tail call or a call whose result is ignored gets an inline cache instead, for good. A function with a plain call of itself counts as a loop. Other recursion and a callback that is not inlined do not.
+- **Predictions are shared, and caches are not.** So the FTL exits at a call that only other VMs have made, and one that makes it often compiles again. Not over the budget.
+  A property access, a tail call or a call whose result is ignored gets an inline cache instead, for good.
+  With 16 Threads that each take their own branch, the compilations can double the CPU time. To exit only in loops left a hot function without one six times slower.
 - **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest.
 - **A node that needs something of one VM calls `SharedCodeScope::keepToOneVM()`.** Then each VM compiles that function for itself. Direct `eval` is one.
 

@@ -169,7 +169,7 @@ bool UnstartedThreads::tryMarkNewestAsUrgent()
 void UnstartedThreads::trimRemainders()
 {
     auto clamp = [oldest = m_oldest.get(), size = size()](uint32_t position) { return oldest + std::clamp<int32_t>(position - oldest, 0, size); };
-    for (auto& [next, end, id] : m_remainders) {
+    for (auto& [next, end] : m_remainders) {
         for (next = clamp(next), end = clamp(end); next != end && !slot(next);)
             ++next;
     }
@@ -187,15 +187,14 @@ void UnstartedThreads::addNewestToRemainder(bool isFirst)
         trimRemainders();
         if (m_remainders.size() == mostUrgent)
             m_remainders.removeAt(std::ranges::min_element(m_remainders, { }, [&](Remainder remainder) { return remainder.next - m_oldest; }) - m_remainders.begin());
-        m_idOfLastRemainder += isFirst;
-        m_remainders.insert(isFirst ? m_remainders.size() : 0, Remainder { position, m_end, m_idOfLastRemainder });
+        m_remainders.insert(isFirst ? m_remainders.size() : 0, Remainder { position, m_end });
         m_hasNewRemainder |= isFirst;
         m_hasRemainders = true;
     }
     m_isLocked.store(false, std::memory_order_release);
 }
 
-JSThread* UnstartedThreads::takeFromRemainder(bool movesOn, bool isOnlyQueue, const auto& tryClaim)
+JSThread* UnstartedThreads::takeFromRemainder(bool movesOn, bool isOnlyQueue)
 {
     lock();
     trimRemainders();
@@ -206,8 +205,7 @@ JSThread* UnstartedThreads::takeFromRemainder(bool movesOn, bool isOnlyQueue, co
     if (!m_remainders.isEmpty()) {
         if (!std::exchange(m_hasNewRemainder, false) && movesOn)
             m_remainders.insert(0, m_remainders.takeLast());
-        if (size_t index = m_remainders.reverseFindIf([&](Remainder remainder) { return tryClaim(remainder.id); }); index != notFound)
-            thread = std::exchange(slot(m_remainders[index].next), nullptr);
+        thread = std::exchange(slot(m_remainders.last().next), nullptr);
     }
     trimAndUnlock(false);
     return thread;
@@ -1718,7 +1716,6 @@ NEVER_INLINE void ThreadCarrier::markAsUrgentIfAwaited()
 
 NEVER_INLINE JSThread* ThreadCarrier::tryTakeUrgentInTurn()
 {
-    m_remainderInProgress = 0;
     // One that is next anyway is left to steal(), which a carrier without a core does not get to.
     return (m_numberOfThreadsTakenInTurn % 4 ? m_pool.takeUrgent(true) : nullptr) ?: tryTakeRemainderInTurn();
 }
@@ -1751,16 +1748,8 @@ JSThread* ThreadCarrier::tryTakeRemainderInTurn()
         UnstartedThreads& queue = all[index]->m_unstarted;
         if (!queue.hasRemainders())
             continue;
-        // Its Threads may spin until older ones are done.
-        auto tryClaim = [&](uint32_t id) {
-            uint64_t remainder = static_cast<uint64_t>(index + 1) << 32 | id;
-            if (2 * std::ranges::count_if(all, [&](ThreadCarrier* other) { return other->m_remainderInProgress == remainder && !other->needsNoCore(); }) >= m_pool.width())
-                return false;
-            m_remainderInProgress = remainder;
-            return true;
-        };
         bool isOnlyQueue = std::ranges::none_of(all, [&](ThreadCarrier* other) { return other != all[index] && other->m_unstarted.size(); });
-        if (JSThread* thread = queue.takeFromRemainder(isNewTurn, isOnlyQueue, tryClaim)) {
+        if (JSThread* thread = queue.takeFromRemainder(isNewTurn, isOnlyQueue)) {
             m_indexOfQueueInTurn = index;
             return thread;
         }

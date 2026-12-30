@@ -156,8 +156,7 @@ How Threads are started would not tell: a bundler starts one whenever it has rea
 - The first 16 Threads that are started after some input, or in a timer's turn, are *urgent* if the first finds a queue, which holds up to 128 such. They get three of four turns on the carriers that run anyway, and at most three pass the oldest of their queue. If none has been taken for 20 ms, the first is overdue,
   unless more than 64 wait or no other is ahead. They go first for as long again as the backlog has lasted, up to two seconds.
 - What is started behind those 16, until the next such event or an empty queue, is the event's *remainder*. A carrier gives half of its time to one remainder after another, a new one first, and half to the older Threads, with which a new carrier begins.
-  A remainder gets no turn while its Threads keep half of the cores busy.
-  So a request waits in proportion to its own work, not to the length of the queue. A remainder is never overdue, since it may be a whole build. Each of its Threads costs about 0.1 µs more.
+  So a request waits in proportion to its own work, not to the length of the queue. If there are too many Threads to keep apart, its long ones can still take every core: on one, two of 6 s keep its short ones waiting for 12. A remainder is never overdue, since it may be a whole build. Each of its Threads costs about 0.1 µs more.
 
 Any other Thread waits for all that are ahead of it. A request that awaits something waits for those that others start meanwhile. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
 Threads that each take longer than that still get a VM each, and so may those of several starters.
@@ -166,22 +165,23 @@ What loses by it is a rare request to an overloaded process, and a Thread behind
 
 | What waits | Without backlogs | With |
 | --- | --- | --- |
-| A rare Fastify request that starts 20 Threads behind 256 jobs: the median, and the slowest | 20 ms, 1.4 s | 55 ms, 0.7 s |
-| A rare request beside 8 long ones, in the first 5 s of load | 82 ms | 303 ms |
-| The last of 64 busy Threads that never end, on one core, and on four | 0.5 s, 0.55 s | 2 s, 1 s |
-| The same while a timer keeps starting Threads that do end | 0.9 s, 0.5 s | 7 s, 3 s |
-| 64 Threads of a timer that spin until 300 older jobs have run, on one core, and on four | 1.8 s, 0.6 s | 30 s, 3.4 s |
-| The same with `Atomics.wait()` | 1.8 s, 0.5 s | 1.8 s, 0.5 s |
+| A rare Fastify request that starts 20 Threads behind 256 jobs: the median, and the slowest | 29 ms, 1.6 s | 60 ms, 0.8 s |
+| A rare request beside 8 long ones, in the first 5 s of load | 0.1 s | 0.3 s |
+| The last of 64 busy Threads that never end, on one core, and on four | 1.1 s, 0.4 s | 1.7 s, 1 s |
+| The same while a timer keeps starting Threads that do end | 0.9 s, 0.6 s | 7 s, 3 s |
+| 64 Threads of a timer that spin until 300 older jobs have run, on one core, and on four | 2.1 s, 0.7 s | 11 s, 8 s |
+| The same with `Atomics.wait()` | 2.1 s, 0.6 s | 2.1 s, 0.6 s |
 | 64 Threads of which every other ends at once and the rest spin at a barrier, on one core, and on four | 0.8 s, 0.6 s | 8.4 s, 2 s |
-| The same with `Atomics.wait()` | 51 ms, 18 ms | 53 ms, 19 ms |
-| A request that starts 64 Threads behind 32 that run Prettier, on one core, and on four | 80 ms, 25 ms | 1 s, 0.2 s |
-| The last of those 32 if none ends, as in a race that it wins, on one core, and on four | 0.3 s, 0.2 s | 2.9 s, 2 s |
-| The last of 16 Threads that keep calling functions that are new to their VM, on four cores | 0.1 s | 2.2 s |
+| The same with `Atomics.wait()` | 60 ms, 19 ms | 74 ms, 22 ms |
+| A request that starts 64 Threads behind 32 that run Prettier, on one core, and on four | 0.1 s, 16 ms | 0.9 s, 0.2 s |
+| The last of those 32 if none ends, as in a race that it wins, on one core, and on four | 0.3 s, 0.2 s | 3.1 s, 1.7 s |
+| The last of 16 Threads that keep calling functions that are new to their VM, on four cores | 0.1 s | 2.3 s |
 
-A request that starts 64 Threads every 70 ms behind two batches at a time has a median of 0.6 s instead of 0.2 s after the first 5 s, and anything from 0.1 to 1.2 s in a single run of either.
+A request that starts 64 Threads every 70 ms behind two batches at a time has a median of 0.5 s instead of 0.2 s after the first 5 s. That varies widely between runs.
 If it comes every 100 or 300 ms, the slowest can take several seconds, and on a busy machine so can most of those in the first 5 s. The batches end sooner in return.
 
-Spinning Threads that pass those they wait for take the cores from them. All 16 urgent ones can, which on one core makes 2 s of work take 30 s. A remainder doubles the time, or triples it if Threads share carriers. `Atomics.wait()` does not have this cost.
+Spinning Threads that pass those they wait for take the cores from them. The table does not show the worst case: with just 16, all urgent, 2 s of work take 30 s on one core. If only the remainder of those 64 spins, all takes 15 s on one core and 3.6 s on four. `Atomics.wait()` does not have this cost.
+It is the same after any input as in a timer, so also in the listener of a signal or a file watcher. To give a remainder no turn while it kept half of the cores busy helped, but two long Threads then held back the rest of their request on four cores too.
 
 Beside 32 long requests the second row takes up to 1.2 s. A short Thread that neither input nor a timer has started can wait for seconds. A limit of 1 to 3 s on every wait made a build on one core twice as slow.
 A build during steady input is as slow as without backlogs, and input every 300 ms can double its time and memory on one core. A queue that a timer refills gets further VMs until its first Threads have all started: 8 on one core, for a queue of 24.

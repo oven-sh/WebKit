@@ -1005,7 +1005,7 @@ COLD bool ThreadCarrierPool::updateBacklog(MonotonicTime now)
         if (!sinceTaken && finished && isLikelyToEnd)
             end = std::max(end, now + std::min(mostCopies, mostSlicesOfCredit) * slice);
 
-        bool isWaiting = carrier->needsNoCore();
+        bool isWaiting = (carrier->m_inbox.load() & (ThreadCarrier::isIdleBit | ThreadCarrier::isInEventLoopBit)) || (carrier->m_isStuck && carrier->isInBlockingCall());
         // The starter takes its newest Thread, and may never get to the oldest.
         bool works = m_hasBacklog && now < end && !isWaiting && !carrier->isRoot() && carrier->m_index != m_indexOfLastStarter;
         if (works != carrier->m_worksOffBacklog)
