@@ -707,7 +707,8 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
                 unsigned countdown = Options::minimumNumberOfScansBetweenRebalance();
                 if (Options::runsCompiledImage() || threadsEnabled()) {
                     if (SoloMarker::canDrain(*this)) {
-                        constexpr size_t bytesBetweenDonations = 32 * KB;
+                        // A batch pushes far more cells than a depth-first drain, so an early donation wakes helpers for a small collection.
+                        size_t bytesBetweenDonations = threadsEnabled() ? 32 * KB : 1 * MB;
                         SoloMarker::drain(*this, stack, Options::numberOfGCMarkers() > 1 ? bytesBetweenDonations : SIZE_MAX, timeout);
                         return IterationStatus::Done;
                     }
