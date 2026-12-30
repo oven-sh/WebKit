@@ -1965,6 +1965,16 @@ NEVER_INLINE void CodeBlock::jettisonAllCopiesAtGCEnd()
     ownerExecutable()->installCode(vm, nullptr, codeType(), specializationKind(), Profiler::JettisonDueToOldAge);
 }
 
+// Its optimized code has aged out. That has reset its counter, which must not pass for a call at the next collection.
+void CodeBlock::inheritOldAgeAtGCEnd()
+{
+#if ENABLE(JIT)
+    if (BaselineJITData* data = baselineJITData())
+        snapshotExecutionCounterForAging(data->executeCounter().count());
+#endif
+    m_creationTime = ApproximateTime::now() - timeToLive(jitType());
+}
+
 void CodeBlock::withdrawDeadOffersAtGCEnd(Heap& heap)
 {
     ConcurrentJSLocker locker(m_lock);

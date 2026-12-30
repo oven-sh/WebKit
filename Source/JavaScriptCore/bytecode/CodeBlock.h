@@ -457,6 +457,7 @@ public:
     // Optimized code lives only while all that it refers to weakly does, as behind the edge of an executable.
     template<typename Visitor> bool tryProveOptimizedCodeLive(Visitor&);
     void withdrawDeadOffersAtGCEnd(Heap&);
+    void inheritOldAgeAtGCEnd();
     CodeBlock* originalOfCopy() const { return m_rareData ? m_rareData->m_originalOfCopy.get() : nullptr; }
 
     VirtualRegister thisRegister() const { return m_unlinkedCode->thisRegister(); }

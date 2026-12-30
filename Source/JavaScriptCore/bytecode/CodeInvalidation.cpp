@@ -148,6 +148,8 @@ void CodeToJettison::jettisonUnproven(Heap& heap)
             bool counts = !agedOut && baseline->reoptimizationRetryCounter() < Options::weakReferenceJettisonReoptimizationLimit();
             optimized->jettison(agedOut ? Profiler::JettisonDueToOldAge : Profiler::JettisonDueToWeakReference, counts ? CountReoptimization : DontCountReoptimization);
             RELEASE_ASSERT(baseline->replacement() == baseline);
+            if (agedOut)
+                baseline->inheritOldAgeAtGCEnd();
         }
         baseline->withdrawDeadOffersAtGCEnd(heap);
     }
