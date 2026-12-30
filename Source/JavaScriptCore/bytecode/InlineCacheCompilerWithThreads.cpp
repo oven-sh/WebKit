@@ -211,7 +211,7 @@ uint64_t InlineCacheCompiler::shapeOfHandlerWithThreads(const AccessCase& access
 {
     auto type = accessCase.type();
     ASSERT(useHandlerIC());
-    if (type == AccessCase::IntrinsicGetter || accessCase.isCustom())
+    if (type == AccessCase::IntrinsicGetter || (accessCase.isCustom() && type != AccessCase::CustomAccessorSetter))
         return 0;
 
     GrowthOfStorage growth(accessCase);
@@ -1047,10 +1047,10 @@ void InlineCacheCompiler::CaseWithThreads::generate()
         callCustomFunction();
         break;
 
+    // See AccessWithThreads::tryPutByCase().
     case AccessCase::CustomAccessorSetter:
-        // It takes its own locks, and may publish the value without one.
-        Ordering::fenceStores(m_jit);
-        callCustomFunction();
+        checkPrototypes(m_scratch, takeRegisters(1)[0]);
+        m_busy.append(m_jit.jump());
         break;
 
     case AccessCase::Miss:

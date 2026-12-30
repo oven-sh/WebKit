@@ -16833,8 +16833,6 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileCallCustomAccessorSetter()
     {
-        if (hasWeakMemoryOrder && m_graph.usesThreads())
-            m_out.fence(&m_heaps.root, nullptr);
         // The following function is not an operation: we directly call a custom accessor setter.
         // Since the setter does not have code setting topCallFrame, As is the same to IC, we should set topCallFrame in caller side.
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);

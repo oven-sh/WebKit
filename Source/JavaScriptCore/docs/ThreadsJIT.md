@@ -378,7 +378,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 
 - `accessCaseWithThreads()` is the table of cases. `InlineCacheCompiler::CaseWithThreads` emits those that have a form for threads. All tiers use handlers. They get at objects through `ThreadsAccess` and `ElementAssembler`, and take no lock by themselves.
 - A handler's code depends only on `shapeOfHandlerWithThreads()`, and is [shared](#shared-code). Those of custom and intrinsic getters and of custom values belong to a VM.
-- The setter of a custom accessor is called behind a store fence and without a lock, as in compiled code. Those of `Iterator.prototype` are not cached. Of the custom values only the `ErrorSettings` are cached, and need no lock.
+- The receiver's lock makes the lookup and the call of a custom setter one step, or the setter could overwrite what has hidden it since. So the slow operation calls that of a custom accessor, and its case only saves the lookup. Setters still take their own locks. Of the custom values only the `ErrorSettings` are cached, and need no lock.
 - A site has one slow operation for good, in `RepatchWithThreads.cpp`. That notes the structures of the chain before the access (`PrototypeChainSnapshot`), and makes a case only if they are the same afterwards.
   It drops the cases of changed prototypes when it adds one.
 - What `globalThis` lacks or inherits goes by the structure of the global object. So that becomes a dictionary before it gets another variable.
@@ -539,8 +539,8 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
 - **A built-in constructor** only gets an allocation profile if its `prototype` is not configurable, since another thread could make it an accessor. Bun's streams and emitters get none: with such a `prototype`, copying the descriptors of two classes to one object can throw.
 - **`@asyncContext`** is a custom getter with threads. The DFG and the FTL load the tuple of the VM in line (`GetAsyncContextOfThread`).
-- **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call goes through its host function, unless it only passes and returns numbers.
-  Then `CallFFI` converts them in line, and an operation blocks as the host function does. A pointer is checked not to be a cell, since nothing would pin its buffer.
+- **The host.** Custom getters and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call goes through its host function, unless it only passes and returns numbers.
+  Then `CallFFI` converts them in line, and an operation blocks as the host function does. Another boxes a floating-point result, so that a whole number is an int32 in every tier. A pointer is checked not to be a cell, since nothing would pin its buffer.
 
 ## Order
 
