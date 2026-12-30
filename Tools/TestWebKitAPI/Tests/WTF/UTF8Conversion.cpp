@@ -31,6 +31,8 @@
 #include "config.h"
 
 #include "Helpers/Test.h"
+#include <iomanip>
+#include <sstream>
 #include <unicode/utf16.h>
 #include <wtf/text/icu/UnicodeExtras.h>
 

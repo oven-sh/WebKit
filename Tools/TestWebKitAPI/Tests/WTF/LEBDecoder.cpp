@@ -25,6 +25,8 @@
 
 #include "config.h"
 
+#include <iomanip>
+#include <sstream>
 #include <string>
 #include <wtf/LEBDecoder.h>
 #include <wtf/Vector.h>
