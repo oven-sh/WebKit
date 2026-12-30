@@ -351,7 +351,7 @@ bool SynchronizationEmitter::tryGenerateAtomic(const ValueContext& value, Atomic
         branchUnless(isInt32(*operand), callsFunction);
 
     LBasicBlock attempt = newBlock();
-    LBasicBlock isDone = newBlock();
+    Join<Boxed> previous(m_out);
     LBasicBlock hasLostRace = calculates || operation == CompareExchange ? newBlock() : nullptr;
     m_out.jump(attempt);
     m_out.appendTo(attempt);
@@ -380,15 +380,19 @@ bool SynchronizationEmitter::tryGenerateAtomic(const ValueContext& value, Atomic
         // Other words can be the same value too: numbers that are not both int32s, strings and BigInts.
         LBasicBlock differs = newBlock();
         LBasicBlock isExpected = newBlock();
-        Boxed current(bits);
-        branch(Condition(m_out.equal(current.value(), operand->value())), { normalEdge(isExpected), unlikelyEdge(differs) });
+        branch(Condition(m_out.equal(bits, operand->value())), { normalEdge(isExpected), unlikelyEdge(differs) });
         m_out.appendTo(differs);
-        branchUnless(Condition(m_out.equal(loadBehindFence(), bits)), hasLostRace);
+        Boxed current(loadBehindFence());
+        branchUnless(isNotEmpty(current), callsFunction);
+        branchUnless(Condition(m_out.notEqual(current.value(), operand->value())), hasLostRace);
         LBasicBlock asksForType = newBlock();
-        branch(logicalAnd(isInt32(current), isInt32(*operand)), { normalEdge(isDone), normalEdge(asksForType) });
+        LBasicBlock fails = newBlock();
+        branch(logicalAnd(isInt32(current), isInt32(*operand)), { normalEdge(fails), normalEdge(asksForType) });
         m_out.appendTo(asksForType);
         requireType(arguments[2], types().withoutPrimitives(TypeTable::anything, Primitive::Number | Primitive::String | Primitive::BigInt), callsFunction);
-        m_out.jump(isDone);
+        m_out.jump(fails);
+        m_out.appendTo(fails);
+        previous.add(current);
         m_out.appendTo(isExpected);
     }
 
@@ -398,7 +402,7 @@ bool SynchronizationEmitter::tryGenerateAtomic(const ValueContext& value, Atomic
         bits = atomicExchange(object, slot.offset, slot.width(), stored);
     if (stored && !calculates && typeOf(arguments.back()).hasCells())
         emitter<BarrierEmitter>().barrier(value, object);
-    m_out.jump(isDone);
+    previous.add(Boxed(bits));
 
     if (hasLostRace) {
         m_out.appendTo(hasLostRace);
@@ -406,10 +410,10 @@ bool SynchronizationEmitter::tryGenerateAtomic(const ValueContext& value, Atomic
         m_out.jump(attempt);
     }
 
-    m_out.appendTo(isDone);
+    const Boxed found = previous.finish();
     didSynchronize();
     Join<Boxed> join(m_out);
-    join.add(operation == Store ? *operand : Boxed(bits));
+    join.add(operation == Store ? *operand : found);
 
     m_out.appendTo(callsFunction);
     Vector<Boxed, 4> boxedArguments;
