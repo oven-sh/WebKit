@@ -97,7 +97,8 @@ Outside of this section and the one above, "thread" means a carrier.
   It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
   waited long although every core is busy, first on spare carriers.
   It looks every 2 ms while Threads run, but *dozes* once Threads are kept apart and for 10 ms none has been started, queued, on offer or sharing a carrier. It then looks every 50 ms, or 100 if all have run for long, and an idle carrier ends its timed wait by itself.
-  New work ends the doze. So does a Thread that becomes dormant, the last running one if it waits without a timeout, and one that is woken while cores are short or carriers are many.
+  New work ends the doze. So does the last Thread to end or become dormant, and one that is woken while cores are short or carriers are many.
+  What only the monitor notices can take one such look longer: a deadlock, a long run, and that a carrier has been idle for long enough to sweep.
 
 ### Moving Threads
 

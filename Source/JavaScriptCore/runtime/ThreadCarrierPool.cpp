@@ -347,6 +347,9 @@ bool ThreadCarrierPool::trySleepUntilNews(ThreadCarrier& carrier)
 // Without access to the heap. The carrier is no longer idle afterwards.
 void ThreadCarrierPool::waitForWork(ThreadCarrier& carrier)
 {
+    // The monitor lets the root end.
+    if (m_monitorDozes.load() && m_isActive.load() && ((!m_areAllDormant.load() && findThatAllAreDormant()) || (!carrier.numberOfFibers() && !numberOfLiveThreads())))
+        wakeMonitor();
     if (carrier.m_isPrivate && isSurveySlow() && !carrier.m_unstarted.size() && trySleepUntilNews(carrier))
         return;
     ThreadWorker& worker = carrier.m_worker;
@@ -358,9 +361,6 @@ void ThreadCarrierPool::waitForWork(ThreadCarrier& carrier)
     };
 
     Survey found = look();
-    // The program may be over, or deadlocked.
-    if (!found.numberOfRunning && !found.numberOfLongRunning && carrier.m_timers.isEmpty() && m_monitorDozes.load())
-        wakeMonitor();
     if (carrier.m_unstarted.size())
         found.victim = &carrier;
     if (hasWorkFor(carrier, found))
@@ -874,7 +874,9 @@ void ThreadCarrierPool::ensureMonitorLooksAgain()
 // False if the carrier wakes the monitor when it needs it before `next`.
 bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, MonotonicTime& next)
 {
-    carrier.signalDeadlineIfDue(now);
+    // A carrier that is woken can end the doze, unlike one that wakes by itself.
+    if (!m_monitorDozes.load() || !(carrier.m_inbox.load() & ThreadCarrier::isIdleBit))
+        carrier.signalDeadlineIfDue(now);
 
     if (carrier.m_isPrivate && !m_mostThreadsKeptApart) [[unlikely]]
         carrier.m_isPrivate = false;
@@ -1189,6 +1191,7 @@ void ThreadCarrierPool::runMonitor()
     double rateOfLoss = 0;
     uint64_t startedAtLastLook = 0;
     MonotonicTime timeToDoze;
+    MonotonicTime timeOfLastBusyLook;
     bool wasAnyLongRunning = false;
     for (bool wasBusy = true; m_hasMonitor.load();) {
         if (m_scheduler.deferredErrors().timeToLook() <= MonotonicTime::now()) {
@@ -1200,7 +1203,9 @@ void ThreadCarrierPool::runMonitor()
         bool isNeeded = m_monitorIsWoken.exchange(0) && hasDozed;
         m_deadlineOfMonitor.store(MonotonicTime::infinity());
         MonotonicTime now = MonotonicTime::now();
-        bool dozes = (wasBusy || wasAnyLongRunning) && !isNeeded && timeOfLastLook >= timeToDoze;
+        if (wasBusy)
+            timeOfLastBusyLook = timeOfLastLook;
+        bool dozes = (wasBusy || wasAnyLongRunning || (hasDozed && timeOfLastLook - timeOfLastBusyLook < timeBetweenLooksWhileDozing)) && !isNeeded && timeOfLastLook >= timeToDoze;
         const bool wasToDoze = dozes;
         m_monitorDozes.store(dozes);
         if (!wasBusy || dozes) {

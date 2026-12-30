@@ -640,6 +640,7 @@ private:
     Published<uint32_t> m_numberOfSwitches;
     Published<uint64_t> m_numberOfFinishedThreads;
     Published<MonotonicTime> m_timeToTidy;
+    // Zero if it has run out of work since.
     Published<MonotonicTime> m_endOfIdling;
     PromisesOfTurns m_promises;
 

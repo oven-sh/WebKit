@@ -1788,6 +1788,7 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
         return nullptr;
     if (m_unstarted.size())
         return fiberForNewThread(m_unstarted.takeNewest());
+    m_endOfIdling = MonotonicTime();
     ++m_timesOutOfWork;
     if (!survey.victim || survey.numberOfRunning > m_pool.m_numberOfCores)
         return nullptr;
@@ -3044,9 +3045,6 @@ bool ThreadCarrier::waitForEvents(intptr_t descriptor, Seconds timeout)
     if (descriptor >= 0 && !m_client->tryWatch(descriptor, mailbox))
         timeout = std::min(timeout, 1_ms);
     if (mailbox.prepareToWaitForRing(fiber, isDormant ? &m_pool : nullptr)) {
-        // It may have been the last to keep the root alive.
-        if (isDormant)
-            m_pool.wakeMonitorIfAsleep();
         if (!timeout.isInfinity())
             addTimer(fiber, MonotonicTime::now() + timeout);
         if (isBetweenTurns) {
