@@ -481,6 +481,8 @@ JSC_DEFINE_JIT_OPERATION(operationSortCompactWithThreads, JSCell*, (JSGlobalObje
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (length > sortScratchSlotCount)
+        OPERATION_RETURN(scope, vm.m_sortScratchSentinel.get());
     auto* scratch = static_cast<JSCellButterfly*>(vm.m_cachedSortScratch.get());
     vm.m_cachedSortScratch.clear();
     if (!scratch)

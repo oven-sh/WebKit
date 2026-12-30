@@ -14805,7 +14805,8 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
     emitExitOK();
 
     BasicBlock* dispatcherBlock = allocateUntargetableBlock();
-    BasicBlock* fastBlock = allocateUntargetableBlock();
+    // With threads, ArraySortCompact tests the length itself.
+    BasicBlock* fastBlock = m_graph.usesThreads() ? dispatcherBlock : allocateUntargetableBlock();
     BasicBlock* slowBlock = allocateUntargetableBlock();
     BasicBlock* continuation = allocateUntargetableBlock();
 
@@ -14815,7 +14816,7 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
     addToGraph(Jump, OpInfo(dispatcherBlock));
     flushForTerminal();
 
-    {
+    if (dispatcherBlock != fastBlock) {
         m_currentBlock = dispatcherBlock;
         clearCaches();
         emitExitOK();
