@@ -313,8 +313,12 @@ void JITWorklist::compileOnSlot(JITWorkerSlot& slot)
 
         Ref plan = slot.m_plan.releaseNonNull();
         plan->vm()->pendingJITPlans.remove(plan.ptr());
-        plan->vm()->readyJITPlans.append(plan.ptr());
+        VM& vm = *plan->vm();
+        vm.readyJITPlans.append(plan.ptr());
         m_planCompiledOrCancelled.notifyAll();
+        // Only its own thread can install it, and that may be asleep. The lock keeps the VM alive.
+        if (threadsEnabled() && vm.isThreadVM()) [[unlikely]]
+            vm.groupMember()->carrier->request(ThreadCarrier::InstallCode);
     }
 }
 
@@ -452,6 +456,11 @@ auto JITWorklist::completeAllReadyPlansForVM(VM& vm, JITCompilationKey requested
             plan->finalize();
             plan->endSignpost();
         }
+        if (threadsEnabled() && !myReadyPlans.isEmpty()) [[unlikely]] {
+            myReadyPlans.clear();
+            Locker locker { m_lock };
+            m_planCompiledOrCancelled.notifyAll();
+        }
     }
 
 #if OS(DARWIN)
@@ -504,15 +513,16 @@ void JITWorklist::waitUntilAllPlansForVMAreReady(VM& vm)
         m_planCompiledOrCancelled.wait(m_lock);
 }
 
-void JITWorklist::waitUntilAllPlansOfGroupAreReady(VMGroup& group, Seconds patience)
+void JITWorklist::waitUntilThreadsHaveInstalledAllPlans(VMGroup& group, Seconds patience)
 {
     MonotonicTime deadline = MonotonicTime::now() + patience;
+    auto vms = group.vms();
     BlockingScope blockingScope;
     Locker locker { m_lock };
-    auto isPending = [&](auto& entry) {
-        return entry.value->stage() < JITPlanStage::Ready && entry.value->vm()->group() == &group;
+    auto isUnfinished = [](VM* vm) {
+        return vm->isThreadVM() ? !!vm->numberOfActiveJITPlans() : !vm->pendingJITPlans.isEmpty();
     };
-    while (std::ranges::any_of(m_plans, isPending)) {
+    while (std::ranges::any_of(vms, isUnfinished)) {
         if (!m_planCompiledOrCancelled.waitUntil(m_lock, deadline))
             return;
     }

@@ -1883,6 +1883,11 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
         m_isEnding = true;
         return nullptr;
     }
+#if ENABLE(JIT)
+    // If it cannot yet, it tries again at the next switch.
+    if ((requests & InstallCode) && !m_pool.m_group.tryInstallCodeWhileIdle(*m_vm))
+        m_requests.fetch_or(InstallCode);
+#endif
     if (requests & Tidy)
         tidy();
     if ((requests & (StartRequested | CheckTimers)) && m_requestedThreads.load())

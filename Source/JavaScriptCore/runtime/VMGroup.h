@@ -328,6 +328,9 @@ public:
 
     // Destroys the dead cells of the caller's heap and frees its empty blocks, until that is done or the function returns true.
     JS_EXPORT_PRIVATE void sweepWhileIdle(VM&, const ScopedLambda<bool()>& hasOtherWork);
+#if ENABLE(JIT)
+    bool tryInstallCodeWhileIdle(VM&);
+#endif
 
     // For Heap.
     void acquireAccess(VM&);

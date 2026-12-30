@@ -323,6 +323,7 @@ public:
         End = 1 << 7,
         StartRequested = 1 << 8,
         ShareAtPoll = 1 << 9,
+        InstallCode = 1 << 10,
     };
     // From any thread.
     void request(uint32_t);

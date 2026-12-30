@@ -586,17 +586,20 @@ COLD void ThreadCarrierPool::reportIfIdleRootIsInDeadlock(VM& vm)
     // An idle collection could still make a FinalizationRegistry call back.
     if (!pool.m_wasStuckAtLastLook.load()) {
 #if ENABLE(JIT)
-        // A compilation keeps cells alive, and the thread that is to install it may be blocked.
+        // A compilation keeps cells alive until it is installed.
         if (mayCompileJavaScript()) {
-            JITWorklist::ensureGlobalWorklist().waitUntilAllPlansOfGroupAreReady(*vm.group(), 1_s);
+            JITWorklist::ensureGlobalWorklist().waitUntilThreadsHaveInstalledAllPlans(*vm.group(), 1_s);
             JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm);
         }
 #endif
         vm.heap.collectNow(Sync, CollectionScope::Full);
         // The collection that cancels a plan still keeps what that inlines: see DFG::Plan::refersWeakly().
-        if (threadsUseJIT() && isStuck())
+        bool wasStuck = isStuck();
+        if (threadsUseJIT() && wasStuck) {
             vm.heap.collectNow(Sync, CollectionScope::Full);
-        return pool.m_wasStuckAtLastLook.store(isStuck());
+            wasStuck = isStuck();
+        }
+        return pool.m_wasStuckAtLastLook.store(wasStuck);
     }
     uint64_t joined = pool.findDormantThreadWithBlockedJoiner();
     uint64_t id = joined ?: scheduler.deferredErrors().findThreadWithStuckError().value_or(0);

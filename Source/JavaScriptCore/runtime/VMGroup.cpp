@@ -697,6 +697,18 @@ void VMGroup::sweepForAWhile(VM& vm)
     });
 }
 
+#if ENABLE(JIT)
+// Until then a compilation can keep alive what the thread has let go of: see DFG::Plan::refersWeakly().
+bool VMGroup::tryInstallCodeWhileIdle(VM& vm)
+{
+    SuspendLocksScope suspendLocks;
+    if (!whatMayBeDoneHere(vm, WhileBlocked::Collect))
+        return false;
+    JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm);
+    return true;
+}
+#endif
+
 void VMGroup::sweepWhileIdle(VM& vm, const ScopedLambda<bool()>& hasOtherWork)
 {
     SuspendLocksScope suspendLocks;
@@ -717,9 +729,8 @@ void VMGroup::sweepWhileIdle(VM& vm, const ScopedLambda<bool()>& hasOtherWork)
     if (!whatMayBeDoneHere(vm, WhileBlocked::Collect) || !member.m_hasGarbage.exchange(false))
         return;
 #if ENABLE(JIT)
-    // Until a compilation is installed, it can keep alive what its code refers to weakly: see DFG::Plan::refersWeakly().
     if (Options::useJIT())
-        JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm);
+        tryInstallCodeWhileIdle(vm);
 #endif
     IncrementalSweeper& sweeper = vm.heap.sweeper();
     sweeper.startSweeping(vm.heap);

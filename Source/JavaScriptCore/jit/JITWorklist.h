@@ -98,8 +98,8 @@ public:
     // worklist->waitUntilAllPlansForVMAreReady(vm);
     // worklist->completeAllReadyPlansForVM(vm);
     void completeAllPlansForVM(VM&);
-    // While no thread of the group runs. Each of them still has to install its own.
-    void waitUntilAllPlansOfGroupAreReady(VMGroup&, Seconds patience);
+    // While no Thread of the group runs: each is woken to install its own. The root's own only become ready.
+    void waitUntilThreadsHaveInstalledAllPlans(VMGroup&, Seconds patience);
 
     void cancelAllPlansForVM(VM&);
 
