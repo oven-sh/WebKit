@@ -376,7 +376,7 @@ That look cannot tell whose append has raised the length, so none takes back wha
 ## Listing and copying properties
 
 `Object.keys()`, `values()`, `entries()`, `assign()`, `getOwnPropertyDescriptors()` and spread hold the lock of what they read, so they
-see the keys of one moment unless they run a getter, a setter or a trap. `for`-`in` lists the object's own keys that way, and then each prototype's. The
+see the keys of one moment unless they run a getter, a setter or a trap. In a compiled program that moment can be halfway through another thread's `assign()` to the object. `for`-`in` lists the object's own keys that way, and then each prototype's. The
 list is cached only if the prototypes have the same structures before and after, and no poly proto one has changed meanwhile. Compiled code finds the cached keys of a compiled object without the lock,
 and uses them only if the object is then unlocked, has no other owner that can be in a section (`quietOwners`), and still has that structure and order word. A step of `for`-`in` only has to notice
 deletions, which set the held bit, so it does not test the owner. An order word can change and change back, so a list with a compiled prototype in it is
@@ -667,7 +667,8 @@ It waits for nothing. A Thread that is running, or in a system call without a `B
 
 The native functions of `Array.prototype` lock an array for the whole call, and so do spread and `Array.from()`. One that changes
 the array is an atomic step. One that reads it sees no such step half done, but can see single elements being overwritten. Both
-end where JavaScript could run: at a callback, an accessor, the conversion of an object, or a hole that is looked up in a module namespace or an exotic object of the host. The functions that take a callback,
+end where JavaScript could run: at a callback, an accessor, the conversion of an object, or a hole that is looked up in a module namespace or an exotic object of the host.
+`globalThis` counts as one: with it among the prototypes, another thread can see a length in between when `unshift()` or `splice()` adds to an array that ends in a hole. The functions that take a callback,
 `for`-`of`, and any function on an object that is not an array are the sequences of property accesses that the specification gives.
 Threads that share an array iterator get each index once.
 In compiled code `join()`, `new Set()` and the constructors of typed arrays read the elements twice, under the exclusive lock. If they find a lock bit set, they work on a
