@@ -769,6 +769,9 @@ private:
     uint64_t m_startedAtLastLook { 0 };
     unsigned m_copiesAtLastLook { 0 };
     MonotonicTime m_endOfCredit;
+    int m_clock { 0 };
+    Seconds m_cpuAtLastLook, m_lostSinceTaken;
+    MonotonicTime m_timeOfCPU;
 
     // Under the pool's lock.
     RefPtr<Thread> m_nativeThread;

@@ -25,6 +25,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
+#define KNOB(name, usual) ([] { static const unsigned value = getenv(name) ? strtol(getenv(name), nullptr, 10) : usual; return value; }())
 static constexpr Seconds timeToSpin = 40_us;
 
 // Those that the pools of the process have beyond their spare carriers.
@@ -661,6 +662,7 @@ NEVER_INLINE void ThreadCarrierPool::runNativeThread(ThreadCarrier& carrier, con
     {
         JSLockHolder apiLocker(vm);
         vm.ensureTerminationException();
+        RELEASE_ASSERT(!pthread_getcpuclockid(pthread_self(), &carrier.m_clock));
         carrier.m_vm = &vm;
         carrier.m_member = &member;
         member.carrier = &carrier;
@@ -1012,15 +1014,29 @@ COLD bool ThreadCarrierPool::updateBacklog(MonotonicTime now)
     for (ThreadCarrier* carrier : carriers()) {
         MonotonicTime& end = carrier->m_endOfCredit;
         Seconds sinceTaken = carrier->m_sightingOfTaken.age(carrier->m_numberOfThreadsTakenInTurn, now);
-        if (unsigned copies = copiesOf(carrier), before = std::exchange(carrier->m_copiesAtLastLook, copies); copies > before && sinceTaken < mostSlicesOfWarmUp * slice)
-            end = std::max(end, std::min(std::max(end, now) + (copies - before) * slice, now + patience));
+        bool isWaiting = (carrier->m_inbox.load() & (ThreadCarrier::isIdleBit | ThreadCarrier::isInEventLoopBit)) || (carrier->m_isStuck && carrier->isInBlockingCall());
+        if (!sinceTaken)
+            carrier->m_lostSinceTaken = 0_s;
+        if (MonotonicTime last = std::exchange(carrier->m_timeOfCPU, { }); KNOB("CPU", 0) && m_hasBacklog && !isWaiting && !carrier->isRoot() && carrier->m_hasVM) {
+            timespec time;
+            RELEASE_ASSERT(!clock_gettime(carrier->m_clock, &time));
+            Seconds cpu { time.tv_sec + time.tv_nsec / 1e9 };
+            Seconds used = cpu - std::exchange(carrier->m_cpuAtLastLook, cpu);
+            // A native call can wait without using any.
+            Seconds lost = last ? std::max(0_s, std::min(now - last - used, sinceTaken * KNOB("CAP", 90) / 100 - carrier->m_lostSinceTaken)) : 0_s;
+            if (carrier->m_worksOffBacklog)
+                end += lost;
+            carrier->m_lostSinceTaken += lost;
+            carrier->m_timeOfCPU = now;
+        }
+        if (unsigned copies = copiesOf(carrier), before = std::exchange(carrier->m_copiesAtLastLook, copies); copies > before && sinceTaken - carrier->m_lostSinceTaken < mostSlicesOfWarmUp * slice)
+            end = std::max(end, std::min(std::max(end, now) + (copies - before) * slice, now + KNOB("FIRST", 50) * slice));
         uint64_t finished = carrier->m_numberOfFinishedThreads;
         Seconds sinceEnd = carrier->m_sightingOfEnds.age(finished, now);
         bool isLikelyToEnd = std::min(sinceEnd, now - m_startOfBacklog) < patience;
         if (!sinceTaken && finished && isLikelyToEnd)
-            end = std::max(end, now + std::min(mostCopies, mostSlicesOfCredit) * slice);
+            end = std::max(end, now + std::min(mostCopies, KNOB("MAX", 150)) * slice);
 
-        bool isWaiting = (carrier->m_inbox.load() & (ThreadCarrier::isIdleBit | ThreadCarrier::isInEventLoopBit)) || (carrier->m_isStuck && carrier->isInBlockingCall());
         // The starter takes its newest Thread, and may never get to the oldest.
         bool works = m_hasBacklog && now < end && !isWaiting && !carrier->isRoot() && carrier->m_index != m_indexOfLastStarter;
         if (works != carrier->m_worksOffBacklog)
@@ -1078,7 +1094,11 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
         }
     }
     Seconds slice = Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
-    bool threadsEnd = m_sightingOfFinished.age(finished, now) < slicesUntilOverdue * slice;
+    double perCore = 0;
+    for (ThreadCarrier* carrier : KNOB("LOAD", 0) ? carriers().subspan(1) : carriers().first(0))
+        perCore += !carrier->m_hasVM || (carrier->m_inbox.load() & (ThreadCarrier::isIdleBit | ThreadCarrier::isInEventLoopBit)) || carrier->isInBlockingCall() ? 0 : (carrier->m_firstReady ? carrier->m_numberOfFibers.get() : 1.0) / width();
+    perCore = std::clamp<double>(perCore, 1, KNOB("LCAP", 10));
+    bool threadsEnd = m_sightingOfFinished.age(finished, now) < slicesUntilOverdue * slice * perCore;
     // Nobody is preempted for these.
     unsigned stalledOffers = 0;
     for (ThreadCarrier* carrier : m_keepsThreadsApart && survey.numberOfOffers ? carriers() : carriers().first(0)) {
@@ -1088,7 +1108,7 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
     threadsEnd &= !stalledOffers;
     if (threadsEnd || !(survey.numberOfUnstarted || stalledOffers))
         m_numberOfOverdueStarts = 1;
-    Seconds patience = (threadsEnd ? slicesUntilOverdueIfThreadsEnd : slicesUntilOverdue) * slice;
+    Seconds patience = (threadsEnd ? slicesUntilOverdueIfThreadsEnd : slicesUntilOverdue * perCore) * slice;
     bool canStartByItself = !isFull(survey) && survey.numberOfRunning < m_numberOfCores;
     if (now - m_timeOfLastOverdueStart < patience || m_numberOfStartingCarriers || isTerminating())
         return;
