@@ -11347,6 +11347,13 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 if (status.state() != GetByStatus::Simple
                     || status.numVariants() != 1
                     || status[0].structureSet().size() != 1) {
+#if USE(BUN_JSC_ADDITIONS)
+                    if (threadsEnabled() && uid == Identifiers::asyncContextPrivateName().impl()) [[unlikely]] {
+                        addToGraph(Phantom, get(bytecode.m_scope));
+                        set(bytecode.m_dst, addToGraph(GetAsyncContextOfThread, weakJSConstant(globalObject->m_asyncContextData.get())));
+                        break;
+                    }
+#endif
                     auto* data = m_graph.m_getByIdData.add(GetByIdData { identifier, CacheType::GetByIdSelf });
 #if USE(BUN_JSC_ADDITIONS)
                     data->m_throwsIfAbsent = getPutInfo.resolveMode() == ThrowIfNotFound;

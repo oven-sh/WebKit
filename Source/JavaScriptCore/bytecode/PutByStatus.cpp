@@ -270,10 +270,6 @@ PutByStatus PutByStatus::computeForPropertyInlineCache(const ConcurrentJSLocker&
             }
 
             case AccessCase::CustomAccessorSetter: {
-                // It needs the lock of the receiver.
-                if (threadsEnabled())
-                    return PutByStatus(JSC::slowVersion(summary), *propertyCache);
-
                 auto conditionSet = access.conditionSet();
                 if (!conditionSet.isStillValid())
                     continue;
