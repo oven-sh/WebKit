@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--gcMaxHeapSize=1000000", "--scribbleFreeCells=1", "--verifyGC=1")
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--gcMaxHeapSize=1000000", "--scribbleFreeCells=1", "--verifyGC=1", "--verifySoloMarking=1")
 load("./resources/harness.js", "caller relative");
 
 // Every collection here is started by an allocation, so a thread conducts it and the others visit their own roots.
