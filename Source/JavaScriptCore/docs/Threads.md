@@ -151,6 +151,7 @@ How Threads are started would not tell: a bundler starts one whenever it has rea
 - **Credit.** Any other carrier *works off* the backlog while it runs and has credit. Each function that it copies in a Thread's first second adds a time slice, up to 100 ms. Taking the next Thread, after one has ended
   or as the backlog begins, sets it to a slice for each copy of the fullest VM, up to 300 ms. A Thread that spins until another has started earns none.
 - Such a carrier is neither stuck for running long nor engrossed. While there is one for each core and nothing is on offer, no Thread is overdue. One that blocks is replaced as ever.
+  It takes more if Threads do not end: one for each carrier that is out of credit and has ended no Thread during the backlog, less one for each Thread that has ended.
 - What is queued on a carrier that neither is the starter nor works off the backlog is *left behind*. Thieves prefer it, and it still becomes overdue, after a second and one at a time.
 - The first 16 Threads that are started after some input, or in a timer's turn, are *urgent* if the first finds a queue, which holds up to 128 such. They get three of four turns on the carriers that run anyway, and at most three pass the oldest of their queue. If none has been taken for 20 ms, the first is overdue,
   unless more than 64 wait or no other is ahead. They go first for as long again as the backlog has lasted, up to two seconds.
@@ -160,13 +161,14 @@ How Threads are started would not tell: a bundler starts one whenever it has rea
 Any other Thread waits for all that are ahead of it. A request that awaits something waits for those that others start meanwhile. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
 Threads that each take longer than that still get a VM each, and so may those of several starters.
 
-What loses by it is a rare request to an overloaded process, and a Thread behind others that never end. The last two rows have to be fixed before the JIT is the default.
+What loses by it is a rare request to an overloaded process, and a Thread behind others that never end. The last two rows have to be fixed before the JIT ships as the default.
 
 | What waits | Without backlogs | With |
 | --- | --- | --- |
 | A rare Fastify request that starts 20 Threads behind 256 jobs: the median, and the slowest | 20 ms, 1.4 s | 55 ms, 0.7 s |
 | A rare request beside 8 long ones, in the first 5 s of load | 82 ms | 303 ms |
-| The last of 64 busy Threads that never end, on one core, and on four | 0.5 s, 0.55 s | 6.7 s, 1.8 s |
+| The last of 64 busy Threads that never end, on one core, and on four | 0.5 s, 0.55 s | 2 s, 1 s |
+| The same while a timer keeps starting Threads that do end | 0.9 s, 0.5 s | 7 s, 3 s |
 | 64 Threads of a timer that spin until 300 older jobs have run, on four cores | 0.4 s | 6.5 s |
 
 Spinning Threads that pass those they wait for take the cores from them. If only a remainder spins, its turns make that 2.7 s instead of 0.45 s, and on one core 18 s instead of 1.5 s. `Atomics.wait()` does not have this cost.
