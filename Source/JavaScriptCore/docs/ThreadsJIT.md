@@ -272,7 +272,8 @@ a loop whose only shared access is one load sees a write as late as a [burst](Th
 The estimates below were too low. They had overwrites in the cell as plain stores, loads out of order, and the ordinary inline caches and runtime. As built, with flags at the invalidation points and before B3 had its fences,
 one Thread took 1.82 times the ordinary JIT's time on 19 programs of JetStream 2. Leaving out one cost after another gave 1.70 (a `nop` for each flag), 1.65 (plain stores), 1.35 (no order), 1.26 (no writes) and 1.19 (no polls or points).
 
-The last column is the worst of those programs. A numeric loop can lose far more unless it has its [reads in front](Threads.md#reads-in-front-of-a-strip), because each field and row on the way to a value is loaded for each use: up to 7 times for `this.data[i][j]`.
+The last column is the worst of those programs. A numeric loop can lose far more, because each field and element on the way to a value is loaded for each use: `o.a[i] += o.b[i] * 2` on `Float64Array`s takes about 4 times as long,
+and the decompositions of ml-matrix, whose `get()` is `this.data[i][j]`, about 7 times. Reading the arrays into variables in front of the loop avoids most of that.
 
 The ordinary FTL was made to pay each cost, on Linux x86-64. The times are after warming up. The first two columns are good to about 2%, and the mean of 18 programs of JetStream 2 to 1%.
 
@@ -493,8 +494,6 @@ If the butterfly was not hoisted, that is compared too. The write barrier stays.
 
 - **A hold is only a cache.** Each store asks for it, so any code may release all holds, and must before it waits for another thread. The operations of reads and writes do. So does a `ReleaseHolds`
   on each way out of the strip and in each block that may allocate or lock in another way, and so does an OSR exit. If every turn gets to such a block, the stores are writes.
-- A strip with [reads in front](Threads.md#reads-in-front-of-a-strip) also holds the arrays that it reads, if their butterflies are hoisted. One comparison then stands for the held bit, the butterfly and both looks at the length.
-  A read that gets no hold exits, and the loop is compiled again without such holds. So is one that keeps needing the operation for arrays below 256 elements.
 - An array is held in line by the thread's tag, or by the shared bit if the thread need not fence. Otherwise an operation adopts it or sets that bit. If `LoopHolds` refuses, it makes that one store under the lock.
 
 ## Built-in objects

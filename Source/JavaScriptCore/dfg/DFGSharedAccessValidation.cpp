@@ -16,7 +16,6 @@
 #include "DFGPhiChildren.h"
 #include "JSCInlines.h"
 #include "JSLexicalEnvironment.h"
-#include <wtf/GraphNodeWorklist.h>
 
 namespace JSC::DFG {
 
@@ -200,7 +199,6 @@ public:
         if (m_graph.m_form == SSA) {
             findPublishedArrays();
             findGuesses();
-            validateReadsInFront();
         }
 
         Vector<std::optional<State>> atHead(m_graph.numBlocks());
@@ -214,17 +212,11 @@ public:
         while (!worklist.isEmpty()) {
             BasicBlock* block = worklist.takeLast();
             m_state = *atHead[block->index()];
-            m_block = block;
             for (Node* node : *block)
                 execute(node);
             for (BasicBlock* successor : block->successors()) {
                 auto& state = atHead[successor->index()];
-                State passed = m_state;
-                if (frontOf(block) && !frontOf(successor)) {
-                    passed.loadsBehindPoint = passed.hasPoint ? bytecodeOf(block->terminal()) : CodeOrigin();
-                    passed.hasPoint = false;
-                }
-                if (State met = passed.meet(state.value_or(passed)); state != met) {
+                if (State met = m_state.meet(state.value_or(m_state)); state != met) {
                     state = met;
                     worklist.append(successor);
                 }
@@ -234,7 +226,6 @@ public:
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             if (atHead[block->index()]) {
                 m_state = *atHead[block->index()];
-                m_block = block;
                 validateBlock(block);
             }
         }
@@ -300,41 +291,6 @@ private:
             for (Node* node : *block) {
                 if (node->op() == CheckReload && node->child2()->origin.semantic == node->origin.semantic && node->child2()->origin.forExit != node->origin.forExit)
                     m_guesses.add(node->child2().node());
-            }
-        }
-    }
-
-    BasicBlock* frontOf(BasicBlock* block) { return m_graph.m_sharedHeap.blocksBehindReads.get(block); }
-
-    void validateReadsInFront()
-    {
-        m_graph.initializeNodeOwners();
-        for (auto& entry : m_graph.m_sharedHeap.blocksBehindReads) {
-            Vector<Node*> arraysOfRows;
-            auto mayHaveRowInFront = [&](Node* array) { return arraysOfRows.contains(array) || (!arraysOfRows.isEmpty() && frontOf(array->owner) == entry.value); };
-            for (Node* node : *entry.value) {
-                m_guesses.add(node);
-                if (node->op() == GetByVal && node->flags() & NodeIsReload)
-                    arraysOfRows.append(m_graph.child(node, 0).node());
-            }
-
-            GraphNodeWorklist<Node*> steering;
-            for (Node* node : *entry.key) {
-                if (accessesOverlap(m_graph, node, NamedProperties) || accessesOverlap(m_graph, node, ScopeProperties) || accessesOverlap(m_graph, node, Absolute) || (accessesOverlap(m_graph, node, IndexedContiguousProperties) && mayHaveRowInFront(m_graph.child(node, 0).node())))
-                    DFG_CRASH(m_graph, node, "A place that is read in front of a strip may be accessed in it"_s);
-                if (node->isTerminal() || node->op() == ArithMin || node->op() == ArithMax)
-                    m_graph.doToChildren(node, [&](Edge edge) { steering.push(edge.node()); });
-                else if (node->op() == GetByVal || node->op() == PutByVal || node->op() == PutByValDirectResolved)
-                    steering.push(m_graph.child(node, 1).node());
-            }
-            while (Node* node = steering.pop()) {
-                if (frontOf(node->owner) != entry.value)
-                    continue;
-                if (Access(m_graph, node).isShared)
-                    DFG_CRASH(m_graph, node, "A load steers a strip that has reads in front"_s);
-                if (node->op() == Phi)
-                    m_phiChildren->forAllIncomingValues(node, [&](Node* value) { steering.push(value); });
-                m_graph.doToChildren(node, [&](Edge edge) { steering.push(edge.node()); });
             }
         }
     }
@@ -424,7 +380,7 @@ private:
             bool isPlainLoad = !access.header && (!node->hasArrayMode() || node->op() == GetArrayLength || writesOverlap(m_graph, node, MiscFields)) && !hasVisibleEffect(node);
             m_state.loadsBehindPoint = isPlainLoad && hasPointFor(node) ? bytecodeOf(node) : CodeOrigin();
             m_state.lastAccess = node;
-            m_state.hasPoint &= !!frontOf(m_block);
+            m_state.hasPoint = false;
             m_state.butterflies.clear();
             if (Node* butterfly = butterflyOf(node); butterfly && node->op() != GetByVal && node->op() != GetArrayLength)
                 m_state.butterflies.append(butterfly);
@@ -552,12 +508,12 @@ private:
                 break;
             case GetByVal:
             case GetArrayLength:
-                if (Node* butterfly = butterflyOf(node); butterfly && !isAllocation(m_graph.child(node, 0).node()) && !m_graph.m_sharedHeap.slotsOfHeldReads.contains(node)) {
+                if (Node* butterfly = butterflyOf(node); butterfly && !isAllocation(m_graph.child(node, 0).node())) {
                     Node* last = m_state.lastAccess;
                     bool isBehindLength = node->op() == GetByVal && last && last->op() == GetArrayLength && butterflyOf(last) == butterfly;
                     require(m_state.butterflies.contains(butterfly) || (isBehindLength && last->origin.semantic == node->origin.semantic), node, "A butterfly is used behind another shared access"_s);
                     if (node->op() == GetByVal && m_graph.m_form == SSA && node->arrayMode().permitsBoundsCheckLowering())
-                        require(isBehindLength || (m_guesses.contains(node) && !(node->flags() & NodeIsReload)), node, "A length is used behind another shared access"_s);
+                        require(isBehindLength, node, "A length is used behind another shared access"_s);
                 }
                 break;
             default:
@@ -570,7 +526,6 @@ private:
     }
 
     State m_state;
-    BasicBlock* m_block { nullptr };
     std::optional<PhiChildren> m_phiChildren;
     HashSet<Node*> m_published;
     HashSet<Node*> m_guesses;

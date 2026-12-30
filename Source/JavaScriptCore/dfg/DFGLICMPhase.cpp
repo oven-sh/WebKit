@@ -500,7 +500,7 @@ private:
             needsReload = node->flags() & NodeIsReload || readsOverlap(m_graph, node, data.observedTwice);
             // The value takes a register for the whole loop, so it has to save more than a test.
             bool savesEnough = node->hasDoubleResult() ? data.callsMathFunction : node->op() != GetByVal && node->prediction() & SpecTypedArrayView;
-            if (needsReload ? !(savesEnough || node->flags() & NodeIsInvariantRead) || !SharedHeap::mayCompareWithOlderValue(m_graph, node) : SharedHeap::needsRetest(m_graph, node, m_graph.numChildren(node) ? m_graph.child(node, 0) : Edge())) {
+            if (needsReload ? !savesEnough || !SharedHeap::mayCompareWithOlderValue(m_graph, node) : SharedHeap::needsRetest(m_graph, node, m_graph.numChildren(node) ? m_graph.child(node, 0) : Edge())) {
                 dataLogLnIf(verbose, "    Not hoisting ", node, " because another thread can change what it reads.");
                 return tryHoistChecks();
             }
