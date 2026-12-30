@@ -536,7 +536,7 @@ bool ordinarySetSlow(JSGlobalObject* globalObject, JSObject* object, PropertyNam
             return true;
     }
 #endif
-    CellLocker threadLocker { objectToLock(receiver) };
+    CellLocker threadLocker { receiverToLock(receiver) };
     PropertyDescriptor ownDescriptor;
     if (object->type() != ProxyObjectType) {
         object->getOwnPropertyDescriptor(globalObject, propertyName, ownDescriptor);
@@ -774,15 +774,21 @@ static StoreToLockedProto classifyStoreToLockedProto(VM& vm, JSObject* object, P
     }
 }
 
-// A native setter may define the property on its receiver. That is one step with the lookup, also through a proxy without a trap for it.
-static NEVER_INLINE bool isUnlockedTargetOfReceiver(JSObject* object, const PutPropertySlot& slot)
+const JSCell* targetOfReceiverToLock(JSCell* proxy)
 {
-    return isThisValueAltered(slot, object) && slot.thisValue().isObject() && targetToLock(asObject(slot.thisValue())) == object && !ThreadLocks::holdsExclusively(ThreadLocks::wordOf(object));
+    return objectBehindProxies(asObject(proxy));
+}
+
+// A native setter may lock its receiver and define the property. That is one step with the lookup, so it must not back off for a proxy.
+static NEVER_INLINE bool isUnlockedProxy(JSValue receiver)
+{
+    return receiver.inherits<ProxyObject>() && !ThreadLocks::holdsExclusively(ThreadLocks::wordOf(receiver.asCell()));
 }
 
 ALWAYS_INLINE bool JSObject::putInlineSlowImpl(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
-    CellLocker threadLocker { receiverToLock(slot, this) };
+    const JSCell* lockedReceiver = receiverToLock(slot, this);
+    CellLocker threadLocker { lockedReceiver };
     ASSERT(!parseIndex(propertyName));
 
     VM& vm = globalObject->vm();
@@ -826,7 +832,7 @@ ALWAYS_INLINE bool JSObject::putInlineSlowImpl(JSGlobalObject* globalObject, Pro
         unsigned attributes;
         PutValueFunc customSetter = nullptr;
         GetterSetter* accessor = nullptr;
-        SharedCellLocker holderLocker { obj == receiverToLock(slot, this) ? nullptr : obj };
+        SharedCellLocker holderLocker { obj == lockedReceiver ? nullptr : obj };
         structure = obj->structure();
         PropertyOffset offset = structure->getForLockedObject(vm, propertyName, attributes);
         if (isValidOffset(offset)) {
@@ -866,10 +872,8 @@ ALWAYS_INLINE bool JSObject::putInlineSlowImpl(JSGlobalObject* globalObject, Pro
                 if (!customSetter)
                     return false;
                 ASSERT(customSetter);
-                if (threadsEnabled() && isUnlockedTargetOfReceiver(this, slot)) [[unlikely]] {
-                    // The target before the proxy, as Object.assign() locks them.
-                    SuspendLocksScope suspendLocks;
-                    CellLocker targetLocker { this };
+                if (threadsEnabled() && isUnlockedProxy(slot.thisValue())) [[unlikely]] {
+                    CellLocker proxyLocker { slot.thisValue().asCell() };
                     RELEASE_AND_RETURN(scope, putInlineSlow(globalObject, propertyName, value, slot));
                 }
                 // FIXME: We should only be caching these if we're not an uncacheable dictionary:
@@ -996,7 +1000,7 @@ bool JSObject::definePropertyOnReceiver(JSGlobalObject* globalObject, PropertyNa
         receiver = defineTarget;
     RETURN_IF_EXCEPTION(scope, false);
 #endif
-    CellLocker threadLocker { receiver };
+    CellLocker threadLocker { targetToLock(receiver) };
     // The steps as the specification has them, in which the receiver's [[DefineOwnProperty]] decides: the shortcuts below put.
     if (receiver->structure()->isImmutableProperty(propertyName.uid())) [[unlikely]] {
         // Same policy as in putInlineSlow(), where the store starts at the receiver.

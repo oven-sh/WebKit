@@ -234,7 +234,7 @@ that holds the lock of a cell X this means:
    watchpoint could. That happens only if no thread of the cycle can read or back off from cells alone. An `EngineLock` whose holder
    waits to change a cell is lent first, then a `SharedStateLock`, then the earlier of two `EngineLock`s. A reader of a cell goes
    before a reader of the engine's state. So the tables stay as they are while their holder only reads cells, which a walk in front of `ChainDependents::add()` rests on.
-5. A call to JavaScript, a native setter reached through a proxy, a `BlockingScope` and stopping the other threads let go of everything. So what may stop them, as the first
+5. A call to JavaScript, a `BlockingScope` and stopping the other threads let go of everything. So what may stop them, as the first
    indexed accessor of a prototype does, comes before X is read or is followed by the same checks again. `WhileBlocked::Collect` keeps
    the locks, and a synchronous collection under one is only requested.
 6. The waiters do not see a plain `WTF::Lock`. Under one, take none of these locks and allocate no cell.
@@ -329,8 +329,10 @@ and uses them only if the object is then unlocked, has no other owner that can b
 deletions, which set the held bit, so it does not test the owner. An order word can change and change back, so a list with a compiled prototype in it is
 cached only after each object has been listed again under its own lock.
 
-A store to a data property through a `Proxy` can tear another thread's `Object.assign()` to that proxy. The store locks the proxy and then its target,
-and `assign()` the other way round, so it may back off halfway (rule 2 of "Locks").
+A store whose receiver is a `Proxy` locks the object behind it before the lookup (`receiverToLock()`), as `assign()` does.
+A native setter may lock the proxy too. That can back off (rule 2 of "Locks"), since class fields and compiled stores and deletions lock a proxy before its target.
+So a store that finds one takes that lock itself and looks again, from the last object on its way that has a `put()` of its own. If that is not the target, or the target is compiled, the setter can overwrite a definition.
+Other threads can see an `assign()` to a proxy half done if it reaches such a setter, or is compiled.
 
 Other holders of the shared lock can add integer keys, by filling holes, and so can JIT code if the object is `SharedRead`. So a reader that has passed a hole counts the elements again (`recountElementsWithThreads()`),
 and starts over if there are more. `assign()` cannot take back its stores, so it looks for such holes first, and collects the elements or lists the keys if there are any.
@@ -391,10 +393,12 @@ These races remain:
 - Behind such an object, another thread's deletion can be undone or cause an exception, and an accessor that it defines is only sure to stay if it took the place of a value.
 - While the getter of a custom value runs for a definition, another thread's store is missed if a native setter takes it and leaves the property as it is.
 - A store can undo another thread's deletion or redefinition if its receiver passes definitions on, or is a proxy that lets go of the lock for a `getOwnPropertyDescriptor` or `defineProperty` trap or for the lookup of one.
+  It can also be refused instead of calling a new setter.
 - The check after a `set` trap is a step of its own. It throws if another thread has made the property permanent and given it another read-only value or no setter.
   The stop after a store to a configurable element of a prototype makes that more likely, once in a realm.
-- A store through a proxy looks at the target and its prototypes in a step of its own. If another thread then defines a setter, the store is refused.
-  If it deletes a property that hid an inherited setter or read-only property, the store adds that property again.
+- A store through a proxy looks again only at the target after the getter of a custom value or the callback of a lazy static property. The same goes for the stop for a compiled field if `hasNoTraps()` fails for a handler:
+  it has `undefined` or `null` as its `getOwnPropertyDescriptor` or `defineProperty`, or is or inherits from a proxy or a global object.
+  If another thread has defined a setter, the store is refused. If it has deleted a property that hid an inherited setter or read-only property, the store adds that property again.
 
 ## Strings and symbols
 
