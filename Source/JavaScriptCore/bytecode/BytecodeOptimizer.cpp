@@ -1990,7 +1990,8 @@ struct BytecodeOptimizerAccess::Mapper {
         }
     }
 
-    VirtualRegister operator()(BytecodeOperandName name, VirtualRegister r)
+    // Inlined for each operand of each opcode, this takes 90 KB.
+    NEVER_INLINE VirtualRegister operator()(BytecodeOperandName name, VirtualRegister r)
     {
         return optimizer.physicalRegister(logical(name, r));
     }
