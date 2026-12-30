@@ -9306,8 +9306,8 @@ IGNORE_CLANG_WARNINGS_END
         auto hold = m_graph.m_sharedHeap.holdsOfStores.getOptional(m_node);
         if (!hold) {
             if (m_isInWrite) {
-                speculate(UnstableButterfly, noValue(), nullptr, m_out.testNonZero32(m_out.load32(object, m_heaps.JSCell_usefulBytes), m_out.constInt32(ElementAssembler::bitsAgainstOverwriting(shape))));
-                speculate(UnstableButterfly, noValue(), nullptr, m_out.notEqual(m_out.loadPtr(object, m_heaps.JSObject_butterfly), butterfly));
+                speculate(m_graph.m_sharedHeap.exitForOtherButterfly, noValue(), nullptr, m_out.testNonZero32(m_out.load32(object, m_heaps.JSCell_usefulBytes), m_out.constInt32(ElementAssembler::bitsAgainstOverwriting(shape))));
+                speculate(m_graph.m_sharedHeap.exitForOtherButterfly, noValue(), nullptr, m_out.notEqual(m_out.loadPtr(object, m_heaps.JSObject_butterfly), butterfly));
             }
             speculate(OutOfBounds, noValue(), nullptr, m_out.aboveOrEqual(index, m_out.load32(butterfly, m_heaps.Butterfly_publicLength)));
             m_out.store(value, m_out.baseIndex(heap, butterfly, extendedIndex));
@@ -9362,7 +9362,7 @@ IGNORE_CLANG_WARNINGS_END
                 callOperation(state->vm(), registersLiveUpToExit(params, firstExitArgument), jit, nullptr, operationHoldAndOverwriteElement, scratchGPR, vmGPR, arrayGPR, butterflyGPR, indexGPR, scratchGPR, CCallHelpers::TrustedImm32(hold.slot << 8 | shape));
                 jit.branch32(CCallHelpers::Equal, scratchGPR, CCallHelpers::TrustedImm32(ExitKindUnset)).linkTo(done, &jit);
                 auto isOutOfBounds = jit.branch32(CCallHelpers::Equal, scratchGPR, CCallHelpers::TrustedImm32(OutOfBounds));
-                descriptor->emitOSRExit(*state, UnstableButterfly, origin, jit, params, nodeIndex, firstExitArgument);
+                descriptor->emitOSRExit(*state, state->graph.m_sharedHeap.exitForOtherButterfly, origin, jit, params, nodeIndex, firstExitArgument);
                 isOutOfBounds.link(&jit);
                 descriptor->emitOSRExit(*state, OutOfBounds, origin, jit, params, nodeIndex, firstExitArgument);
             });
@@ -9406,7 +9406,7 @@ IGNORE_CLANG_WARNINGS_END
             });
         }
         LValue current = m_out.loadPtr(object, m_heaps.JSObject_butterfly);
-        speculate(UnstableButterfly, noValue(), nullptr, m_out.notEqual(current, lowStorage(m_node->child2())));
+        speculate(m_graph.m_sharedHeap.exitForOtherButterfly, noValue(), nullptr, m_out.notEqual(current, lowStorage(m_node->child2())));
     }
 
     COMPILE_FOR_SIZE void compileAccessSharedElements()
@@ -13511,7 +13511,7 @@ IGNORE_CLANG_WARNINGS_END
     void compileCheckReload()
     {
         auto bitsOf = [&](Edge edge) { return edge->hasDoubleResult() ? m_out.bitCast(lowDouble(edge), Int64) : lowJSValue(edge); };
-        speculate(BadConstantValue, noValue(), nullptr, m_out.notEqual(bitsOf(m_node->child1()), bitsOf(m_node->child2())));
+        speculate(FailedReload, noValue(), nullptr, m_out.notEqual(bitsOf(m_node->child1()), bitsOf(m_node->child2())));
     }
 
     void compileStripGoesOn()
@@ -18064,17 +18064,7 @@ IGNORE_CLANG_WARNINGS_END
         if (m_node->child2().useKind() != UntypedUse)
             speculate(m_node->child2());
 
-        Vector<ValueFromBlock, 4> results;
-        if (!m_node->child3()) {
-            LBasicBlock ropeCase = m_out.newBlock();
-            LBasicBlock resolvedCase = m_out.newBlock();
-            m_out.branch(isRopeString(key, m_node->child2()), unsure(ropeCase), unsure(resolvedCase));
-            m_out.appendTo(ropeCase);
-            results.append(m_out.anchor(vmCall(Int64, operationFindRopeInSharedTable, weakPointer(globalObject), map, key)));
-            m_out.jump(done);
-            m_out.appendTo(resolvedCase);
-        }
-        LValue hash = m_node->child3() ? lowInt32(m_node->child3()) : mapHashString(key, m_node->child2());
+        LValue hash = lowInt32(m_node->child3());
 
         // Get the JSCellButterfly first.
         LValue mapStorage = m_out.loadPtr(map, m_heaps.JSSet_storage);
@@ -18255,8 +18245,7 @@ IGNORE_CLANG_WARNINGS_END
 
         // Done.
         m_out.appendTo(done, lastNext);
-        results.appendList({ entryValueResult, slowPathResult, notPresentResult });
-        setStorage(m_out.phi(Int64, results));
+        setStorage(m_out.phi(Int64, entryValueResult, slowPathResult, notPresentResult));
     }
 
     void compileMapGet()

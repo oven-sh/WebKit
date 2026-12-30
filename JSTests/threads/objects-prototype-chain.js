@@ -88,6 +88,7 @@ testCache("return o + ''", () => ({ }), p => { p[Symbol.toStringTag] = "New"; },
         const prototype = { ["unique" + i]: 0, toString: () => "old" };
         const object = Object.create(prototype);
         shouldBe(`${object}`, "old");
+        assert(describe(prototype).includes("(Watched)"), "the conversion has not been cached");
         return { prototype, object };
     }));
     inLockstep(3, cases, (item, thread) => {

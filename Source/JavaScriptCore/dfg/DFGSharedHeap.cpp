@@ -95,6 +95,12 @@ bool needsRetest(Graph& graph, Node* node, Edge edge)
     }
 }
 
+bool usesReloads(Graph& graph)
+{
+    // The exits of code for a loop's entry are never tallied.
+    return graph.m_plan.mode() != JITCompilationMode::FTLForOSREntry && !graph.hasGlobalExitSite(CodeOrigin(BytecodeIndex(0)), FailedReload);
+}
+
 bool mayCompareWithOlderValue(Graph& graph, Node* node)
 {
     switch (node->op()) {
@@ -110,8 +116,7 @@ bool mayCompareWithOlderValue(Graph& graph, Node* node)
     default:
         return false;
     }
-    // The exits of code for a loop's entry are never tallied.
-    if (node->flags() & NodeIsReload || !node->origin.exitOK || graph.hasExitSite(node, BadConstantValue) || graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry)
+    if (node->flags() & NodeIsReload || !node->origin.exitOK || !usesReloads(graph))
         return false;
     return node->hasDoubleResult() || (node->hasJSResult() && node->prediction() & SpecCell && isCellOrOtherSpeculation(node->prediction() & ~SpecEmpty));
 }

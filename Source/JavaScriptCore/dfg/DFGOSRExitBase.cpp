@@ -40,6 +40,11 @@ void OSRExitBase::considerAddingAsFrequentExitSite(CodeBlock* profiledCodeBlock,
     if (!exitKindMayJettison(m_kind))
         return;
 
+    if (m_kind == FailedReload) [[unlikely]] {
+        ExitProfile::add(profiledCodeBlock, FrequentExitSite(FailedReload, jitType, ExitFromNotInlined));
+        return;
+    }
+
     CodeBlock* sourceProfiledCodeBlock =
         baselineCodeBlockForOriginAndBaselineCodeBlock(
             m_codeOriginForExitProfile, profiledCodeBlock);

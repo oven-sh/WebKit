@@ -66,6 +66,7 @@ enum ExitKind : uint8_t {
     UnstableButterfly, // We exited because another thread had changed an array's storage, or because its elements may move.
     UnstableStructure, // We exited because another thread had changed a structure that was proven. It counts as a BadCache too.
     LockedElements, // We exited because a write would have had to wait for the lock of an array that it reads.
+    FailedReload, // We exited because another thread had replaced a value that we had gone on with.
 };
 
 NODELETE bool exitKindMayJettison(ExitKind);

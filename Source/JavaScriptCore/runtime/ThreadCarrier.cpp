@@ -151,17 +151,64 @@ std::optional<uint32_t> UnstartedThreads::numberAheadOfUrgent()
     return result;
 }
 
-void UnstartedThreads::markNewestAsUrgent()
+bool UnstartedThreads::tryMarkNewestAsUrgent()
 {
     if (m_positionsOfUrgent.isEmpty())
         m_positionsOfUrgent = FixedVector<uint32_t>(mostUrgent);
     lock();
     forgetUrgentThatHaveLeft();
-    if (numberOfUrgent() < mostUrgent) {
+    bool hasRoom = numberOfUrgent() < mostUrgent;
+    if (hasRoom) {
         m_positionsOfUrgent[m_endOfUrgent % mostUrgent] = m_end - 1;
         ++m_endOfUrgent;
     }
     m_isLocked.store(false, std::memory_order_release);
+    return hasRoom;
+}
+
+void UnstartedThreads::trimRemainders()
+{
+    auto clamp = [oldest = m_oldest.get(), size = size()](uint32_t position) { return oldest + std::clamp<int32_t>(position - oldest, 0, size); };
+    for (auto& [next, end] : m_remainders) {
+        for (next = clamp(next), end = clamp(end); next != end && !slot(next);)
+            ++next;
+    }
+    m_remainders.removeAllMatching([](Remainder remainder) { return remainder.next == remainder.end; });
+    m_hasRemainders = !m_remainders.isEmpty();
+}
+
+void UnstartedThreads::addNewestToRemainder(bool isFirst)
+{
+    lock();
+    uint32_t position = m_end - 1;
+    if (size_t index = isFirst ? notFound : m_remainders.reverseFindIf([&](Remainder remainder) { return remainder.end == position; }); index != notFound)
+        ++m_remainders[index].end;
+    else {
+        trimRemainders();
+        if (m_remainders.size() == mostUrgent)
+            m_remainders.removeAt(std::ranges::min_element(m_remainders, { }, [&](Remainder remainder) { return remainder.next - m_oldest; }) - m_remainders.begin());
+        m_remainders.insert(isFirst ? m_remainders.size() : 0, Remainder { position, m_end });
+        m_hasNewRemainder |= isFirst;
+        m_hasRemainders = true;
+    }
+    m_isLocked.store(false, std::memory_order_release);
+}
+
+JSThread* UnstartedThreads::takeFromRemainder(bool movesOn, bool isOnlyQueue)
+{
+    lock();
+    trimRemainders();
+    // It is the backlog now.
+    if (isOnlyQueue)
+        m_remainders.removeAllMatching([&](Remainder remainder) { return remainder.next == m_oldest; });
+    JSThread* thread = nullptr;
+    if (!m_remainders.isEmpty()) {
+        if (!std::exchange(m_hasNewRemainder, false) && movesOn)
+            m_remainders.insert(0, m_remainders.takeLast());
+        thread = std::exchange(slot(m_remainders.last().next), nullptr);
+    }
+    trimAndUnlock(false);
+    return thread;
 }
 
 JSThread* UnstartedThreads::takeUrgent()
@@ -202,6 +249,11 @@ ALWAYS_INLINE size_t UnstartedThreads::takeOldest(std::span<JSThread*> threads, 
         forgetUrgentThatHaveLeft();
         if (numberOfUrgent())
             end = m_oldest + std::max(m_positionsOfUrgent[m_firstUrgent % mostUrgent] - m_oldest, 1u);
+        trimRemainders();
+        for (Remainder remainder : m_remainders) {
+            if (remainder.next != m_oldest && remainder.next - m_oldest < end - m_oldest)
+                end = remainder.next;
+        }
     }
     for (uint32_t position = m_oldest; position != end && count < threads.size(); ++position) {
         if (JSThread* thread = std::exchange(slot(position), nullptr))
@@ -1547,7 +1599,7 @@ NEVER_INLINE JSThread* ThreadCarrier::steal(ThreadCarrier& victim, Share share)
 JSThread* ThreadCarrier::stealUpTo(ThreadCarrier& victim, size_t limit, bool runsOldestLast)
 {
     std::array<JSThread*, 128> room;
-    auto threads = std::span { room }.first(victim.m_unstarted.takeOldest(std::span { room }.first(std::min(limit, room.size())), m_pool.m_takesUrgentFirst));
+    auto threads = std::span { room }.first(victim.m_unstarted.takeOldest(std::span { room }.first(std::min(limit, room.size())), m_pool.m_takesUrgentFirst || victim.m_unstarted.hasRemainders()));
     if (threads.empty())
         return nullptr;
     m_counts.stolen += threads.size();
@@ -1638,6 +1690,7 @@ NEVER_INLINE void ThreadCarrier::markAsUrgentIfAwaited()
         // The monitor may have yet to see that the root has a backlog.
         if (isRoot() ? m_pool.m_marksNoneAsUrgent.get() : !m_pool.m_takesUrgentFirst) {
             m_urgentStartsForInput = m_urgentStartsForTimer = 0;
+            m_nextStart = NextStart::IsOrdinary;
             return;
         }
         // A request may await something first, and may start a few. If its first finds no queue, the others only wait for their own kind.
@@ -1646,18 +1699,58 @@ NEVER_INLINE void ThreadCarrier::markAsUrgentIfAwaited()
         if (uint32_t version = m_client->versionOfInput(); std::exchange(m_versionOfInput, version) != version)
             m_urgentStartsForInput = allowance;
         m_urgentStartsForTimer = m_client->isInTimer() ? allowance : 0;
+        if (!allowance)
+            m_nextStart = NextStart::IsOrdinary;
     }
     if (unsigned& left = m_urgentStartsForTimer ? m_urgentStartsForTimer : m_urgentStartsForInput) {
-        --left;
-        m_unstarted.markNewestAsUrgent();
+        bool isUrgent = m_unstarted.tryMarkNewestAsUrgent();
+        left = isUrgent ? left - 1 : 0;
+        if (!left)
+            m_nextStart = NextStart::BeginsRemainder;
+        if (isUrgent)
+            return;
     }
+    if (m_nextStart != NextStart::IsOrdinary)
+        m_unstarted.addNewestToRemainder(std::exchange(m_nextStart, NextStart::ExtendsRemainder) == NextStart::BeginsRemainder);
 }
 
-// Not every time, so that the others get on too.
 NEVER_INLINE JSThread* ThreadCarrier::tryTakeUrgentInTurn()
 {
     // One that is next anyway is left to steal(), which a carrier without a core does not get to.
-    return m_numberOfThreadsTakenInTurn % 4 ? m_pool.takeUrgent(true) : nullptr;
+    return (m_numberOfThreadsTakenInTurn % 4 ? m_pool.takeUrgent(true) : nullptr) ?: tryTakeRemainderInTurn();
+}
+
+JSThread* ThreadCarrier::tryTakeRemainderInTurn()
+{
+    auto all = m_pool.carriersInUse(*m_pool.carriers()[0]);
+    if (std::ranges::none_of(all, [](ThreadCarrier* carrier) { return carrier->m_unstarted.hasRemainders(); })) {
+        m_isTurnOfRemainders = false;
+        m_endOfTurn.reset();
+        return nullptr;
+    }
+    // A turn is at least one Thread and a time slice. It makes up for the time by which the last one was too long.
+    MonotonicTime now = MonotonicTime::now();
+    Seconds excess = now - m_endOfTurn.value_or(now);
+    bool isNewTurn = excess >= 0_s && m_takenBeforeTurn != m_numberOfThreadsTakenInTurn;
+    if (isNewTurn) {
+        // As with steal(), or a VM that was added for an urgent Thread would go on.
+        if (!m_isTurnOfRemainders && !m_unstarted.size() && m_pool.survey(*this, now).numberOfRunning > m_pool.m_numberOfCores)
+            return nullptr;
+        Seconds slice = Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
+        m_isTurnOfRemainders = !m_isTurnOfRemainders;
+        m_takenBeforeTurn = m_numberOfThreadsTakenInTurn;
+        m_endOfTurn = now + std::clamp(excess, slice, ThreadCarrierPool::mostSlicesOfCredit * slice);
+    }
+    if (!m_isTurnOfRemainders)
+        return nullptr;
+    for (size_t i = 0; i < all.size(); ++i) {
+        size_t index = (m_indexOfQueueInTurn + isNewTurn + i) % all.size();
+        if (UnstartedThreads& queue = all[index]->m_unstarted; queue.hasRemainders()) {
+            m_indexOfQueueInTurn = index;
+            return queue.takeFromRemainder(isNewTurn, std::ranges::none_of(all, [&](ThreadCarrier* other) { return other != all[index] && other->m_unstarted.size(); }));
+        }
+    }
+    return nullptr;
 }
 
 NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()

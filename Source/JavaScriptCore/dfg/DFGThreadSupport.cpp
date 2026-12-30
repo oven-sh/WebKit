@@ -706,7 +706,7 @@ bool isRefusedForThreads(Graph& graph)
     return isRefused && !Options::ignoreDFGRefusalsForThreads();
 }
 
-// The first Thread can start in a call, and the frame exits only behind that bytecode.
+// The first Thread can start in a call, and the frame exits only behind that bytecode. To wrap the result of that call touches nothing shared.
 bool usesHeapBeforeInvalidationPoint(Graph& graph)
 {
     for (BasicBlock* block : graph.blocksInNaturalOrder()) {
@@ -716,7 +716,7 @@ bool usesHeapBeforeInvalidationPoint(Graph& graph)
                 mayHaveThreads = false;
             else if (!mayHaveThreads)
                 mayHaveThreads = node->op() != ToObject && clobbersHeap(graph, node);
-            else if (accessesOverlap(graph, node, Heap)) {
+            else if (node->op() != NewStringObject && accessesOverlap(graph, node, Heap)) {
                 if (Options::logDFGRefusalsForThreads())
                     logRefusal(graph, node);
                 return true;

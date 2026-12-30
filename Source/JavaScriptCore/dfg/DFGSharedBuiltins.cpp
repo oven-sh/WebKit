@@ -619,7 +619,9 @@ JumpList loadLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg re
 
     isNotRecent.link(&jit);
     JumpList slowCases = jit.branchTest8(CCallHelpers::NonZero, Address(scratch, OwnLastIndices::offsetOfMayHaveOthers()));
-    slowCases.append(branchIfMayBeStriped(jit, object));
+    // The word has only been the newest since this bit was cleared.
+    jit.load8(Address(object, JSCell::typeInfoFlagsOffset()), scratch);
+    slowCases.append(jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(TypeInfoPerCellBit)));
     isNotShared.link(&jit);
     jit.load64(Ordering::behind(jit, scratch, Address(object, RegExpObject::offsetOfLastIndex())), result);
     done.link(&jit);
@@ -1553,12 +1555,6 @@ JSC_DEFINE_JIT_OPERATION(operationFindInSharedTable, JSValue*, (JSGlobalObject* 
     JSValue found = table->type() == JSMapType ? uncheckedDowncast<JSMap>(table)->findNormalizedWithThreads(globalObject, JSValue::decode(key), hash)
         : uncheckedDowncast<JSSet>(table)->findNormalizedWithThreads(globalObject, JSValue::decode(key), hash);
     OPERATION_RETURN(scope, std::bit_cast<JSValue*>(JSValue::encode(found)));
-}
-
-JSC_DEFINE_JIT_OPERATION(operationFindRopeInSharedTable, EncodedJSValue, (JSGlobalObject* globalObject, JSCell* table, JSString* key))
-{
-    BEGIN_OPERATION();
-    OPERATION_RETURN(scope, JSValue::encode(table->type() == JSMapType ? uncheckedDowncast<JSMap>(table)->findWithThreads(globalObject, key) : uncheckedDowncast<JSSet>(table)->findWithThreads(globalObject, key)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationMapGetWithThreads, JSValue*, (JSGlobalObject* globalObject, JSCell* table, EncodedJSValue key, int32_t hash))

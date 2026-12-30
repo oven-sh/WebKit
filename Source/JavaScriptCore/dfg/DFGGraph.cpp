@@ -60,6 +60,7 @@
 #include "Snippet.h"
 #include "StackAlignment.h"
 #include "StructureInlines.h"
+#include "VMGroup.h"
 #include <array>
 #include <wtf/CommaPrinter.h>
 #include <wtf/GraphOrdering.h>
@@ -1498,12 +1499,10 @@ JSValue Graph::tryGetConstantClosureVar(JSValue base, ScopeOffset offset)
     }
     
     if (usesThreads() && isReadOnly && activation->type() == ModuleEnvironmentType) [[unlikely]] {
-        auto& noneIsReplaced = activation->realm()->constantExportsWatchpointSet();
+        auto& noneIsReplaced = m_vm.group()->constantExportsWatchpointSet();
         isReadOnly = noneIsReplaced.isStillValid();
-        if (isReadOnly) {
-            freeze(activation->realm());
+        if (isReadOnly)
             watchpoints().addLazily(noneIsReplaced, NeedsPoint::No);
-        }
     }
 
     watchpoints().addLazily(*set, isReadOnly ? NeedsPoint::No : NeedsPoint::Yes);

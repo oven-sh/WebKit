@@ -192,8 +192,8 @@ public:
     inline void add(JSThread*, unsigned indexOfCarrier);
     bool tryTake(JSThread*, bool isOwner);
     JSThread* takeNewest();
-    // See "Backlogs" in Threads.md. The first is for the owner, and does nothing if there are too many.
-    void markNewestAsUrgent();
+    // See "Backlogs" in Threads.md. The first is for the owner, and fails if there are too many.
+    bool tryMarkNewestAsUrgent();
     // Or the oldest, once three have passed it. A carrier without a core gives up its turn for the others.
     JSThread* takeUrgent();
     std::optional<uint32_t> numberAheadOfUrgent();
@@ -201,6 +201,10 @@ public:
     uint32_t numberOfUrgent() const { return m_endOfUrgent - m_firstUrgent; }
     uint32_t numberOfUrgentTaken() const { return m_firstUrgent; }
     static constexpr unsigned mostUrgent = 128;
+    // What an event starts behind its urgent Threads is a remainder. The first is for the owner.
+    void addNewestToRemainder(bool isFirst);
+    JSThread* takeFromRemainder(bool movesOn, bool isOnlyQueue);
+    bool hasRemainders() const { return m_hasRemainders; }
     // Null once the oldest has been passed over so often.
     JSThread* takeSecondOldest(uint32_t limit);
     // Notes from which end the owner joins, given that it has to wait for this Thread.
@@ -215,6 +219,7 @@ private:
     void lock();
     void trimAndUnlock(bool isOwner);
     void forgetUrgentThatHaveLeft();
+    void trimRemainders();
     void grow();
 
     JSThread** m_slots { nullptr };
@@ -229,6 +234,14 @@ private:
     uint32_t m_oldestPassedOver { 0 };
     uint32_t m_timesPassedOver { 0 };
     FixedVector<uint32_t> m_positionsOfUrgent;
+    struct Remainder {
+        uint32_t next;
+        uint32_t end;
+    };
+    // The last one has the turn.
+    Vector<Remainder> m_remainders;
+    bool m_hasNewRemainder { false };
+    Published<bool> m_hasRemainders;
 };
 
 // A VM with the thread-local variables of the native thread that made it. The root's runs no Thread but its own.
@@ -462,6 +475,7 @@ private:
     uintptr_t endWait(ThreadFiber&, ThreadWait&);
     void markAsUrgentIfAwaited();
     JSThread* tryTakeUrgentInTurn();
+    JSThread* tryTakeRemainderInTurn();
     static void didCheckException(VM& vm) { std::ignore = vm.exception(); }
     static UGPRPair SYSV_ABI willWait(ThreadWait&);
     static uintptr_t SYSV_ABI didWait(ThreadWait&);
@@ -602,6 +616,13 @@ private:
     uint32_t m_versionOfInput { 0 };
     unsigned m_urgentStartsForInput { 0 };
     unsigned m_urgentStartsForTimer { 0 };
+    enum class NextStart : uint8_t { IsOrdinary, BeginsRemainder, ExtendsRemainder };
+    NextStart m_nextStart { NextStart::IsOrdinary };
+    // A new carrier is as far over its turn as can be. It may replace one on which a remainder blocks until older Threads are done.
+    bool m_isTurnOfRemainders { true };
+    std::optional<MonotonicTime> m_endOfTurn { -MonotonicTime::infinity() };
+    uint32_t m_takenBeforeTurn { UINT32_MAX };
+    unsigned m_indexOfQueueInTurn { 0 };
     uint64_t m_stateOfEventLoop { 0 };
     unsigned m_numberOfOwnLoops { 0 };
     unsigned m_quotaOfFibers { 0 };
@@ -870,6 +891,7 @@ private:
     void runMonitor();
     bool watch(ThreadCarrier&, MonotonicTime now, MonotonicTime& next);
     void startOverdueThreads(const Survey&, MonotonicTime);
+    static constexpr unsigned mostSlicesOfCredit = 150;
     bool updateBacklog(MonotonicTime now);
     JSThread* takeUrgent(bool onlyBehindOthers = false);
     // Those that run may be spinning until an old one has started.

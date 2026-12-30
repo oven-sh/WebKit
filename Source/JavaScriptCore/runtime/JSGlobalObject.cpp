@@ -2720,11 +2720,22 @@ void JSGlobalObject::endStoresToVariablesWithoutLock()
 
 void JSGlobalObject::prepareToOverrideExports()
 {
-    if (!threadsUseJIT() || m_constantExportsWatchpointSet.hasBeenInvalidated())
+    if (!threadsUseJIT())
         return;
     VM& vm = this->vm();
+    WatchpointSet& set = vm.group()->constantExportsWatchpointSet();
+    if (set.hasBeenInvalidated())
+        return;
+    {
+        // Code is installed under this lock, and only while the set is valid.
+        EngineLocker locker { EngineLock::Watchpoints };
+        if (!set.isBeingWatched()) {
+            set.fireAll(vm, "An export may be replaced");
+            return;
+        }
+    }
     StopOtherThreadsScope stopOtherThreads { vm };
-    m_constantExportsWatchpointSet.fireAll(vm, "An export may be replaced");
+    set.fireAll(vm, "An export may be replaced");
 }
 
 // https://tc39.es/ecma262/#sec-candeclareglobalfunction

@@ -170,7 +170,7 @@ ALWAYS_INLINE bool ThreadCarrier::tryStart(JSThread* thread)
     if (m_pool.m_areAllDormant.load()) [[unlikely]]
         m_pool.keepRootAliveAgain();
     m_unstarted.add(thread, m_index);
-    if (threadsUseJIT() && (m_turnOfLastStart != m_vm->currentWeakRefVersion() || m_urgentStartsForInput || m_urgentStartsForTimer))
+    if (threadsUseJIT() && (m_turnOfLastStart != m_vm->currentWeakRefVersion() || m_urgentStartsForInput || m_urgentStartsForTimer || m_nextStart != NextStart::IsOrdinary))
         markAsUrgentIfAwaited();
     // The monitor may be about to stop looking at this carrier.
     if (m_isStuck || (m_inbox.load(std::memory_order_relaxed) & isInEventLoopBit)) [[unlikely]]
