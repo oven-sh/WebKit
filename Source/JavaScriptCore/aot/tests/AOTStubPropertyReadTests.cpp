@@ -3080,6 +3080,7 @@ static void testWhetherNameIsThereIsAnsweredByFurtherAnswers()
         for (unsigned index = 0; index < WideSiteAnswers::numberOfFurtherAnswers; ++index) {
             WideSiteAnswers& wide = place.wideAnswers();
             wide = { };
+            wide.answers = SiteAnswers::forPlacesWithout();
             wide.structuresOfFurtherAnswers[index] = PropertyReads::structureIDOfHolder;
             wide.operandsOfFurtherAnswers[index] = held.operand;
             wide.formsOfFurtherAnswersHeld[index] = { static_cast<uint8_t>(SiteAnswers::bitsOf(SiteUse::Read, held.form)), 0 };
