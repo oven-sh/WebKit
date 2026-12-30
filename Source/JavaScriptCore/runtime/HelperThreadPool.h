@@ -84,6 +84,8 @@ public:
     void unregisterClient(HelperThreadClient&) WTF_EXCLUDES_CAPABILITY(helperThreadPoolLock);
 
     void setDemand(HelperThreadClient&, unsigned demand) WTF_EXCLUDES_CAPABILITY(helperThreadPoolLock);
+    // With useJSThreads, a process that has no room for a thread goes on without. After true, there is one until it has been idle for seconds.
+    bool tryEnsureThread() WTF_EXCLUDES_CAPABILITY(helperThreadPoolLock);
     void waitUntilIdle(HelperThreadClient&) WTF_EXCLUDES_CAPABILITY(helperThreadPoolLock);
 
 #if USE(BUN_JSC_ADDITIONS)

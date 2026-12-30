@@ -98,7 +98,9 @@ A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSet()`
   What is compiled at its first use cannot fail. So over the budget the ramp of an exit is kept only from its second use, and with two thirds of the pool in use not at all: the second use gets the code thrown away instead.
   Each VM then has one more ramp, that of its last exit, until it polls. This goes for all code and for the root. Room cannot be reserved up front, because the ramps of a function can be hundreds of times its size.
   The VMs of Threads compile the FTL's lazy slow paths with the rest, which makes code that allocates much about 30% larger.
-- **The compilers.** The limit of each tier grows by one for each further carrier that is busy, up to the slots that the worklist has.
+  A `RegExp` has code on each VM that has matched it, for as long as it lives. So from three eighths of the pool on, the VMs of Threads interpret one that needs code, for good. That includes one that has code for another kind of string or match.
+  Prettier on 500 VMs takes 95 MB of the pool, which has 512 MB on ARM64. A thousand patterns take 1.7 MB for each VM.
+- **The compilers.** The limit of each tier grows by one for each further carrier that is busy, up to the slots that the worklist has. If no compiler thread can start, a thread compiles for itself.
 - **A switch of Threads** sets the side state of checkpoints and the active scratch buffers aside with the fiber. Frames come back to the same address, and a fiber with a `CachedCall` is pinned.
 
 ## Shared code
@@ -133,8 +135,8 @@ Any other function, and code at the top level, gets code for its own VM, with co
   because only its own thread can finalize the plan, and that may be waiting.
 - **An exit goes on in the copies of the VM that takes it.** So a VM that takes code makes a copy of each inlined function. It may have no closure of that, so its variables are resolved as those of the first copy are.
 - **A VM that takes code early has holes in its profiles**, and may inline the function from them later. An exit in front of an instruction fills the hole. The one behind a call that has never returned does not, so it is planted only once.
-- **Predictions are shared, and caches are not.** So the FTL exits at a call that only other VMs have made, and one that makes it often compiles again. Not over the budget.
-  A property access, a tail call or a call whose result is ignored gets an inline cache instead, for good.
+- **Predictions are shared, and caches are not.** So the FTL exits at a call in a loop that only other VMs have made, and one that makes it often compiles again. Not over the budget.
+  A property access, a call outside of loops, a tail call or a call whose result is ignored gets an inline cache instead, for good. Recursion does not count as a loop.
 - **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest.
 - **A node that needs something of one VM calls `SharedCodeScope::keepToOneVM()`.** Then each VM compiles that function for itself. Direct `eval` is one.
 

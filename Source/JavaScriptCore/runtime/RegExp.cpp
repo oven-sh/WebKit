@@ -25,6 +25,7 @@
 
 #include "AOTRemovableFeature.h"
 #include "DeferGCInlines.h"
+#include "ExecutableAllocator.h"
 #include "JSCInlines.h"
 #include "JSCellButterfly.h"
 #include "Lexer.h"
@@ -800,6 +801,9 @@ NEVER_INLINE MatchResult RegExp::matchBehindMatchLimit(VM& vm, StringView s, uns
 bool RegExp::compileWithJIT(VM* vm, Yarr::YarrPattern& pattern, Yarr::CharSize charSize, std::optional<StringView> sampleString, Yarr::ExecutionMode mode)
 {
 #if ENABLE(JIT)
+    // Each VM has its own code and keeps it, so this has to stop short of the budget. The multiplier is 2 with three eighths of the pool in use.
+    if (threadsUseJIT() && vm->isThreadVM() && (ExecutableAllocator::underMemoryPressure() || ExecutableAllocator::memoryPressureMultiplier(0) >= 2)) [[unlikely]]
+        return false;
     auto& jitCode = ensureRegExpJITCode();
     RegExpState stateWithCode = JITCode;
 #if ENABLE(AOT)
