@@ -18,7 +18,6 @@
 #include "ThreadPlatform.h"
 #include "VMGroup.h"
 #include <thread>
-#include <wtf/CompilationThread.h>
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/DoublyLinkedList.h>
 #include <wtf/NeverDestroyed.h>
@@ -912,9 +911,6 @@ static ALWAYS_INLINE void didLockCell(JSCell* cell)
 {
 #if ENABLE(AOT)
     if (cell->type() == JSMapType || cell->type() == JSSetType) [[unlikely]] {
-        // To settle allocates. These only look at its properties.
-        if (!VMGroup::currentVM() || isCompilationThread())
-            return;
         s_current.top[-1].isOfTable = true;
         if (AOT::StripedTable::of(cell)) [[unlikely]]
             AOT::StripedTable::settle(cell);

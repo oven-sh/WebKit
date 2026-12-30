@@ -39,15 +39,14 @@ static ALWAYS_INLINE auto stepOnSharedTable(VM& vm, JSCell* owner, ThreadLocks::
     auto scope = DECLARE_THROW_SCOPE(vm);
     for (;;) {
 #if ENABLE(AOT)
-        const bool mayBeStriped = vm.hasCompiledCode() || threadsUseJIT();
-        AOT::StripedTable* stripes = mayBeStriped ? AOT::StripedTable::findOrStripe(vm, owner, kind == ThreadLocks::Kind::Cell) : nullptr;
+        AOT::StripedTable* stripes = vm.hasCompiledCode() ? AOT::StripedTable::findOrStripe(vm, owner, kind == ThreadLocks::Kind::Cell) : nullptr;
         if (stripes) {
             auto answer = inStripes(*stripes);
             RETURN_IF_EXCEPTION(scope, { });
             if (answer)
                 return *answer;
         }
-        if (mayBeStriped && !stripes && kind == ThreadLocks::Kind::Cell)
+        if (vm.hasCompiledCode() && !stripes && kind == ThreadLocks::Kind::Cell)
             AOT::StripedTable::lockForWriting(vm, owner);
         else
 #endif
@@ -80,7 +79,7 @@ DEFINE_VISIT_CHILDREN_WITH_MODIFIER(template<typename Traits>, JSOrderedHashTabl
 // Readers of a table that is written now and then would take turns at its lock, so they do without. An entry that is in a
 // chain stays there, also in an obsolete storage, and changes only by single stores of a value or of the deleted mark.
 template<typename Traits>
-NEVER_INLINE std::optional<JSValue*> JSOrderedHashTable<Traits>::findKeySlotWithThreads(JSGlobalObject* globalObject, JSValue key, uint32_t hash)
+NEVER_INLINE JSValue* JSOrderedHashTable<Traits>::findKeySlotWithThreads(JSGlobalObject* globalObject, JSValue key, uint32_t hash)
 {
     auto load = [](Storage& storage, TableIndex index) {
         return JSValue::decode(WTF::atomicLoad<MemoryOrder::Acquire>(std::bit_cast<EncodedJSValue*>(Helper::slot(storage, index))));
@@ -90,7 +89,7 @@ NEVER_INLINE std::optional<JSValue*> JSOrderedHashTable<Traits>::findKeySlotWith
     };
 
     // A writer links an entry before it fills it in, and a rehash overwrites the capacity and the buckets of the old storage.
-    auto [storage, link] = [&] -> std::pair<Storage*, JSValue> {
+    auto [storage, link] = [&] -> std::pair<Storage&, JSValue> {
         for (unsigned pause = 1; pause <= 32; pause *= 2) {
             Storage& storage = Helper::ordinary(*m_storage.get());
             WTF::loadLoadFence();
@@ -98,29 +97,22 @@ NEVER_INLINE std::optional<JSValue*> JSOrderedHashTable<Traits>::findKeySlotWith
                 TableIndex bucket = Helper::bucketIndex(Helper::toNumber(load(storage, Helper::capacityIndex())), hash);
                 JSValue link = bucket < storage.length() ? load(storage, bucket) : JSValue();
                 if (!isLocked() && !Helper::isObsolete(storage)) [[likely]]
-                    return { &storage, link };
+                    return { storage, link };
             }
             if (ThreadLocks::holds(ThreadLocks::wordOf(this)))
                 break;
             spinLoopPause(pause);
         }
-        ThreadLocks::lockTableAsItIs(this, ThreadLocks::Kind::SharedCell);
-        auto unlock = makeScopeExit([this] { ThreadLocks::unlock(ThreadLocks::wordOf(this)); });
-#if ENABLE(AOT)
-        if (AOT::StripedTable::of(this))
-            return { };
-#endif
+        SharedCellLocker threadLocker { this };
         Storage& storage = storageRef();
-        return { &storage, Helper::get(storage, Helper::bucketIndex(Helper::capacity(storage), hash)) };
+        return { storage, Helper::get(storage, Helper::bucketIndex(Helper::capacity(storage), hash)) };
     }();
-    if (!storage)
-        return std::nullopt;
 
     while (link) {
         TableIndex index = Helper::toNumber(link);
-        if (areKeysEqual(globalObject, key, load(*storage, index)))
-            return Helper::slot(*storage, index);
-        link = Helper::get(*storage, index + Helper::ChainOffset);
+        if (areKeysEqual(globalObject, key, load(storage, index)))
+            return Helper::slot(storage, index);
+        link = Helper::get(storage, index + Helper::ChainOffset);
     }
     return nullptr;
 }
@@ -149,29 +141,14 @@ NEVER_INLINE JSValue JSOrderedHashTable<Traits>::findWithThreads(JSGlobalObject*
     uint32_t hash = jsMapHash(globalObject, vm, key);
     RETURN_IF_EXCEPTION(scope, { });
 
-    RELEASE_AND_RETURN(scope, findNormalizedWithThreads(globalObject, key, hash));
-}
-
-template<typename Traits>
-NEVER_INLINE JSValue JSOrderedHashTable<Traits>::findNormalizedWithThreads(JSGlobalObject* globalObject, JSValue key, uint32_t hash)
-{
-    std::optional<JSValue*> slot;
-    do {
-#if ENABLE(AOT)
-        if (AOT::StripedTable* stripes = AOT::StripedTable::of(this)) {
-            if (std::optional<JSValue> found = stripes->tryFindNormalized(key))
-                return *found;
-            stripes->lockOwnerAndSettle();
-        }
-#endif
-        slot = findKeySlotWithThreads(globalObject, key, hash);
-    } while (!slot);
-    if (!*slot)
-        return { };
+    scope.release();
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-    JSValue found = Traits::hasValueData ? JSValue::decode(WTF::atomicLoad<MemoryOrder::Acquire>(std::bit_cast<EncodedJSValue*>(*slot + 1))) : key;
+    JSValue* slot = findKeySlotWithThreads(globalObject, key, hash);
+    if (!slot)
+        return { };
+    JSValue found = Traits::hasValueData ? JSValue::decode(WTF::atomicLoad<MemoryOrder::Acquire>(std::bit_cast<EncodedJSValue*>(slot + 1))) : key;
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
-    return Helper::isDeleted(globalObject->vm(), found) ? JSValue() : found;
+    return Helper::isDeleted(vm, found) ? JSValue() : found;
 }
 
 template<typename Traits>

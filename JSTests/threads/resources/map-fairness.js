@@ -61,7 +61,7 @@ for (const one of Object.keys(uses)) {
     for (const other of Object.keys(uses)) {
         for (const count of [1, 3]) {
             const cell = `${one}/${count}${other}`;
-            // Without a writer nothing is striped.
+            // Without a writer nobody waits.
             if ((count > 1 || one <= other) && /t\.(set|add)/.test(uses[one] + uses[other]) && pattern.test(cell))
                 print(cell, ...measure([one, ...Array(count).fill(other)]).map(rate => rate.toFixed(3)));
         }
