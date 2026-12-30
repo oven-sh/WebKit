@@ -21901,11 +21901,9 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(callCase, matchedCase);
         if (m_graph.usesThreads()) {
-            emitSharedCode(Void, { globalObject, regExp, length, start }, operationCase, { 2, /* writes */ false, [](CCallHelpers& jit, const SharedBuiltins::Context& r) {
-                auto slowCases = SharedBuiltins::checkCanRecordMatch(jit, r.runningVM, r[0], r[4]);
-                slowCases.append(SharedBuiltins::branchIfSearchMayTakeLong(jit, r.runningVM, r[1], r[2], r[3], r[4], r[5]));
-                return slowCases;
-            } });
+            // The searches of a lexer are dense, so the operation would not let others collect either.
+            LValue isSticky = m_out.testNonZero32(m_out.load16ZeroExt32(regExp, m_heaps.RegExp_flags), m_out.constInt32(std::to_underlying(Yarr::Flags::Sticky)));
+            checkMaySearch(globalObject, m_out.select(m_out.bitAnd(isSticky, m_out.notZero32(start)), m_out.int32Zero, m_out.sub(length, start)), operationCase);
         }
         auto [matchStart, matchEnd] = callRegExpMatchOnly8BitJITCode(regExp, code, characters, length, m_out.zeroExt(start, Int64));
         m_out.branch(m_out.lessThan(matchStart, m_out.int64Zero), unsure(checkNoMatch), unsure(matchedCase));
