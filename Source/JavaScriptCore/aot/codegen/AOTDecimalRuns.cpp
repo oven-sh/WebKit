@@ -519,8 +519,8 @@ void DecimalRuns::noteReads(DecimalRun& run, const ReusedDecimals& reused) const
         for (ValueID operand : { call.receiver, call.otherDecimal }) {
             if (size_t place = operand ? placeOf(operand) : run.parts.size(); place < run.parts.size()) {
                 run.parts[place].mustLackTrailingZeros |= !takesTrailingZeros(asComputed);
-                // The other use is the read of the method.
-                run.parts[place].isOnlyRounded = asComputed == DecimalOperation::Round && m_code.useCountOf(operand) == 2;
+                bool hasMethodRead = run.has(operation.calleeOperand(), Step::ReadsMethod) && m_code.at(operation.calleeOperand()).objectOperand() == operand;
+                run.parts[place].isOnlyRounded = asComputed == DecimalOperation::Round && hasMethodRead && m_code.useCountOf(operand) == 2;
             }
         }
     }
