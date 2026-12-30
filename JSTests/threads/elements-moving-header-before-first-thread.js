@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--fireNoThreadsWatchpointAtStart=0")
+//@ requireOptions("--useJSThreads=1")
 load("./resources/harness.js", "caller relative");
 
 const first = { }, second = { };

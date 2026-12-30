@@ -72,6 +72,13 @@ for (const kind of kinds) {
     shouldBe(array.second, kind.hasNames ? "second" : undefined);
 }
 
+// A splice() in the back half leaves the header where it is, so the array stays cacheable.
+{
+    const array = makeArray(1500, i => i, { hasNames: true, usesArrayStorage: true });
+    array.splice(1400, 1);
+    assert(!/Dictionary/.test(describe(array)), "splice() has made the array a dictionary");
+}
+
 // Holes, the ends and the largest lengths of such arrays.
 for (const kind of kinds) {
     for (const offset of [0, 0.5, ""]) {

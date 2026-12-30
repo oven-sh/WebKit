@@ -394,7 +394,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 
 - The worklist belongs to the process, and a plan to the VM whose thread made it. Only that thread finalizes it. Until then the plan keeps alive what its code refers to, so a thread that sleeps finalizes its plans before it sweeps. Each VM has lists of its plans, so a collection looks at each plan once. A key has the VM in it, because threads share the `UnlinkedCodeBlock` by which a Baseline plan goes.
 - A compiler thread has no current VM. `vm()` of a cell or a realm gives it the plan's VM. Otherwise it would get the one that made the cell, and compile its address. It is not the VM's thread, so it must neither stop as one nor allocate.
-- It reads objects as the interpreter does without a lock: header, storage, value and header again. It may take a `ConcurrentJSLock`, but not the lock of a cell, and an `EngineLock` never.
+- It reads a named property under the object's `cellLock()` or a `SharedCellLocker`. It has to, because until the first Thread starts the slots of a cacheable array can move with its header. It may take a `ConcurrentJSLock`, and an `EngineLock` never.
 - A thread that waits for its plans is in a `BlockingScope`: the compiler may need a lock that it holds.
 
 ## The collector
