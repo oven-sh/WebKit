@@ -9024,6 +9024,10 @@ void ByteCodeParser::parseBlock(unsigned limit)
             // only be re-initializing the locals and resetting the scope register
             emitExitOK();
 
+            // Another thread can collect at this poll, and ShadowChicken then reads the scope from the frame.
+            if (m_graph.needsScopeRegister() && threadsEnabled()) [[unlikely]]
+                processSetLocalQueue();
+
             handleCheckTraps();
             if (m_graph.usesThreads() && (inlineCallFrame() || m_graph.pollsInPrologue()))
                 m_inlineStackTop->m_redundantPoll = m_currentBlock->last();
