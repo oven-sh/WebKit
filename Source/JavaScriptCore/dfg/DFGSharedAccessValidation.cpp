@@ -470,7 +470,7 @@ private:
             switch (node->op()) {
             case ExpectAccess: {
                 Node* last = m_state.lastAccess;
-                if (!isAllocation(node->child1().node()) && !(!heapsOf(node).second && hasTest(node->child1().node())) && !(last && !clobbersHeap(m_graph, last) && answers(last, node)))
+                if (!isAllocation(node->child1().node()) && !((!heapsOf(node).second || heapsOf(node).first == JSCell_structureID) && hasTest(node->child1().node())) && !(last && !clobbersHeap(m_graph, last) && answers(last, node)))
                     marks.append(node);
                 break;
             }
