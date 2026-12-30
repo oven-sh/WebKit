@@ -71,7 +71,8 @@ struct EvaluationFrame {
     std::unique_ptr<ModuleClaim> claimOfRecord { };
 };
 
-using EvaluationFrames = Vector<EvaluationFrame, 16>;
+// Each nested require() has one on the stack.
+using EvaluationFrames = Vector<EvaluationFrame, 6>;
 
 struct EvaluationInProgress {
     const EvaluationFrames& frames;
