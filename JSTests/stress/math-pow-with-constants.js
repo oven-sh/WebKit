@@ -218,11 +218,16 @@ function exponentIsDoubleConstant(x) {
 }
 noInline(exponentIsDoubleConstant);
 
+// 2 ** 42.5 = 6219777023950.94977... lies near the midpoint of two doubles, and
+// a pow() within one ulp, as the specification allows, may return either:
+// expect what this platform's pow() gives.
+var twoToTheDoubleConstant = Math.pow(2, 42.5);
+
 function testExponentIsDoubleConstant() {
     for (var i = 0; i < 1000; ++i) {
         var result = exponentIsDoubleConstant(2);
-        if (result !== 6219777023950.95)
-            throw "Error: exponentIsDoubleConstant(2) should be 6219777023950.95, was = " + result;
+        if (result !== twoToTheDoubleConstant)
+            throw "Error: exponentIsDoubleConstant(2) should be " + twoToTheDoubleConstant + ", was = " + result;
     }
     for (var i = 0; i < 1000; ++i) {
         var result = exponentIsDoubleConstant(5);
