@@ -98,8 +98,10 @@ public:
     // worklist->waitUntilAllPlansForVMAreReady(vm);
     // worklist->completeAllReadyPlansForVM(vm);
     void completeAllPlansForVM(VM&);
+    // If it has run out of patience, either something is still being compiled, or a Thread cannot install its code.
+    enum class Installation : uint8_t { IsDone, IsCompiling, IsBlocked };
     // While no Thread of the group runs: each is woken to install its own. The root's own only become ready.
-    void waitUntilThreadsHaveInstalledAllPlans(VMGroup&, Seconds patience);
+    Installation waitUntilThreadsHaveInstalledAllPlans(VMGroup&, Seconds patience);
 
     void cancelAllPlansForVM(VM&);
 
@@ -183,6 +185,7 @@ private:
     mutable Lock m_lock;
 
     Condition m_planCompiledOrCancelled;
+    std::atomic<unsigned> m_numberOfWaitersForInstallation { 0 };
 };
 
 } // namespace JSC

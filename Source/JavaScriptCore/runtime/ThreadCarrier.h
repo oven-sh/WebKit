@@ -327,6 +327,7 @@ public:
     };
     // From any thread.
     void request(uint32_t);
+    void requestInstallation();
     bool isInEventLoop() const { return m_inbox.load() & isInEventLoopBit; }
     void requestResume();
     void requestThread();
@@ -712,6 +713,7 @@ private:
     // It has left a fiber while Threads were not kept apart.
     bool m_hasSharedFibers { false };
     std::atomic<bool> m_didRingEventLoop { false };
+    bool m_hasCodeToInstall { false };
     std::atomic<ThreadCarrier*> m_inviter { nullptr };
     std::atomic<unsigned> m_requestsToResume { 0 };
     std::atomic<unsigned> m_requestedThreads { 0 };

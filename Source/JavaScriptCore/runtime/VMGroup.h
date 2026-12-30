@@ -336,6 +336,8 @@ public:
     bool tryInstallCodeWhileIdle(VM&);
     // From a compiler thread that has finished a plan of the VM.
     void askToInstallCode(VM&);
+    // The next time that the VM's event loop runs.
+    static void installCodeInEventLoop(VM&);
 #endif
 
     // For Heap.

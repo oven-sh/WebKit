@@ -15,18 +15,24 @@ const jobs = {
             callTwo(functions, 400);
     },
     // Baseline code for the function itself.
-    own(note) {
-        const func = new Function("for (let i = 0; i < 600; i++); return (strings => strings)`a`");
+    own(note, size = 0) {
+        const func = new Function("x", `for (let i = 0; i < 600; i++); if (x) { ${"x.a = x.b + x(x);".repeat(size)} } return (strings => strings)\`a\``);
         note(func());
     },
     // It cannot install the code while it defers collections, so it does that the next time it goes to sleep.
     deferred(note) {
-        jobs.own(note);
+        // So large that the compiler needs until then.
+        jobs.own(note, 300);
         $vm.withCollectionsDeferred(() => {
             Atomics.add(state, "asleep", 1);
             Atomics.wait(state, "compiling", 1);
             Atomics.sub(state, "asleep", 1);
         });
+    },
+    // The same, but then it waits in its event loop.
+    deferredInLoop(note) {
+        jobs.deferred(note);
+        return new Promise(resolve => setTimeout(resolve, 1000));
     },
 };
 globalThis.tag = strings => strings;
@@ -39,10 +45,13 @@ function callTwo(functions, count)
 }
 
 const state = { compiling: 1, asleep: 0, over: 0 }, targets = { }, names = Object.keys(jobs);
-const threads = names.map(name => new Thread(() => {
-    jobs[name](target => targets[name] = target);
+const threads = names.map(name => new Thread(async () => {
+    const timer = jobs[name](target => targets[name] = target);
     Atomics.add(state, "asleep", 1);
-    Atomics.wait(state, "over", 0);
+    if (timer)
+        await timer;
+    else
+        Atomics.wait(state, "over", 0);
 }));
 function letCompilersFinish(numberOfSleepers)
 {

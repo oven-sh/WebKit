@@ -38,6 +38,7 @@
 #include "ThreadCarrier.h"
 #include "VMGroup.h"
 #include "VMInlines.h"
+#include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Threading.h>
 
@@ -458,8 +459,12 @@ auto JITWorklist::completeAllReadyPlansForVM(VM& vm, JITCompilationKey requested
         }
         if (threadsEnabled() && !myReadyPlans.isEmpty()) [[unlikely]] {
             myReadyPlans.clear();
-            Locker locker { m_lock };
-            m_planCompiledOrCancelled.notifyAll();
+            // Either this sees the waiter, or that sees that the plans are gone.
+            WTF::storeLoadFence();
+            if (m_numberOfWaitersForInstallation.load(std::memory_order_relaxed)) {
+                Locker locker { m_lock };
+                m_planCompiledOrCancelled.notifyAll();
+            }
         }
     }
 
@@ -513,19 +518,28 @@ void JITWorklist::waitUntilAllPlansForVMAreReady(VM& vm)
         m_planCompiledOrCancelled.wait(m_lock);
 }
 
-void JITWorklist::waitUntilThreadsHaveInstalledAllPlans(VMGroup& group, Seconds patience)
+auto JITWorklist::waitUntilThreadsHaveInstalledAllPlans(VMGroup& group, Seconds patience) -> Installation
 {
     MonotonicTime deadline = MonotonicTime::now() + patience;
     auto vms = group.vms();
     BlockingScope blockingScope;
     Locker locker { m_lock };
-    auto isUnfinished = [](VM* vm) {
-        return vm->isThreadVM() ? !!vm->numberOfActiveJITPlans() : !vm->pendingJITPlans.isEmpty();
+    ++m_numberOfWaitersForInstallation;
+    auto stopWaiting = makeScopeExit([&] {
+        --m_numberOfWaitersForInstallation;
+    });
+    WTF::storeLoadFence();
+    auto isCompiling = [](VM* vm) {
+        return !vm->pendingJITPlans.isEmpty();
+    };
+    auto isUnfinished = [&](VM* vm) {
+        return isCompiling(vm) || (vm->isThreadVM() && vm->numberOfActiveJITPlans());
     };
     while (std::ranges::any_of(vms, isUnfinished)) {
         if (!m_planCompiledOrCancelled.waitUntil(m_lock, deadline))
-            return;
+            return std::ranges::any_of(vms, isCompiling) ? Installation::IsCompiling : Installation::IsBlocked;
     }
+    return Installation::IsDone;
 }
 
 NEVER_INLINE void JITWorklist::completeAllPlansForVM(VM& vm)

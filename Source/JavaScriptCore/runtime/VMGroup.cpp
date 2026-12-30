@@ -167,7 +167,6 @@ private:
     void doWork(VM& vm) final
     {
         m_isAsked.store(false);
-        // If it cannot yet, the request to the carrier is still there.
         vm.group()->tryInstallCodeWhileIdle(vm);
     }
 
@@ -738,9 +737,14 @@ void VMGroup::askToInstallCode(VM& vm)
     if (!m_hasThreads.load())
         return;
     VMGroupMember& member = *vm.groupMember();
-    member.carrier->request(ThreadCarrier::InstallCode);
+    member.carrier->requestInstallation();
     if (!vm.isThreadVM() || member.carrier->isInEventLoop())
-        member.codeInstaller->ask();
+        installCodeInEventLoop(vm);
+}
+
+void VMGroup::installCodeInEventLoop(VM& vm)
+{
+    vm.groupMember()->codeInstaller->ask();
 }
 
 // Until then a compilation can keep alive what the thread has let go of: see DFG::Plan::refersWeakly().

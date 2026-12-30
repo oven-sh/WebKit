@@ -879,7 +879,18 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
             carrier.m_isStuck = false;
         if (carrier.m_engrossed != Engrossed::No)
             carrier.m_engrossed = Engrossed::No;
-        MonotonicTime time = now + VMGroupMember::sleepBeforeSweeping - carrier.m_sightingOfIdle.age(carrier.m_numberOfEntries, now);
+        MonotonicTime start = now - carrier.m_sightingOfIdle.age(carrier.m_numberOfEntries, now);
+        if (carrier.m_requests.load() & ThreadCarrier::InstallCode) {
+            // One that gets work before that installs it then.
+            constexpr Seconds sleepBeforeInstalling = 5_ms;
+            if (MonotonicTime time = start + sleepBeforeInstalling; time > now)
+                next = std::min(next, time);
+            else {
+                carrier.request(ThreadCarrier::InstallCode);
+                return true;
+            }
+        }
+        MonotonicTime time = start + VMGroupMember::sleepBeforeSweeping;
         if (!carrier.m_member->hasGarbage())
             time = std::max<MonotonicTime>(time, carrier.m_timeToTidy);
         if (time > now) {

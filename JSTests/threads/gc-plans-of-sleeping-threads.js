@@ -6,8 +6,8 @@ load("./resources/harness.js", "caller relative");
 const rounds = 12;
 function countKept(secondsInNativeCode)
 {
-    // A collection cancels the compilation of a function only once in each VM, so another attempt cannot share Array.from() with the one before.
-    const makeList = secondsInNativeCode > 1 ? "(({ length }, make) => { const array = []; while (length--) array.push(make()); return array; })" : "Array.from";
+    // A collection cancels the compilation of a function only once in each VM. Then only an installation helps, so without one nothing is shared.
+    const makeList = secondsInNativeCode ? "(({ length }, make) => { const array = []; while (length--) array.push(make()); return array; })" : "Array.from";
     const lists = Array(rounds).fill(null);
     const sleep = { over: 0, asleep: 0 };
     const threads = [], start = preciseTime();
