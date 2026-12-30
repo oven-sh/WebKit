@@ -265,7 +265,11 @@ inline bool movesElementsUnobserved(JSArray* array)
     if (!hasIndexedProperties(array->indexingType()) || hasAnyArrayStorage(array->indexingType()) || !array->isStructureExtensible())
         return false;
     for (JSValue prototype = array->getPrototypeDirect(); prototype.isObject(); prototype = asObject(prototype)->getPrototypeDirect()) {
-        if (asObject(prototype)->structure()->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero())
+        TypeInfo info = asObject(prototype)->structure()->typeInfo();
+        JSType type = info.type();
+        // An indexed accessor on one of these would have given the array an ArrayStorage.
+        bool hasPlainElements = type == DirectArgumentsType || type == ScopedArgumentsType || isTypedArrayType(type) || type == CompiledObjectType || type == WebAssemblyGCObjectType;
+        if (info.interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero() && !hasPlainElements)
             return false;
     }
     return true;
@@ -302,6 +306,9 @@ inline void unshift(JSGlobalObject* globalObject, JSObject* thisObj, uint64_t he
                 return;
             // Behind a hole at the end, the puts would show other threads a length in between.
             if (threadsEnabled() && movesElementsUnobserved(array)) [[unlikely]] {
+                // Nobody waits for the lock to find that an undecided array has no element.
+                if (hasUndecided(array->indexingType()))
+                    array->tryMakeWritableInt32(vm);
                 array->setLength(globalObject, length + count, true);
                 RETURN_IF_EXCEPTION(scope, void());
             }

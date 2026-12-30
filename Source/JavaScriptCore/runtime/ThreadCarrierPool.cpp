@@ -970,8 +970,9 @@ COLD bool ThreadCarrierPool::updateBacklog(MonotonicTime now)
         }
     }
     // Input that has found no queue has nothing to wait behind, and may be from long before this look.
+    // Steady input stays so while the Threads of one queue run, or the next would begin as a backlog.
     uint32_t version = m_scheduler.client().versionOfInput();
-    if (std::exchange(m_versionOfInput, version) != version && m_hadUnstarted)
+    if (std::exchange(m_versionOfInput, version) != version && (m_hadUnstarted || hasSteadyInput))
         m_endOfRecentInput = std::min(std::max(m_endOfRecentInput, now) + slicesPerInput * slice, now + mostSlicesOfInput * slice);
     m_hadUnstarted = unstarted;
 
@@ -1004,7 +1005,7 @@ COLD bool ThreadCarrierPool::updateBacklog(MonotonicTime now)
         if (!sinceTaken && finished && isLikelyToEnd)
             end = std::max(end, now + std::min(mostCopies, mostSlicesOfCredit) * slice);
 
-        bool isWaiting = (carrier->m_inbox.load() & (ThreadCarrier::isIdleBit | ThreadCarrier::isInEventLoopBit)) || (carrier->m_isStuck && carrier->isInBlockingCall());
+        bool isWaiting = carrier->needsNoCore();
         // The starter takes its newest Thread, and may never get to the oldest.
         bool works = m_hasBacklog && now < end && !isWaiting && !carrier->isRoot() && carrier->m_index != m_indexOfLastStarter;
         if (works != carrier->m_worksOffBacklog)

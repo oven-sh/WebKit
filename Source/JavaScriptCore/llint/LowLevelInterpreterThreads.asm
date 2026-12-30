@@ -1389,6 +1389,7 @@ threadsOp(op_get_property_enumerator, OpGetPropertyEnumerator, macro (size, get,
     loadConstantOrVariableCell(size, t1, t0, .slow)
 
     # Both at one moment: while another thread changes a property's attributes, the old structure is there and the object is locked.
+    threadsLoadFence()
     loadq JSCell::m_structureID[t0], t1
     move t1, t2
     urshiftq 32, t2

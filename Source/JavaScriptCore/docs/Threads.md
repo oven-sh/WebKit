@@ -143,7 +143,7 @@ With the JIT, a queue of Threads that compute and end is fastest on one VM per c
 There is a *backlog* while more Threads are unstarted than there are cores, some VM has copied 50 functions, and only one carrier is starting Threads: if that changes twice in 300 ms, there is none for as long.
 That holds whether or not Threads are kept apart.
 
-Waiting in that queue is bad for a request, so there is no backlog during *steady input* (`Client::versionOfInput()`). Each look of the monitor that finds new input, after one that found a queue, adds 100 ms to a level
+Waiting in that queue is bad for a request, so there is no backlog during *steady input* (`Client::versionOfInput()`). Each look of the monitor that finds new input, after one that found a queue or while the input is steady, adds 100 ms to a level
 that drains in real time and holds a second at most. Above 400 ms the input is steady, and it counts as that until the Threads from that time have left their starter's queue, which may be for that of a thief. In Bun, input is data or a connection on any socket, or data from a streamed pipe or terminal.
 Reads through `node:fs` do not count, nor does the output of a child process. An embedder that cannot tell has no backlogs (`Client::mayAnswerRequests()`).
 How Threads are started would not tell: a bundler starts one whenever it has read a file, as a server does for each request.
@@ -156,12 +156,13 @@ How Threads are started would not tell: a bundler starts one whenever it has rea
 - The first 16 Threads that are started after some input, or in a timer's turn, are *urgent* if the first finds a queue, which holds up to 128 such. They get three of four turns on the carriers that run anyway, and at most three pass the oldest of their queue. If none has been taken for 20 ms, the first is overdue,
   unless more than 64 wait or no other is ahead. They go first for as long again as the backlog has lasted, up to two seconds.
 - What is started behind those 16, until the next such event or an empty queue, is the event's *remainder*. A carrier gives half of its time to one remainder after another, a new one first, and half to the older Threads, with which a new carrier begins.
+  A remainder gets no turn while its Threads keep half of the cores busy.
   So a request waits in proportion to its own work, not to the length of the queue. A remainder is never overdue, since it may be a whole build. Each of its Threads costs about 0.1 µs more.
 
 Any other Thread waits for all that are ahead of it. A request that awaits something waits for those that others start meanwhile. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
 Threads that each take longer than that still get a VM each, and so may those of several starters.
 
-What loses by it is a rare request to an overloaded process, and a Thread behind others that never end. The last two rows have to be fixed before the JIT ships as the default.
+What loses by it is a rare request to an overloaded process, and a Thread behind others that never end.
 
 | What waits | Without backlogs | With |
 | --- | --- | --- |
@@ -169,9 +170,11 @@ What loses by it is a rare request to an overloaded process, and a Thread behind
 | A rare request beside 8 long ones, in the first 5 s of load | 82 ms | 303 ms |
 | The last of 64 busy Threads that never end, on one core, and on four | 0.5 s, 0.55 s | 2 s, 1 s |
 | The same while a timer keeps starting Threads that do end | 0.9 s, 0.5 s | 7 s, 3 s |
-| 64 Threads of a timer that spin until 300 older jobs have run, on four cores | 0.4 s | 6.5 s |
+| 64 Threads of a timer that spin until 300 older jobs have run, on four cores | 0.6 s | 3.8 s |
 
-Spinning Threads that pass those they wait for take the cores from them. If only a remainder spins, its turns make that 2.7 s instead of 0.45 s, and on one core 18 s instead of 1.5 s. `Atomics.wait()` does not have this cost.
+A request that starts 64 Threads every 70 ms behind two batches at a time has a median of up to nine times that without backlogs, after its first 5 s. That has to be fixed before the JIT is the default.
+
+Spinning Threads that pass those they wait for take the cores from them. All 16 urgent ones can, which on one core makes 2 s of work take 30 s. A remainder doubles the time, or triples it if Threads share carriers. `Atomics.wait()` does not have this cost.
 
 Beside 32 long requests the second row takes up to 1.2 s. A short Thread that neither input nor a timer has started can wait for seconds. A limit of 1 to 3 s on every wait made a build on one core twice as slow.
 A build during steady input is as slow as without backlogs, and input every 300 ms can double its time and memory on one core. A queue that a timer refills gets further VMs until its first Threads have all started: 8 on one core, for a queue of 24.
@@ -430,6 +433,10 @@ These races remain:
 - While the getter of a custom value runs for a definition, another thread's store is missed if a native setter takes it and leaves the property as it is.
 - `ordinarySetWithOwnDescriptor()` does not watch its own read of a custom value, so its store can undo another thread's deletion or redefinition.
   So can a store through a proxy or to a receiver that has to stop the other threads for an element of a prototype, or back off for one of a global object.
+  So can one that stops them for a compiled field that gets a value of another type. A compiled `Reflect.set()` that is refused after that stop throws, where it should return false.
+- A store can undo another thread's deletion or redefinition if its receiver passes definitions on, or is a proxy that lets go of the lock for a `getOwnPropertyDescriptor` or `defineProperty` trap or for the lookup of one.
+- A store through a proxy looks at the target and its prototypes in a step of its own. If another thread then defines a setter, the store is refused.
+  If it deletes a property that hid an inherited setter or read-only property, the store adds that property again.
 
 ## Strings and symbols
 
@@ -651,8 +658,8 @@ It waits for nothing. A Thread that is running, or in a system call without a `B
 ## Array built-ins
 
 The native functions of `Array.prototype` lock an array for the whole call, and so do spread and `Array.from()`. One that changes
-the array is an atomic step (but see the known bug in [ThreadsJIT.md](ThreadsJIT.md)). One that reads it sees no such step half done, but can see single elements being overwritten. Both
-end where JavaScript could run: at a callback, an accessor, or the conversion of an object. The functions that take a callback,
+the array is an atomic step. One that reads it sees no such step half done, but can see single elements being overwritten. Both
+end where JavaScript could run: at a callback, an accessor, the conversion of an object, or a hole that is looked up in a module namespace or an exotic object of the host. The functions that take a callback,
 `for`-`of`, and any function on an object that is not an array are the sequences of property accesses that the specification gives.
 Threads that share an array iterator get each index once.
 In compiled code `join()`, `new Set()` and the constructors of typed arrays read the elements twice, under the exclusive lock. If they find a lock bit set, they work on a

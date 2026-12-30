@@ -1979,6 +1979,19 @@ ByteCodeParser::Terminality ByteCodeParser::handleCall(const JSInstruction* pc, 
     return terminality;
 }
 
+static bool isInLoop(CodeBlock* codeBlock, BytecodeIndex index)
+{
+    bool result = false;
+    auto& instructions = codeBlock->instructions();
+    for (unsigned offset = index.offset(); offset < instructions.size() && !result; offset += instructions.at(offset)->size()) {
+        extractStoredJumpTargetsForInstruction(codeBlock, instructions.at(offset), [&](int32_t distance) {
+            // Handlers come last, and jump back too.
+            result |= distance < 0 && offset + distance <= index.offset() && instructions.at(offset + distance)->opcodeID() == op_loop_hint;
+        });
+    }
+    return result;
+}
+
 // Their predictions say that the call runs, but this VM has nothing to inline. One for which it is hot has to leave the code, or would keep it for good.
 void ByteCodeParser::exitIfOnlyOtherVMsCall(const LazyCallLinkInfo& site, const CallLinkStatus& status, CallMode callMode)
 {
@@ -1989,8 +2002,16 @@ void ByteCodeParser::exitIfOnlyOtherVMsCall(const LazyCallLinkInfo& site, const 
         FunctionExecutable* executable = callee.functionExecutable();
         return executable && executable->intrinsic() == NoIntrinsic && !executable->baselineCodeBlockFor(specializationKindFor(callMode));
     };
-    if (std::ranges::all_of(status.variants(), isUnknown))
-        addToGraph(ForceOSRExit);
+    if (!std::ranges::all_of(status.variants(), isUnknown))
+        return;
+    // Outside of a loop, a generic call costs less than code for each VM.
+    CodeOrigin origin = currentCodeOrigin();
+    for (InlineStackEntry* entry = m_inlineStackTop; !isInLoop(entry->m_codeBlock, origin.bytecodeIndex()); entry = entry->m_caller) {
+        if (!entry->m_inlineCallFrame)
+            return;
+        origin = entry->m_inlineCallFrame->directCaller;
+    }
+    addToGraph(ForceOSRExit);
 }
 
 void ByteCodeParser::refineStatically(CallLinkStatus& callLinkStatus, Node* callTarget)
@@ -14807,7 +14828,8 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
     emitExitOK();
 
     BasicBlock* dispatcherBlock = allocateUntargetableBlock();
-    BasicBlock* fastBlock = allocateUntargetableBlock();
+    // With threads, ArraySortCompact tests the length itself.
+    BasicBlock* fastBlock = m_graph.usesThreads() ? dispatcherBlock : allocateUntargetableBlock();
     BasicBlock* slowBlock = allocateUntargetableBlock();
     BasicBlock* continuation = allocateUntargetableBlock();
 
@@ -14817,7 +14839,7 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
     addToGraph(Jump, OpInfo(dispatcherBlock));
     flushForTerminal();
 
-    {
+    if (dispatcherBlock != fastBlock) {
         m_currentBlock = dispatcherBlock;
         clearCaches();
         emitExitOK();
