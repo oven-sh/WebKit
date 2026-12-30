@@ -2324,6 +2324,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionFlattenDictionaryObject);
 static JSC_DECLARE_HOST_FUNCTION(functionMakeStructureUnwatchable);
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenNodes);
 static JSC_DECLARE_HOST_FUNCTION(functionOwnsNewObjects);
+static JSC_DECLARE_HOST_FUNCTION(functionLastIndexMayBeStriped);
 #if OS(LINUX) && CPU(X86_64)
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenInstructions);
 static JSC_DECLARE_HOST_FUNCTION(functionAppendSlowly);
@@ -4662,6 +4663,14 @@ JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenNodes, (JSGlobalObject* globalObject
     if (auto* member = globalObject->vm().groupMember())
         member->wordsOfMeeting = words ? static_cast<std::atomic<int32_t>*>(words->vector()) : nullptr;
     return JSValue::encode(jsUndefined());
+}
+
+// Exact for a RegExp without elements.
+JSC_DEFINE_HOST_FUNCTION(functionLastIndexMayBeStriped, (JSGlobalObject*, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    JSObject* object = callFrame->argument(0).getObject();
+    return JSValue::encode(jsBoolean(object && object->type() == RegExpObjectType && object->perCellBit()));
 }
 
 // Whether JIT code of this thread gives new objects its tag, which it stops doing while it has to lock them.
@@ -7169,6 +7178,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "makeStructureUnwatchable"_s, functionMakeStructureUnwatchable, 1);
     addFunction(vm, allowIfNotFuzz, "meetBetweenNodes"_s, functionMeetBetweenNodes, 1);
     addFunction(vm, allowIfNotFuzz, "ownsNewObjects"_s, functionOwnsNewObjects, 0);
+    addFunction(vm, allowIfNotFuzz, "lastIndexMayBeStriped"_s, functionLastIndexMayBeStriped, 1);
 #if OS(LINUX) && CPU(X86_64)
     addFunction(vm, allowIfNotFuzz, "meetBetweenInstructions"_s, functionMeetBetweenInstructions, 2);
     addFunction(vm, allowIfNotFuzz, "appendSlowly"_s, functionAppendSlowly, 3);

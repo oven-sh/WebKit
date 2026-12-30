@@ -5,7 +5,8 @@ load("./resources/optimized.js", "caller relative");
 // Three threads call exec() of one RegExp in optimized code, and compare with the function itself on a copy.
 const long = "ab" + " ".repeat(17000) + "abb";
 const subjects = [() => "abb ab", () => "x", () => "", () => "a\u{1f600}ab", () => long, () => long.slice(1, 40), i => "ab, in a rope with " + i];
-const starts = [0, 1, 2, 3, 4, 6, 7, 17002, 1e6, -1, 0.5];
+// With the string, the integers are not stored as doubles, which would all take the slow path.
+const starts = [0, 1, 2, 3, 4, 6, 7, 17002, 1e6, -1, 0.5, "1"];
 
 function callExec(regExp, subject) {
     return regExp.exec(subject);
