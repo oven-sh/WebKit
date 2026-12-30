@@ -156,12 +156,13 @@ How Threads are started would not tell: a bundler starts one whenever it has rea
 - The first 16 Threads that are started after some input, or in a timer's turn, are *urgent* if the first finds a queue, which holds up to 128 such. They get three of four turns on the carriers that run anyway, and at most three pass the oldest of their queue. If none has been taken for 20 ms, the first is overdue,
   unless more than 64 wait or no other is ahead. They go first for as long again as the backlog has lasted, up to two seconds.
 - What is started behind those 16, until the next such event or an empty queue, is the event's *remainder*. A carrier gives half of its time to one remainder after another, a new one first, and half to the older Threads, with which a new carrier begins.
+  A remainder gets no turn while its Threads keep half of the cores busy.
   So a request waits in proportion to its own work, not to the length of the queue. A remainder is never overdue, since it may be a whole build. Each of its Threads costs about 0.1 µs more.
 
 Any other Thread waits for all that are ahead of it. A request that awaits something waits for those that others start meanwhile. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
 Threads that each take longer than that still get a VM each, and so may those of several starters.
 
-What loses by it is a rare request to an overloaded process, and a Thread behind others that never end. The last two rows have to be fixed before the JIT ships as the default.
+What loses by it is a rare request to an overloaded process, and a Thread behind others that never end.
 
 | What waits | Without backlogs | With |
 | --- | --- | --- |
@@ -169,11 +170,11 @@ What loses by it is a rare request to an overloaded process, and a Thread behind
 | A rare request beside 8 long ones, in the first 5 s of load | 82 ms | 303 ms |
 | The last of 64 busy Threads that never end, on one core, and on four | 0.5 s, 0.55 s | 2 s, 1 s |
 | The same while a timer keeps starting Threads that do end | 0.9 s, 0.5 s | 7 s, 3 s |
-| 64 Threads of a timer that spin until 300 older jobs have run, on four cores | 0.4 s | 6.5 s |
+| 64 Threads of a timer that spin until 300 older jobs have run, on four cores | 0.6 s | 3.8 s |
 
 A request that starts 64 Threads every 70 ms behind two batches at a time has a median of up to nine times that without backlogs, after its first 5 s. That has to be fixed before the JIT is the default.
 
-Spinning Threads that pass those they wait for take the cores from them. If only a remainder spins, its turns make that 2.7 s instead of 0.45 s, and on one core 18 s instead of 1.5 s. `Atomics.wait()` does not have this cost.
+Spinning Threads that pass those they wait for take the cores from them. All 16 urgent ones can, which on one core makes 2 s of work take 30 s. A remainder doubles the time, or triples it if Threads share carriers. `Atomics.wait()` does not have this cost.
 
 Beside 32 long requests the second row takes up to 1.2 s. A short Thread that neither input nor a timer has started can wait for seconds. A limit of 1 to 3 s on every wait made a build on one core twice as slow.
 A build during steady input is as slow as without backlogs, and input every 300 ms can double its time and memory on one core. A queue that a timer refills gets further VMs until its first Threads have all started: 8 on one core, for a queue of 24.
