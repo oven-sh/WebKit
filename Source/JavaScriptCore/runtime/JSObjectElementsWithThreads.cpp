@@ -96,7 +96,7 @@ void JSObject::willMoveElements()
         setPerCellBit(true);
 }
 
-// Threads read named properties without the lock, at offsets that they have cached, so only those of an uncacheable dictionary can move.
+// Threads read named properties without the lock, at offsets that they have cached. So once one has started, only those of an uncacheable dictionary can move.
 bool JSObject::tryPrepareToMoveHeaderWithThreads(VM& vm)
 {
     Structure* structure = this->structure();
@@ -119,7 +119,7 @@ bool JSObject::tryPrepareToMoveHeaderWithThreads(VM& vm)
     if (hasPrivateName)
         return false;
 
-    if (needsConversion)
+    if (needsConversion && vm.group()->hasThreads())
         convertToUncacheableDictionary(vm);
     return true;
 }

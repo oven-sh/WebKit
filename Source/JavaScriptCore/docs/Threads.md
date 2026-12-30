@@ -358,7 +358,8 @@ before it uses the element. It has to be the same each time, unlocked, and of an
   offset. A stale pointer to those has garbage for its lengths, so they are only read under the lock. `elementsMayMove()`
   is set for good on an array that gets a start offset or that goes back from `ArrayStorage` to Contiguous.
 - Named properties move with the header, and inline caches read them without the lock. So a short array that has any moves its
-  elements instead, and a long one first becomes an uncacheable dictionary. One that has private names or is a prototype always moves
+  elements instead, and a long one first becomes an uncacheable dictionary if a Thread has started. A cache flattens that only once, so after a second conversion
+  each named access to the array stays slow, also that of a method. An array that has private names or is a prototype always moves
   its elements, because compiled code does not validate those reads.
 - Every slot of any other published butterfly is a hole or a value of its shape at all times, and the butterfly is not freed or
   reallocated in place before the next collection.
