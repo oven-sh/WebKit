@@ -1774,11 +1774,22 @@ static NEVER_INLINE bool trySetElementUnderIndexName(Object* object, PropertyNam
     return object->hasExtraProperties() ? trySetElementOfCompiledObject(instance, object, *index, value) : !object->needsSlowPutIndexing() && tryDefineElementOfCompiledObject(instance, object, *index, value);
 }
 
-bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot, const FieldData* field, bool chainLetsStoresPass)
+static NEVER_INLINE bool lockAndPutWithKnownField(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot, const FieldData* field, bool chainLetsStoresPass)
 {
     CellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
-    if (refusesCurrentThread(globalObject, cell)) [[unlikely]]
-        return false;
+    return !refusesCurrentThread(globalObject, cell) && Object::putWithKnownFieldUnderLock(cell, globalObject, name, value, slot, field, chainLetsStoresPass);
+}
+
+// A locker in the body would prevent its tail calls, and setters could recurse less deeply.
+bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot, const FieldData* field, bool chainLetsStoresPass)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return lockAndPutWithKnownField(cell, globalObject, name, value, slot, field, chainLetsStoresPass);
+    return putWithKnownFieldUnderLock(cell, globalObject, name, value, slot, field, chainLetsStoresPass);
+}
+
+NEVER_INLINE bool Object::putWithKnownFieldUnderLock(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot, const FieldData* field, bool chainLetsStoresPass)
+{
     ASSERT(!field || !field->isPrivate());
     Object* object = uncheckedDowncast<Object>(cell);
     VM& vm = globalObject->vm();

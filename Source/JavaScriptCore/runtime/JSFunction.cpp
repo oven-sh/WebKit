@@ -505,6 +505,11 @@ static NEVER_INLINE bool rejectsNewProperty(VM& vm, JSFunction* function, Proper
 
 bool JSFunction::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
+    return JSC_CALL_WITH_COPY_FOR_THREADS(putImpl, cell, globalObject, propertyName, value, std::ref(slot));
+}
+
+ALWAYS_INLINE bool JSFunction::putImpl(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
+{
     CellLocker threadLocker { receiverToLock(slot, asObject(cell)) };
     if (!isThisValueAltered(slot, asObject(cell)) && cell->structure()->isImmutableProperty(propertyName.uid())) [[unlikely]]
         return JSObject::put(cell, globalObject, propertyName, value, slot);

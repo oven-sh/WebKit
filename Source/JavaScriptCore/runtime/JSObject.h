@@ -800,6 +800,8 @@ public:
 
     JS_EXPORT_PRIVATE NEVER_INLINE bool putInlineSlow(JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
     bool putInlineSlowImpl(JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
+    static bool putByIndexImpl(JSCell*, JSGlobalObject*, unsigned, JSValue, bool shouldThrow);
+    bool defineOwnIndexedPropertyImpl(JSGlobalObject*, unsigned, const PropertyDescriptor&, bool throwException);
     template<bool withThreads> static bool deletePropertyImpl(JSCell*, JSGlobalObject*, PropertyName, DeletePropertySlot&);
     JS_EXPORT_PRIVATE NEVER_INLINE bool putInlineFastReplacingStaticPropertyIfNeeded(JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
     bool putInlineFast(JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);

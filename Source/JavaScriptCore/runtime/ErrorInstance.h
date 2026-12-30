@@ -225,6 +225,8 @@ protected:
 #endif
 
 private:
+    static bool putImpl(JSCell*, JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
+
     size_t stackTraceMemorySize() const;
     void updateReportedStackTraceMemory();
     void reportStackTraceMemory(VM&);
