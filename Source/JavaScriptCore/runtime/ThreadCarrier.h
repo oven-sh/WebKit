@@ -572,6 +572,9 @@ private:
     void addTimer(ThreadFiber&, MonotonicTime);
     void removeTimer(ThreadFiber&);
     void checkTimersBy(MonotonicTime);
+    void setEarliestDeadline(MonotonicTime);
+    Seconds timeUntilDeadline() const;
+    void signalDeadlineIfDue(MonotonicTime now);
     void placeTimer(uint32_t, Timer);
 
     // For whoever is running the carrier.
@@ -637,6 +640,7 @@ private:
     Published<uint32_t> m_numberOfSwitches;
     Published<uint64_t> m_numberOfFinishedThreads;
     Published<MonotonicTime> m_timeToTidy;
+    Published<MonotonicTime> m_endOfIdling;
     PromisesOfTurns m_promises;
 
     // Its Threads that have added a reaction to a pending promise.
@@ -797,6 +801,8 @@ public:
     // Changes when a Thread has run.
     uint32_t numberOfSwitchesOfThreads();
     void wakeMonitorIfAsleep();
+    // For what can wait until the next look of a monitor that dozes.
+    void ensureMonitorLooksAgain();
     void shutDown();
     void destroyVMs();
     void waitForDestroyedVMs();
@@ -962,6 +968,8 @@ private:
 
     alignas(64) ThreadPlatform::Futex m_monitorIsWoken { 0 };
     std::atomic<bool> m_monitorIsAsleep { false };
+    // It then counts as asleep too. See "The monitor" in Threads.md.
+    std::atomic<bool> m_monitorDozes { false };
     std::atomic<MonotonicTime> m_deadlineOfMonitor { MonotonicTime::infinity() };
     std::atomic<ThreadCarrier*> m_overdueVictim { nullptr };
     std::atomic<uint64_t> m_nextThreadID { 1 };

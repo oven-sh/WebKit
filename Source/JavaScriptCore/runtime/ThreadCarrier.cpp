@@ -1575,6 +1575,7 @@ NEVER_INLINE void ThreadCarrier::idle()
         m_pool.waitForWork(*this);
     else
         endIdling();
+    m_endOfIdling = MonotonicTime::now();
 
     group.willRun(*m_member);
     m_isStoppedForIdling = false;
@@ -1862,11 +1863,8 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
             m_timerOfVM = waiter ? now + 1_ms : MonotonicTime::infinity();
             m_hasTimerOfVMFired = true;
         }
-        if (MonotonicTime next = m_timers.isEmpty() ? m_timerOfVM : std::min(m_timerOfVM, m_timers[0].deadline); !next.isInfinity()) {
-            m_earliestDeadline.store(next);
-            if (next < m_pool.m_deadlineOfMonitor.load())
-                m_pool.wakeMonitor();
-        }
+        if (MonotonicTime next = m_timers.isEmpty() ? m_timerOfVM : std::min(m_timerOfVM, m_timers[0].deadline); !next.isInfinity())
+            setEarliestDeadline(next);
     }
     if ((requests & Interrupt) && m_current && m_current->isParked)
         makeReady(*m_current);
@@ -1949,6 +1947,7 @@ ThreadFiber* ThreadCarrier::resumeForLateTasks()
 void ThreadCarrier::tidy()
 {
     auto hasOtherWork = [&] {
+        signalDeadlineIfDue(MonotonicTime::now());
         return hasReadyFiber() || hasNews(m_inbox.load());
     };
     m_pool.m_group.sweepWhileIdle(*m_vm, hasOtherWork);
@@ -2032,11 +2031,31 @@ void ThreadCarrier::setTimerOfVM(MonotonicTime deadline)
 
 void ThreadCarrier::checkTimersBy(MonotonicTime deadline)
 {
-    if (deadline >= m_earliestDeadline.load())
-        return;
+    if (deadline < m_earliestDeadline.load())
+        setEarliestDeadline(deadline);
+}
+
+void ThreadCarrier::setEarliestDeadline(MonotonicTime deadline)
+{
     m_earliestDeadline.store(deadline);
-    if (deadline < m_pool.m_deadlineOfMonitor.load())
+    // While its only Thread waits, a carrier is idle and wakes by itself.
+    if (deadline < m_pool.m_deadlineOfMonitor.load() && (!m_pool.m_monitorDozes.load() || hasOtherThreads()))
         m_pool.wakeMonitor();
+}
+
+Seconds ThreadCarrier::timeUntilDeadline() const
+{
+    MonotonicTime deadline = m_earliestDeadline.load();
+    return deadline.isInfinity() ? Seconds::infinity() : deadline - MonotonicTime::now();
+}
+
+// If this overwrites a new deadline, the carrier sets that again when it checks its timers.
+void ThreadCarrier::signalDeadlineIfDue(MonotonicTime now)
+{
+    if (m_earliestDeadline.load() > now)
+        return;
+    m_earliestDeadline.store(MonotonicTime::infinity());
+    request(CheckTimers);
 }
 
 void ThreadCarrier::removeTimer(ThreadFiber& fiber)
@@ -3025,6 +3044,9 @@ bool ThreadCarrier::waitForEvents(intptr_t descriptor, Seconds timeout)
     if (descriptor >= 0 && !m_client->tryWatch(descriptor, mailbox))
         timeout = std::min(timeout, 1_ms);
     if (mailbox.prepareToWaitForRing(fiber, isDormant ? &m_pool : nullptr)) {
+        // It may have been the last to keep the root alive.
+        if (isDormant)
+            m_pool.wakeMonitorIfAsleep();
         if (!timeout.isInfinity())
             addTimer(fiber, MonotonicTime::now() + timeout);
         if (isBetweenTurns) {

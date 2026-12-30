@@ -33,6 +33,8 @@ static constinit std::atomic<unsigned> s_numberOfExtraCarriers;
 static constexpr unsigned maxStartingCarriers = 12;
 static constexpr Seconds timeUntilCarrierIsUnused = 50_ms;
 static constexpr Seconds timeBetweenLooksAtLongRun = 100_ms;
+static constexpr Seconds timeUntilMonitorDozes = 10_ms;
+static constexpr Seconds timeBetweenLooksWhileDozing = 50_ms;
 static constexpr unsigned slicesUntilOverdue = 5;
 static constexpr unsigned slicesUntilOverdueIfThreadsEnd = 50;
 static constexpr unsigned slicesUntilOverdueIfLeftBehind = 500;
@@ -326,15 +328,19 @@ bool ThreadCarrierPool::trySleepUntilNews(ThreadCarrier& carrier)
 {
     ThreadWorker& worker = carrier.m_worker;
     worker.state.store(ThreadWorker::Sleeping);
-    wakeMonitorIfAsleep();
+    ensureMonitorLooksAgain();
     if (!ThreadCarrier::hasNews(carrier.m_inbox.load()))
-        worker.state.sleepIf(ThreadWorker::Sleeping, Seconds::infinity());
-    if (worker.state.exchange(ThreadWorker::Busy) == ThreadWorker::Spinning)
+        worker.state.sleepIf(ThreadWorker::Sleeping, carrier.timeUntilDeadline());
+    if (worker.state.exchange(ThreadWorker::Busy) == ThreadWorker::Spinning) {
         m_lookouts -= oneSpinningWorker;
+        // Others may have counted on this worker.
+        wakeMonitorIfAsleep();
+    }
+    carrier.signalDeadlineIfDue(MonotonicTime::now());
     if (!ThreadCarrier::hasNews(carrier.m_inbox.load()))
         return false;
     carrier.endIdling();
-    wakeMonitorIfAsleep();
+    ensureMonitorLooksAgain();
     return true;
 }
 
@@ -345,10 +351,16 @@ void ThreadCarrierPool::waitForWork(ThreadCarrier& carrier)
         return;
     ThreadWorker& worker = carrier.m_worker;
     auto look = [&] {
-        return survey(carrier, MonotonicTime::now());
+        Survey found = survey(carrier, MonotonicTime::now());
+        if ((found.numberOfUnstarted || found.numberOfOffers || found.numberOfCrowded) && m_monitorDozes.load())
+            wakeMonitor();
+        return found;
     };
 
     Survey found = look();
+    // The program may be over, or deadlocked.
+    if (!found.numberOfRunning && !found.numberOfLongRunning && carrier.m_timers.isEmpty() && m_monitorDozes.load())
+        wakeMonitor();
     if (carrier.m_unstarted.size())
         found.victim = &carrier;
     if (hasWorkFor(carrier, found))
@@ -361,9 +373,10 @@ void ThreadCarrierPool::waitForWork(ThreadCarrier& carrier)
     for (uint64_t activity = found.activity; ;) {
         if (m_lookouts.load() & monitorLooksBit)
             m_lookouts &= ~monitorLooksBit;
-        wakeMonitorIfAsleep();
+        ensureMonitorLooksAgain();
 
         MonotonicTime start = MonotonicTime::now();
+        carrier.signalDeadlineIfDue(start);
         for (MonotonicTime now = start; ;) {
             found = look();
             if (hasWorkFor(carrier, found)) {
@@ -400,7 +413,7 @@ void ThreadCarrierPool::waitForWork(ThreadCarrier& carrier)
         }
 
         // While carriers start or wake Threads, one worker keeps looking now and then, or each of them would have to wake one.
-        bool isBusy = std::exchange(activity, found.activity) != found.activity || found.numberWithNews || found.numberOfUnstarted || found.numberOfCrowded;
+        bool isBusy = ((std::exchange(activity, found.activity) != found.activity || found.numberWithNews) && !m_monitorDozes.load()) || found.numberOfUnstarted || found.numberOfCrowded;
         bool leavesItToMonitor = isBusy && !hasFreeCore(found);
         if (leavesItToMonitor) {
             m_lookouts |= monitorLooksBit;
@@ -415,7 +428,7 @@ void ThreadCarrierPool::waitForWork(ThreadCarrier& carrier)
             if (isLast && m_isActive.load() && !numberOfLiveThreads())
                 wakeMonitor();
             nap = std::clamp(nap * 1.25, 20_us, 200_us);
-            worker.state.sleepIf(state, naps ? nap : Seconds::infinity());
+            worker.state.sleepIf(state, std::min(naps ? nap : Seconds::infinity(), carrier.timeUntilDeadline()));
         }
         bool wasWoken = !worker.state.compare_exchange_strong(state, ThreadWorker::Spinning);
         if (wasWoken)
@@ -852,16 +865,16 @@ void ThreadCarrierPool::wakeMonitorIfAsleep()
         wakeMonitor();
 }
 
+void ThreadCarrierPool::ensureMonitorLooksAgain()
+{
+    if (m_monitorIsAsleep.load() && !m_monitorDozes.load())
+        wakeMonitor();
+}
+
 // False if the carrier wakes the monitor when it needs it before `next`.
 bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, MonotonicTime& next)
 {
-    MonotonicTime deadline = carrier.m_earliestDeadline.load();
-    if (deadline > now)
-        next = std::min(next, deadline);
-    else {
-        carrier.m_earliestDeadline.store(MonotonicTime::infinity());
-        carrier.request(ThreadCarrier::CheckTimers);
-    }
+    carrier.signalDeadlineIfDue(now);
 
     if (carrier.m_isPrivate && !m_mostThreadsKeptApart) [[unlikely]]
         carrier.m_isPrivate = false;
@@ -1174,26 +1187,42 @@ void ThreadCarrierPool::runMonitor()
     MonotonicTime timeToGrowForStranded;
     Seconds timeLostBehindLocks;
     double rateOfLoss = 0;
+    uint64_t startedAtLastLook = 0;
+    MonotonicTime timeToDoze;
+    bool wasAnyLongRunning = false;
     for (bool wasBusy = true; m_hasMonitor.load();) {
         if (m_scheduler.deferredErrors().timeToLook() <= MonotonicTime::now()) {
             DropLockForScope dropLock { locker };
             m_scheduler.deferredErrors().look();
             continue;
         }
-        m_monitorIsWoken.store(0);
+        bool hasDozed = m_monitorDozes.load();
+        bool isNeeded = m_monitorIsWoken.exchange(0) && hasDozed;
         m_deadlineOfMonitor.store(MonotonicTime::infinity());
-        if (!wasBusy) {
+        MonotonicTime now = MonotonicTime::now();
+        bool dozes = (wasBusy || wasAnyLongRunning) && !isNeeded && timeOfLastLook >= timeToDoze;
+        const bool wasToDoze = dozes;
+        m_monitorDozes.store(dozes);
+        if (!wasBusy || dozes) {
             m_monitorIsAsleep.store(true);
             m_lookouts &= ~monitorLooksBit;
         }
-        MonotonicTime now = MonotonicTime::now();
         MonotonicTime next = std::min(m_scheduler.askRootToLookAtFailures(now, m_isActive.load()), m_scheduler.deferredErrors().timeToLook());
         bool isBusy = m_lookouts.load() & ~monitorLooksBit;
         bool isBacklogWorkedOff = threadsUseJIT() && updateBacklog(now);
         bool isAnyEngrossed = false;
         bool isAnyStuckOutsideLoop = false;
+        MonotonicTime deadline = MonotonicTime::infinity();
+        uint64_t started = 0;
         for (ThreadCarrier* carrier : carriers()) {
+            // Or a new Thread would wait until the monitor has seen for itself that the carrier is engrossed.
+            if (uint32_t count = carrier->m_timesOutOfWork + carrier->m_numberOfEntries; hasDozed && !carrier->m_isStoppedForIdling && carrier->m_endOfIdling.get() > timeOfLastLook)
+                carrier->m_sightingOfOwnWork.age(count, carrier->m_endOfIdling);
             isBusy |= carrier->m_hasVM && watch(*carrier, now, next);
+            if (carrier->m_hasVM)
+                deadline = std::min(deadline, carrier->m_earliestDeadline.load());
+            started += carrier->m_numberOfStartedThreads;
+            isNeeded |= carrier->hasOtherThreads() || (carrier->m_requests.load() & (ThreadCarrier::StartOverdue | ThreadCarrier::StartRequested));
             isAnyEngrossed |= carrier->m_engrossed != Engrossed::No;
             isAnyStuckOutsideLoop |= carrier->m_hasVM && carrier->m_isStuck && !(carrier->m_inbox.load() & ThreadCarrier::isInEventLoopBit);
         }
@@ -1203,6 +1232,13 @@ void ThreadCarrierPool::runMonitor()
         updateWhetherToKeepThreadsApart();
         updateCarriersInUse(now);
         Survey found = survey(m_root, now);
+        isNeeded |= std::exchange(startedAtLastLook, started) != started || found.numberOfUnstarted || found.numberOfOffers || !m_keepsThreadsApart || isTerminating();
+        if (isNeeded) {
+            timeToDoze = now + timeUntilMonitorDozes;
+            if (std::exchange(dozes, false))
+                m_monitorDozes.store(false);
+        }
+        wasAnyLongRunning = found.numberOfLongRunning;
         // The new Threads may have nothing to do with those Locks, or be what a holder waits for. So that may take only a tenth of the time.
         Seconds sinceLastLook = now - std::exchange(timeOfLastLook, now);
         Seconds mostTimeLost = 100 * Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
@@ -1216,7 +1252,7 @@ void ThreadCarrierPool::runMonitor()
         isBusy |= std::exchange(activity, found.activity) != found.activity || found.numberWithNews || found.numberOfUnstarted;
         if ((numberOfWorkersNeeded(found) && (m_lookouts.load() < oneSpinningWorker || isSurveySlow())) || (m_lookouts.load() == monitorLooksBit && hasFreeCore(found)))
             tryWakeWorker();
-        if (found.numberWithNews || found.numberOfUnstarted)
+        if ((found.numberWithNews && !dozes) || found.numberOfUnstarted)
             next = std::min(next, now + (!found.numberOfUnstarted || found.victim || isFull(found) || found.numberOfEmpty ? 1_ms : 20_us));
 
         if (found.numberOfOpen || !found.numberOfUnstarted || !wasBusy)
@@ -1283,10 +1319,14 @@ void ThreadCarrierPool::runMonitor()
         if (!isBusy && !isAnyStuckOutsideLoop)
             next = std::min(next, askRootToLookForDeadlock(now));
 
-        if (isBusy)
+        if (isBusy && !dozes)
             m_monitorIsAsleep.store(false);
-        if (std::exchange(wasBusy, isBusy) || isBusy)
-            next = std::min(next, now + std::min(2_ms, Seconds::fromMicroseconds(Options::jsThreadTimeSlice())));
+        // A carrier may have acted on the old state, and does not always add work behind a fence. So one more look follows each change.
+        bool looksSoon = std::exchange(wasBusy, isBusy) || isBusy || wasToDoze || hasDozed;
+        if (dozes && hasDozed)
+            next = std::min(next, now + (isBusy || !wasAnyLongRunning ? timeBetweenLooksWhileDozing : timeBetweenLooksAtLongRun));
+        else
+            next = std::min({ next, deadline, looksSoon ? now + std::min(2_ms, Seconds::fromMicroseconds(Options::jsThreadTimeSlice())) : next });
         m_deadlineOfMonitor.store(next);
         DropLockForScope dropLock { locker };
         m_monitorIsWoken.sleepIf(0, next - MonotonicTime::now());

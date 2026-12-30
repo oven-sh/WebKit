@@ -1006,7 +1006,7 @@ bool ThreadScheduler::waitUntilNoThreadRuns(bool runsReactions)
 
 void ThreadScheduler::didLeaveGarbage()
 {
-    m_pool->wakeMonitorIfAsleep();
+    m_pool->ensureMonitorLooksAgain();
 }
 
 void ThreadScheduler::shutDownThreads()
