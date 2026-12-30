@@ -35,7 +35,9 @@
 #include "Logging.h"
 #include "Sizes.h"
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
+#include <cstring>
 
 #if BOS(WINDOWS)
 #include <windows.h>
@@ -314,8 +316,26 @@ inline void vmZeroAndPurge(void* p, size_t vmSize, VMTag usage)
 #else
     // MAP_ANON guarantees the memory is zeroed. This will also cause
     // page faults on accesses to this range following this call.
-    void* result = mmap(p, vmSize, PROT_READ | PROT_WRITE, flags, tag, 0);
-    RELEASE_BASSERT(result == p);
+    //
+    // FreeBSD counts the old mapping against the limit on address space (RLIMIT_VMEM) until the new one has replaced
+    // it. So close to the limit, a large range can only be mapped over in parts.
+    char* begin = static_cast<char*>(p);
+    size_t partSize = vmSize;
+    while (vmSize) {
+        partSize = std::min(partSize, vmSize);
+        void* result = mmap(begin, partSize, PROT_READ | PROT_WRITE, flags, tag, 0);
+        if (result == begin) {
+            begin += partSize;
+            vmSize -= partSize;
+            continue;
+        }
+        RELEASE_BASSERT(result == MAP_FAILED && errno == ENOMEM);
+        if (partSize <= vmPageSize()) {
+            memset(begin, 0, vmSize);
+            return;
+        }
+        partSize = roundUpToMultipleOf(vmPageSize(), partSize / 2);
+    }
 #endif
 }
 
