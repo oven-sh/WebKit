@@ -143,16 +143,26 @@ With the JIT, a queue of Threads that compute and end is fastest on one VM per c
 There is a *backlog* while more Threads are unstarted than there are cores, and some VM has copied 50 functions. That holds whether or not Threads are kept apart.
 
 **A backlog gets no further VM while one is warming up on each core.** A VM that runs is warming up for 10 ms after it has copied a function. It is then neither stuck for running long nor engrossed.
-While there are enough of them and nothing is on offer, no Thread is overdue, for up to a second at a time. The order of Threads does not change.
+While there are enough of them and nothing is on offer, no Thread is overdue, for up to a second at a time.
 
 - The VM notes the time itself, so a late look of the monitor, as with the 15 ms timer of Windows, does not prolong a warm-up. One that waits out a long time slice of the system stops counting, and VMs are then added as without this rule.
 - Waiting in that queue is bad for a request. So there are no more backlogs once input has come (`Client::versionOfInput()`), or a timer has started a Thread, while that many were unstarted.
-  In Bun, input is data or a connection on any socket, or data from a streamed pipe or terminal. Reads through `node:fs` do not count, nor does the output of a child process.
+  In Bun, input is data or a connection on any socket, or data from a streamed pipe or terminal. Reads through `node:fs` do not count, nor do signals, `fs.watch()` and the output of a child process.
   An embedder that cannot tell has no backlogs (`Client::mayAnswerRequests()`).
+- What has been held back is still in the way then. So if that has lasted for 100 ms in all, a carrier *splits* its queue before the first Thread of its next turn, and only once.
+  Until the older part is gone, thieves take turns between that and up to 128 later Threads at once. If those spin for older ones, all takes up to three times as long. So after a shorter wait the order stays.
 
 Babel with a Thread for each file saves about a third of its time and memory on four cores. On one or two it gains little.
-The price is that the last Thread starts later. Behind 32 that run Prettier, it waits 1.1 s instead of 0.2 s on four cores, and 3.6 s on one.
-To wait also while Threads keep ending halves the time of Babel on one core, but made Threads that spin for each other up to ten times slower. Letting requests pass the queue did the same to those that spin for older ones.
+The price is that the last Thread starts later, and more so in a longer queue. That is the total time of a race that it wins. With 32 that run Prettier, without and with the rule:
+
+| | One core | Four cores |
+|---|---|---|
+| A short Thread at the end of the batch has run | 0.2 s, 3.9 s | 0.2 s, 1.2 s |
+| The last has started, if none ends | 0.3 s, 3.1 s | 0.2 s, 1.2 s |
+| All have met at a spinning barrier after the job | 9.2 s, 11.7 s | 2.5 s, 4.2 s |
+
+Requests that come while VMs are being added for 256 of them take about 100 ms on four cores. Without the rule they take longer at first, and 10 to 80 ms after two seconds.
+To wait also while Threads keep ending halves the time of Babel on one core, but made Threads that spin for each other up to ten times slower. Always letting requests pass the queue did the same to those that spin for older ones.
 
 The JIT can also make short requests to an overloaded server wait longer. Unless it warms up for a backlog, `watch()` replaces a carrier once one Thread has run for 100 ms. Jobs that end just before that get no further carriers, so others queue behind them.
 With Fastify on four cores and 32 long requests at a time, the median of a short one was 323 ms, and 80 ms if the long ones did more work. A lower limit only moves the case to shorter jobs.

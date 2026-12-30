@@ -82,6 +82,8 @@ ALWAYS_INLINE void UnstartedThreads::trimAndUnlock(bool isOwner)
     }
     if (m_endOfScanned - oldest > end - oldest)
         m_endOfScanned = static_cast<int32_t>(m_endOfScanned - end) > 0 ? end : oldest;
+    if (m_isSplit) [[unlikely]]
+        updateSplit();
     m_isLocked.store(false, std::memory_order_release);
 }
 
@@ -140,16 +142,50 @@ JSThread* UnstartedThreads::takeNewest()
     return thread;
 }
 
-ALWAYS_INLINE size_t UnstartedThreads::takeOldest(std::span<JSThread*> threads)
+ALWAYS_INLINE size_t UnstartedThreads::takeAndUnlock(uint32_t position, uint32_t end, std::span<JSThread*> threads)
 {
     size_t count = 0;
-    lock();
-    for (uint32_t position = m_oldest, end = m_end; position != end && count < threads.size(); ++position) {
+    for (; position != end && count < threads.size(); ++position) {
         if (JSThread* thread = std::exchange(slot(position), nullptr))
             threads[count++] = thread;
     }
     trimAndUnlock(false);
     return count;
+}
+
+ALWAYS_INLINE size_t UnstartedThreads::takeOldest(std::span<JSThread*> threads)
+{
+    lock();
+    return takeAndUnlock(m_oldest, m_isSplit ? m_endOfOlderPart : m_end.get(), threads);
+}
+
+void UnstartedThreads::split()
+{
+    lock();
+    m_endOfOlderPart = m_end;
+    m_isSplit = !!size();
+    m_isLocked.store(false, std::memory_order_release);
+}
+
+NEVER_INLINE void UnstartedThreads::updateSplit()
+{
+    uint32_t end = m_end;
+    if (static_cast<int32_t>(m_endOfOlderPart - end) > 0)
+        m_endOfOlderPart = end;
+    m_isSplit = static_cast<int32_t>(m_endOfOlderPart - m_oldest) > 0;
+    uint32_t widestGap = m_isSplit ? end - m_endOfOlderPart : 0;
+    uint32_t gap = std::min(m_gap.get(), widestGap);
+    while (gap < widestGap && !slot(m_endOfOlderPart + gap))
+        ++gap;
+    m_gap = gap;
+}
+
+NEVER_INLINE size_t UnstartedThreads::takeLaterPartInTurn(std::span<JSThread*> threads)
+{
+    lock();
+    uint32_t start = m_endOfOlderPart + m_gap;
+    m_isTurnOfLaterPart = m_isSplit && !m_isTurnOfLaterPart && start != m_end;
+    return takeAndUnlock(start, m_isTurnOfLaterPart ? m_end.get() : start, threads);
 }
 
 void UnstartedThreads::scan(bool all, const ScopedLambda<void(void*, void*)>& function)
@@ -1473,7 +1509,7 @@ NEVER_INLINE void ThreadCarrier::idle()
 
 NEVER_INLINE JSThread* ThreadCarrier::steal(ThreadCarrier& victim, Share share)
 {
-    size_t size = victim.m_unstarted.size();
+    size_t size = victim.m_unstarted.sizeWithoutGap();
     // A private carrier runs only the Thread that it joins, so it would stand still if thieves kept taking that one.
     if (victim.keepsOldestForJoin() && m_pool.m_keepsThreadsApart && share != Share::Oldest) {
         if (JSThread* thread = victim.m_unstarted.takeSecondOldest(2 * m_pool.m_targetSize)) {
@@ -1488,7 +1524,9 @@ NEVER_INLINE JSThread* ThreadCarrier::steal(ThreadCarrier& victim, Share share)
 JSThread* ThreadCarrier::stealUpTo(ThreadCarrier& victim, size_t limit, bool runsOldestLast)
 {
     std::array<JSThread*, 128> room;
-    auto threads = std::span { room }.first(victim.m_unstarted.takeOldest(std::span { room }.first(std::min(limit, room.size()))));
+    // Whatever the limit, or each Thread of a request would wait for an older one to get a VM.
+    size_t count = victim.m_unstarted.isSplit() ? victim.m_unstarted.takeLaterPartInTurn(room) : 0;
+    auto threads = std::span { room }.first(count ?: victim.m_unstarted.takeOldest(std::span { room }.first(std::min(limit, room.size()))));
     if (threads.empty())
         return nullptr;
     m_counts.stolen += threads.size();
@@ -1566,6 +1604,20 @@ NEVER_INLINE bool ThreadCarrier::spinForNews()
     m_spinsToSkip = (1 << m_failedSpins) - 1;
     m_failedSpins += m_failedSpins < 5;
     return false;
+}
+
+// See "Backlogs" in Threads.md.
+NEVER_INLINE void ThreadCarrier::endBacklogIfAnsweringRequest()
+{
+    if (!m_pool.m_mayQueueRequests) {
+        // The monitor may have yet to see the input, or the queue.
+        bool hasInput = m_pool.m_hasHeldBackQueue && m_client->versionOfInput() != m_pool.m_versionOfInput;
+        if (!hasInput && !m_client->isInTimer())
+            return;
+        m_pool.m_mayQueueRequests = true;
+    }
+    if (m_pool.m_hasHeldBackQueue && !std::exchange(m_hasSplitQueue, true))
+        m_unstarted.split();
 }
 
 NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
@@ -1702,7 +1754,7 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
         m_mayHaveThreads = true;
         ThreadCarrier& victim = *m_pool.m_overdueVictim.load();
         if (m_pool.m_keepsThreadsApart) {
-            // One only, or the other would wait behind it.
+            // One only, or the other would wait behind it. A split queue may give more, which others can still steal.
             m_isHelping = false;
             if (ThreadFiber* fiber = !takesThreads() || m_firstReady ? nullptr : fiberForNewThread(steal(victim, Share::Oldest)) ?: (victim.mayMoveTo(*this) ? claimOffer(victim) : nullptr) ?: stealOffer())
                 return fiber;
@@ -2427,8 +2479,8 @@ void ThreadCarrier::failUnstarted()
             bool isRefused = hasNoCarrier && carrier->m_unstartedToRefuse && m_pool.m_cannotGrow;
             if (!isRefused && !m_pool.isTerminating())
                 break;
-            JSThread* thread = steal(*carrier, Share::Oldest);
-            if (!thread)
+            JSThread* thread = nullptr;
+            if (!carrier->m_unstarted.takeOldest(singleElementSpan(thread)))
                 break;
             // With a thread in hand, no termination ends.
             bool isTerminating = m_pool.isTerminating();

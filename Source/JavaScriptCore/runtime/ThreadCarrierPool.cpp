@@ -69,7 +69,7 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
             ++result.numberWithNews;
             result.rootHasNews |= !index;
         }
-        if (uint32_t size = carrier.m_unstarted.size()) {
+        if (uint32_t size = carrier.m_unstarted.sizeWithoutGap()) {
             result.numberOfUnstarted += size;
             if (!result.victim && carrier.m_sightingOfUnstarted.age(carrier.m_unstarted.timesEmptied(), now) >= stealDelay)
                 result.victim = &carrier;
@@ -554,7 +554,7 @@ COLD bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
     // Tries that overlap count as the first of them.
     if (!m_numberOfStartingCarriers) {
         for (ThreadCarrier* each : carriers())
-            each->m_unstartedAtLastTryToGrow = each->m_unstarted.size();
+            each->m_unstartedAtLastTryToGrow = each->m_unstarted.sizeWithoutGap();
     }
     auto failure = makeScopeExit([&] { didFailToGrow(); });
     if (!m_realm || index >= UINT16_MAX || index - m_numberOfRetiredCarriers > Options::maxJSThreads() || !cageHasRoomForThread(rootVM, false))
@@ -930,7 +930,7 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
 }
 
 // Whether a VM is warming up on each core. See "Backlogs" in Threads.md.
-COLD bool ThreadCarrierPool::updateWarmUps(MonotonicTime now)
+COLD bool ThreadCarrierPool::updateWarmUps(MonotonicTime now, Seconds sinceLastLook)
 {
     constexpr unsigned fewestCopies = 50;
     constexpr unsigned mostSlicesToWait = 500;
@@ -942,11 +942,16 @@ COLD bool ThreadCarrierPool::updateWarmUps(MonotonicTime now)
     }
     // Input that has found no queue has nothing to wait behind, and may be from long before this look.
     if (!m_mayQueueRequests) {
-        if (uint32_t version = m_scheduler.client().versionOfInput(); std::exchange(m_versionOfInput, version) != version && m_hasQueue)
-            m_mayQueueRequests = true;
+        if (uint32_t version = m_scheduler.client().versionOfInput(); version != m_versionOfInput) {
+            if (m_hasQueue)
+                m_mayQueueRequests = true;
+            else
+                m_versionOfInput = version;
+        }
     }
     if (bool hasQueue = unstarted > width(); hasQueue != m_hasQueue) {
         m_hasQueue = hasQueue;
+        m_timeHeldBack = 0_s;
         m_startOfWaitForWarmUps = now;
     }
 
@@ -959,6 +964,10 @@ COLD bool ThreadCarrierPool::updateWarmUps(MonotonicTime now)
             && !(carrier->m_inbox.load() & (ThreadCarrier::isIdleBit | ThreadCarrier::isInEventLoopBit)) && !(carrier->m_isStuck && carrier->isInBlockingCall());
         count += carrier->m_warmsUpForBacklog;
     }
+    if (count >= width())
+        m_timeHeldBack += std::min(sinceLastLook, slicesUntilOverdue * slice);
+    if (bool hasHeldBack = m_timeHeldBack > slicesUntilOverdueIfThreadsEnd * slice; hasHeldBack != m_hasHeldBackQueue)
+        m_hasHeldBackQueue = hasHeldBack;
     // A program can make new functions without end.
     return count >= width() && now - m_startOfWaitForWarmUps < mostSlicesToWait * slice;
 }
@@ -1011,7 +1020,7 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
     m_overdueVictim.store(victim);
 
     unsigned limit = std::max(m_targetSize + std::min(m_targetSize, Options::jsThreadSpareCarriers()), m_keepsThreadsApart ? m_mostThreadsKeptApart.get() : 0);
-    unsigned waiting = victim->m_unstarted.size() + std::max<unsigned>(victim->m_released.numberOfOffers, stalledOffers);
+    unsigned waiting = victim->m_unstarted.sizeWithoutGap() + std::max<unsigned>(victim->m_released.numberOfOffers, stalledOffers);
     for (unsigned count = std::min(m_numberOfOverdueStarts, waiting); count--;) {
         auto load = [&](ThreadCarrier* carrier) -> uint64_t {
             if (!carrier->takesThreads() || carrier->m_isStuck || isStalled(carrier) || (carrier->m_requests.load() & ThreadCarrier::StartOverdue))
@@ -1107,7 +1116,7 @@ void ThreadCarrierPool::runMonitor()
         MonotonicTime now = MonotonicTime::now();
         MonotonicTime next = std::min(m_scheduler.askRootToLookAtFailures(now, m_isActive.load()), m_scheduler.deferredErrors().timeToLook());
         bool isBusy = m_lookouts.load() & ~monitorLooksBit;
-        bool waitsForWarmUps = threadsUseJIT() && updateWarmUps(now);
+        bool waitsForWarmUps = threadsUseJIT() && updateWarmUps(now, now - timeOfLastLook);
         bool isAnyEngrossed = false;
         bool isAnyStuckOutsideLoop = false;
         for (ThreadCarrier* carrier : carriers()) {

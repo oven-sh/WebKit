@@ -186,6 +186,11 @@ public:
         uint32_t oldest = m_oldest;
         return std::max<int32_t>(m_end - oldest, 0);
     }
+    uint32_t sizeWithoutGap() const
+    {
+        uint32_t size = this->size();
+        return std::max<int32_t>(size - m_gap, !!size);
+    }
     uint32_t positionOfOldest() const { return m_oldest; }
     uint32_t timesEmptied() const { return m_timesEmptied; }
 
@@ -199,12 +204,19 @@ public:
     // Until the owner ends or waits for anything else.
     Published<bool> areJoinedOldestFirst;
     size_t takeOldest(std::span<JSThread*>);
+    // For the owner, once. It lasts until those that are here now have left. See "Backlogs" in Threads.md.
+    void split();
+    bool isSplit() const { return m_isSplit; }
+    // After a call that has taken some, the next takes none.
+    size_t takeLaterPartInTurn(std::span<JSThread*>);
     void scan(bool all, const ScopedLambda<void(void*, void*)>&);
 
 private:
     JSThread*& slot(uint32_t position) { return m_slots[position & (m_capacity - 1)]; }
     void lock();
     void trimAndUnlock(bool isOwner);
+    size_t takeAndUnlock(uint32_t position, uint32_t end, std::span<JSThread*>);
+    void updateSplit();
     void grow();
 
     JSThread** m_slots { nullptr };
@@ -214,6 +226,11 @@ private:
     uint32_t m_endOfScanned { 0 };
     Published<uint32_t> m_timesEmptied;
     std::atomic<bool> m_isLocked { false };
+    bool m_isTurnOfLaterPart { false };
+    Published<bool> m_isSplit;
+    uint32_t m_endOfOlderPart { 0 };
+    // The empty slots between the two parts.
+    Published<uint32_t> m_gap;
 };
 
 // A VM with the thread-local variables of the native thread that made it. The root's runs no Thread but its own.
@@ -445,6 +462,7 @@ private:
     bool mayParkAtOnce(ThreadFiber&) const;
     Switch beginWait(ThreadFiber&, ThreadWait&);
     uintptr_t endWait(ThreadFiber&, ThreadWait&);
+    void endBacklogIfAnsweringRequest();
     static void didCheckException(VM& vm) { std::ignore = vm.exception(); }
     static UGPRPair SYSV_ABI willWait(ThreadWait&);
     static uintptr_t SYSV_ABI didWait(ThreadWait&);
@@ -582,6 +600,7 @@ private:
     uint64_t m_nextThreadID { 0 };
     uint64_t m_endOfThreadIDs { 0 };
     uintptr_t m_turnOfLastStart { 0 };
+    bool m_hasSplitQueue { false };
     uint64_t m_stateOfEventLoop { 0 };
     unsigned m_numberOfOwnLoops { 0 };
     unsigned m_quotaOfFibers { 0 };
@@ -839,7 +858,7 @@ private:
     void runMonitor();
     bool watch(ThreadCarrier&, MonotonicTime now, MonotonicTime& next);
     void startOverdueThreads(const Survey&, MonotonicTime);
-    bool updateWarmUps(MonotonicTime now);
+    bool updateWarmUps(MonotonicTime now, Seconds sinceLastLook);
     void terminate(ThreadCarrier&);
     void deactivateIfNoThreadIsLeft();
     void letRootEndIfAllAreDormant();
@@ -860,7 +879,9 @@ private:
     Published<bool> m_isAnyEngrossed;
     // More Threads were unstarted than there are cores, at the last look of the monitor.
     Published<bool> m_hasQueue;
+    Published<bool> m_hasHeldBackQueue;
     Published<bool> m_mayQueueRequests;
+    Published<uint32_t> m_versionOfInput;
     Published<unsigned> m_mostThreadsKeptApart;
     // Threads only move between carriers that began in the same one.
     const void* m_firstRealm { nullptr };
@@ -909,8 +930,8 @@ private:
     std::atomic<uint64_t> m_nextThreadID { 1 };
     std::atomic<unsigned> m_numberOfDedicatedCarriers { 0 };
     MonotonicTime m_timeOfLastOverdueStart;
-    uint32_t m_versionOfInput { 0 };
     MonotonicTime m_startOfWaitForWarmUps;
+    Seconds m_timeHeldBack;
     MonotonicTime m_timeToTryGrowing;
     ThreadCarrier::Sighting m_sightingOfFinished;
     unsigned m_numberOfOverdueStarts { 1 };
