@@ -601,6 +601,12 @@ CompactTable* CompactTable::tryCopyWithWidths(JSGlobalObject* globalObject, Widt
     return copy;
 }
 
+CompactTable* CompactTable::tryCopyWithoutExcess(JSGlobalObject* globalObject) const
+{
+    const uint32_t enough = std::max(m_alive * 2, initialCapacity);
+    return !isInImage() && enough < m_capacity / 4 ? tryCopyWithWidths(globalObject, keyWidth(), m_valueWidth, enough) : tryCopy(globalObject);
+}
+
 CompactTable* CompactTable::tryCopy(JSGlobalObject* globalObject) const
 {
     VM& vm = globalObject->vm();

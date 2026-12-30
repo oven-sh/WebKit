@@ -58,13 +58,15 @@ public:
     static ptrdiff_t offsetOfDeletedPrefix() { return OBJECT_OFFSETOF(JSOrderedHashTable, m_deletedPrefix); }
 #endif
 
+    void copyWithThreads(JSGlobalObject*, HashTable* base);
     void finishCreation(VM& vm) { Base::finishCreation(vm); }
     void finishCreation(JSGlobalObject* globalObject, VM& vm, HashTable* base)
     {
         auto scope = DECLARE_THROW_SCOPE(vm);
         Base::finishCreation(vm);
 
-        SharedCellLocker threadLocker { base };
+        if (threadsEnabled()) [[unlikely]]
+            RELEASE_AND_RETURN(scope, copyWithThreads(globalObject, base));
         if (base->m_storage) {
 #if ENABLE(AOT)
             if (Helper::isCompact(*base->m_storage.get())) [[unlikely]] {
