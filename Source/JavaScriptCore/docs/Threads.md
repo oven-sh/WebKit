@@ -378,8 +378,9 @@ A watch costs an allocation and an entry in a table that all threads share. That
 
 Any definition first reads the value of a custom property. `defineOwnNonIndexProperty()` watches the object meanwhile, and starts over if another Thread has changed or replaced that property.
 
-A store to a receiver finds a writable property and then defines only its value (`PropertyDescriptor::stores()`). For an element it keeps the lock in between: the stop for a prototype and the lock of a global proxy come afterwards.
-It looks again after it has run the getter of a custom value that another Thread has changed, and after the stop for a compiled field that gets a value of another type.
+A store to a receiver finds a writable property and then defines only its value (`PropertyDescriptor::stores()`). For a configurable element it keeps the lock in between: the stop for a prototype and the lock of a global proxy come afterwards.
+It looks again, and so comes second, after it has run the getter of a custom value that another Thread has changed, after the stop for a compiled field that gets a value of another type,
+and after the one that moves the static fields of a compiled class. That stop also comes into a store that has found no property (`adds()`).
 
 These races remain:
 
@@ -390,10 +391,10 @@ These races remain:
 - Behind such an object, another thread's deletion can be undone or cause an exception, and an accessor that it defines is only sure to stay if it took the place of a value.
 - While the getter of a custom value runs for a definition, another thread's store is missed if a native setter takes it and leaves the property as it is.
 - A store can undo another thread's deletion or redefinition if its receiver passes definitions on, or is a proxy that lets go of the lock for a `getOwnPropertyDescriptor` or `defineProperty` trap or for the lookup of one.
-- A store whose definition runs the getter of a custom value counts as made before another thread's deletion or new accessor, even if that thread has read the old value.
+- The check after a `set` trap is a step of its own. It throws if another thread has made the property permanent and given it another read-only value or no setter.
+  The stop after a store to a configurable element of a prototype makes that more likely, once in a realm.
 - A store through a proxy looks at the target and its prototypes in a step of its own. If another thread then defines a setter, the store is refused.
   If it deletes a property that hid an inherited setter or read-only property, the store adds that property again.
-- A compiled `Reflect.set()` that stops the others for a value of another type throws if it is then refused, where it should return false.
 
 ## Strings and symbols
 

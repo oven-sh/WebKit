@@ -504,9 +504,10 @@ static NEVER_INLINE bool describeForStoreWithThreads(JSGlobalObject* globalObjec
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    for (;; descriptor = { }) {
+    // A custom slot has come through proxies without a trap for it. Their handlers are not asked again.
+    for (JSObject* object = receiver;; object = targetToLock(receiver), descriptor = { }) {
         PropertySlot slot(receiver, PropertySlot::InternalMethodType::GetOwnProperty);
-        bool isPresent = receiver->methodTable()->getOwnPropertySlot(receiver, globalObject, propertyName, slot);
+        bool isPresent = object->methodTable()->getOwnPropertySlot(object, globalObject, propertyName, slot);
         EXCEPTION_ASSERT(!scope.exception() || !isPresent);
         if (!isPresent)
             return false;
@@ -639,7 +640,7 @@ bool ordinarySetWithOwnDescriptor(JSGlobalObject* globalObject, JSObject* object
 
         // 9.1.9.1-4-e Else Receiver does not currently have a property P,
         // 9.1.9.1-4-e-i Return ? CreateDataProperty(Receiver, P, V).
-        RELEASE_AND_RETURN(scope, receiverObject->methodTable()->defineOwnProperty(receiverObject, globalObject, propertyName, PropertyDescriptor(value, static_cast<unsigned>(PropertyAttribute::None)), shouldThrow));
+        RELEASE_AND_RETURN(scope, receiverObject->methodTable()->defineOwnProperty(receiverObject, globalObject, propertyName, PropertyDescriptor::forAdding(value), shouldThrow));
     }
 
     // 9.1.9.1-5 Assert: IsAccessorDescriptor(ownDesc) is true.
@@ -968,7 +969,8 @@ static NEVER_INLINE bool definePropertyOnReceiverSlow(JSGlobalObject* globalObje
         RELEASE_AND_RETURN(scope, definitionReceiver->methodTable()->defineOwnProperty(definitionReceiver, globalObject, propertyName, descriptor, shouldThrow));
     }
 
-    RELEASE_AND_RETURN(scope, definitionReceiver->createDataProperty(globalObject, propertyName, value, shouldThrow));
+    PropertyDescriptor descriptor = PropertyDescriptor::forAdding(value);
+    RELEASE_AND_RETURN(scope, definitionReceiver->methodTable()->defineOwnProperty(definitionReceiver, globalObject, propertyName, descriptor, shouldThrow));
 }
 
 // https://tc39.es/ecma262/#sec-ordinaryset (step 3)
@@ -4306,6 +4308,9 @@ std::optional<bool> JSObject::tryStoreToElementWithThreads(JSGlobalObject* globa
     bool isPresent = (isArguments ? methodTable()->getOwnPropertySlotByIndex : JSObject::getOwnPropertySlotByIndex)(this, globalObject, index, slot);
     if (!isPresent || slot.attributes() & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor)
         return std::nullopt;
+    // A permanent element can only become read-only, which refuses the store. Behind the store, that would fail the check of a `set` trap.
+    if (slot.attributes() & PropertyAttribute::DontDelete)
+        return std::nullopt;
 
     PropertyDescriptor staysWritable = descriptor;
     staysWritable.setWritable(true);
@@ -5458,10 +5463,10 @@ static NEVER_INLINE bool defineOwnNonIndexPropertyWithThreads(JSObject* object, 
         isCurrentDefined = object->methodTable()->getOwnPropertySlot(object, globalObject, propertyName, slot);
         RETURN_IF_EXCEPTION(throwScope, false);
         if (hasStartedOver && descriptor.stores()) [[unlikely]] {
-            // It counts as made before the other thread's change. To apply it now would make a read-only property.
-            if (!isCurrentDefined || slot.isAccessor())
-                return true;
-            if (slot.attributes() & PropertyAttribute::ReadOnly)
+            // It comes after the other thread's change.
+            if (!isCurrentDefined)
+                descriptor = PropertyDescriptor::forAdding(descriptor.value());
+            else if (slot.attributes() & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor)
                 return typeError(globalObject, throwScope, throwException, ReadonlyPropertyWriteError);
         }
         current = { };

@@ -89,6 +89,7 @@ private:
     {
     }
 
+    static bool defineOwnPropertyImpl(JSObject*, JSGlobalObject*, PropertyName, const PropertyDescriptor&, bool shouldThrow);
     bool ensurePrototypeProperty(VM&);
     bool tryCreatePrototypeProperty(VM&, JSValue);
 

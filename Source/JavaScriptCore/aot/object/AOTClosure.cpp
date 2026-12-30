@@ -709,7 +709,7 @@ static void didChangePrototypeProperty(Closure* closure)
 
 static constexpr unsigned initialAttributesOfName = PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly;
 
-static bool tryDefineInitialName(VM& vm, Closure& closure, PropertyName name, const PropertyDescriptor& descriptor)
+static ALWAYS_INLINE bool tryDefineInitialName(VM& vm, Closure& closure, PropertyName name, const PropertyDescriptor& descriptor)
 {
     if (name != Identifiers::nameAtom() || closure.classData() || descriptor.isAccessorDescriptor() || !descriptor.value() || !descriptor.value().isString())
         return false;
@@ -930,7 +930,7 @@ bool Closure::hasOrdinaryDefineOwnProperty(VM& vm, PropertyName name) const
     return !classData() && !refusesOwnProperty(vm, name) && ReifiedSlimClosure::hasOrdinaryDefineOwnProperty(vm, name);
 }
 
-static bool leavesStaticFieldPlain(const PropertyDescriptor& descriptor)
+static ALWAYS_INLINE bool leavesStaticFieldPlain(const PropertyDescriptor& descriptor)
 {
     if (descriptor.isAccessorDescriptor())
         return false;
@@ -939,7 +939,7 @@ static bool leavesStaticFieldPlain(const PropertyDescriptor& descriptor)
         && (!descriptor.configurablePresent() || descriptor.configurable());
 }
 
-static bool tryDefineStaticFieldInVariable(Closure& classObject, PropertyName name, const PropertyDescriptor& descriptor)
+static ALWAYS_INLINE bool tryDefineStaticFieldInVariable(Closure& classObject, PropertyName name, const PropertyDescriptor& descriptor)
 {
     if (!leavesStaticFieldPlain(descriptor))
         return false;
@@ -949,7 +949,17 @@ static bool tryDefineStaticFieldInVariable(Closure& classObject, PropertyName na
     return createsPlainProperty && StaticFields::tryCreate(classObject, name.uid(), descriptor.value() ? descriptor.value() : jsUndefined());
 }
 
-bool Closure::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName name, const PropertyDescriptor& descriptor, bool shouldThrow)
+static bool isAsStoreFoundIt(JSGlobalObject* globalObject, Closure& classObject, PropertyName name, const PropertyDescriptor& descriptor)
+{
+    if (StaticFields::tryRead(classObject, name.uid()))
+        return descriptor.stores();
+    PropertySlot slot(&classObject, PropertySlot::InternalMethodType::GetOwnProperty);
+    if (!JSObject::getOwnPropertySlot(&classObject, globalObject, name, slot))
+        return descriptor.adds();
+    return descriptor.stores() && !(slot.attributes() & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor);
+}
+
+ALWAYS_INLINE bool Closure::defineOwnPropertyImpl(JSObject* object, JSGlobalObject* globalObject, PropertyName name, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
     CellLocker locker { object };
     VM& vm = globalObject->vm();
@@ -964,7 +974,11 @@ bool Closure::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, 
     const LayoutData* classLayout = closure->classData();
     if (classLayout && !isClosedName && tryDefineStaticFieldInVariable(*closure, name, descriptor))
         return true;
+    // To move the static fields stops the other threads. A store comes after what they have done until then.
+    bool stopsInStore = threadsEnabled() && closure->hasStaticFieldsLeft() && isAsStoreFoundIt(globalObject, *closure, name, descriptor);
     closure->ensureClassObject(vm);
+    if (stopsInStore && !isAsStoreFoundIt(globalObject, *closure, name, descriptor))
+        RELEASE_AND_RETURN(scope, ordinarySetWithOwnDescriptor(globalObject, closure, name, descriptor.value(), closure, PropertyDescriptor(jsUndefined(), 0), shouldThrow));
     if (isClosedName) [[unlikely]]
         RuntimeHooks::closeNamesOfFunction(vm, closure, name);
     if (name == Identifiers::prototypeAtom())
@@ -980,6 +994,11 @@ bool Closure::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, 
     if (name == Identifiers::prototypeAtom()) [[unlikely]]
         didChangePrototypeProperty(closure);
     return result;
+}
+
+bool Closure::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName name, const PropertyDescriptor& descriptor, bool shouldThrow)
+{
+    return JSC_CALL_WITH_COPY_FOR_THREADS(defineOwnPropertyImpl, object, globalObject, name, std::cref(descriptor), shouldThrow);
 }
 
 bool Closure::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, DeletePropertySlot& slot)

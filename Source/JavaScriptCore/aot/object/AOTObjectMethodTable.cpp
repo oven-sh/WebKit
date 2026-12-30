@@ -1782,6 +1782,33 @@ static NEVER_INLINE bool trySetElementUnderIndexName(Object* object, PropertyNam
     return object->hasExtraProperties() ? trySetElementOfCompiledObject(instance, object, *index, value) : !object->needsSlowPutIndexing() && tryDefineElementOfCompiledObject(instance, object, *index, value);
 }
 
+// The stop comes before the lookup, so that a store through a proxy finds a setter that another thread defines or uncovers until then.
+static NEVER_INLINE std::optional<bool> tryPutOtherTypeThroughProxy(Object* object, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot, const FieldData& field)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    State& state = object->state();
+    if (field.isAccessor() || !storeOfOtherTypeStopsOtherThreads(vm, *object, field) || object->attributesOf(field) & PropertyAttribute::ReadOnly)
+        return std::nullopt;
+    JSObject* receiver = slot.thisValue().getObject();
+    if (!receiver || targetToLock(receiver) != object || state.objects->layouts.slotAdmits(field, value))
+        return std::nullopt;
+    while (auto* proxy = dynamicDowncast<ProxyObject>(receiver)) {
+        JSObject* handler = proxy->handler().getObject();
+        bool forwards = handler && hasNoTraps(vm, state, handler, { &Identifiers::definePropertyAtom(), &Identifiers::getOwnPropertyDescriptorAtom() });
+        RETURN_IF_EXCEPTION(scope, false);
+        if (!forwards)
+            return std::nullopt;
+        receiver = proxy->target();
+    }
+    scope.release();
+    return object->startOverWithOtherThreadsStopped(vm, field, scopedLambda<bool()>([&] {
+        // In the stop the field is in its slot, and a trap that a handler has gained must not run.
+        PutPropertySlot slotOfTarget(object, slot.isStrictMode());
+        return Object::putWithKnownField(object, globalObject, name, value, vm.group()->currentThreadHasStoppedOthers() ? slotOfTarget : slot, &field);
+    }));
+}
+
 bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot, const FieldData* field, bool chainLetsStoresPass)
 {
     CellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
@@ -1791,6 +1818,12 @@ bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, Prope
     Object* object = uncheckedDowncast<Object>(cell);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (threadsEnabled() && field && slot.thisValue() != JSValue(object)) [[unlikely]] {
+        auto result = tryPutOtherTypeThroughProxy(object, globalObject, name, value, slot, *field);
+        EXCEPTION_ASSERT(!scope.exception() || result);
+        if (result)
+            return *result;
+    }
     if (field && object->orderWord() & orderWordHasFieldOutsideSlot && slot.thisValue() == JSValue(object)) {
         const FieldReturn* back = object->state().propertyCaches->findFieldReturn(object->structureID(), field->name);
         if (back && object->tryRepeat(vm, *back, value))

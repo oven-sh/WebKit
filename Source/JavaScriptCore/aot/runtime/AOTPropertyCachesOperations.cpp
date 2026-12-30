@@ -2009,7 +2009,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTHasSharedByVal, size_t, (Instance* instance
     OPERATION_RETURN(scope, !isAbsent && hasOfSharedObject(instance, JSValue::decode(base), nameOfKeyOfSharedObject(property), property, isIn));
 }
 
-// Files what PutSharedForReceiver asks for. The lock keeps the property writable, since a store to no prototype stops no threads.
+// Files what PutSharedForReceiver asks for. The lock keeps the property writable, since a store that fits its slot in no prototype stops no threads.
 static bool tryReplaceForReflectSet(Instance* instance, JSObject* target, JSValue property, const Identifier& name, JSValue value, JSValue receiver)
 {
     auto scope = DECLARE_THROW_SCOPE(*instance->vm);
@@ -2017,6 +2017,11 @@ static bool tryReplaceForReflectSet(Instance* instance, JSObject* target, JSValu
         return false;
     {
         CellLocker locker { cellToLock(target) };
+        if (Object* object = compiledObjectOrNull(target)) {
+            const FieldData* field = object->fieldNamed(object->state(), name);
+            if (field && object->isInSlot(*field) && !object->state().objects->layouts.slotAdmits(*field, value))
+                return false;
+        }
         bool isOrdinary = !target->mayBePrototype() && isOrdinaryReflectSet(instance->globalObject, target, receiver, name);
         RETURN_IF_EXCEPTION(scope, false);
         if (!isOrdinary)

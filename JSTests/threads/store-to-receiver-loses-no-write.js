@@ -62,7 +62,8 @@ function race(target, store, name) {
     return outcome === outcomes[0];
 }
 
-for (const source of ["({ })", "[]", "(class { })", "(function () { return arguments; })(1)", "(function (mapped) { return arguments; })(1)", "globalThis"]) {
+const scopedArguments = "(function (mapped) { arguments.parameter = () => mapped; return arguments; })(1)";
+for (const source of ["({ })", "[]", "(class { })", "(function () { return arguments; })(1)", "(function (mapped) { return arguments; })(1)", scopedArguments, "globalThis"]) {
     for (const name in races) {
         if (name === "pop()" && source !== "[]")
             continue;
@@ -72,6 +73,40 @@ for (const source of ["({ })", "[]", "(class { })", "(function () { return argum
         });
     }
 }
+
+testCase("a store reaches a parameter that a closure has captured", () => {
+    const target = prototypeOf(scopedArguments);
+    assert(stores["Reflect.set()"](target));
+    shouldBe(target.parameter(), "stored");
+});
+
+testCase("a set trap that forwards a store to a permanent element passes its check", () => {
+    untilAccepted(1, 10, () => {
+        const target = Object.defineProperty(prototypeOf("({ })"), 0, { configurable: false, writable: true });
+        const proxy = new Proxy(target, { set: (...args) => Reflect.set(...args) });
+        const store = () => {
+            try {
+                return Reflect.set(proxy, 0, "stored");
+            } catch (error) {
+                return error.name;
+            }
+        };
+        let storer, changer, isStoredEarly;
+        const isLate = withStopsHeldUp(1000, () => {
+            changer = started(() => races["read-only"][0](target));
+            pause(2);
+            storer = started(store);
+            for (let waits = 0; waits < 100 && !(isStoredEarly = target[0] === "stored"); waits++)
+                pause(1);
+        });
+        assert(changer.join());
+        shouldBe(describeElement(target), "value new, read-only, permanent");
+        // If the store has won the stop, the change can still come between the trap and its check.
+        const result = storer.join();
+        assert(result !== "TypeError" || !isStoredEarly || isLate, "the stop came between the store and the check");
+        return result === false;
+    });
+});
 
 // Such an element of a global object needs the lock of the global proxy too, and backs off from who takes the two in the other order.
 testCase("a global object that is no prototype", () => {
@@ -84,11 +119,12 @@ testCase("a global object that is no prototype", () => {
     }));
     try {
         let deletions = 0;
-        for (const end = preciseTime() + 1; deletions < 2 || (deletions < 20000 && preciseTime() < end);) {
+        for (const start = preciseTime(); deletions < 20000 && preciseTime() < start + (deletions < 2 ? 20 : 1);) {
             storeOther();
             deletions += 0 in realm;
             assert(delete realm[0], "the element has come back as permanent");
         }
+        assert(deletions >= 2, "no store has arrived");
     } finally {
         Atomics.store(state, "isOver", true);
         threads.forEach(thread => thread.join());
@@ -114,6 +150,18 @@ testCase("the thread's own trap has the results of the specification", () => {
         shouldBe(describeElement(target), expected);
         heirOfTarget[0] = "own";
         shouldBe(Object.hasOwn(heirOfTarget, 0), false);
+    }
+});
+
+testCase("a trap that calls an accessor or a read-only element writable does not make it so", () => {
+    const getOwnPropertyDescriptor = () => ({ writable: true, configurable: true });
+    for (const source of ["({ })", "(function (mapped) { return arguments; })(1)", scopedArguments, "globalThis"]) {
+        for (const name of ["accessor", "read-only"]) {
+            const target = prototypeOf(source);
+            assert(races[name][0](target));
+            shouldBe(Reflect.set({ }, 0, "stored", new Proxy(target, { getOwnPropertyDescriptor })), true);
+            shouldBe(describeElement(target), "value stored, read-only");
+        }
     }
 });
 
