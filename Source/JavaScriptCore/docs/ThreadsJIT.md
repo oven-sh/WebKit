@@ -525,6 +525,8 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   Everything else takes the lock, and that `compareExchange()` takes it exclusively: a slot of the butterfly, an element, a dictionary, a prototype, any object that is not plain, and all without `threadsUseJIT()`. So do `wait()`, a read-only slot and a key that is not yet an atom.
 - **`Object.keys()` and `for`-`in`** take the list that the structure has cached only if the object is unlocked at the same moment, in every tier. A read without the lock can have given the new value of a property
   whose attributes another thread is changing. So nothing is folded from a structure that has been proven.
+  The lock's queue is what keeps them fair. `JSTests/threads/resources/atomics-fairness.js` gives the slowest thread for each pair of uses. One back-off in front of the queue gained nothing at 1 microsecond and cost up to 4 times at 8.
+  A `load()` without the lock cost a loop of `compareExchange()` beside stores up to 2.6 times, and a failing `compareExchange()` without it up to 12 times.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
