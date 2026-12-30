@@ -421,7 +421,15 @@ static Jump findNextEntry(CCallHelpers& jit, VM& vm, bool isMap, GPRReg storage,
     checkIsUnlockedAndLive(jit, value, storage, slowCases);
     Jump isAtEnd = jit.branchIfEmpty(key);
     jit.add32(TrustedImm32(1), entry);
-    jit.branchPtr(CCallHelpers::Equal, key, deleted).linkTo(loop, &jit);
+    Jump isAlive = jit.branchPtr(CCallHelpers::NotEqual, key, deleted);
+    // A deleted entry stays so, and `index` has been checked. So a run of them needs no look at the lock.
+    CCallHelpers::Label skips = jit.label();
+    jit.add32(TrustedImm32(isMap ? JSMap::Helper::EntrySize : JSSet::Helper::EntrySize), index);
+    jit.add32(TrustedImm32(1), entry);
+    jit.branchPtr(CCallHelpers::Equal, slotOf(storage, index, Table::hashTableStartIndex()), key).linkTo(skips, &jit);
+    jit.sub32(TrustedImm32(1), entry);
+    jit.jump().linkTo(loop, &jit);
+    isAlive.link(&jit);
     if (isMap) {
         jit.load64(slotOf(storage, index, Table::hashTableStartIndex() + 1), value);
         slowCases.append(jit.branchPtr(CCallHelpers::Equal, value, deleted));
