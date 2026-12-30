@@ -707,6 +707,7 @@ namespace JSC::DFG {
     macro(DateSetTime, NodeMustGenerate | NodeResultDouble) \
     macro(BeginHold, NodeMustGenerate) \
     macro(EndHold, NodeMustGenerate) \
+    macro(GetAsyncContextOfThread, NodeResultJS) \
     macro(GetThreadLocal, NodeResultJS) \
     macro(PutThreadLocal, NodeMustGenerate) \
     /* Promise */ \
