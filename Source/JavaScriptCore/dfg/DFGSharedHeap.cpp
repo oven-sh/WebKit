@@ -752,10 +752,17 @@ private:
     BitVector m_blocksWithPoll;
 };
 
+static bool isInBoundsOfView(Node* access)
+{
+    return access->arrayMode().isSomeTypedArrayView() && access->arrayMode().isInBounds();
+}
+
 // The objects that no other thread can have yet.
 class NewObjects {
 public:
-    bool contains(Node* node) const { return find(node) != notFound; }
+    bool contains(Node* node) const { return find(node) != notFound && node->op() != NewTypedArray; }
+    // Nor its buffer.
+    bool containsView(Node* node) const { return find(node) != notFound && node->op() == NewTypedArray; }
 
     // True if it has changed.
     bool meet(const NewObjects& other)
@@ -797,6 +804,10 @@ public:
         case NewArrayWithButterfly:
         case MaterializeNewArrayWithButterfly:
             m_entries.append({ node, false });
+            break;
+        case NewTypedArray:
+            if (node->child1().useKind() == Int32Use)
+                m_entries.append({ node, false });
             break;
         default:
             break;
@@ -861,12 +872,14 @@ private:
         case GetValidatedButterfly:
         case CheckButterfly:
         case GetArrayLength:
+        case GetUndetachedTypeArrayLength:
+        case GetIndexedPropertyStorage:
             return false;
         case GetByVal:
         case PutByVal:
         case PutByValDirect:
         case PutByValDirectResolved:
-            return indexOfChild || !node->arrayMode().usesButterfly();
+            return indexOfChild || !(node->arrayMode().usesButterfly() || isInBoundsOfView(node));
         case AccessSharedElements:
             return indexOfChild || SharedElementAccess::of(node).mayRunJavaScript();
         case PutByOffset:
@@ -1101,9 +1114,18 @@ private:
         case PutByOffset:
             return !m_newObjects.contains(node->child2().node());
         case RetestStructure:
+            if (m_newObjects.containsView(node->child1().node()))
+                return false;
+            [[fallthrough]];
         case PutStructure:
         case NukeStructureAndSetButterfly:
             return !m_newObjects.contains(node->child1().node());
+        case GetByVal:
+        case PutByVal:
+        case PutByValDirectResolved:
+            if (isInBoundsOfView(node) && !clobbersHeap(m_graph, node) && m_newObjects.containsView(m_graph.child(node, 0).node()))
+                return false;
+            [[fallthrough]];
         default:
             return !heapsObservedBy(m_graph, node).isEmpty();
         }
@@ -1113,7 +1135,10 @@ private:
     bool dropRetestIfWatched(Node* retest)
     {
         for (RegisteredStructure structure : retest->structureSet()) {
-            if (!m_graph.tryWatch(structure.get()))
+            // Other blocks count on that. If it has fired since, this code is not installed.
+            if (m_watchableRetests.contains(retest))
+                m_graph.watch(structure.get());
+            else if (!m_graph.tryWatch(structure.get()))
                 return false;
         }
         if (ASSERT_ENABLED)
@@ -1128,13 +1153,55 @@ private:
         return node->origin.exitOK && !node->isTerminal() && (node->hasArrayMode() || readsHeader(m_graph, node)) && !clobbersExitState(m_graph, node) && mayExit(m_graph, node) == Exits;
     }
 
+    static bool isWatchableRetest(Node* node)
+    {
+        if (node->op() != RetestStructure)
+            return false;
+        for (RegisteredStructure structure : node->structureSet()) {
+            if (!structure->dfgMayWatch())
+                return false;
+        }
+        return true;
+    }
+
+    // On each way to their end there is a point with no shared access behind it. So a loop without one needs no point in its turns.
+    COMPILE_FOR_SIZE BitVector blocksThatEndBehindPoint()
+    {
+        BitVector result;
+        BitVector keepsState;
+        Vector<BasicBlock*> worklist;
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            std::optional<bool> hasPoint;
+            m_newObjects = m_newObjectsAtHead[block->index()].value_or(NewObjects());
+            for (Node* node : *block) {
+                if (isWatchableRetest(node))
+                    m_watchableRetests.add(node);
+                else if (node->op() == InvalidationPoint || isSharedAccess(node))
+                    hasPoint = node->op() == InvalidationPoint;
+                m_newObjects.execute(m_graph, node);
+            }
+            keepsState.set(block->index(), !hasPoint);
+            if (hasPoint.value_or(!block->predecessors.isEmpty()))
+                result.set(block->index());
+            else
+                worklist.append(block);
+        }
+        while (!worklist.isEmpty()) {
+            for (BasicBlock* successor : worklist.takeLast()->successors()) {
+                if (keepsState.get(successor->index()) && result.clear(successor->index()))
+                    worklist.append(successor);
+            }
+        }
+        return result;
+    }
+
     // A fold counts as read at the last point. Its bytecode has one where the parser has left a place, and one behind each test, which may select the fold.
     // One is left out if no shared access lies in front of it, or if the next comes before any effect.
     void insertPointsOfFolds()
     {
         auto& watchpoints = m_graph.watchpoints();
         dataLogLnIf(Options::logDFGRefusalsForThreads() && watchpoints.hasFoldAnywhere(), "A fold has no origin in ", m_graph.m_codeBlock->inferredNameWithHash());
-        BitVector hasPointAtTail;
+        BitVector hasPointAtTail = m_graph.m_plan.isFTL() ? blocksThatEndBehindPoint() : BitVector();
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             // The back ends ask for this.
             for (Node* node : *block) {
@@ -1165,6 +1232,7 @@ private:
                     hasPoint = true;
                 }
             }
+            ASSERT(hasPoint || !hasPointAtTail.get(block->index()));
             hasPointAtTail.set(block->index(), hasPoint);
             m_insertionSet.execute(block);
         }
@@ -1194,7 +1262,7 @@ private:
     {
         Node* object = m_node->child1().node();
         const RegisteredStructureSet& structures = m_node->structureSet();
-        if (m_newObjects.contains(object)
+        if (m_newObjects.contains(object) || m_newObjects.containsView(object)
             || (object == m_objectOfWrite && !m_writeIsShared && m_structuresInWrite && m_structuresInWrite->isSubsetOf(structures))
             || (m_lastTest && m_lastTest->child1().node() == object && m_lastTest->structureSet().isSubsetOf(structures))) {
             m_node->removeWithoutChecks();
@@ -1420,6 +1488,7 @@ private:
     Vector<std::optional<NewObjects>> m_newObjectsAtHead;
     HoldsOfStrips m_holds;
     NewObjects m_newObjects;
+    HashSet<Node*> m_watchableRetests;
     // Null if it is not the last shared access.
     Node* m_lastTest { nullptr };
     bool m_hasPoint { false };
