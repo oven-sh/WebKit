@@ -2726,6 +2726,14 @@ void JSGlobalObject::prepareToOverrideExports()
     WatchpointSet& set = vm.group()->constantExportsWatchpointSet();
     if (set.hasBeenInvalidated())
         return;
+    {
+        // Code is installed under this lock, and only while the set is valid.
+        EngineLocker locker { EngineLock::Watchpoints };
+        if (!set.isBeingWatched()) {
+            set.fireAll(vm, "An export may be replaced");
+            return;
+        }
+    }
     StopOtherThreadsScope stopOtherThreads { vm };
     set.fireAll(vm, "An export may be replaced");
 }

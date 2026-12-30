@@ -316,6 +316,7 @@ watchpoint is limited instead, so that this does no harm.
 | *Stop* | No `ArrayBuffer` is detached. No prototype intercepts an index (`haveABadTime()`). No object masquerades as `undefined`. No variable is read-only. No `export const` can be replaced (`prepareToOverrideExports()`) | With the other threads stopped, as today |
 | *Test* | An object has had a certain structure, shape, butterfly or length | There is no watchpoint. See [The heap](#the-heap) |
 
+- **`prepareToOverrideExports()` stops the threads at most once,** and only if code has folded a constant of any module by then. That stop waits for a thread that is in native code without a `BlockingScope`.
 - **A fold may be wrong for a moment, but not harmful.** It counts as read at the last invalidation point, which tests a flag. Whatever B has learnt from a call, a lock or a poll comes before such a point.
 - **What memory safety rests on is never a fold.** If a wrong answer could read or write outside of an object, take a double for a pointer, or read an empty slot, it is one of the other two. A structure can be a fold only because [slots](#slots) keep their meaning.
 - **Nothing is proven about a load that stays in the code.** It can return a newer value than the one that is watched, and whatever uses it would have left out its check. So the parser and `SharedHeap::tryFoldLoad()` fold, because they replace the load,
