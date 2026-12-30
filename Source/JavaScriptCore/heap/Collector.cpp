@@ -563,7 +563,8 @@ NEVER_INLINE bool Collector::runNotRunningPhase(GCConductor conn)
     bool shouldBegin;
     {
         Locker locker { *m_threadLock };
-        applyAllMembershipChangesWithLock(changedHeaps);
+        if (hasPendingMembershipChangeWithLock()) [[unlikely]]
+            applyAllMembershipChangesWithLock(changedHeaps);
         // If every heap has left, then any pending GC requests have no work left to do.
         if (m_heaps.isEmpty() && hasPendingGCRequestWithLock()) {
             m_requests.clear();
