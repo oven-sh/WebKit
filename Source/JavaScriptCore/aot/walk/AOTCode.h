@@ -609,12 +609,12 @@ private:
 };
 
 struct Operation : Instruction {
-    Representation representation { Representation::Unchosen };
+    Representation representation : 7 { Representation::Unchosen };
+    uint8_t sharedBit : 1 { false };
     Opcode opcode { Opcode::Undefined };
     TypeID type;
     ValueID previous;
-    uint32_t blockIndex : 31 - EffectTraits::numberOfBits = noBlock;
-    uint32_t sharedBit : 1 = false;
+    uint32_t blockIndex : 32 - EffectTraits::numberOfBits = noBlock;
     uint32_t traitBits : EffectTraits::numberOfBits = 0;
 
     // Another thread may change what it reads, or use what it writes, at any moment.
@@ -627,7 +627,7 @@ struct Operation : Instruction {
     bool hasSharedMark() const { return sharedBit; }
     JS_EXPORT_PRIVATE bool canBeShared() const;
 
-    static constexpr uint32_t noBlock = (1u << (31 - EffectTraits::numberOfBits)) - 1;
+    static constexpr uint32_t noBlock = (1u << (32 - EffectTraits::numberOfBits)) - 1;
 
     BlockID block() const { return blockIndex == noBlock ? BlockID() : BlockID(blockIndex); }
     EffectTraits traits() const { return EffectTraits::fromBits(traitBits); }
@@ -639,6 +639,7 @@ struct Operation : Instruction {
 };
 
 static_assert(sizeof(Operation) <= 48 && std::is_trivially_copyable_v<Operation>);
+static_assert(Operation::noBlock >= (1u << 23) - 1, "With fewer blocks, the largest functions no longer compile");
 
 class ArgumentsOfEdge {
 public:
