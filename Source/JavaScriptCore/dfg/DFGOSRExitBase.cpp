@@ -65,8 +65,8 @@ void OSRExitBase::considerAddingAsFrequentExitSite(CodeBlock* profiledCodeBlock,
 
         if (site.kind() == UnstableStructure) [[unlikely]] {
             ExitProfile::add(sourceProfiledCodeBlock, FrequentExitSite(site.bytecodeIndex(), BadCache, jitType, inlineKind));
-            // The proof belongs to this caller. Others may inline the same site for objects that no other thread has.
-            ExitProfile::add(profiledCodeBlock, FrequentExitSite(outermostBytecodeIndex(m_codeOriginForExitProfile), m_kind, jitType, ExitFromNotInlined));
+            // The proof belongs to this copy of the site. Others may be inlined for objects that no other thread has.
+            ExitProfile::add(profiledCodeBlock, FrequentExitSite(indexOfCopyInExitProfile(m_codeOriginForExitProfile), m_kind, jitType, ExitFromNotInlined));
         }
     }
 }
