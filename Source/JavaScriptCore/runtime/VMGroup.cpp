@@ -765,7 +765,6 @@ void VMGroup::ask(const Members& members, uint8_t wanted)
         // Counting the caller, as in a pool with a thread for each core while the main thread takes a result.
         bool hasOneTooMany = running == cores && cores > 1;
         m_eachThreadHasCore.store(eachThreadHasCore || hasOneTooMany, std::memory_order_relaxed);
-        m_runningThreadsPerCore.store(std::max(1.0, static_cast<double>(running) / cores), std::memory_order_relaxed);
     }
     for (VMGroupMember* member : members)
         member->m_state.exchangeOr(wanted);
@@ -788,8 +787,9 @@ void VMGroup::ask(const Members& members, uint8_t wanted)
     }
 }
 
-// Returns the threads that have not stopped, once none has for the given time.
-auto VMGroup::waitFor(const Members& members, uint8_t wanted, Seconds patience) -> Members
+// Returns the threads that have not stopped, once none has for the given time. While many more than there are cores have yet to stop, they may
+// only lack a core, which the others give up for them by waiting. Then that time is longer in proportion, up to the given limit.
+auto VMGroup::waitFor(const Members& members, uint8_t wanted, Seconds patience, Seconds limitForManyThreads) -> Members
 {
     auto hasStopped = [&](VMGroupMember* member) {
         return isHeld((member->m_state.load() & stoppedBits) | wanted);
@@ -802,8 +802,11 @@ auto VMGroup::waitFor(const Members& members, uint8_t wanted, Seconds patience) 
             late.removeLast();
     }
 
+    auto currentPatience = [&] {
+        return std::max(patience, std::min(patience * late.size() / WTF::numberOfProcessorCores(), limitForManyThreads));
+    };
     ThreadPlatform::KeepLastErrorScope keepLastError;
-    MonotonicTime deadline = MonotonicTime::now() + patience;
+    MonotonicTime deadline = MonotonicTime::now() + currentPatience();
     while (!late.isEmpty()) {
         VMGroupMember* member = late.last();
         ParkingLot::parkConditionally(member, [&] {
@@ -812,7 +815,7 @@ auto VMGroup::waitFor(const Members& members, uint8_t wanted, Seconds patience) 
         }, [] { }, deadline);
         MonotonicTime now = MonotonicTime::now();
         if (late.removeAllMatching(hasStopped))
-            deadline = now + patience;
+            deadline = now + currentPatience();
         else if (now >= deadline)
             break;
     }
@@ -860,7 +863,7 @@ bool VMGroup::stopThreads(uint8_t wanted, VMGroupMember* self, Members& stopped)
         }
         stopped.removeFirst(self);
         ask(stopped, wanted);
-        Members late = waitFor(stopped, wanted, patienceOfStoppedThreads);
+        Members late = waitFor(stopped, wanted, patienceOfStoppedThreads, 100_ms);
         if (late.isEmpty())
             return true;
         stragglers.appendVector(late);
@@ -1370,8 +1373,7 @@ void VMGroup::waitForEndOfCollection(unsigned numberOfCollections, Seconds timeo
 }
 
 // A straggler can take for ever and can depend on this thread, which therefore goes on, the more slowly the more has been
-// allocated in the meantime. Among many more threads than cores the straggler may only lack a core, and the more of them
-// allocate, the longer each has to wait for all of them to slow down.
+// allocated in the meantime.
 void VMGroup::paceAllocation(VM& vm)
 {
     size_t bytes = std::exchange(vm.groupMember()->m_bytesNotPaced, 0);
@@ -1379,7 +1381,7 @@ void VMGroup::paceAllocation(VM& vm)
         return;
     size_t unit = std::max(bytesAllowedWithoutLimitOfEden(), std::min<size_t>(vm.heap.memoryLimitForGrowth() / 64, 64 * MB));
     double excess = static_cast<double>(m_bytesAllocatedWhileOverdue.fetch_add(bytes, std::memory_order_relaxed) + bytes) / unit;
-    Seconds delay = std::min(100_us * excess * excess * excess * m_runningThreadsPerCore.load(std::memory_order_relaxed) * bytes / MB, 1_s);
+    Seconds delay = std::min(100_us * excess * excess * excess * bytes / MB, 1_s);
     if (delay < 50_us)
         return;
     unsigned numberOfCollections = m_numberOfCollections.load();
