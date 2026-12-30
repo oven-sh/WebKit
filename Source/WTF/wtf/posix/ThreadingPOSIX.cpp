@@ -302,6 +302,9 @@ void Thread::initializePlatformThreading()
         // for its stated purpose. Mono's garbage collector also uses SIGPWR:
         // https://www.mono-project.com/docs/advanced/embedding/#signal-handling
         g_wtfConfig.sigThreadSuspendResume = SIGPWR;
+#elif OS(FREEBSD) && USE(BUN_JSC_ADDITIONS)
+        // The same for FreeBSD, which has no SIGPWR. JS code has no name for a real-time signal.
+        g_wtfConfig.sigThreadSuspendResume = SIGRTMAX;
 #else
         g_wtfConfig.sigThreadSuspendResume = SIGUSR1;
 #endif
