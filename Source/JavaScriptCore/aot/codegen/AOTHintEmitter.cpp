@@ -159,7 +159,8 @@ static bool isCursorOfMerge(CodeGenerator& generator, ValueID cursor)
 void HintEmitter::prefetchMergedStrings(const ValueContext& comparison)
 {
     constexpr int64_t minLengthOfRun = 1024;
-    if (!generator().usesLoopForms(comparison.block()) || generator().keepsValuesInHeapFrame() || generator().isLayingOutTurns())
+    // It slows a merge of strings that lie in order.
+    if (!m_program.usesThreads || !generator().usesLoopForms(comparison.block()) || generator().keepsValuesInHeapFrame() || generator().isLayingOutTurns())
         return;
     std::array<ValueID, 2> lists;
     std::array<ValueID, 2> cursors;
