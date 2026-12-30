@@ -104,7 +104,7 @@ public:
         if (cell->isPreciseAllocation()) [[unlikely]]
             visitor().markAuxiliary(base);
         else
-            mark(cell, [](size_t) { });
+            mark(cell, [&](size_t size) { m_marker.m_bytesOfCellsVisited += size; });
     }
     // Making its plan has marked it. If the cell has changed Structure since, that is as if it had after its visit.
     ALWAYS_INLINE void appendStructure(Structure*) { }
@@ -306,6 +306,7 @@ NEVER_INLINE void SoloMarker::visitWithoutPlans(std::span<JSCell*> cells)
 {
     Appender<hasCompany> appender(*this);
     m_bytesVisited -= cells.size() * usualCellSize;
+    m_bytesOfCellsVisited -= cells.size() * usualCellSize;
     size_t limit = m_bytesVisited + bytesBetweenLooksAtClock;
     for (JSCell* cell : cells) {
         // A batch of large arrays would keep the other markers idle, and the threads stopped.
@@ -317,7 +318,9 @@ NEVER_INLINE void SoloMarker::visitWithoutPlans(std::span<JSCell*> cells)
         }
         Structure* structure = cell->structureID().decontaminate().decode();
         CellVisitKind kind = structure->cellVisitKind();
-        m_bytesVisited += cell->isPreciseAllocation() ? cell->preciseAllocation().cellSize() : cell->markedBlock().header().m_cellSize;
+        size_t size = cell->isPreciseAllocation() ? cell->preciseAllocation().cellSize() : cell->markedBlock().header().m_cellSize;
+        m_bytesVisited += size;
+        m_bytesOfCellsVisited += size;
         if (tryVisitInline<CellVisitPlacement::InLoop>(appender, cell, structure, kind))
             continue;
         size_t before = m_visitor.m_nonCellVisitCount;
@@ -344,6 +347,7 @@ NEVER_INLINE bool SoloMarker::drainUntil(MarkStackArray& stack, size_t bytesVisi
         if (!size)
             return false;
         m_bytesVisited += size * usualCellSize;
+        m_bytesOfCellsVisited += size * usualCellSize;
 
         if (mutatorsMayRun) {
             // Marks, then states, then loads from the cells: the reverse of a write barrier.
@@ -412,12 +416,14 @@ NEVER_INLINE bool SoloMarker::drainUntil(MarkStackArray& stack, size_t bytesVisi
 size_t SoloMarker::drain(SlotVisitor& visitor, MarkStackArray& stack, size_t bytes, MonotonicTime timeout)
 {
     SoloMarker marker(visitor);
-    while (marker.drainUntil<false>(stack, std::min(bytes, marker.m_bytesVisited + bytesBetweenLooksAtClock))) {
-        if (marker.m_bytesVisited >= bytes || hasElapsed(timeout))
+    size_t before = visitor.m_nonCellVisitCount;
+    for (size_t visited = 0; marker.drainUntil<false>(stack, marker.m_bytesVisited + std::min(bytes - visited, bytesBetweenLooksAtClock));) {
+        visited = marker.m_bytesOfCellsVisited + visitor.m_nonCellVisitCount - before;
+        if (visited >= bytes || hasElapsed(timeout))
             break;
     }
     dataLogIf(Options::verifySoloMarking() && Options::logGC(), "solo=", marker.m_bytesVisited, " ");
-    return marker.m_bytesVisited;
+    return marker.m_bytesOfCellsVisited;
 }
 
 NEVER_INLINE bool SoloMarker::tryDrainInCompany(SlotVisitor& visitor, MarkStackArray& stack, MonotonicTime timeout)

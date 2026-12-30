@@ -27,7 +27,7 @@ class SoloMarker {
 public:
     static bool canDrain(SlotVisitor&);
 
-    // Returns about how many bytes it visited.
+    // Returns about how many bytes of cells and their storage it visited. The rest of what SlotVisitor counts is in its m_nonCellVisitCount.
     static size_t drain(SlotVisitor&, MarkStackArray&, size_t bytes, MonotonicTime timeout);
 
     // In a VMGroup it also works in company: with atomic marks if others mark, and a fence for each batch if others mutate.
@@ -70,7 +70,9 @@ private:
     SlotVisitor& m_visitor;
     VM* m_vm { nullptr };
     size_t m_bytesMarkedInVM { 0 };
+    // With what the cells refer to, for how long that takes.
     size_t m_bytesVisited { 0 };
+    size_t m_bytesOfCellsVisited { 0 };
     JSCell** m_top;
     // These are marked, but not grey. To a mutator, one that is black from the last collection looks visited.
     // A store then has it visited twice, and extra memory that it gains counts twice until the next full collection.
