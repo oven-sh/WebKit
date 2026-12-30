@@ -3912,7 +3912,7 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         }
         if (newStructure->maxOffset() != structure->maxOffset())
             newOffset = newStructure->maxOffset();
-        // See tryAtomicOnKnownSlot(). Nobody else reads the new slot yet.
+        // For tryAtomicOnKnownSlot() and, on any prototype, waitForAttributeChangesAbove(). Nobody else reads the new slot yet.
         const bool isAnnounced = threadsUseJIT() && newOffset == offset;
         if (isAnnounced) {
             vm.group()->numberOfAttributeChanges.fetch_add(1);

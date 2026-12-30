@@ -528,10 +528,11 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   It is read with no lock, behind a fence that keeps the test of the structure from passing earlier stores. A `compareExchange()` that fails is such a read, unless it finds a string or a BigInt.
   Such a `compareExchange()` tests the structure again behind its load, because `Object.defineProperty()` stores the last value of a property before the structure that makes it read-only. Optimized code leaves a locked object to C++, which waits only while `numberOfAttributeChanges` says that some thread is between those two stores, on any object.
   Everything else takes the lock, and that `compareExchange()` takes it exclusively: a slot of the butterfly, an element, a dictionary, a prototype, any object that is not plain, and all without `threadsUseJIT()`. So do `wait()`, a read-only slot and a key that is not yet an atom.
-- **`Object.keys()` and `for`-`in`** take the list that the structure has cached only if the object is unlocked at the same moment, or under its lock, in every tier. A read without the lock can have given the new value of a property
-  whose attributes another thread is changing. So nothing is folded from a structure that has been proven.
   The lock's queue is what keeps them fair. `JSTests/threads/resources/atomics-fairness.js` gives the slowest thread for each pair of uses. One back-off in front of the queue gained nothing at 1 microsecond and cost up to 4 times at 8.
   A `load()` without the lock gained little. A failing `compareExchange()` without it cost a loop of them beside plain stores up to 12 times. Single cells differ by almost 3 times between runs of the same code.
+- **`Object.keys()` and `for`-`in`** take the list that the structure has cached only if the object is unlocked at the same moment, or under its lock, in every tier. A read without the lock can have given the new value of a property
+  whose attributes another thread is changing. So nothing is folded from a structure that has been proven.
+  The same goes for the keys that `for`-`in` finds in prototypes. Where watchpoints guard the cached list, they fire before the value is stored. Where only the chain's structures do, C++ waits for each prototype's lock first, if `numberOfAttributeChanges` says that some thread is changing attributes.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
@@ -548,11 +549,7 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 4. No node that real programs use is refused. Warm-up and memory: optimized code is shared too.
 5. On by default with threads.
 
-Known bugs, to be fixed before step 5. In each, a reader without the lock, in any tier, sees a part of what should be one step:
-
-- When `Object.defineProperty()` changes the value of a prototype's property and whether it is enumerable, it can read the new value and then get the old keys from `for`-`in` over an object that inherits it.
-
-Also to be fixed: a compilation that finishes while its Thread is blocked keeps alive what its code refers to. A program that waits for a `FinalizationRegistry` to report such an object can get a false deadlock error.
+Known bug, to be fixed before step 5: a compilation that finishes while its Thread is blocked keeps alive what its code refers to. A program that waits for a `FinalizationRegistry` to report such an object can get a false deadlock error.
 
 ## Testing
 

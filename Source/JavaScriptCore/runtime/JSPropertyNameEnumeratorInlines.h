@@ -46,6 +46,8 @@ inline Structure* JSPropertyNameEnumerator::createStructure(VM& vm, JSGlobalObje
 JS_EXPORT_PRIVATE StructureChain* prototypeChainThatDeterminesPropertyNames(VM&, JSGlobalObject*, JSObject* base);
 // A hash that changes when a poly proto prototype gets another prototype and then its old one back, which the structures do not show.
 JS_EXPORT_PRIVATE uintptr_t versionOfPolyProtosAbove(JSObject* base);
+// A read without the lock can have given the new value of a prototype's property before the prototype has the structure with the property's new attributes.
+JS_EXPORT_PRIVATE JSC_THREADS_CALL void waitForAttributeChangesAbove(VM&, JSObject* base);
 
 inline JSPropertyNameEnumerator* propertyNameEnumerator(JSGlobalObject* globalObject, JSObject* base)
 {
@@ -61,6 +63,8 @@ inline JSPropertyNameEnumerator* propertyNameEnumerator(JSGlobalObject* globalOb
         if (enumeratorAndFlag) {
             if (!(enumeratorAndFlag & StructureRareData::cachedPropertyNameEnumeratorIsValidatedViaTraversingFlag))
                 return std::bit_cast<JSPropertyNameEnumerator*>(enumeratorAndFlag);
+            if (threadsEnabled()) [[unlikely]]
+                waitForAttributeChangesAbove(vm, base);
             StructureChain* chain = structure->prototypeChain(vm, globalObject, base); // Refresh cached structure chain.
             subscriptionFence();
             if (auto* enumerator = structure->cachedPropertyNameEnumerator()) {

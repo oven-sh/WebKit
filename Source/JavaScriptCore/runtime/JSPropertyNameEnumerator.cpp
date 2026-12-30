@@ -138,6 +138,16 @@ uintptr_t versionOfPolyProtosAbove(JSObject* base)
     return version;
 }
 
+void waitForAttributeChangesAbove(VM& vm, JSObject* base)
+{
+    // The count before the structures: a change that is over has left its structure.
+    WTF::loadLoadFence();
+    if (!vm.group()->numberOfAttributeChanges.load(std::memory_order_acquire)) [[likely]]
+        return;
+    for (JSObject* object = base; (object = object->getPrototypeDirect().getObject());)
+        SharedCellLocker threadLocker { targetToLock(object) };
+}
+
 // FIXME: Assert that properties returned by getOwnPropertyNames() are reported enumerable by getOwnPropertySlot().
 // https://bugs.webkit.org/show_bug.cgi?id=219926
 void getEnumerablePropertyNames(JSGlobalObject* globalObject, JSObject* base, PropertyNameArrayBuilder& propertyNames, uint32_t& indexedLength, uint32_t& structurePropertyCount, uint32_t* ownPropertyCount)
