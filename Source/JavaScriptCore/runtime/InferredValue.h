@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "CPU.h"
 #include "JSScope.h"
 #include "ThreadsEnabled.h"
 #include "VM.h"
@@ -73,7 +74,8 @@ public:
     // state if you also add a watchpoint.
     WatchpointState state() const
     {
-        uintptr_t data = WTF::atomicLoad<MemoryOrder::Acquire>(&m_data);
+        // Only another mutator needs the ordering. On x86-64 it costs less than the test would.
+        uintptr_t data = isX86_64() || threadsEnabled() ? WTF::atomicLoad<MemoryOrder::Acquire>(&m_data) : WTF::atomicLoad<MemoryOrder::Relaxed>(&m_data);
         if (isFat(data))
             return fat(data)->state();
         return decodeState(data);
