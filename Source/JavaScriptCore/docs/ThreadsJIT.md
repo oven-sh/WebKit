@@ -507,6 +507,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. An entry stays where it was found, also in a storage that becomes obsolete. `MapGet` gives its value, which is compared with the deleted mark.
   A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `next()` uses it too. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
   A contended table is [striped](Threads.md#striped-tables), but not while code from before the first Thread can run. It then has a storage that is obsolete and its own successor, so machine code calls the operation.
+  It takes two writers, since lookups take no lock here. Lookups settle it again once it has had one writer or none for long.
   The last word of that storage has the stripes. Settling makes an ordinary storage its successor, and clears that word last.
   A table is also settled after a quarter of a million lookups, and about 45 more for each slot, with no write in between.
 - **`Object.defineProperty()`** reads a descriptor in one step. So only a literal that has not escaped is taken apart.
