@@ -500,7 +500,7 @@ JSC_DEFINE_JIT_OPERATION(operationSortCompactWithThreads, JSCell*, (JSGlobalObje
         }
         return true;
     };
-    if (readInOneStep(vm, array, tryCopy)) [[likely]]
+    if (length < 2 || readInOneStep(vm, array, tryCopy)) [[likely]]
         OPERATION_RETURN(scope, static_cast<JSCell*>(scratch));
     releaseSortScratch(vm, scratch);
     OPERATION_RETURN(scope, vm.m_sortScratchSentinel.get());
@@ -510,14 +510,16 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationSortCommitWithThreads, size_t, (JSGlo
 {
     assumeThreadsEnabledIs<true>();
     auto* scratch = uncheckedDowncast<JSCellButterfly>(cell);
-    CellLocker locker { array };
-    if (!isAsSortExpects(globalObject, array, length, shape))
-        return false;
-    auto from = elementsOf(scratch->toButterfly(), sortScratchSlotCount);
-    auto to = elementsOf(array->butterfly(), length);
-    // A sort() of one element writes nothing, and so undoes no other thread's write.
-    for (uint32_t index = 0; length > 1 && index < length; ++index)
-        WTF::atomicStore<MemoryOrder::Release>(&to[index], from[index]);
+    // A sort() of one element only reads the length.
+    if (length > 1) {
+        CellLocker locker { array };
+        if (!isAsSortExpects(globalObject, array, length, shape))
+            return false;
+        auto from = elementsOf(scratch->toButterfly(), sortScratchSlotCount);
+        auto to = elementsOf(array->butterfly(), length);
+        for (uint32_t index = 0; index < length; ++index)
+            WTF::atomicStore<MemoryOrder::Release>(&to[index], from[index]);
+    }
     releaseSortScratch(globalObject->vm(), scratch);
     return true;
 }
