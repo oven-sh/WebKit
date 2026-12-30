@@ -1094,11 +1094,14 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
         return { };
 
     const bool stores = operation != PropertyAtomic::Load;
-    const StructureID structureID = object->structureID().decontaminate();
+    // Looking the name up can collect, and the ID of a dead structure is given to another.
+    Structure* structure = WTF::opaque(object->structure());
+    EnsureStillAliveScope keepStructure(structure);
+    const StructureID structureID = structure->id();
     AtomicSlots* slots = vm.groupMember()->atomicSlots.get();
     AtomicSlots::Entry* entry = slots ? &slots->find(structureID, name) : nullptr;
     if (!entry || !entry->name || (stores && !entry->hasAskedToStore)) [[unlikely]] {
-        entry = rememberAtomicSlot(vm, structureID.decode(), name, stores);
+        entry = rememberAtomicSlot(vm, structure, name, stores);
         if (!entry)
             return { };
     }
