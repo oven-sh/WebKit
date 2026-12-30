@@ -717,7 +717,7 @@ void VMGroup::sweepWhileIdle(VM& vm, const ScopedLambda<bool()>& hasOtherWork)
     if (!whatMayBeDoneHere(vm, WhileBlocked::Collect) || !member.m_hasGarbage.exchange(false))
         return;
 #if ENABLE(JIT)
-    // Until a compilation is installed, it keeps alive what its code refers to weakly.
+    // Until a compilation is installed, it can keep alive what its code refers to weakly: see DFG::Plan::refersWeakly().
     if (Options::useJIT())
         JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm);
 #endif

@@ -979,6 +979,8 @@ private:
     bool m_recordedStatusesNeedReconciliationAtGCEnd : 1 { true };
 #endif
 public:
+    // Of the Baseline version: see DFG::Plan::refersWeakly(). Written in the GC end phase too.
+    bool m_gcHasCancelledReadyPlan : 1 { false };
 
     // Internal methods for use by validation code. It would be private if it wasn't
     // for the fact that we use it from anonymous namespaces.

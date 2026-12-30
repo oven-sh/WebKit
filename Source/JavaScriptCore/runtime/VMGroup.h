@@ -368,8 +368,12 @@ public:
     size_t limitOfOldCopies { 0 };
     // A function keeps its bytecode, so that has the debugger's hooks from the moment a debugger could attach.
     std::atomic<bool> generatesCodeForDebugger { false };
-    // How many threads are in JSObject::replaceValueAndAttributesAtomically(), between the store of the value and that of the structure.
+    // How many threads are in JSObject::replaceValueAndAttributesAtomically(), between the store of the value and that of the structure. First those
+    // that change a prototype. Each for-in over cached names may read that count, so it is not on the line of the other, which any object's change writes.
+    std::atomic<unsigned> numberOfAttributeChangesOfPrototypes { 0 };
+    [[maybe_unused]] std::array<uint8_t, 64> m_paddingBeforeAttributeChanges;
     std::atomic<unsigned> numberOfAttributeChanges { 0 };
+    [[maybe_unused]] std::array<uint8_t, 64> m_paddingBehindAttributeChanges;
 
     // Goes up when the object gets another prototype and keeps its structure: after the store, under its lock. Other objects share the count.
     static std::atomic<unsigned>& polyProtoChanges(const JSCell*);

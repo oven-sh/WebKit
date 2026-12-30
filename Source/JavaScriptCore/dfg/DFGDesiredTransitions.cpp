@@ -86,6 +86,24 @@ void DesiredTransitions::visitChildren(Visitor& visitor)
         m_transitions[i].visitChildren(visitor);
 }
 
+template<typename Visitor>
+void DesiredTransitions::propagate(Visitor& visitor)
+{
+    for (auto& transition : m_transitions) {
+        if ((!transition.m_codeOriginOwner || visitor.isMarked(transition.m_codeOriginOwner)) && visitor.isMarked(transition.m_oldStructure))
+            visitor.appendUnbarriered(transition.m_newStructure);
+    }
+}
+
+bool DesiredTransitions::areAllMarked(VM& vm) const
+{
+    return std::ranges::all_of(m_transitions, [&](auto& transition) {
+        return (!transition.m_codeOriginOwner || vm.heap.isMarked(transition.m_codeOriginOwner)) && vm.heap.isMarked(transition.m_oldStructure) && vm.heap.isMarked(transition.m_newStructure);
+    });
+}
+
+template void DesiredTransitions::propagate(AbstractSlotVisitor&);
+template void DesiredTransitions::propagate(SlotVisitor&);
 template void DesiredTransitions::visitChildren(AbstractSlotVisitor&);
 template void DesiredTransitions::visitChildren(SlotVisitor&);
 

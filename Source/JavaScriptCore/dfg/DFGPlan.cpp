@@ -153,6 +153,8 @@ Plan::Plan(CodeBlock* passedCodeBlock, CodeBlock* profiledDFGCodeBlock,
         m_watchpoints.addLazily(m_vm->group()->noThreadsWatchpointSet());
         m_usesThreads = false;
     }
+    if (m_mayReferWeakly && m_codeBlock->baselineAlternative()->m_gcHasCancelledReadyPlan) [[unlikely]]
+        m_mayReferWeakly = false;
 }
 
 Plan::~Plan() = default;
@@ -819,8 +821,13 @@ bool Plan::checkLivenessAndVisitChildren(AbstractSlotVisitor& visitor)
         }
     }
 
-    m_weakReferences.visitChildren(visitor);
-    m_transitions.visitChildren(visitor);
+    if (refersWeakly()) [[unlikely]] {
+        m_weakReferences.markStructuresIfCheap(visitor);
+        m_transitions.propagate(visitor);
+    } else {
+        m_weakReferences.visitChildren(visitor);
+        m_transitions.visitChildren(visitor);
+    }
     return true;
 }
 
@@ -849,6 +856,10 @@ bool Plan::isKnownToBeLiveAfterGC()
         return false;
     if (!!m_profiledDFGCodeBlock && !m_vm->heap.isMarked(m_profiledDFGCodeBlock))
         return false;
+    if (threadsEnabled() && stage() == JITPlanStage::Ready && !(m_weakReferences.areAllMarked(*m_vm) && m_transitions.areAllMarked(*m_vm))) [[unlikely]] {
+        m_codeBlock->baselineAlternative()->m_gcHasCancelledReadyPlan = true;
+        return false;
+    }
     return true;
 }
 

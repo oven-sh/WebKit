@@ -393,7 +393,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 
 ## Compiling for several VMs
 
-- The worklist belongs to the process, and a plan to the VM whose thread made it. Only that thread finalizes it. Until then the plan keeps alive what its code refers to, so a thread that sleeps finalizes its plans before it sweeps. Each VM has lists of its plans, so a collection looks at each plan once. A key has the VM in it, because threads share the `UnlinkedCodeBlock` by which a Baseline plan goes.
+- The worklist belongs to the process, and a plan to the VM whose thread made it. Only that thread finalizes it. A thread that sleeps does so before it sweeps, but one may be blocked where it cannot. So once a DFG or FTL plan is ready, a collection keeps nothing alive for the code's weak references and structures, and cancels the plan if one of them has died. What it inlines, and the constants of its `CodeBlock`, live until the collection after that. A function whose jobs each have objects of their own would be compiled for ever, so this happens to it once in each VM: its later plans keep everything alive until they are installed. The check for a deadlock collects twice, so that what a cancelled plan has kept can die. Each VM has lists of its plans, so a collection looks at each plan once. A key has the VM in it, because threads share the `UnlinkedCodeBlock` by which a Baseline plan goes.
 - A compiler thread has no current VM. `vm()` of a cell or a realm gives it the plan's VM. Otherwise it would get the one that made the cell, and compile its address. It is not the VM's thread, so it must neither stop as one nor allocate.
 - It reads a named property under the object's `cellLock()` or a `SharedCellLocker`. It has to, because until the first Thread starts the slots of a cacheable array can move with its header. It may take a `ConcurrentJSLock`, and an `EngineLock` never.
 - A thread that waits for its plans is in a `BlockingScope`: the compiler may need a lock that it holds.
@@ -527,10 +527,11 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   It is read with no lock, behind a fence that keeps the test of the structure from passing earlier stores. A `compareExchange()` that fails is such a read, unless it finds a string or a BigInt.
   Such a `compareExchange()` tests the structure again behind its load, because `Object.defineProperty()` stores the last value of a property before the structure that makes it read-only. Optimized code leaves a locked object to C++, which waits only while `numberOfAttributeChanges` says that some thread is between those two stores, on any object.
   Everything else takes the lock, and that `compareExchange()` takes it exclusively: a slot of the butterfly, an element, a dictionary, a prototype, any object that is not plain, and all without `threadsUseJIT()`. So do `wait()`, a read-only slot and a key that is not yet an atom.
-- **`Object.keys()` and `for`-`in`** take the list that the structure has cached only if the object is unlocked at the same moment, or under its lock, in every tier. A read without the lock can have given the new value of a property
-  whose attributes another thread is changing. So nothing is folded from a structure that has been proven.
   The lock's queue is what keeps them fair. `JSTests/threads/resources/atomics-fairness.js` gives the slowest thread for each pair of uses. One back-off in front of the queue gained nothing at 1 microsecond and cost up to 4 times at 8.
   A `load()` without the lock gained little. A failing `compareExchange()` without it cost a loop of them beside plain stores up to 12 times. Single cells differ by almost 3 times between runs of the same code.
+- **`Object.keys()` and `for`-`in`** take the list that the structure has cached only if the object is unlocked at the same moment, or under its lock, in every tier. A read without the lock can have given the new value of a property
+  whose attributes another thread is changing. So nothing is folded from a structure that has been proven.
+  The same goes for the keys that `for`-`in` finds in prototypes. Where watchpoints guard the cached list, they fire before the value is stored. Where only the chain's structures do, C++ waits for each prototype's lock first, if `numberOfAttributeChangesOfPrototypes` says that some thread is changing attributes of one.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
@@ -549,11 +550,11 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 4. No node that real programs use is refused. Warm-up and memory: optimized code is shared too.
 5. On by default with threads.
 
-Known bugs, to be fixed before step 5. In each, a reader without the lock, in any tier, sees a part of what should be one step:
+Known bug: a program can get a false deadlock error if it waits for a `FinalizationRegistry` to report something that it has let go of, but that the JITs still hold. These, among others, can hold it:
 
-- When `Object.defineProperty()` changes the value of a prototype's property and whether it is enumerable, it can read the new value and then get the old keys from `for`-`in` over an object that inherits it.
-
-Also to be fixed: a compilation that finishes while its Thread is blocked keeps alive what its code refers to. A program that waits for a `FinalizationRegistry` to report such an object can get a false deadlock error.
+- **An optimized frame of a blocked Thread.** A variable that has been set to `undefined` and is not read again keeps its old value in the stack, because optimized code leaves such a store out.
+  And an optimized `CodeBlock` that is on the stack keeps the structures and cells that its code refers to. The same goes for frames without threads, but none of those is blocked for ever.
+- **A plan that a blocked Thread has not installed,** unless [a collection cancels it](#compiling-for-several-vms). A Baseline plan keeps its function, and an optimizing one keeps what it inlines for as long as none of its weak references has died. Once a function has had an optimizing plan cancelled, its later ones keep all that their code refers to.
 
 ## Testing
 

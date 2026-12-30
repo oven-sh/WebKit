@@ -73,6 +73,11 @@ public:
     void cancel() final;
 
     bool isKnownToBeLiveAfterGC() final;
+    // With threads, the one that is to install the code may be blocked for long. So once it is ready, a collection keeps alive neither the cells
+    // that the code refers to weakly nor its structures, and cancels the plan if one of them has died. What the plan inlines stays alive, and so do
+    // the constants of its CodeBlock, until a collection after that. A function whose jobs each have objects of their own would be compiled for ever
+    // that way. So this happens to it once in each VM, and its later plans keep everything alive until they are installed.
+    bool refersWeakly() const { return m_mayReferWeakly && stage() == JITPlanStage::Ready; }
     bool isKnownToBeLiveDuringGC(AbstractSlotVisitor&) final;
     bool iterateCodeBlocksForGC(AbstractSlotVisitor&, NOESCAPE const Function<void(CodeBlock*)>&) final;
     bool checkLivenessAndVisitChildren(AbstractSlotVisitor&) final;
@@ -132,6 +137,7 @@ private:
 
     bool m_willTryToTierUp { false };
     bool m_usesThreads { threadsEnabled() };
+    bool m_mayReferWeakly { threadsEnabled() };
 
     const BytecodeIndex m_osrEntryBytecodeIndex;
 
