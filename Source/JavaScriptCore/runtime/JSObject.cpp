@@ -499,6 +499,29 @@ static ALWAYS_INLINE JSObject* receiverForDefinePropertyOnReceiver(JSObject* rec
     return receiver;
 }
 
+// Like getOwnPropertyDescriptor(), but starts over if another thread has deleted or redefined a custom value while its getter ran.
+static NEVER_INLINE bool describeForStoreWithThreads(JSGlobalObject* globalObject, JSObject* receiver, PropertyName propertyName, PropertyDescriptor& descriptor)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    // A custom slot has come through proxies without a trap for it. Their handlers are not asked again.
+    for (JSObject* object = receiver;; object = targetToLock(receiver), descriptor = { }) {
+        PropertySlot slot(receiver, PropertySlot::InternalMethodType::GetOwnProperty);
+        bool isPresent = object->methodTable()->getOwnPropertySlot(object, globalObject, propertyName, slot);
+        EXCEPTION_ASSERT(!scope.exception() || !isPresent);
+        if (!isPresent)
+            return false;
+
+        std::optional<CellWatch> watch;
+        if (slot.isCustom())
+            watch.emplace(vm, targetToLock(receiver), propertyName.uid());
+        descriptor.setPropertySlot(globalObject, propertyName, slot);
+        RETURN_IF_EXCEPTION(scope, false);
+        if (!watch || !CellWatch::hasSeenChange(vm, propertyName)) [[likely]]
+            return true;
+    }
+}
+
 // https://tc39.github.io/ecma262/#sec-ordinaryset
 bool ordinarySetSlow(JSGlobalObject* globalObject, JSObject* object, PropertyName propertyName, JSValue value, JSValue receiver, bool shouldThrow)
 {
@@ -513,7 +536,7 @@ bool ordinarySetSlow(JSGlobalObject* globalObject, JSObject* object, PropertyNam
             return true;
     }
 #endif
-    CellLocker threadLocker { objectToLock(receiver) };
+    CellLocker threadLocker { receiverToLock(receiver) };
     PropertyDescriptor ownDescriptor;
     if (object->type() != ProxyObjectType) {
         object->getOwnPropertyDescriptor(globalObject, propertyName, ownDescriptor);
@@ -589,7 +612,11 @@ bool ordinarySetWithOwnDescriptor(JSGlobalObject* globalObject, JSObject* object
         JSObject* receiverObject = skipProxiesForwardingOwnPropertyDefinition(asObject(receiver));
         CellLocker threadLocker { targetToLock(receiverObject) };
         PropertyDescriptor existingDescriptor;
-        bool existingDescriptorFound = receiverObject->getOwnPropertyDescriptor(globalObject, propertyName, existingDescriptor);
+        bool existingDescriptorFound;
+        if (threadsEnabled()) [[unlikely]]
+            existingDescriptorFound = describeForStoreWithThreads(globalObject, receiverObject, propertyName, existingDescriptor);
+        else
+            existingDescriptorFound = receiverObject->getOwnPropertyDescriptor(globalObject, propertyName, existingDescriptor);
         RETURN_IF_EXCEPTION(scope, false);
         if (skipProxiesForwardingOwnPropertyDefinition(asObject(receiver)) != receiverObject)
             receiverObject = asObject(receiver);
@@ -613,7 +640,7 @@ bool ordinarySetWithOwnDescriptor(JSGlobalObject* globalObject, JSObject* object
 
         // 9.1.9.1-4-e Else Receiver does not currently have a property P,
         // 9.1.9.1-4-e-i Return ? CreateDataProperty(Receiver, P, V).
-        RELEASE_AND_RETURN(scope, receiverObject->methodTable()->defineOwnProperty(receiverObject, globalObject, propertyName, PropertyDescriptor(value, static_cast<unsigned>(PropertyAttribute::None)), shouldThrow));
+        RELEASE_AND_RETURN(scope, receiverObject->methodTable()->defineOwnProperty(receiverObject, globalObject, propertyName, PropertyDescriptor::forAdding(value), shouldThrow));
     }
 
     // 9.1.9.1-5 Assert: IsAccessorDescriptor(ownDesc) is true.
@@ -747,15 +774,30 @@ static StoreToLockedProto classifyStoreToLockedProto(VM& vm, JSObject* object, P
     }
 }
 
-// A native setter may define the property on its receiver. That is one step with the lookup, also through a proxy without a trap for it.
-static NEVER_INLINE bool isUnlockedTargetOfReceiver(JSObject* object, const PutPropertySlot& slot)
+const JSCell* targetOfReceiverToLock(JSCell* proxy)
 {
-    return isThisValueAltered(slot, object) && slot.thisValue().isObject() && targetToLock(asObject(slot.thisValue())) == object && !ThreadLocks::holdsExclusively(ThreadLocks::wordOf(object));
+    return objectBehindProxies(asObject(proxy));
+}
+
+// A native setter may lock its receiver and define the property. That is one step with the lookup, so it must not back off for a proxy.
+static NEVER_INLINE bool isUnlockedProxy(JSValue receiver)
+{
+    return receiver.inherits<ProxyObject>() && !ThreadLocks::holdsExclusively(ThreadLocks::wordOf(receiver.asCell()));
+}
+
+// The definition runs the getter. There is no result if another thread has meanwhile deleted the property or made it an accessor.
+static NEVER_INLINE std::optional<bool> tryReplaceCustomValueThroughProxy(JSGlobalObject* globalObject, JSObject* target, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
+{
+    CellWatch watch { globalObject->vm(), target, propertyName.uid() };
+    watch.markAsStore();
+    bool result = JSObject::definePropertyOnReceiver(globalObject, propertyName, value, slot);
+    return watch.mustStartOver() ? std::nullopt : std::optional { result };
 }
 
 ALWAYS_INLINE bool JSObject::putInlineSlowImpl(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
-    CellLocker threadLocker { receiverToLock(slot, this) };
+    const JSCell* lockedReceiver = receiverToLock(slot, this);
+    CellLocker threadLocker { lockedReceiver };
     ASSERT(!parseIndex(propertyName));
 
     VM& vm = globalObject->vm();
@@ -799,7 +841,7 @@ ALWAYS_INLINE bool JSObject::putInlineSlowImpl(JSGlobalObject* globalObject, Pro
         unsigned attributes;
         PutValueFunc customSetter = nullptr;
         GetterSetter* accessor = nullptr;
-        SharedCellLocker holderLocker { obj == receiverToLock(slot, this) ? nullptr : obj };
+        SharedCellLocker holderLocker { obj == lockedReceiver ? nullptr : obj };
         structure = obj->structure();
         PropertyOffset offset = structure->getForLockedObject(vm, propertyName, attributes);
         if (isValidOffset(offset)) {
@@ -839,10 +881,8 @@ ALWAYS_INLINE bool JSObject::putInlineSlowImpl(JSGlobalObject* globalObject, Pro
                 if (!customSetter)
                     return false;
                 ASSERT(customSetter);
-                if (threadsEnabled() && isUnlockedTargetOfReceiver(this, slot)) [[unlikely]] {
-                    // The target before the proxy, as Object.assign() locks them.
-                    SuspendLocksScope suspendLocks;
-                    CellLocker targetLocker { this };
+                if (threadsEnabled() && isUnlockedProxy(slot.thisValue())) [[unlikely]] {
+                    CellLocker proxyLocker { slot.thisValue().asCell() };
                     RELEASE_AND_RETURN(scope, putInlineSlow(globalObject, propertyName, value, slot));
                 }
                 // FIXME: We should only be caching these if we're not an uncacheable dictionary:
@@ -855,6 +895,11 @@ ALWAYS_INLINE bool JSObject::putInlineSlowImpl(JSGlobalObject* globalObject, Pro
             // (The two shortcuts below put on the receiver without asking. A receiver with immutable properties goes on to
             // definePropertyOnReceiver(), where its [[DefineOwnProperty]] decides.)
             if (attributes & PropertyAttribute::CustomValue) {
+                if (threadsEnabled() && obj == lockedReceiver && isThisValueAltered(slot, obj)) [[unlikely]] {
+                    auto result = tryReplaceCustomValueThroughProxy(globalObject, obj, propertyName, value, slot);
+                    RETURN_IF_EXCEPTION(scope, false);
+                    RELEASE_AND_RETURN(scope, result ? *result : putInlineSlow(globalObject, propertyName, value, slot));
+                }
                 if (!isThisValueAltered(slot, obj) && !obj->structure()->isImmutableProperty(propertyName.uid())) {
                     if (customSetter) {
                         // FIXME: We should only be caching these if we're not an uncacheable dictionary:
@@ -942,7 +987,8 @@ static NEVER_INLINE bool definePropertyOnReceiverSlow(JSGlobalObject* globalObje
         RELEASE_AND_RETURN(scope, definitionReceiver->methodTable()->defineOwnProperty(definitionReceiver, globalObject, propertyName, descriptor, shouldThrow));
     }
 
-    RELEASE_AND_RETURN(scope, definitionReceiver->createDataProperty(globalObject, propertyName, value, shouldThrow));
+    PropertyDescriptor descriptor = PropertyDescriptor::forAdding(value);
+    RELEASE_AND_RETURN(scope, definitionReceiver->methodTable()->defineOwnProperty(definitionReceiver, globalObject, propertyName, descriptor, shouldThrow));
 }
 
 // https://tc39.es/ecma262/#sec-ordinaryset (step 3)
@@ -968,7 +1014,7 @@ bool JSObject::definePropertyOnReceiver(JSGlobalObject* globalObject, PropertyNa
         receiver = defineTarget;
     RETURN_IF_EXCEPTION(scope, false);
 #endif
-    CellLocker threadLocker { receiver };
+    CellLocker threadLocker { targetToLock(receiver) };
     // The steps as the specification has them, in which the receiver's [[DefineOwnProperty]] decides: the shortcuts below put.
     if (receiver->structure()->isImmutableProperty(propertyName.uid())) [[unlikely]] {
         // Same policy as in putInlineSlow(), where the store starts at the receiver.
@@ -4149,6 +4195,13 @@ ALWAYS_INLINE bool JSObject::defineOwnIndexedPropertyImpl(JSGlobalObject* global
         ensureArrayStorageExistsAndEnterDictionaryIndexingMode(vm);
     }
 
+    if (threadsEnabled()) [[unlikely]] {
+        auto result = tryStoreToElementWithThreads(globalObject, index, descriptor, throwException);
+        EXCEPTION_ASSERT(!scope.exception() || result);
+        if (result)
+            return *result;
+    }
+
     if (descriptor.attributes() & (PropertyAttribute::ReadOnly | PropertyAttribute::Accessor))
         notifyPresenceOfIndexedAccessors(vm);
 
@@ -4262,6 +4315,32 @@ ALWAYS_INLINE bool JSObject::defineOwnIndexedPropertyImpl(JSGlobalObject* global
     putIndexedDescriptor(globalObject, map, entryInMap, descriptor, current);
     // 13. Return true.
     return true;
+}
+
+// notifyPresenceOfIndexedAccessors() can let go of the lock of a prototype or a global object. So a store to a writable element is made before that.
+std::optional<bool> JSObject::tryStoreToElementWithThreads(JSGlobalObject* globalObject, unsigned index, const PropertyDescriptor& descriptor, bool throwException)
+{
+    if (!descriptor.stores() || descriptor.writablePresent() || !(mayBePrototype() || isGlobalObject()))
+        return std::nullopt;
+
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    // Other method tables could run JavaScript, and have had their turn.
+    bool isArguments = type() == DirectArgumentsType || type() == ScopedArgumentsType;
+    PropertySlot slot(this, PropertySlot::InternalMethodType::GetOwnProperty);
+    bool isPresent = (isArguments ? methodTable()->getOwnPropertySlotByIndex : JSObject::getOwnPropertySlotByIndex)(this, globalObject, index, slot);
+    if (!isPresent || slot.attributes() & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor)
+        return std::nullopt;
+    // A permanent element can only become read-only, which refuses the store. Behind the store, that would fail the check of a `set` trap.
+    if (slot.attributes() & PropertyAttribute::DontDelete)
+        return std::nullopt;
+
+    PropertyDescriptor staysWritable = descriptor;
+    staysWritable.setWritable(true);
+    bool result = isArguments ? methodTable()->defineOwnProperty(this, globalObject, Identifier::from(vm, index), staysWritable, throwException) : defineOwnIndexedProperty(globalObject, index, staysWritable, throwException);
+    RETURN_IF_EXCEPTION(scope, false);
+    notifyPresenceOfIndexedAccessors(vm);
+    return result;
 }
 
 SparseArrayValueMap* JSObject::allocateSparseIndexMap(VM& vm)
@@ -5407,10 +5486,12 @@ static NEVER_INLINE bool defineOwnNonIndexPropertyWithThreads(JSObject* object, 
         isCurrentDefined = object->methodTable()->getOwnPropertySlot(object, globalObject, propertyName, slot);
         RETURN_IF_EXCEPTION(throwScope, false);
         if (hasStartedOver && descriptor.stores()) [[unlikely]] {
-            // It counts as made before the other thread's change. To apply it now would make a read-only property.
-            if (!isCurrentDefined || slot.isAccessor())
-                return true;
-            if (slot.attributes() & PropertyAttribute::ReadOnly)
+            // It comes after the other thread's change.
+            if ((!isCurrentDefined || slot.isAccessor()) && CellWatch::tryStartStoreOver(vm, object, propertyName))
+                return false;
+            if (!isCurrentDefined)
+                descriptor = PropertyDescriptor::forAdding(descriptor.value());
+            else if (slot.attributes() & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor)
                 return typeError(globalObject, throwScope, throwException, ReadonlyPropertyWriteError);
         }
         current = { };
@@ -5461,7 +5542,11 @@ static NEVER_INLINE bool defineOwnNonIndexPropertyWithThreads(JSObject* object, 
         bool result = false;
         throwScope.release();
         vm.group()->runWithOtherThreadsStopped(vm, [&] {
-            result = defineOwnNonIndexPropertyWithThreads(object, globalObject, propertyName, descriptor, throwException);
+            // A store that found no property comes after the thread that has added one since.
+            if (descriptor.adds() && !isCurrentDefined && object->getDirect(vm, propertyName))
+                result = ordinarySetWithOwnDescriptor(globalObject, object, propertyName, descriptor.value(), object, PropertyDescriptor(jsUndefined(), 0), throwException);
+            else
+                result = defineOwnNonIndexPropertyWithThreads(object, globalObject, propertyName, descriptor, throwException);
         });
         return result;
     }

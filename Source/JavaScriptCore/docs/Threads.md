@@ -279,7 +279,7 @@ that holds the lock of a cell X this means:
    watchpoint could. That happens only if no thread of the cycle can read or back off from cells alone. An `EngineLock` whose holder
    waits to change a cell is lent first, then a `SharedStateLock`, then the earlier of two `EngineLock`s. A reader of a cell goes
    before a reader of the engine's state. So the tables stay as they are while their holder only reads cells, which a walk in front of `ChainDependents::add()` rests on.
-5. A call to JavaScript, a native setter reached through a proxy, a `BlockingScope` and stopping the other threads let go of everything. So what may stop them, as the first
+5. A call to JavaScript, a `BlockingScope` and stopping the other threads let go of everything. So what may stop them, as the first
    indexed accessor of a prototype does, comes before X is read or is followed by the same checks again. `WhileBlocked::Collect` keeps
    the locks, and a synchronous collection under one is only requested.
 6. The waiters do not see a plain `WTF::Lock`. Under one, take none of these locks and allocate no cell.
@@ -374,8 +374,11 @@ and uses them only if the object is then unlocked, has no other owner that can b
 deletions, which set the held bit, so it does not test the owner. An order word can change and change back, so a list with a compiled prototype in it is
 cached only after each object has been listed again under its own lock.
 
-A store to a data property through a `Proxy` can tear another thread's `Object.assign()` to that proxy. The store locks the proxy and then its target,
-and `assign()` the other way round, so it may back off halfway (rule 2 of "Locks").
+A store whose receiver is a `Proxy` locks the object behind it before the lookup (`receiverToLock()`), as `assign()` does. So threads that call setters through proxies of one target contend for it, which makes them 2 to 3 times slower.
+The prototypes on the way, compiled ones too, are locked after the receiver and shared, with the exceptions under "Freezing and sealing".
+A native setter may lock the proxy too. That can back off (rule 2 of "Locks"), since class fields and compiled stores and deletions lock a proxy before its target.
+So a store that finds one takes that lock itself and looks again, from the last object on its way that has a `put()` of its own. If that is not the target, or the target is compiled, the setter can overwrite a definition.
+Other threads can see an `assign()` to a proxy half done if it reaches such a setter, or is compiled.
 
 Other holders of the shared lock can add integer keys, by filling holes, and so can JIT code if the object is `SharedRead`. So a reader that has passed a hole counts the elements again (`recountElementsWithThreads()`),
 and starts over if there are more. `assign()` cannot take back its stores, so it looks for such holes first, and collects the elements or lists the keys if there are any.
@@ -423,6 +426,11 @@ A watch costs an allocation and an entry in a table that all threads share. That
 
 Any definition first reads the value of a custom property. `defineOwnNonIndexProperty()` watches the object meanwhile, and starts over if another Thread has changed or replaced that property.
 
+A store to a receiver finds a writable property and then defines only its value (`PropertyDescriptor::stores()`). For a configurable element it keeps the lock in between: the stop for a prototype and the lock of a global proxy come afterwards.
+It looks again, and so comes second, after it has run the getter of a custom value that another Thread has changed, after the stop for a compiled field that gets a value of another type,
+and after the one that moves the static fields of a compiled class. That stop also comes into a store that has found no property (`adds()`), as does the one for a `length` on a typed array.
+A store through a proxy starts over if the target's custom value was deleted or became an accessor in its getter (`CellWatch::tryStartStoreOver()`).
+
 These races remain:
 
 - A `defineProperty` trap gets an ordinary object, which has no mark. Its definition can turn another thread's new accessor into `undefined`, leave its new value writable, or fail for a key that is gone.
@@ -431,12 +439,17 @@ These races remain:
 - Native code that puts an accessor in the place of an element, as Bun's `spyOn()` does on an arguments object, is not noted. Behind a trap that accessor can become `undefined`.
 - Behind such an object, another thread's deletion can be undone or cause an exception, and an accessor that it defines is only sure to stay if it took the place of a value.
 - While the getter of a custom value runs for a definition, another thread's store is missed if a native setter takes it and leaves the property as it is.
-- `ordinarySetWithOwnDescriptor()` does not watch its own read of a custom value, so its store can undo another thread's deletion or redefinition.
-  So can a store through a proxy or to a receiver that has to stop the other threads for an element of a prototype, or back off for one of a global object.
-  So can one that stops them for a compiled field that gets a value of another type. A compiled `Reflect.set()` that is refused after that stop throws, where it should return false.
 - A store can undo another thread's deletion or redefinition if its receiver passes definitions on, or is a proxy that lets go of the lock for a `getOwnPropertyDescriptor` or `defineProperty` trap or for the lookup of one.
-- A store through a proxy looks at the target and its prototypes in a step of its own. If another thread then defines a setter, the store is refused.
-  If it deletes a property that hid an inherited setter or read-only property, the store adds that property again.
+  It can also be refused instead of calling a new setter.
+- A store can let go of its receiver for a prototype that it locks exclusively: a function for `name`, `length` and `prototype`, a compiled function that it is the first to reify,
+  and Bun's `require.extensions`. So can the first store that passes a compiled class, for the stop that moves its static fields (`ensureClassObject()`).
+  It can then be refused instead of calling a new setter, and a native setter further up can overwrite a definition.
+- The check after a `set` trap is a step of its own. It throws if another thread has made the property permanent and given it another read-only value or no setter.
+  The stop after a store to a configurable element of a prototype makes that more likely, once in a realm.
+- A store through a proxy looks again only at the target after the callback of a lazy static property, and after the stop for a `length` on a typed array that inherits none.
+  The same goes for the stop for a compiled field if `hasNoTraps()` fails for a handler:
+  it has `undefined` or `null` as its `getOwnPropertyDescriptor` or `defineProperty`, or is or inherits from a proxy, a global object or a restricted object. A restricted proxy has such a handler.
+  If another thread has defined a setter, the store is refused. If it has deleted a property that hid an inherited setter or read-only property, the store adds that property again.
 
 ## Strings and symbols
 
@@ -795,7 +808,8 @@ The first 92 VMs get a tag. The others lock, and so do all if the system refuses
 
 In a compiled program and [with the JITs](ThreadsJIT.md#built-in-objects), a `Map` or a `Set` whose writers keep meeting other threads at its lock moves its entries to a `StripedTable`. Only `get()`, `has()`, `set()`, `add()`,
 `delete()`, `getOrInsert()` and `size` know of that. **Whoever else takes the owner's lock *settles* it** (`didLockCell()`): the entries go back into an ordinary table, in
-order, and iterators see a table that has grown. So does whoever gets the lock back after a call to JavaScript or a wait. It is not striped again for twenty times as much work as that took.
+order, and iterators see a table that has grown. So does whoever gets the lock back after a call to JavaScript or a wait. It is not striped again for twenty times as much work as that took,
+unless it was large and has lost nearly all of its entries, as by `clear()`.
 
 - A *segment* has the keys of one range of hashes, and a lock that is also its version. A full one is split by the thread that needs room, so no thread ever copies the whole table.
   The segments are a list, and the directory is only a hint into it. A table whose directory cannot grow or would get too sparse is settled.
@@ -1204,6 +1218,24 @@ operations are optimized as in a program without threads, and so are shared ones
   operation is over or another begins: until then the guards are used for the receiver, which was there before they were asked.
 - **First stores.** A binding that is stored once stays as it is when it has been found filled. Until then another thread may fill it, so its read leaves a
   loop only behind a test. A promoted scope is read without the closure that leads to it, so its reads leave only the loops of functions that have the scope.
+
+## Reads in front of a strip
+
+The FTL keeps plain reads in the program's order, with one exception, which is narrower than that of [bursts](#bursts). An innermost loop that calls nothing runs in strips of up to 1024 turns, or 4096 if it is unrolled. It reads its
+fields, variables and rows (elements that are cells) once in front of each strip, if they are the same places in every turn and all of this holds:
+
+- All else that it accesses are elements of arrays and views, in bounds.
+- None of those *steers* it: no branch, index, `Math.min()` or `Math.max()` in the loop depends on one. That is decided on the code as parsed, since a speculation can remove a branch.
+- No value that is read in front is used behind the loop.
+
+So `s += flags[i] * o.data` can multiply a new flag with old data until the strip ends, and a loop can miss a value that comes and goes in between. These still hold:
+
+- **Nothing is kept across a poll, a call, `Atomics` or a lock.** A loop with one of the last three has no strips, and each poll leads through the reads again. So a flag that ends the loop is seen.
+- **A flag that is read in front comes before its data.** All is read twice there, and the code exits if a value differs. The structures are tested behind that, and each turn has an invalidation point for its folds.
+- **No place is read older behind newer.** Two reads in front that find one holder and position have to agree. The array of a row has to differ from each that the loop accesses. An exit leaves nothing but values that the program has already read.
+- **Storage and lengths are current.** An access in the loop tests them as anywhere else, and the `length` of an array is read in each turn. A view is detached only at a poll, and a loop with a resizable one keeps its order.
+
+`DFGReadsInFront.cpp` has the steps. CSE and LICM first guess the values and compare each read with its guess, which changes no order. The last step moves those comparisons in front.
 
 ## Bursts
 

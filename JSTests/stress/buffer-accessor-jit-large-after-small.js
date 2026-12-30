@@ -92,5 +92,7 @@ resizable.resize(32);
 shouldThrow(() => readG(growing, 31), RangeError, "shrunk again");
 shouldBe(readG(growing, 30) >= 0, true, "shrunk, in bounds");
 
-for (const f of [readAt, writeAt, read8, write8, readF, writeF, sum, readG, writeG])
-  shouldBe(numberOfDFGCompiles(f) <= 4 || numberOfDFGCompiles(f) == 1e6, true, f.name + " settled (" + numberOfDFGCompiles(f) + " compiles)");
+// Reading the first name fires a watchpoint, and each old code block that has not been collected yet would count as a compile.
+const counts = [readAt, writeAt, read8, write8, readF, writeF, sum, readG, writeG].map(f => [f, numberOfDFGCompiles(f)]);
+for (const [f, count] of counts)
+  shouldBe(count <= 4 || count == 1e6, true, f.name + " settled (" + count + " compiles)");

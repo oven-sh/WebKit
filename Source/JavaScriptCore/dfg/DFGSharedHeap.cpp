@@ -8,6 +8,7 @@
 
 #if ENABLE(DFG_JIT)
 
+#include "CompileForSize.h"
 #include "DFGBasicBlockInlines.h"
 #include "DFGBlockInsertionSet.h"
 #include "DFGBlockWorklist.h"
@@ -97,12 +98,19 @@ bool needsRetest(Graph& graph, Node* node, Edge edge)
 
 bool usesReloads(Graph& graph)
 {
-    // The exits of code for a loop's entry are never tallied.
-    return graph.m_plan.mode() != JITCompilationMode::FTLForOSREntry && !graph.hasGlobalExitSite(CodeOrigin(BytecodeIndex(0)), FailedReload);
+    // The exits of code for a loop's entry are never tallied. So it only has reads in front, which end after a few compilations.
+    if (graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry && graph.m_sharedHeap.elementsThatSteerLoops.isEmpty())
+        return false;
+    return !graph.hasGlobalExitSite(CodeOrigin(BytecodeIndex(0)), FailedReload);
 }
 
 bool mayCompareWithOlderValue(Graph& graph, Node* node)
 {
+    if (node->flags() & NodeIsReload)
+        return false;
+    if (node->flags() & NodeIsInvariantRead)
+        return node->origin.exitOK && usesReloads(graph);
+
     switch (node->op()) {
     case GetByVal:
         if (node->arrayMode().type() != Array::Contiguous || !node->arrayMode().isInBounds())
@@ -116,7 +124,7 @@ bool mayCompareWithOlderValue(Graph& graph, Node* node)
     default:
         return false;
     }
-    if (node->flags() & NodeIsReload || !node->origin.exitOK || !usesReloads(graph))
+    if (!node->origin.exitOK || !usesReloads(graph) || graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry)
         return false;
     return node->hasDoubleResult() || (node->hasJSResult() && node->prediction() & SpecCell && isCellOrOtherSpeculation(node->prediction() & ~SpecEmpty));
 }
@@ -917,29 +925,47 @@ public:
                 return false;
         }
 
-        auto butterflyOf = [&](Node* node) { return m_graph.child(node, 3).node(); };
         auto butterflyMayVary = [&](Node* node) { return contains(*strip, butterflyOf(node)->owner); };
-        size_t slot = strip->firstStores.findIf([&](Node* other) {
+        size_t slot = strip->firstAccesses.findIf([&](Node* other) {
             bool areUnrolledCopies = other->origin.semantic == store->origin.semantic && butterflyMayVary(other) && butterflyMayVary(store);
             return other->arrayMode().type() == store->arrayMode().type() && (butterflyOf(other) == butterflyOf(store) || areUnrolledCopies);
         });
         if (slot == notFound) {
-            slot = strip->firstStores.size();
+            slot = strip->firstAccesses.size();
             if (slot == HeldVector::count)
                 return false;
-            strip->firstStores.append(store);
+            strip->firstAccesses.append(store);
         }
         m_graph.m_sharedHeap.holdsOfStores.add(store, Hold { static_cast<unsigned>(slot), butterflyMayVary(store) });
         return true;
     }
 
+    // With the slots that the stores have left. The hold stands for the tests of the butterfly and the length.
+    COMPILE_FOR_SIZE void holdForReads()
+    {
+        for (Strip& strip : m_strips) {
+            if (!m_graph.m_sharedHeap.blocksBehindReads.contains(strip.latch) || !strip.blocksThatRelease.isEmpty())
+                continue;
+            Vector<Node*> nodes;
+            for (unsigned index = strip.loop->size(); index--;)
+                nodes.appendRange(strip.loop->at(index)->begin(), strip.loop->at(index)->end());
+            if (nodes.containsIf([&](Node* node) { return node->op() == BeginWrite || (node->op() == GetByVal && m_graph.hasExitSite(node, LockedElements)); }))
+                continue;
+            if (m_uses.isEmpty())
+                countUses();
+            nodes.removeAllMatching([](Node* node) { return node->op() == Check || node->op() == InvalidationPoint; });
+            for (size_t index = 3; index < nodes.size(); ++index)
+                tryHoldForRead(strip, nodes[index - 3], nodes[index - 2], nodes[index - 1], nodes[index]);
+        }
+    }
+
     void insertReleases(InsertionSet& insertionSet)
     {
         for (const Strip& strip : m_strips) {
-            if (strip.firstStores.isEmpty())
+            if (strip.firstAccesses.isEmpty())
                 continue;
             auto releaseAtHead = [&](BasicBlock* block) {
-                insertionSet.insertNode(0, SpecNone, ReleaseHolds, block->at(0)->origin, OpInfo(static_cast<unsigned>(strip.firstStores.size())));
+                insertionSet.insertNode(0, SpecNone, ReleaseHolds, block->at(0)->origin, OpInfo(static_cast<unsigned>(strip.firstAccesses.size())));
                 insertionSet.execute(block);
             };
             // These have no store with a hold.
@@ -960,10 +986,44 @@ private:
         BasicBlock* latch;
         Vector<BasicBlock*> blocksThatRelease;
         // By slot.
-        Vector<Node*> firstStores;
+        Vector<Node*> firstAccesses;
     };
 
+    Node* butterflyOf(Node* access) { return m_graph.child(access, access->op() == GetByVal ? 2 : 3).node(); }
     bool contains(const Strip& strip, BasicBlock* block) { return m_graph.m_ssaNaturalLoops->innerMostLoopOf(block) == strip.loop; }
+
+    COMPILE_FOR_SIZE void countUses()
+    {
+        m_graph.initializeNodeOwners();
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            for (Node* node : *block)
+                m_graph.doToChildren(node, [&](Edge edge) { ++m_uses.add(edge.node(), 0).iterator->value; });
+        }
+    }
+
+    COMPILE_FOR_SIZE void tryHoldForRead(Strip& strip, Node* test, Node* length, Node* bound, Node* read)
+    {
+        if (read->op() != GetByVal || bound->op() != CheckInBounds || length->op() != GetArrayLength || test->op() != CheckButterfly)
+            return;
+        ArrayMode mode = read->arrayMode();
+        if (!mode.usesButterfly() || !mode.isJSArray() || mode.arrayClass() == Array::OriginalCopyOnWriteArray || contains(strip, butterflyOf(read)->owner) || test->child2() != butterflyOf(read))
+            return;
+        if (read->numChildren() != 4 || m_graph.child(read, 3) != bound || bound->child1() != m_graph.child(read, 1).node() || bound->child2() != length || m_uses.get(bound) != 1 || m_uses.get(length) != 1)
+            return;
+
+        size_t slot = strip.firstAccesses.findIf([&](Node* other) { return other->arrayMode().type() == mode.type() && butterflyOf(other) == butterflyOf(read); });
+        if (slot == notFound) {
+            slot = strip.firstAccesses.size();
+            if (slot == HeldVector::count)
+                return;
+            strip.firstAccesses.append(read);
+        }
+        m_graph.m_sharedHeap.slotsOfHeldReads.add(read, slot);
+        read->children.setNumChildren(3);
+        bound->remove(m_graph);
+        length->removeWithoutChecks();
+        test->removeWithoutChecks();
+    }
 
     // Loads stay in their loop for the sake of their order.
     bool isLikelyInvariant(const Strip& strip, Node* node, unsigned depth = 0)
@@ -1035,6 +1095,7 @@ private:
 
     Graph& m_graph;
     Vector<Strip> m_strips;
+    HashMap<Node*, unsigned> m_uses;
 };
 
 class LoweringPhase : public Phase {
@@ -1069,6 +1130,7 @@ public:
             endWrite();
             m_insertionSet.execute(block);
         }
+        m_holds.holdForReads();
         m_holds.insertReleases(m_insertionSet);
         return !m_hasFailed;
     }
@@ -1142,7 +1204,10 @@ private:
                     m_graph.isWatchingStringPrototypeChainIsSaneWatchpoint(node);
             }
 
-            bool hasPoint = std::ranges::all_of(block->predecessors, [&](BasicBlock* predecessor) { return hasPointAtTail.get(predecessor->index()); });
+            // There one point in each turn is enough, but it does not count behind the loop.
+            auto isBehindReads = [&](BasicBlock* block) { return m_graph.m_sharedHeap.blocksBehindReads.contains(block); };
+            bool keepsOrder = !isBehindReads(block);
+            bool hasPoint = std::ranges::all_of(block->predecessors, [&](BasicBlock* predecessor) { return hasPointAtTail.get(predecessor->index()) && !(keepsOrder && isBehindReads(predecessor)); });
             Node* lastPoint = nullptr;
             m_newObjects = m_newObjectsAtHead[block->index()].value_or(NewObjects());
             for (unsigned index = 0; index < block->size(); ++index) {
@@ -1150,7 +1215,7 @@ private:
                 if (hasPoint && node->op() == RetestStructure && isSharedAccess(node) && dropRetestIfWatched(node))
                     lastPoint = nullptr;
                 bool isPlace = node->flags() & NodeIsPlaceOfPoint;
-                bool isAccess = isSharedAccess(node);
+                bool isAccess = keepsOrder && isSharedAccess(node);
                 m_newObjects.execute(m_graph, node);
                 hasPoint = node->op() == InvalidationPoint || (hasPoint && !isAccess);
                 if (isPlace || clobbersExitState(m_graph, node))

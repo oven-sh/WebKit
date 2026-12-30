@@ -211,7 +211,7 @@ uint64_t InlineCacheCompiler::shapeOfHandlerWithThreads(const AccessCase& access
 {
     auto type = accessCase.type();
     ASSERT(useHandlerIC());
-    if (type == AccessCase::IntrinsicGetter || (accessCase.isCustom() && type != AccessCase::CustomAccessorSetter))
+    if (type == AccessCase::IntrinsicGetter || accessCase.isCustom())
         return 0;
 
     GrowthOfStorage growth(accessCase);
@@ -297,7 +297,7 @@ static void emitFindPlaces(CCallHelpers& jit, auto table, GPRReg object, GPRReg 
 }
 
 // An own property in the first place takes no branch.
-MacroAssemblerCodeRef<JITThunkPtrTag> loadMegamorphicPropertyWithThreadsThunk()
+COMPILE_FOR_SIZE MacroAssemblerCodeRef<JITThunkPtrTag> loadMegamorphicPropertyWithThreadsThunk()
 {
     using Cache = MegamorphicCacheWithThreads;
     using Address = CCallHelpers::Address;
@@ -1047,10 +1047,10 @@ void InlineCacheCompiler::CaseWithThreads::generate()
         callCustomFunction();
         break;
 
-    // See AccessWithThreads::tryPutByCase().
     case AccessCase::CustomAccessorSetter:
-        checkPrototypes(m_scratch, takeRegisters(1)[0]);
-        m_busy.append(m_jit.jump());
+        // It takes its own locks, and may publish the value without one.
+        Ordering::fenceStores(m_jit);
+        callCustomFunction();
         break;
 
     case AccessCase::Miss:

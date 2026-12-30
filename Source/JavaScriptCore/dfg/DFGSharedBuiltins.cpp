@@ -29,6 +29,8 @@
 #include "KeyAtomStringCacheInlines.h"
 #include "ObjectPrototype.h"
 #include "OwnLastIndices.h"
+#include "RegExpGlobalDataInlines.h"
+#include "RegExpMatchesArray.h"
 #include "RegExpObject.h"
 #include "RepatchWithThreads.h"
 #include "ThreadAPI.h"
@@ -350,6 +352,16 @@ void loadWeakRandom(CCallHelpers& jit, RunningVM vm, JSGlobalObject* realm, GPRR
     isRoot.link(&jit);
     jit.move(TrustedImmPtr(&realm->m_weakRandom), result);
     done.link(&jit);
+}
+
+// JSGlobalObject::asyncContextData().
+static JumpList loadAsyncContext(CCallHelpers& jit, RunningVM vm, GPRReg contextOfRealm, GPRReg result, GPRReg scratch)
+{
+    jit.move(contextOfRealm, result);
+    Jump isRoot = loadRealmState(jit, vm, scratch);
+    jit.loadPtr(Address(scratch, OBJECT_OFFSETOF(ThreadRealmState, asyncContextData)), result);
+    isRoot.link(&jit);
+    return { };
 }
 
 // The tables of Map and Set differ only in their entries.
@@ -1039,6 +1051,8 @@ Form formOf(Graph& graph, Node* node)
         FORM(3, true, return beginHold(jit, r.runningVM, r[1], { r[0], r[2], r[3], r[4] }));
     case EndHold:
         FORM(2, true, return endHold(jit, r.runningVM, r[1], { r[0], r[2], r[3] }));
+    case GetAsyncContextOfThread:
+        FORM(1, false, return loadAsyncContext(jit, r.runningVM, r[1], r[0], r[2]));
     case GetThreadLocal:
         FORM(1, false, return loadThreadLocal(jit, r.runningVM, r[1], r[0], r[2]));
     case PutThreadLocal:
@@ -1061,7 +1075,7 @@ Form formOf(Graph& graph, Node* node)
 
 bool hasSlowCases(Node* node)
 {
-    return node->op() != MapIterationEntry && node->op() != MapIterationEntryKey && node->op() != MapIterationEntryValue && node->op() != ReleaseGenerator;
+    return node->op() != MapIterationEntry && node->op() != MapIterationEntryKey && node->op() != MapIterationEntryValue && node->op() != ReleaseGenerator && node->op() != GetAsyncContextOfThread;
 }
 
 } // namespace SharedBuiltins
@@ -1445,6 +1459,67 @@ JSC_DEFINE_JIT_OPERATION(operationRegExpExecNonGlobalOrStickyWithThreads, Encode
 {
     BEGIN_OPERATION();
     OPERATION_RETURN(scope, JSValue::encode(newRegExpObject(vm, globalObject, regExp)->exec(globalObject, string)));
+}
+
+// RegExpObject::exec(), with lastIndex as in loadLastIndexForSearch() and storeLastIndex().
+JSC_DEFINE_JIT_OPERATION(operationRegExpExecStringWithThreads, EncodedJSValue, (JSGlobalObject* globalObject, RegExpObject* object, JSString* string))
+{
+    BEGIN_OPERATION();
+    OwnLastIndices& own = *vm.groupMember()->ownLastIndices;
+    RegExp* regExp = object->storedRegExp();
+    const bool isGlobalOrSticky = regExp->globalOrSticky();
+    JSValue lastIndex;
+    if (!isGlobalOrSticky) {
+        if (object->storedLastIndex().isNumber() && !own.mayHoldCells())
+            lastIndex = jsNumber(0);
+    } else if (auto* place = own.findRecent(object); place && object->isSharedByThreads())
+        lastIndex = JSValue::decode(place->value);
+    if (&regExp->owningVM() != &vm)
+        regExp = regExp->existingFor(vm);
+    if (!regExp || string->isNonSubstringRope() || !lastIndex.isUInt32() || lastIndex.asUInt32() > string->length()) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(object->exec(globalObject, string)));
+
+    auto input = string->view(globalObject);
+    scope.assertNoExceptionExceptTermination();
+    const unsigned start = lastIndex.asUInt32();
+    const std::span<int> offsets = regExp->ovectorSpan();
+    std::optional<int> position;
+    if (input->length() - start >= RegExp::minLengthOfLongSearch)
+        position = regExp->matchIfItMayTakeLong(globalObject, vm, input, start);
+    if (!position) [[likely]]
+        position = regExp->matchInline<Yarr::MatchFrom::VMThread>(globalObject, vm, input, start, offsets);
+    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+
+    MatchResult result = MatchResult::failed();
+    JSArray* array = nullptr;
+    if (*position != -1) {
+        result = MatchResult(*position, offsets[1]);
+        RELEASE_ASSERT(result.end >= result.start);
+        if (regExp->hasNamedCaptures() || regExp->hasIndices()) [[unlikely]]
+            array = createRegExpMatchesArrayWithGroupsOrIndices(vm, globalObject, string, regExp, result, offsets, regExp->numSubpatterns(), regExp->hasNamedCaptures(), regExp->hasIndices());
+        else if (globalObject->isHavingABadTime()) [[unlikely]]
+            array = createRegExpMatchesArrayForPlainRegExpHavingABadTime(vm, globalObject, string, result, offsets, regExp->numSubpatterns());
+        else
+            array = createRegExpMatchesArrayForPlainRegExp(vm, globalObject, string, result, offsets, regExp->numSubpatterns());
+    }
+
+    assumeThreadsEnabledIs<true>();
+    if (isGlobalOrSticky) {
+        // The thread may have been stopped since it has looked.
+        const int32_t end = array ? result.end : 0;
+        auto* place = own.findRecent(object);
+        if (place && place->value == JSValue::encode(object->storedLastIndex()) && object->isSharedByThreads() && !object->perCellBit() && object->storedRegExp()->globalOrSticky()) [[likely]] {
+            if (std::exchange(place->value, JSValue::encode(jsNumber(end))) != JSValue::encode(jsNumber(end)))
+                object->setStoredLastIndex(end);
+        } else {
+            object->setLastIndex(globalObject, end);
+            OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+        }
+    }
+    if (!array)
+        OPERATION_RETURN(scope, JSValue::encode(jsNull()));
+    globalObject->regExpGlobalData().recordMatch(vm, globalObject, regExp, string, result, /* oneCharacterMatch */ false);
+    OPERATION_RETURN(scope, JSValue::encode(array));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationRegExpExecStickyKnownRegExpWithThreads, EncodedJSValue, (JSGlobalObject* globalObject, RegExp*, RegExpObject* object, JSString* string))

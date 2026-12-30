@@ -272,8 +272,7 @@ a loop whose only shared access is one load sees a write as late as a [burst](Th
 The estimates below were too low. They had overwrites in the cell as plain stores, loads out of order, and the ordinary inline caches and runtime. As built, with flags at the invalidation points and before B3 had its fences,
 one Thread took 1.82 times the ordinary JIT's time on 19 programs of JetStream 2. Leaving out one cost after another gave 1.70 (a `nop` for each flag), 1.65 (plain stores), 1.35 (no order), 1.26 (no writes) and 1.19 (no polls or points).
 
-The last column is the worst of those programs. A numeric loop can lose far more, because each field and element on the way to a value is loaded for each use: `o.a[i] += o.b[i] * 2` on `Float64Array`s takes about 4 times as long,
-and the decompositions of ml-matrix, whose `get()` is `this.data[i][j]`, about 7 times. Reading the arrays into variables in front of the loop avoids most of that.
+The last column is the worst of those programs. A numeric loop can lose far more unless it has its [reads in front](Threads.md#reads-in-front-of-a-strip), because each field and row on the way to a value is loaded for each use: up to 7 times for `this.data[i][j]`.
 
 The ordinary FTL was made to pay each cost, on Linux x86-64. The times are after warming up. The first two columns are good to about 2%, and the mean of 18 programs of JetStream 2 to 1%.
 
@@ -379,7 +378,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 
 - `accessCaseWithThreads()` is the table of cases. `InlineCacheCompiler::CaseWithThreads` emits those that have a form for threads. All tiers use handlers. They get at objects through `ThreadsAccess` and `ElementAssembler`, and take no lock by themselves.
 - A handler's code depends only on `shapeOfHandlerWithThreads()`, and is [shared](#shared-code). Those of custom and intrinsic getters and of custom values belong to a VM.
-- A custom setter may rely on the lock of its receiver. So the slow operation calls that of a custom accessor, and its case only saves the lookup. Of the custom values only the `ErrorSettings` are cached, and need no lock.
+- The setter of a custom accessor is called behind a store fence and without a lock, as in compiled code. Those of `Iterator.prototype` are not cached. Of the custom values only the `ErrorSettings` are cached, and need no lock.
 - A site has one slow operation for good, in `RepatchWithThreads.cpp`. That notes the structures of the chain before the access (`PrototypeChainSnapshot`), and makes a case only if they are the same afterwards.
   It drops the cases of changed prototypes when it adds one.
 - What `globalThis` lacks or inherits goes by the structure of the global object. So that becomes a dictionary before it gets another variable.
@@ -399,8 +398,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 
 ## The collector
 
-- Compiler threads come to their safepoints before the threads are stopped, and stay there (`Collector::holdCompilerThreads()`), since one can take milliseconds to get to the next. The collector waits for that for up to 20 ms.
-  A thread that is slow to stop may be waiting for its code, so then it lets them go again. Those that are missing are suspended when all threads have stopped. No thread stops while it holds or waits for a lock, so none of them waits for a thread that has stopped.
+- Compiler threads are suspended when all threads have stopped, as today. No thread stops while it holds or waits for a lock, so none of them waits for a thread that has stopped.
 - **An eden collection skips the roots of a VM that has not run. One with a plan counts as having run.** A compiler thread picks up young cells of other threads, and may be the last to refer to them.
 - Each heap keeps its own `CodeBlock`s and stub routines, and finds them on its own stacks, since no other thread runs them. **Parked frames are scanned only once.** So what they run is recorded with the fiber, and counts as executing in each collection
   until the fiber has run again. Otherwise old code would be thrown away under it.
@@ -495,6 +493,8 @@ If the butterfly was not hoisted, that is compared too. The write barrier stays.
 
 - **A hold is only a cache.** Each store asks for it, so any code may release all holds, and must before it waits for another thread. The operations of reads and writes do. So does a `ReleaseHolds`
   on each way out of the strip and in each block that may allocate or lock in another way, and so does an OSR exit. If every turn gets to such a block, the stores are writes.
+- A strip with [reads in front](Threads.md#reads-in-front-of-a-strip) also holds the arrays that it reads, if their butterflies are hoisted. One comparison then stands for the held bit, the butterfly and both looks at the length.
+  A read that gets no hold exits, and the loop is compiled again without such holds. So is one that keeps needing the operation for arrays below 256 elements.
 - An array is held in line by the thread's tag, or by the shared bit if the thread need not fence. Otherwise an operation adopts it or sets that bit. If `LoopHolds` refuses, it makes that one store under the lock.
 
 ## Built-in objects
@@ -520,6 +520,8 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   One that threads keep overwriting is striped as in a compiled program, and operations store to it.
   Where only its type matters the word is read, unless the thread has stored a cell in some `lastIndex`. The filters that rule a match out do not test for that, so they may not convert a cell that another thread has overwritten.
   A literal that is only the argument of `replace()` or `match()`, or the receiver of `test()` or `exec()`, has an ordinary `lastIndex`.
+  Not done: so could any RegExp that does not escape. Today a `/g` literal in a local variable gets an entry for each object, and those spill into the map. Work on that map adds about a tenth to the time of the `moo` lexer.
+  `operationRegExpExecStringWithThreads` reads and stores a recent entry as machine code does, and leaves any other case to `RegExpObject::exec()`.
 - **`for`-`in`** validates the read of an own property as the interpreter does. A store is an ordinary `PutByVal`, and the operation finds the next element.
 - **Generators.** With the DFG, `next()` is a function of `ThreadOperations.js`, so the body can be inlined. It takes the same claim as the native `return()` and `throw()`. `for await` awaits a promise (`AsyncIteratorNext`).
 - **`Lock.prototype.hold()`** is such a function too. It takes and releases the lock [as compiled code does](Threads.md#lock-in-compiled-code). Its `CompiledHold` comes from a list of the VM, and names the entry into the VM
@@ -536,6 +538,8 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
+- **A built-in constructor** only gets an allocation profile if its `prototype` is not configurable, since another thread could make it an accessor. So the host defines it that way for its classes.
+- **`@asyncContext`** is a custom getter with threads. The DFG and the FTL load the tuple of the VM in line (`GetAsyncContextOfThread`).
 - **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call goes through its host function, unless it only passes and returns numbers.
   Then `CallFFI` converts them in line, and an operation blocks as the host function does. A pointer is checked not to be a cell, since nothing would pin its buffer.
 

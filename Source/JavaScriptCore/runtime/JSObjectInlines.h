@@ -468,12 +468,28 @@ ALWAYS_INLINE PropertyOffset JSObject::prepareToPutDirectWithoutTransition(VM& v
     return result;
 }
 
+JS_EXPORT_PRIVATE JSC_THREADS_CALL const JSCell* targetOfReceiverToLock(JSCell* proxy);
+
+// A store through a proxy ends in the target, which must stay as the lookup has found it.
+ALWAYS_INLINE const JSCell* receiverToLock(JSValue receiver)
+{
+    JSCell* cell = objectToLock(receiver);
+    return cell && cell->type() == ProxyObjectType ? targetOfReceiverToLock(cell) : cell;
+}
+
+// For a locker around [[Set]] and the caching of it. Nothing is cached for a proxy, and to lock it before its target would make others back off.
+ALWAYS_INLINE const JSCell* baseOfStoreToLock(JSValue base)
+{
+    JSCell* cell = objectToLock(base);
+    return cell && cell->type() == ProxyObjectType ? nullptr : cell;
+}
+
 // [[Set]] only reads the object that it starts at, which may be a prototype that all threads use.
 ALWAYS_INLINE const JSCell* receiverToLock(const PutPropertySlot& slot, JSObject* base)
 {
     if (!threadsEnabled()) [[likely]]
         return nullptr;
-    return isThisValueAltered(slot, base) ? objectToLock(slot.thisValue()) : base;
+    return isThisValueAltered(slot, base) ? receiverToLock(slot.thisValue()) : base;
 }
 
 // https://tc39.es/ecma262/#sec-ordinaryset
@@ -622,10 +638,17 @@ template<JSObject::PutMode mode>
 NEVER_INLINE ASCIILiteral JSObject::putDirectInternalWithThreads(VM& vm, PropertyName propertyName, JSValue value, unsigned newAttributes, PutPropertySlot& slot)
 {
     assumeThreadsEnabledIs<true>();
+#if ENABLE(AOT)
+    // The two modes that define share one copy. No cell becomes a compiled closure or stops being one, so this needs no lock.
+    if (mode == PutModeDefineOwnProperty && type() != CompiledClosureType) [[likely]]
+        return putDirectInternalWithThreads<PutModeDefineOwnPropertyWithoutClosureHooks>(vm, propertyName, value, newAttributes, slot);
+#endif
     CellLocker threadLocker { this };
 #if ENABLE(AOT)
     if (mayBePrototype() && vm.hasCompiledCode()) [[unlikely]]
         willPutToPrototypeWithThreads(vm, propertyName, value, mode);
+    if (mode == PutModeDefineOwnProperty)
+        return putDirectToCompiledClosure(vm, propertyName, value, newAttributes, slot);
 #endif
     return putDirectInternalImpl<mode>(vm, propertyName, value, newAttributes, slot);
 }

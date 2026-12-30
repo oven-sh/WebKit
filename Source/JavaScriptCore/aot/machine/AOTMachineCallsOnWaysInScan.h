@@ -15,6 +15,10 @@ namespace JSC { namespace AOT { namespace Machine {
 inline void BackwardScan::noteWaysOnFrom(const Block* block, Position end)
 {
     ArenaVector<Position>& ends = m_liveness.m_endsOfWhatWaysLeadTo;
+    // Nearly every block has one or two.
+#if COMPILER(CLANG)
+#pragma clang loop vectorize(disable) unroll(disable)
+#endif
     for (const Edge& edge : block->successors())
         end = std::max(end, ends[edge.block()->index()]);
     ends[block->index()] = end;

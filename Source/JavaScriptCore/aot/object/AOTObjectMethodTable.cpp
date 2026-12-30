@@ -731,6 +731,14 @@ static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, co
     auto startOver = [&] ALWAYS_INLINE_LAMBDA {
         return object->startOverWithOtherThreadsStopped(vm, field, scopedLambda<bool()>([=, &field, &descriptor] {
             auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+            // A store found the field writable before the stop. It comes after what other threads have done since.
+            if (descriptor.stores() && !field.isAccessor() && !(field.attributes() & PropertyAttribute::ReadOnly)) {
+                FieldProperty property = findFieldProperty(globalObject->vm(), *object, field);
+                if (!property)
+                    RELEASE_AND_RETURN(scope, object->createDataProperty(globalObject, name, descriptor.value(), shouldThrow));
+                if (property.attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor)
+                    return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+            }
             std::optional<bool> isDefined = defineIfOutOfDate(object, globalObject, name, descriptor, shouldThrow);
             RETURN_IF_EXCEPTION(scope, false);
             RELEASE_AND_RETURN(scope, isDefined ? *isDefined : defineFieldProperty(object, globalObject, field, name, descriptor, shouldThrow));
@@ -1779,10 +1787,52 @@ static NEVER_INLINE bool trySetElementUnderIndexName(Object* object, PropertyNam
     return object->hasExtraProperties() ? trySetElementOfCompiledObject(instance, object, *index, value) : !object->needsSlowPutIndexing() && tryDefineElementOfCompiledObject(instance, object, *index, value);
 }
 
+// The stop comes before the lookup, so that a store through a proxy finds a setter that another thread defines or uncovers until then.
+static NEVER_INLINE std::optional<bool> tryPutOtherTypeThroughProxy(Object* object, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot, const FieldData& field)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    State& state = object->state();
+    if (field.isAccessor() || !storeOfOtherTypeStopsOtherThreads(vm, *object, field) || object->attributesOf(field) & PropertyAttribute::ReadOnly)
+        return std::nullopt;
+    JSObject* receiver = slot.thisValue().getObject();
+    if (!receiver || targetToLock(receiver) != object || state.objects->layouts.slotAdmits(field, value))
+        return std::nullopt;
+    while (auto* proxy = dynamicDowncast<ProxyObject>(receiver)) {
+        JSObject* handler = proxy->handler().getObject();
+        bool forwards = handler && hasNoTraps(vm, state, handler, { &Identifiers::definePropertyAtom(), &Identifiers::getOwnPropertyDescriptorAtom() });
+        RETURN_IF_EXCEPTION(scope, false);
+        if (!forwards)
+            return std::nullopt;
+        receiver = proxy->target();
+    }
+    scope.release();
+    return object->startOverWithOtherThreadsStopped(vm, field, scopedLambda<bool()>([&] {
+        // In the stop the field is in its slot, and a trap that a handler has gained must not run.
+        PutPropertySlot slotOfTarget(object, slot.isStrictMode());
+        return Object::putWithKnownField(object, globalObject, name, value, vm.group()->currentThreadHasStoppedOthers() ? slotOfTarget : slot, &field);
+    }));
+}
+
 static NEVER_INLINE bool lockAndPutWithKnownField(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot, const FieldData* field, bool chainLetsStoresPass)
 {
-    CellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
-    return !refusesCurrentThread(globalObject, cell) && Object::putWithKnownFieldUnderLock(cell, globalObject, name, value, slot, field, chainLetsStoresPass);
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    Object* object = uncheckedDowncast<Object>(cell);
+    // A store to another object only reads this one, and must not back off for it.
+    const JSCell* receiver = receiverToLock(slot, object);
+    CellLocker locker { receiver == object ? object->cellToLock() : receiver };
+    SharedCellLocker holderLocker { receiver == object ? nullptr : object->cellToLock() };
+    bool isRefused = refusesCurrentThread(globalObject, cell);
+    EXCEPTION_ASSERT(!scope.exception() || isRefused);
+    if (isRefused) [[unlikely]]
+        return false;
+    if (field && slot.thisValue() != JSValue(object)) [[unlikely]] {
+        auto result = tryPutOtherTypeThroughProxy(object, globalObject, name, value, slot, *field);
+        EXCEPTION_ASSERT(!scope.exception() || result);
+        if (result)
+            return *result;
+    }
+    RELEASE_AND_RETURN(scope, Object::putWithKnownFieldUnderLock(cell, globalObject, name, value, slot, field, chainLetsStoresPass));
 }
 
 // A locker in the body would prevent its tail calls, and setters could recurse less deeply.

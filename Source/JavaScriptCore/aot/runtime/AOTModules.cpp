@@ -51,6 +51,7 @@
 #include "AOTClosure.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
+#include "ProxyObject.h"
 #include "ThreadAPI.h"
 #include "ThreadCarrier.h"
 #include "JSMicrotask.h"
@@ -14017,6 +14018,19 @@ void ModuleNamespace::getOwnPropertyNames(JSObject* object, JSGlobalObject* glob
 
 bool ModuleNamespace::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot)
 {
+    return JSC_CALL_WITH_COPY_FOR_THREADS(putImpl, cell, globalObject, name, value, std::ref(slot));
+}
+
+ALWAYS_INLINE bool ModuleNamespace::putImpl(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot)
+{
+    bool reachesBase = false;
+    if (threadsEnabled() && name == Identifiers::__esModuleAtom()) {
+        ModuleLocker moduleLocker;
+        reachesBase = !uncheckedDowncast<ModuleNamespace>(cell)->hasExport(name.uid());
+    }
+    // Base::put() takes these two, which it must not do under a lock of the engine.
+    CellLocker targetLocker { reachesBase ? receiverToLock(slot, asObject(cell)) : nullptr };
+    CellLocker proxyLocker { reachesBase ? dynamicDowncast<ProxyObject>(slot.thisValue()) : nullptr };
     ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);

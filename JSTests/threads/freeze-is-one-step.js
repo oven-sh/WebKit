@@ -3,18 +3,22 @@ load("./resources/freezing.js", "caller relative");
 
 // Object.freeze() and Object.seal() stop the other threads, if they have to, before they change anything. So who sees that one of these objects is not
 // extensible any more finds it frozen or sealed. That does not hold for a Proxy, or if JavaScript runs or a thread backs off: see freeze-loses-no-write*.js.
-function race(action, target, { before = () => { } } = { }) {
+function race(action, target, { before = () => { }, meanwhile = () => { } } = { }) {
     target.named = "old";
     const keys = 0 in target ? [0, "named"] : ["named"];
     let thread;
     withStopsHeldUp(200, release => {
+        const prepared = new Latch;
         thread = started(() => {
             before();
+            prepared.open();
+            meanwhile();
             while (Object.isExtensible(target)) { }
             const accepted = (action === "freeze" ? ["store", "delete", "accessor"] : ["delete", "accessor"]).find(change => keys.some(key => changes[change].run(target, key)));
             release();
             return accepted;
         });
+        prepared.wait();
         pause(10);
         Object[action](target);
     });
@@ -55,7 +59,7 @@ testCase("a RegExp that becomes global meanwhile", () => {
         const regExp = prototypeWithElement("/b/");
         for (let i = 0; i < 2000; i++)
             regExp[i] = "old";
-        race("freeze", regExp, { before() { try { regExp.compile("a", "g"); } catch { } } });
+        race("freeze", regExp, { meanwhile() { try { regExp.compile("a", "g"); } catch { } } });
     }
 });
 

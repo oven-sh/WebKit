@@ -2002,7 +2002,7 @@ bool ByteCodeParser::isInLoop(CodeBlock* codeBlock, const ICStatusMap& caches, B
                 mark(0, instructions.size());
                 break;
             }
-            extractStoredJumpTargetsForInstruction(codeBlock, instruction, [&](int32_t distance) {
+            extractStoredJumpTargetsForInstruction(codeBlock, instruction, [&](int32_t distance) NEVER_INLINE {
                 if (distance < 0 && instructions.at(instruction.offset() + distance)->opcodeID() == op_loop_hint)
                     mark(instruction.offset() + distance, instruction.offset());
             });
@@ -9024,6 +9024,10 @@ void ByteCodeParser::parseBlock(unsigned limit)
             // only be re-initializing the locals and resetting the scope register
             emitExitOK();
 
+            // Another thread can collect at this poll, and ShadowChicken then reads the scope from the frame.
+            if (m_graph.needsScopeRegister() && threadsEnabled()) [[unlikely]]
+                processSetLocalQueue();
+
             handleCheckTraps();
             if (m_graph.usesThreads() && (inlineCallFrame() || m_graph.pollsInPrologue()))
                 m_inlineStackTop->m_redundantPoll = m_currentBlock->last();
@@ -11347,6 +11351,13 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 if (status.state() != GetByStatus::Simple
                     || status.numVariants() != 1
                     || status[0].structureSet().size() != 1) {
+#if USE(BUN_JSC_ADDITIONS)
+                    if (threadsEnabled() && uid == Identifiers::asyncContextPrivateName().impl()) [[unlikely]] {
+                        addToGraph(Phantom, get(bytecode.m_scope));
+                        set(bytecode.m_dst, addToGraph(GetAsyncContextOfThread, weakJSConstant(globalObject->m_asyncContextData.get())));
+                        break;
+                    }
+#endif
                     auto* data = m_graph.m_getByIdData.add(GetByIdData { identifier, CacheType::GetByIdSelf });
 #if USE(BUN_JSC_ADDITIONS)
                     data->m_throwsIfAbsent = getPutInfo.resolveMode() == ThrowIfNotFound;
