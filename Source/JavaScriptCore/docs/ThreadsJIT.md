@@ -531,7 +531,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
-- **A built-in constructor** only gets an allocation profile if its `prototype` is not configurable, since another thread could make it an accessor. So the host defines it that way for those that are used often.
+- **A built-in constructor** only gets an allocation profile if its `prototype` is not configurable, since another thread could make it an accessor. So the host defines it that way for its classes.
 - **`@asyncContext`** is a custom getter with threads. The DFG and the FTL load the tuple of the VM in line (`GetAsyncContextOfThread`).
 - **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call goes through its host function, unless it only passes and returns numbers.
   Then `CallFFI` converts them in line, and an operation blocks as the host function does. A pointer is checked not to be a cell, since nothing would pin its buffer.
