@@ -154,20 +154,25 @@ How Threads are started would not tell: a bundler starts one whenever it has rea
 - What is queued on a carrier that neither is the starter nor works off the backlog is *left behind*. Thieves prefer it, and it still becomes overdue, after a second and one at a time.
 - The first 16 Threads that are started after some input, or in a timer's turn, are *urgent* if the first finds a queue, which holds up to 128 such. They get three of four turns on the carriers that run anyway, and at most three pass the oldest of their queue. If none has been taken for 20 ms, the first is overdue,
   unless more than 64 wait or no other is ahead. They go first for as long again as the backlog has lasted, up to two seconds.
+- What is started behind those 16, until the next such event or an empty queue, is the event's *remainder*. A carrier gives half of its time to one remainder after another, a new one first, and half to the older Threads, with which a new carrier begins.
+  So a request waits in proportion to its own work, not to the length of the queue. A remainder is never overdue, since it may be a whole build. Each of its Threads costs about 0.1 µs more.
 
-Any other Thread waits for all that are ahead of it, so a rare request does too if it starts more than 16, or if others start 16 while it awaits something. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
+Any other Thread waits for all that are ahead of it. A request that awaits something waits for those that others start meanwhile. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
 Threads that each take longer than that still get a VM each, and so may those of several starters.
 
-What loses by it is a rare request to an overloaded process, and a Thread behind others that never end. The first row and the last have to be fixed before the JIT is the default.
+What loses by it is a rare request to an overloaded process, and a Thread behind others that never end. The last row has to be fixed before the JIT is the default.
 
 | What waits | Without backlogs | With |
 | --- | --- | --- |
-| A rare Fastify request that starts 20 Threads behind 256 jobs: the median, and the slowest | 27 ms, 1.2 s | 1,190 ms, 4.6 s |
+| A rare Fastify request that starts 20 Threads behind 256 jobs: the median, and the slowest | 20 ms, 1.4 s | 55 ms, 0.7 s |
 | A rare request beside 8 long ones, in the first 5 s of load | 82 ms | 303 ms |
 | The last of 64 busy Threads that never end, on one core, and on four | 0.5 s, 0.55 s | 6.7 s, 1.8 s |
 
 Beside 32 long requests the second takes up to 1.2 s. A short Thread that neither input nor a timer has started can wait for seconds. A limit of 1 to 3 s on every wait made a build on one core twice as slow.
-A build during steady input is as slow as without backlogs. A queue that a timer refills gets further VMs until its first Threads have all started: 8 on one core, for a queue of 24.
+A build during steady input is as slow as without backlogs, and input every 300 ms can double its time and memory on one core. A queue that a timer refills gets further VMs until its first Threads have all started: 8 on one core, for a queue of 24.
+
+The JIT can also make short requests to an overloaded server wait longer. Outside a backlog, `watch()` replaces a carrier once one Thread has run for 100 ms. Jobs that end just before that get no further carriers, so others queue behind them.
+With Fastify on four cores and 32 long requests at a time, the median of a short one was 323 ms, and 80 ms if the long ones did more work. A lower limit only moves the case to shorter jobs.
 
 ### What Threads of one carrier still share
 
@@ -499,7 +504,7 @@ So in a compiled program, and with the DFG, a thread that keeps finding another'
   that only a plain flag has told it of. The word in the object is one more stripe, for values that are not numbers and for VMs that have none.
 - The stripes are entered in the group's table, and then the object gets its per-cell bit, under its lock. Each store tests that bit. One that found it clear began before any stamped store, and may count as
   older than those. If it lands on a stamped word, it counts as the next after that one.
-- On x86-64, a thread that finds after 4096 stores that it has been alone goes back to the word, until threads meet again.
+- A thread that finds after 4096 stores that it has been alone goes back to the word, until threads meet again. It stores the word before it clears the bit, and a reader loads the word behind the bit.
 - The end of each collection puts the newest value back into the word and frees the stripes. No thread can stop while it has their address.
 
 Each thread matches with its own copy of a `RegExp` cell (`forCurrentThread()`). The stubs need that only for bytecode: they take an atom, or code of the image, from the original.
@@ -777,13 +782,14 @@ The first 92 VMs get a tag. The others lock, and so do all if the system refuses
 ## Striped tables
 
 In a compiled program and [with the JITs](ThreadsJIT.md#built-in-objects), a `Map` or a `Set` whose writers keep meeting other threads at its lock moves its entries to a `StripedTable`. Only `get()`, `has()`, `set()`, `add()`,
-`delete()`, `getOrInsert()` and compiled reads of `size` know of that. **Whoever else takes the owner's lock *settles* it** (`didLockCell()`): the entries go back into an ordinary table, in
+`delete()`, `getOrInsert()` and `size` know of that. **Whoever else takes the owner's lock *settles* it** (`didLockCell()`): the entries go back into an ordinary table, in
 order, and iterators see a table that has grown. So does whoever gets the lock back after a call to JavaScript or a wait. It is not striped again for twenty times as much work as that took.
 
 - A *segment* has the keys of one range of hashes, and a lock that is also its version. A full one is split by the thread that needs room, so no thread ever copies the whole table.
   The segments are a list, and the directory is only a hint into it. A table whose directory cannot grow or would get too sparse is settled.
 - A lookup writes nothing but, rarely, that hint. An overwrite is a compare-and-swap of key and value together, and whoever moves or deletes an entry takes its key first.
 - An insertion stamps its entry with the monotonic clock, under the segment's lock. Settling sorts by that. Where the clock is coarse or slow, stamps come from one counter.
+- `size` counts under all locks. After that, insertions and deletions keep one counter, until nobody has asked for about two changes for each segment.
 - Settling can neither throw nor collect. So a striped table keeps addresses in the cage, without pages, for an ordinary table with all of its slots (`LargeCellReserve`). If those cannot grow it is settled,
   and the ordinary table throws. The sort does without its buffers if `malloc` has none. What is still fatal is a `malloc` that has no room for the heap's list of large cells or for the helpers' task.
 - A table of 2048 segments or more is settled with up to 15 helper threads, which have no VM. Segments are not merged when they empty.

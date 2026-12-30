@@ -514,11 +514,6 @@ void SlotVisitor::visitChildrenThroughMethodTable(const JSCell* cell)
 void SlotVisitor::visitAsConstraint(const JSCell* cell)
 {
     m_isFirstVisit = false;
-    if (Options::runsCompiledImage()) {
-        FastMarkAppender appender(*this);
-        visitChildren<false>(appender, cell);
-        return;
-    }
     visitChildren(cell);
 }
 

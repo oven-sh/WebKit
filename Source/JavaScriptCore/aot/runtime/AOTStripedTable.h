@@ -102,6 +102,7 @@ private:
     std::span<std::atomic<Segment*>> directory() { return unsafeMakeSpan(std::bit_cast<std::atomic<Segment*>*>(std::bit_cast<uintptr_t>(this) + sizeof(*this)), size_t { 1 } << (32 - m_shift)); }
     Segment* segmentBehind(Segment*, uint32_t position);
     bool trySplit(VM&, Segment*, uint32_t version);
+    void changeSize(int32_t);
     bool tryGrowDirectory(VM&);
 
     StripedTable* m_first { this }; // Of those that have replaced each other for a larger directory. The reserve lives as long as that one.
@@ -112,7 +113,6 @@ private:
     uint8_t m_shift;
     bool m_hasTexts;
     std::atomic<bool> m_isGrowing { false };
-    std::atomic<uint8_t> m_timesCounted { 0 };
 };
 
 } } // namespace JSC::AOT

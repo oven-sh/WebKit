@@ -31,6 +31,7 @@
 #include "JSDollarVM.h"
 
 #include "AOTOwnership.h"
+#include "AOTStripedTable.h"
 #include "AccessCase.h"
 #include "ArithProfile.h"
 #include "ArrayPrototype.h"
@@ -4666,11 +4667,15 @@ JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenNodes, (JSGlobalObject* globalObject
     return JSValue::encode(jsUndefined());
 }
 
-// "owned" if this thread writes to the object in sections, "open" if Atomics of any thread do, and otherwise false.
+// "owned" if this thread writes to the object in sections, "open" if Atomics of any thread do, "striped" for such a table, and otherwise false.
 JSC_DEFINE_HOST_FUNCTION(functionIsUsedWithoutLock, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
     VM& vm = globalObject->vm();
+#if ENABLE(AOT)
+    if (JSObject* table = callFrame->argument(0).getObject(); table && (table->type() == JSMapType || table->type() == JSSetType) && AOT::StripedTable::of(table))
+        return JSValue::encode(jsNontrivialString(vm, "striped"_s));
+#endif
     const int tag = callFrame->argument(0).isObject() ? AOT::Ownership::tagOf(callFrame->argument(0).asCell()) : 0;
     if (tag == AOT::Ownership::SharedWrite || (tag >= AOT::Ownership::FirstOwner && tag == AOT::Ownership::tagIn(WTF::atomicLoad<MemoryOrder::Relaxed>(&vm.ownership().owned))))
         return JSValue::encode(jsNontrivialString(vm, tag == AOT::Ownership::SharedWrite ? "open"_s : "owned"_s));
