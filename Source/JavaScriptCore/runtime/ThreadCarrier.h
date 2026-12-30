@@ -973,6 +973,7 @@ private:
     MonotonicTime m_timeOfNewStarter;
     MonotonicTime m_earliestBacklog;
     MonotonicTime m_startOfBacklog;
+    int64_t m_finishedBeforeBacklog { 0 };
     MonotonicTime m_endOfUrgency;
     MonotonicTime m_endOfRecentInput;
     uint32_t m_versionOfInput { 0 };
