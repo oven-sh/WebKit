@@ -130,6 +130,9 @@ void insertReload(Graph& graph, InsertionSet& insertionSet, unsigned index, Node
     reload->mergeFlags(NodeIsReload);
     insertionSet.insert(index, reload);
     insertionSet.insertNode(index, SpecNone, CheckReload, origin, reload->defaultEdge(), olderValue->defaultEdge());
+    // Any later phase can merge the butterflies.
+    if (load->prediction() & SpecObject & ~SpecTypedArrayView)
+        graph.m_sharedHeap.exitForOtherButterfly = FailedReload;
 }
 
 void didReplaceLoad(Graph& graph, Node* load, Node* replacement)
