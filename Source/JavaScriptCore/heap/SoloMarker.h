@@ -19,7 +19,7 @@ class MarkStackArray;
 class SlotVisitor;
 class VM;
 
-// Drains a stack of a SlotVisitor while no other thread marks or mutates, so without atomic instructions and fences.
+// Drains a stack of a SlotVisitor, only with threads. While no other thread marks or mutates, it needs no atomic instructions and fences.
 // It prefetches a cell when it marks it, and visits it a batch later.
 class SoloMarker {
     WTF_FORBID_HEAP_ALLOCATION;
@@ -27,8 +27,8 @@ class SoloMarker {
 public:
     static bool canDrain(SlotVisitor&);
 
-    // Returns about how many bytes it visited.
-    static size_t drain(SlotVisitor&, MarkStackArray&, size_t bytes, MonotonicTime timeout);
+    // It ends after about that many bytes.
+    static void drain(SlotVisitor&, MarkStackArray&, size_t bytes, MonotonicTime timeout);
 
     // In a VMGroup it also works in company: with atomic marks if others mark, and a fence for each batch if others mutate.
     static bool tryDrainInCompany(SlotVisitor&, MarkStackArray&, MonotonicTime timeout);

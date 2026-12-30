@@ -130,7 +130,7 @@ public:
     NODELETE size_t totalBytesAllocatedThisCycle();
     NODELETE size_t totalMaxEdenSize();
 
-    // Whether no other thread marks or mutates. That lasts until the visitor donates, or its thread is done draining.
+    // Both are only true with threads. Whether no other thread marks or mutates. That lasts until the visitor donates, or its thread is done draining.
     bool marksAlone(const SlotVisitor&);
     bool marksAloneBesideMutators(const SlotVisitor&);
 
