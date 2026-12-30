@@ -590,14 +590,12 @@ COLD void ThreadCarrierPool::reportIfIdleRootIsInDeadlock(VM& vm)
         if (mayCompileJavaScript()) {
             JITWorklist::ensureGlobalWorklist().waitUntilAllPlansOfGroupAreReady(*vm.group(), 1_s);
             JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm);
-            vm.group()->runWithOtherThreadsStopped(vm, [&] {
-                vm.group()->forEachVMWithOthersStopped([](VM& member) {
-                    JITWorklist::ensureGlobalWorklist().cancelOptimizingPlans(member);
-                });
-            });
         }
 #endif
         vm.heap.collectNow(Sync, CollectionScope::Full);
+        // The collection that cancels a plan still keeps what that inlines: see DFG::Plan::refersWeakly().
+        if (threadsUseJIT() && isStuck())
+            vm.heap.collectNow(Sync, CollectionScope::Full);
         return pool.m_wasStuckAtLastLook.store(isStuck());
     }
     uint64_t joined = pool.findDormantThreadWithBlockedJoiner();
