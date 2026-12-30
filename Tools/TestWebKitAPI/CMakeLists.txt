@@ -226,7 +226,7 @@ set(TestWTF_FRAMEWORKS
 # Same as jsc: the static archives leave mi_* unresolved under USE_EXTERNAL_MIMALLOC.
 if (USE_EXTERNAL_MIMALLOC)
     list(APPEND TestWTF_SOURCES ${JAVASCRIPTCORE_DIR}/shell/ExternalMimallocShims.cpp)
-    list(APPEND TestWTF_LIBRARIES $<TARGET_OBJECTS:mimalloc-obj>)
+    list(APPEND TestWTF_LIBRARIES ${MIMALLOC_FOR_PROGRAMS})
 endif ()
 
 # Same as jsc: the ICU data of the release lanes has a zstd frame per item (Source/JavaScriptCore/shell/CMakeLists.txt).
@@ -279,6 +279,19 @@ if (ENABLE_JAVASCRIPTCORE)
         ${CMAKE_BINARY_DIR}
         ${TESTWEBKITAPI_DIR}
     )
+
+    # Same as TestWTF.
+    if (USE_EXTERNAL_MIMALLOC)
+        list(APPEND TestJavaScriptCore_SOURCES ${JAVASCRIPTCORE_DIR}/shell/ExternalMimallocShims.cpp)
+        list(APPEND TestJavaScriptCore_LIBRARIES ${MIMALLOC_FOR_PROGRAMS})
+    endif ()
+
+    # Like the programs of Source/JavaScriptCore/shell: the stand-ins for Bun's
+    # hooks and, from a static JavaScriptCore, the table of built-ins.
+    list(APPEND TestJavaScriptCore_SOURCES ${JAVASCRIPTCORE_DIR}/aot/runtime/AOTNoFeatureRemoved.cpp)
+    if (ENABLE_STATIC_JSC)
+        list(APPEND TestJavaScriptCore_SOURCES $<TARGET_OBJECTS:aot-builtin-table-obj>)
+    endif ()
 
     if (NOT TESTWEBKITAPI_MERGED_BINARY)
         WEBKIT_EXECUTABLE_DECLARE(TestJavaScriptCore)

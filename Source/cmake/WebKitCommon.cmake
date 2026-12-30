@@ -364,6 +364,36 @@ if (NOT HAS_RUN_WEBKIT_COMMON)
     include(OptionsCommon)
     include(Options${PORT})
 
+    # What the programs built here link for mimalloc. The imported target is found here, at the top, so that every
+    # directory sees it.
+    if (USE_SYSTEM_MIMALLOC)
+        find_package(mimalloc 3.2 CONFIG REQUIRED)
+        if (TARGET mimalloc)
+            set(MIMALLOC_FOR_PROGRAMS mimalloc)
+        else ()
+            set(MIMALLOC_FOR_PROGRAMS mimalloc-static)
+        endif ()
+        get_target_property(MIMALLOC_HEADER_DIRECTORY ${MIMALLOC_FOR_PROGRAMS} INTERFACE_INCLUDE_DIRECTORIES)
+
+        # ReservedRangeHeap would get a smaller range than it asks for, or none, from a mimalloc that starts its arenas
+        # at multiples of 256 MiB only.
+        if (NOT CMAKE_CROSSCOMPILING)
+            include(CheckCXXSourceRuns)
+            # Ask again each time: another library may have been installed since.
+            unset(MIMALLOC_ARENAS_START_ANYWHERE CACHE)
+            set(CMAKE_REQUIRED_LIBRARIES ${MIMALLOC_FOR_PROGRAMS})
+            check_cxx_source_runs("
+                #include <mimalloc.h>
+                int main() { return mi_arena_min_alignment() > 64 * 1024; }" MIMALLOC_ARENAS_START_ANYWHERE)
+            unset(CMAKE_REQUIRED_LIBRARIES)
+            if (NOT MIMALLOC_ARENAS_START_ANYWHERE)
+                message(FATAL_ERROR "USE_SYSTEM_MIMALLOC needs a mimalloc that has mi_arena_min_alignment() and can start an arena at every multiple of 64 KiB. From 3.5.0 on, that takes one built with MI_FREE_USE_PAGEMAP=ON.")
+            endif ()
+        endif ()
+    elseif (USE_MIMALLOC)
+        set(MIMALLOC_FOR_PROGRAMS $<TARGET_OBJECTS:mimalloc-obj>)
+    endif ()
+
     # This has to come after Options${PORT} to see any ENABLE_THREAD_SAFETY_WARNING.
     if (ENABLE_THREAD_SAFETY_WARNING)
         WEBKIT_PREPEND_GLOBAL_CXX_FLAGS(-Wthread-safety)

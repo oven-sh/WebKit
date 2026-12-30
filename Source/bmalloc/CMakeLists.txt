@@ -1,6 +1,6 @@
 set_property(DIRECTORY . PROPERTY FOLDER "bmalloc")
 
-if (USE_MIMALLOC)
+if (USE_MIMALLOC AND NOT USE_SYSTEM_MIMALLOC)
     add_subdirectory(mimalloc)
 endif ()
 
@@ -10,7 +10,11 @@ set(bmalloc_PRIVATE_INCLUDE_DIRECTORIES
     "${BMALLOC_DIR}/libpas/src/libpas"
 )
 
-if (USE_MIMALLOC)
+if (USE_SYSTEM_MIMALLOC)
+    list(APPEND bmalloc_PRIVATE_INCLUDE_DIRECTORIES
+        "${MIMALLOC_HEADER_DIRECTORY}"
+    )
+elseif (USE_MIMALLOC)
     list(APPEND bmalloc_PRIVATE_INCLUDE_DIRECTORIES
         "${BMALLOC_DIR}/mimalloc/mimalloc/include"
     )
@@ -637,7 +641,11 @@ set(bmalloc_PRIVATE_HEADERS
     libpas/src/libpas/thingy_heap_prefix.h
 )
 
-if (USE_MIMALLOC)
+if (USE_SYSTEM_MIMALLOC)
+    list(APPEND bmalloc_PUBLIC_HEADERS
+        "${MIMALLOC_HEADER_DIRECTORY}/mimalloc.h"
+    )
+elseif (USE_MIMALLOC)
     list(APPEND bmalloc_PUBLIC_HEADERS
         mimalloc/mimalloc/include/mimalloc.h
     )
@@ -667,7 +675,7 @@ if (ATOMICS_REQUIRE_LIBATOMIC)
 endif ()
 
 if (USE_MIMALLOC AND NOT USE_EXTERNAL_MIMALLOC)
-    list(APPEND bmalloc_LIBRARIES $<TARGET_OBJECTS:mimalloc-obj>)
+    list(APPEND bmalloc_LIBRARIES ${MIMALLOC_FOR_PROGRAMS})
 endif ()
 
 # GCC fails to compile with -O1 due to always_inline and unresolved indirect calls.
