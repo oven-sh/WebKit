@@ -970,8 +970,9 @@ COLD bool ThreadCarrierPool::updateBacklog(MonotonicTime now)
         }
     }
     // Input that has found no queue has nothing to wait behind, and may be from long before this look.
+    // Steady input stays so while the Threads of one queue run, or the next would begin as a backlog.
     uint32_t version = m_scheduler.client().versionOfInput();
-    if (std::exchange(m_versionOfInput, version) != version && m_hadUnstarted)
+    if (std::exchange(m_versionOfInput, version) != version && (m_hadUnstarted || hasSteadyInput))
         m_endOfRecentInput = std::min(std::max(m_endOfRecentInput, now) + slicesPerInput * slice, now + mostSlicesOfInput * slice);
     m_hadUnstarted = unstarted;
 
@@ -989,6 +990,8 @@ COLD bool ThreadCarrierPool::updateBacklog(MonotonicTime now)
         m_marksNoneAsUrgent = marksNone;
 
     unsigned working = 0;
+    int64_t endless = 0;
+    int64_t allFinished = 0;
     bool isAnyOverdue = false;
     bool isUrgentOverdue = false;
     for (ThreadCarrier* carrier : carriers()) {
@@ -997,16 +1000,19 @@ COLD bool ThreadCarrierPool::updateBacklog(MonotonicTime now)
         if (unsigned copies = copiesOf(carrier), before = std::exchange(carrier->m_copiesAtLastLook, copies); copies > before && sinceTaken < mostSlicesOfWarmUp * slice)
             end = std::max(end, std::min(std::max(end, now) + (copies - before) * slice, now + patience));
         uint64_t finished = carrier->m_numberOfFinishedThreads;
-        bool isLikelyToEnd = std::min(carrier->m_sightingOfEnds.age(finished, now), now - m_startOfBacklog) < patience;
+        Seconds sinceEnd = carrier->m_sightingOfEnds.age(finished, now);
+        bool isLikelyToEnd = std::min(sinceEnd, now - m_startOfBacklog) < patience;
         if (!sinceTaken && finished && isLikelyToEnd)
             end = std::max(end, now + std::min(mostCopies, mostSlicesOfCredit) * slice);
 
-        bool isWaiting = (carrier->m_inbox.load() & (ThreadCarrier::isIdleBit | ThreadCarrier::isInEventLoopBit)) || (carrier->m_isStuck && carrier->isInBlockingCall());
+        bool isWaiting = carrier->needsNoCore();
         // The starter takes its newest Thread, and may never get to the oldest.
         bool works = m_hasBacklog && now < end && !isWaiting && !carrier->isRoot() && carrier->m_index != m_indexOfLastStarter;
         if (works != carrier->m_worksOffBacklog)
             carrier->m_worksOffBacklog = works;
         working += works;
+        endless += !works && !isWaiting && (!finished || sinceEnd >= now - m_startOfBacklog) && !carrier->isRoot() && carrier->m_numberOfFibers;
+        allFinished += finished;
         if (isLeftBehind(*carrier) && carrier->m_unstarted.size())
             isAnyOverdue |= carrier->m_sightingOfOldest.age(carrier->m_unstarted.positionOfOldest(), now) >= slicesUntilOverdueIfLeftBehind * slice;
         // If there are many, or no others, they are the backlog.
@@ -1014,11 +1020,15 @@ COLD bool ThreadCarrierPool::updateBacklog(MonotonicTime now)
         if (auto ahead = m_hasBacklog ? queue.numberAheadOfUrgent() : std::nullopt; ahead && (*ahead || numberOfQueues > 1) && queue.numberOfUrgent() <= UnstartedThreads::mostUrgent / 2)
             isUrgentOverdue |= carrier->m_sightingOfUrgent.age(queue.numberOfUrgentTaken(), now) >= slicesUntilOverdueIfUrgent * slice;
     }
-    m_areOnlyUrgentOverdue = isUrgentOverdue && !isAnyOverdue && working >= width();
+    if (m_startOfBacklog == now)
+        m_finishedBeforeBacklog = allFinished;
+    // If Threads do not end, each needs a VM anyway. So their number doubles.
+    bool isEnough = working >= std::max<int64_t>(width(), endless - (allFinished - m_finishedBeforeBacklog));
+    m_areOnlyUrgentOverdue = isUrgentOverdue && !isAnyOverdue && isEnough;
     // Each further VM slows down the others, until they lose their credit and leave more behind.
-    if (working >= width())
+    if (isEnough)
         m_numberOfOverdueStarts = 1;
-    return working >= width() && !isAnyOverdue && !isUrgentOverdue;
+    return isEnough && !isAnyOverdue && !isUrgentOverdue;
 }
 
 JSThread* ThreadCarrierPool::takeUrgent(bool onlyBehindOthers)

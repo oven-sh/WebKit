@@ -72,15 +72,17 @@ try {
 
     // The last element is moved first, and a hole does not make the array longer.
     const size = 1 << 17;
-    const makeWithHoleAtEnd = (value, room) => () => {
+    const makeWithHoleAtEnd = (value, room, parent = prototype) => () => {
         const array = filled(size + room, value);
         array.length = size;
         delete array[size - 1];
-        return Object.setPrototypeOf(array, prototype);
+        return Object.setPrototypeOf(array, parent);
     };
     const unshift = array => array.unshift(7, 8);
     for (const [change, value, room] of [[unshift, 1, 2], [unshift, 1.5, 0], [array => array.splice(0, 1, 7, 8, 9), "x", 2]])
         test("return a.length;", { make: makeWithHoleAtEnd(value, room), change, isRight: length => length === size || length === size + 2 });
+    const exotic = Object.setPrototypeOf(function () { return arguments; }("p"), Object.setPrototypeOf(function (p) { return (() => p, arguments); }("p"), prototype));
+    test("return a.length;", { make: makeWithHoleAtEnd(1, 2, exotic), change: unshift, isRight: length => length === size || length === size + 2 });
 
     // A butterfly that the array outgrows keeps the length that it had then.
     const makeEmpty = () => Reflect.construct(Array, []);
@@ -88,6 +90,11 @@ try {
     const few = filled(40, 1);
     for (const change of [array => array.push(...few), array => array.unshift(...few), array => array.splice(0, 0, ...few)])
         test("return a.length;", { make: makeEmpty, change, isRight: length => !length || length === few.length });
+    test("return a.length;", { make: () => Object.setPrototypeOf(Reflect.construct(Array, [2]), exotic), change: array => array.unshift(...few), isRight: length => length === 2 || length === 2 + few.length });
+    for (const parent of [Array.prototype, Object.setPrototypeOf(function () { return arguments; }(), Array.prototype)]) {
+        const make = () => Object.setPrototypeOf(Object.assign(Reflect.construct(Array, [90001]), { length: 90000 }), parent);
+        test("return a.length === last + 1 || Reflect.get(a, 0) === 7;", { make, change: array => array.unshift(7), isRight: isWhole => isWhole });
+    }
 } finally {
     Atomics.store(words, request, 3);
     changer.join();

@@ -681,10 +681,12 @@ namespace JSC {
         static MacroAssemblerCodeRef<JITThunkPtrTag> op_check_traps_handlerGenerator(VM&);
         static MacroAssemblerCodeRef<JITThunkPtrTag> slow_op_get_from_scopeGenerator(VM&);
         static MacroAssemblerCodeRef<JITThunkPtrTag> slow_op_resolve_scopeGenerator(VM&);
-        template <ResolveType>
-        static MacroAssemblerCodeRef<JITThunkPtrTag> generateOpGetFromScopeThunk(VM&);
-        template <ResolveType>
-        static MacroAssemblerCodeRef<JITThunkPtrTag> generateOpResolveScopeThunk(VM&);
+        static MacroAssemblerCodeRef<JITThunkPtrTag> generateGetFromScopeThunk(VM&, ResolveType);
+        template <ResolveType type>
+        static MacroAssemblerCodeRef<JITThunkPtrTag> generateOpGetFromScopeThunk(VM& vm) { return generateGetFromScopeThunk(vm, type); }
+        static MacroAssemblerCodeRef<JITThunkPtrTag> generateResolveScopeThunk(VM&, ResolveType);
+        template <ResolveType type>
+        static MacroAssemblerCodeRef<JITThunkPtrTag> generateOpResolveScopeThunk(VM& vm) { return generateResolveScopeThunk(vm, type); }
         static MacroAssemblerCodeRef<JITThunkPtrTag> op_enter_handlerGenerator(VM&);
         static MacroAssemblerCodeRef<JITThunkPtrTag> valueIsTruthyGenerator(VM&);
         static MacroAssemblerCodeRef<JITThunkPtrTag> valueIsFalseyGenerator(VM&);

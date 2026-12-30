@@ -193,7 +193,7 @@ void JITWorklist::wakeThreads(const AbstractLocker& locker, unsigned enqueuedTie
 
 CompilationResult JITWorklist::enqueue(Ref<JITPlan> plan)
 {
-    if (!Options::useConcurrentJIT()) {
+    if (!Options::useConcurrentJIT() || (threadsEnabled() && !HelperThreadPool::singleton().tryEnsureThread())) {
 #if USE(PROTECTED_JIT)
         // Must be constructed before we allocate anything using SequesteredArenaMalloc
         ArenaLifetime saLifetime;

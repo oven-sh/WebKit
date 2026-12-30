@@ -98,7 +98,9 @@ A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSet()`
   What is compiled at its first use cannot fail. So over the budget the ramp of an exit is kept only from its second use, and with two thirds of the pool in use not at all: the second use gets the code thrown away instead.
   Each VM then has one more ramp, that of its last exit, until it polls. This goes for all code and for the root. Room cannot be reserved up front, because the ramps of a function can be hundreds of times its size.
   The VMs of Threads compile the FTL's lazy slow paths with the rest, which makes code that allocates much about 30% larger.
-- **The compilers.** The limit of each tier grows by one for each further carrier that is busy, up to the slots that the worklist has.
+  A `RegExp` has code on each VM that has matched it, for as long as it lives. So from three eighths of the pool on, the VMs of Threads interpret one that needs code, for good. That includes one that has code for another kind of string or match.
+  Prettier on 500 VMs takes 95 MB of the pool, which has 512 MB on ARM64. A thousand patterns take 1.7 MB for each VM.
+- **The compilers.** The limit of each tier grows by one for each further carrier that is busy, up to the slots that the worklist has. If no compiler thread can start, a thread compiles for itself.
 - **A switch of Threads** sets the side state of checkpoints and the active scratch buffers aside with the fiber. Frames come back to the same address, and a fiber with a `CachedCall` is pinned.
 
 ## Shared code
@@ -133,8 +135,8 @@ Any other function, and code at the top level, gets code for its own VM, with co
   because only its own thread can finalize the plan, and that may be waiting.
 - **An exit goes on in the copies of the VM that takes it.** So a VM that takes code makes a copy of each inlined function. It may have no closure of that, so its variables are resolved as those of the first copy are.
 - **A VM that takes code early has holes in its profiles**, and may inline the function from them later. An exit in front of an instruction fills the hole. The one behind a call that has never returned does not, so it is planted only once.
-- **Predictions are shared, and caches are not.** So the FTL exits at a call that only other VMs have made, and one that makes it often compiles again. Not over the budget.
-  A property access, a tail call or a call whose result is ignored gets an inline cache instead, for good.
+- **Predictions are shared, and caches are not.** So the FTL exits at a call in a loop that only other VMs have made, and one that makes it often compiles again. Not over the budget.
+  A property access, a call outside of loops, a tail call or a call whose result is ignored gets an inline cache instead, for good. Recursion does not count as a loop.
 - **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest.
 - **A node that needs something of one VM calls `SharedCodeScope::keepToOneVM()`.** Then each VM compiles that function for itself. Direct `eval` is one.
 
@@ -168,7 +170,7 @@ Two facts of different times have no intersection, and a node that is executed f
   in a write, or was tested by the last shared access, or if the structures are watched and an invalidation point lies behind that access. Otherwise it becomes a test. A `CheckArray` leaves none, since each access compares its butterfly. Nor does the test for an element of a typed array, which only asks for its class.
   Such a test exits as `UnstableStructure`, and then that function no longer folds the node. The exits of FTL code for a loop's entry are never tallied, so a fold that only the FTL makes can keep failing there.
 
-Memory safety never rests on a structure being the current one. So a proof by `transitionWatchpointSet()` or by a `Presence` condition is only a [fold](#three-kinds-of-facts), and can stay.
+Memory safety never rests on a structure being the current one, only on the object having had it since the last poll or call. So a proof by `transitionWatchpointSet()` or by a `Presence` condition is only a [fold](#three-kinds-of-facts), and can stay.
 **An operation must not assume that a structure, a shape or a flag which its node has tested still holds.** Nor `ArrayType`, which `Thread.restrict()` changes: a `SpecArray` is only sure to be a `JSArray`.
 
 `$vm.meetBetweenNodes()` lets another thread make a change between any two nodes, so that a mistake shows without a race.
@@ -180,10 +182,10 @@ With `threadsUseJIT()`, **a slot has one name and one kind for as long as its ob
 - A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties but the private ones, and stops the other threads for the `lastIndex` of a RegExp.
 - **A retired slot keeps its value** until every other thread has polled. So code that has missed the change goes on as if that had not happened yet. The first collection after that lets go of the value.
 - An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary. Once it has been flattened, a change of attributes does that with 1024, or as without threads after 128 transitions in a row. With 1024 it is not flattened again.
-- The header of an array with named properties does not move, so its `shift()` moves the elements, and draining it takes quadratic time. The slots would move with the header, in an `ArrayStorage` too.
+- The slots of an array move with its header, so `shift()` and `unshift()` move the elements at first. After a million of those a long array becomes an uncacheable dictionary. Its header moves once every thread has polled or blocked since then, and for as long as it keeps that structure and is not flattened. Nobody waits for that, and a queue usually takes three such rounds. It is safe because each poll and call has an invalidation point behind it, and a compiler reads an array's slots under `JSCell::cellLock()`.
 - The butterfly and the value are stored before the structure, as today.
 
-So a `GetByOffset` is safe behind a test of any age. The butterfly is loaded anew for each named access. Inline caches keep their second look at the header.
+So a `GetByOffset` is safe behind any test since the last poll or call. The butterfly is loaded anew for each named access. Inline caches keep their second look at the header.
 On ARM64 each read depends on a load of the structure, and each store that needs a write barrier has a store fence in front (`PublicationFence`). The table below does not have those costs.
 
 Only `JSObject::replaceValueAndAttributesAtomically()` moves a property whose kind changes. `putDirect()` and `putDirectAccessor()` call it. To make an existing property a custom one, call it with `CustomValue` or `CustomAccessor`, under the object's lock, and only with threads. It does not look for immutable properties, nor for the objects and prototypes of a compiled program.
@@ -319,7 +321,7 @@ watchpoint is limited instead, so that this does no harm.
 
 - **`prepareToOverrideExports()` stops the threads at most once,** and only if code has folded a constant of any module by then. That stop waits for a thread that is in native code without a `BlockingScope`.
 - **A fold may be wrong for a moment, but not harmful.** It counts as read at the last invalidation point, which tests a flag. Whatever B has learnt from a call, a lock or a poll comes before such a point.
-- **What memory safety rests on is never a fold.** If a wrong answer could read or write outside of an object, take a double for a pointer, or read an empty slot, it is one of the other two. A structure can be a fold only because [slots](#slots) keep their meaning.
+- **What memory safety rests on is never a fold.** If a wrong answer could read or write outside of an object, take a double for a pointer, or read an empty slot, it is one of the other two. A structure can be a fold only because [slots](#slots) keep their meaning until the next poll.
 - **Nothing is proven about a load that stays in the code.** It can return a newer value than the one that is watched, and whatever uses it would have left out its check. So the parser and `SharedHeap::tryFoldLoad()` fold, because they replace the load,
   and the abstract interpreter does not (`Graph::mayFoldLoads()`). It is the same for an object that a constructor makes: the code asks for the allocation profile again.
 - **What runs no JavaScript is never a fold,** if something would go wrong should it run some after all: an unobservable `toString()`, or a plain store to an object whose prototype has no setter.
@@ -524,7 +526,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   It is read with no lock, behind a fence that keeps the test of the structure from passing earlier stores. A `compareExchange()` that fails is such a read, unless it finds a string or a BigInt.
   Such a `compareExchange()` tests the structure again behind its load, because `Object.defineProperty()` stores the last value of a property before the structure that makes it read-only. Optimized code leaves a locked object to C++, which waits only while `numberOfAttributeChanges` says that some thread is between those two stores, on any object.
   Everything else takes the lock, and that `compareExchange()` takes it exclusively: a slot of the butterfly, an element, a dictionary, a prototype, any object that is not plain, and all without `threadsUseJIT()`. So do `wait()`, a read-only slot and a key that is not yet an atom.
-- **`Object.keys()` and `for`-`in`** take the list that the structure has cached only if the object is unlocked at the same moment, in every tier. A read without the lock can have given the new value of a property
+- **`Object.keys()` and `for`-`in`** take the list that the structure has cached only if the object is unlocked at the same moment, or under its lock, in every tier. A read without the lock can have given the new value of a property
   whose attributes another thread is changing. So nothing is folded from a structure that has been proven.
   The lock's queue is what keeps them fair. `JSTests/threads/resources/atomics-fairness.js` gives the slowest thread for each pair of uses. One back-off in front of the queue gained nothing at 1 microsecond and cost up to 4 times at 8.
   A `load()` without the lock gained little. A failing `compareExchange()` without it cost a loop of them beside plain stores up to 12 times. Single cells differ by almost 3 times between runs of the same code.
@@ -546,7 +548,9 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 
 Known bugs, to be fixed before step 5. In each, a reader without the lock, in any tier, sees a part of what should be one step:
 
-- When `unshift()` or `splice()` adds several elements to an array that ends in a hole, it can see a length in between if a prototype is exotic, such as an `arguments` object.
+- When `Object.defineProperty()` changes the value of a prototype's property and whether it is enumerable, it can read the new value and then get the old keys from `for`-`in` over an object that inherits it.
+
+Also to be fixed: a compilation that finishes while its Thread is blocked keeps alive what its code refers to. A program that waits for a `FinalizationRegistry` to report such an object can get a false deadlock error.
 
 ## Testing
 

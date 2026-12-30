@@ -134,7 +134,14 @@ private:
     };
 
     template<size_t scratchCount, size_t useCount, size_t defCount>
-    ALWAYS_INLINE AllocationBindings<useCount, defCount, scratchCount> allocateImpl(Backend& jit, const auto& instruction, BytecodeIndex index, const std::array<AllocationHint, useCount>& uses, const std::array<AllocationHint, defCount>& defs)
+    ALWAYS_INLINE AllocationBindings<useCount, defCount, scratchCount> allocateImpl(Backend& jit, const auto&, BytecodeIndex index, const std::array<AllocationHint, useCount>& uses, const std::array<AllocationHint, defCount>& defs)
+    {
+        return allocateOperands<scratchCount>(jit, index, uses, defs);
+    }
+
+    // Bun: out of line and not a template of the instruction, for size. allocateImpl() stays for upstream's callers.
+    template<size_t scratchCount, size_t useCount, size_t defCount>
+    NEVER_INLINE AllocationBindings<useCount, defCount, scratchCount> allocateOperands(Backend& jit, BytecodeIndex index, const std::array<AllocationHint, useCount>& uses, const std::array<AllocationHint, defCount>& defs)
     {
 #if ASSERT_ENABLED
         ASSERT(!m_needsReleaseScratches);
@@ -144,7 +151,6 @@ private:
 #endif
         m_allocator.assertAllValidRegistersAreUnlocked();
         // TODO: More validation.
-        UNUSED_PARAM(instruction);
         // Bump the spill count for our uses so we don't spill them when allocating below.
         for (auto operand : uses) {
             GPRReg current = locationOf(operand.m_binding).gpr;

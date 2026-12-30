@@ -203,7 +203,7 @@ public:
     static constexpr unsigned mostUrgent = 128;
     // What an event starts behind its urgent Threads is a remainder. The first is for the owner.
     void addNewestToRemainder(bool isFirst);
-    JSThread* takeFromRemainder(bool movesOn, bool isOnlyQueue);
+    JSThread* takeFromRemainder(bool movesOn, bool isOnlyQueue, const auto& tryClaim);
     bool hasRemainders() const { return m_hasRemainders; }
     // Null once the oldest has been passed over so often.
     JSThread* takeSecondOldest(uint32_t limit);
@@ -237,9 +237,11 @@ private:
     struct Remainder {
         uint32_t next;
         uint32_t end;
+        uint32_t id;
     };
     // The last one has the turn.
     Vector<Remainder> m_remainders;
+    uint32_t m_idOfLastRemainder { 0 };
     bool m_hasNewRemainder { false };
     Published<bool> m_hasRemainders;
 };
@@ -476,6 +478,7 @@ private:
     void markAsUrgentIfAwaited();
     JSThread* tryTakeUrgentInTurn();
     JSThread* tryTakeRemainderInTurn();
+    bool needsNoCore() { return (m_inbox.load() & (isIdleBit | isInEventLoopBit)) || (m_isStuck && isInBlockingCall()); }
     static void didCheckException(VM& vm) { std::ignore = vm.exception(); }
     static UGPRPair SYSV_ABI willWait(ThreadWait&);
     static uintptr_t SYSV_ABI didWait(ThreadWait&);
@@ -618,6 +621,8 @@ private:
     unsigned m_urgentStartsForTimer { 0 };
     enum class NextStart : uint8_t { IsOrdinary, BeginsRemainder, ExtendsRemainder };
     NextStart m_nextStart { NextStart::IsOrdinary };
+    // The queue and the ID of the remainder from which it has taken its last Thread in turn, or zero.
+    Published<uint64_t> m_remainderInProgress;
     // A new carrier is as far over its turn as can be. It may replace one on which a remainder blocks until older Threads are done.
     bool m_isTurnOfRemainders { true };
     std::optional<MonotonicTime> m_endOfTurn { -MonotonicTime::infinity() };
@@ -973,6 +978,7 @@ private:
     MonotonicTime m_timeOfNewStarter;
     MonotonicTime m_earliestBacklog;
     MonotonicTime m_startOfBacklog;
+    int64_t m_finishedBeforeBacklog { 0 };
     MonotonicTime m_endOfUrgency;
     MonotonicTime m_endOfRecentInput;
     uint32_t m_versionOfInput { 0 };
