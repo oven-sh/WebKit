@@ -272,6 +272,7 @@ void SharedCode::didCompile(CodeBlock& original)
 }
 
 // A collection cancels an FTL plan whose DFG code has died, while the function may still be hot. Only a live copy leads to the offer.
+// The caller has the lock of the worklist. That of the offer is free, since no thread is stopped while it holds one.
 void SharedCode::willCancel(CodeBlock& original)
 {
     if (auto& heap = original.vmThatRunsIt().heap; heap.worldIsStopped() && heap.isMarked(original.alternative()))
