@@ -98,6 +98,8 @@ A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSet()`
   What is compiled at its first use cannot fail. So over the budget the ramp of an exit is kept only from its second use, and with two thirds of the pool in use not at all: the second use gets the code thrown away instead.
   Each VM then has one more ramp, that of its last exit, until it polls. This goes for all code and for the root. Room cannot be reserved up front, because the ramps of a function can be hundreds of times its size.
   The VMs of Threads compile the FTL's lazy slow paths with the rest, which makes code that allocates much about 30% larger.
+  A `RegExp` has code on each VM that has matched it, for as long as it lives. So from three eighths of the pool on, the VMs of Threads interpret one that needs code, for good. That includes one that has code for another kind of string or match.
+  Prettier on 500 VMs takes 95 MB of the pool, which has 512 MB on ARM64. A thousand patterns take 1.7 MB for each VM.
 - **The compilers.** The limit of each tier grows by one for each further carrier that is busy, up to the slots that the worklist has.
 - **A switch of Threads** sets the side state of checkpoints and the active scratch buffers aside with the fiber. Frames come back to the same address, and a fiber with a `CachedCall` is pinned.
 
