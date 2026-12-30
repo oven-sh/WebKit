@@ -2398,6 +2398,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionCorruptSignatureOfReturnAddressOfCaller
 static JSC_DECLARE_HOST_FUNCTION(functionIsGigacageEnabled);
 static JSC_DECLARE_HOST_FUNCTION(functionToCacheableDictionary);
 static JSC_DECLARE_HOST_FUNCTION(functionOverrideExportValue);
+static JSC_DECLARE_HOST_FUNCTION(functionForgetOverriddenExports);
 static JSC_DECLARE_HOST_FUNCTION(functionToUncacheableDictionary);
 static JSC_DECLARE_HOST_FUNCTION(functionMakeGetterSetterSummaryBitStale);
 static JSC_DECLARE_HOST_FUNCTION(functionIsPrivateSymbol);
@@ -5885,6 +5886,17 @@ JSC_DEFINE_HOST_FUNCTION(functionToCacheableDictionary, (JSGlobalObject* globalO
     return JSValue::encode(object);
 }
 
+// The next $vm.overrideExportValue() is a first one again. Nothing may be being compiled.
+// Usage: $vm.forgetOverriddenExports()
+JSC_DEFINE_HOST_FUNCTION(functionForgetOverriddenExports, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    VMGroup* group = globalObject->vm().group();
+    if (threadsUseJIT() && group->constantExportsWatchpointSet().hasBeenInvalidated())
+        group->setConstantExportsWatchpointSet(WatchpointSet::create(IsWatched));
+    return encodedJSUndefined();
+}
+
 // Usage: $vm.overrideExportValue(namespace, name, value)
 JSC_DEFINE_HOST_FUNCTION(functionOverrideExportValue, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
@@ -5895,7 +5907,7 @@ JSC_DEFINE_HOST_FUNCTION(functionOverrideExportValue, (JSGlobalObject* globalObj
         return throwVMTypeError(globalObject, scope, "Expected a module namespace"_s);
     Identifier name = callFrame->argument(1).toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
-    object->realm()->prepareToOverrideExports();
+    globalObject->prepareToOverrideExports();
     RELEASE_AND_RETURN(scope, JSValue::encode(jsBoolean(object->overrideExportValue(globalObject, name, callFrame->argument(2)))));
 }
 
@@ -7245,6 +7257,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "toCacheableDictionary"_s, functionToCacheableDictionary, 1);
     addFunction(vm, allowIfNotFuzz, "toUncacheableDictionary"_s, functionToUncacheableDictionary, 1);
     addFunction(vm, allowIfNotFuzz, "overrideExportValue"_s, functionOverrideExportValue, 3);
+    addFunction(vm, allowIfNotFuzz, "forgetOverriddenExports"_s, functionForgetOverriddenExports, 0);
     addFunction(vm, allowIfNotFuzz, "makeGetterSetterSummaryBitStale"_s, functionMakeGetterSetterSummaryBitStale, 1);
 
     addFunction(vm, allowIfNotFuzz, "isPrivateSymbol"_s, functionIsPrivateSymbol, 1);
