@@ -1,7 +1,7 @@
-//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--contendedWritesToStripeMap=1", "--pauseFactorAfterSettlingMap=0")
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1")
 load("./resources/harness.js", "caller relative");
 
-// Three Threads change their own keys of one table and of a model, in code that is being compiled, while this thread keeps settling it.
+// Three Threads change their own keys of one table and of a model, in code that is being compiled, while this thread keeps counting, copying and locking it.
 // `seed` and `seconds` can be set with -e.
 function randomFrom(state) {
     state = Math.imul(state, 2654435761) || 1;
@@ -9,13 +9,13 @@ function randomFrom(state) {
 }
 const random = randomFrom(globalThis.seed ?? 1);
 const objects = Array.from({ length: 12000 }, (_, id) => ({ id }));
-const kindsOfKeys = [id => id, id => id + 0.5, id => "k" + id, id => "a key that is too long to stand beside its entry " + id, id => "\u4e16" + id, id => BigInt(id) << 70n, id => objects[id]];
+const kindsOfKeys = [id => id, id => id + 0.5, id => "k" + id, id => "a key that is a good deal longer than the others " + id, id => "\u4e16" + id, id => BigInt(id) << 70n, id => objects[id]];
 const idOf = key => typeof key === "object" ? key.id : typeof key === "bigint" ? Number(key >> 70n) : parseInt(/\d+/.exec(key));
 // Then compilers lock the tables.
 Object.freeze(new Map);
 Object.freeze(new Set);
 
-const counts = { tables: 0, striped: 0, steps: 0 };
+const counts = { tables: 0, steps: 0 };
 function race() {
     const isMap = random(2), table = isMap ? new Map : new Set, range = [4, 60, 4000][random(3)], kind = random(9);
     const keyOf = id => kindsOfKeys[kind < 7 ? kind : id % 7](id);
@@ -48,10 +48,8 @@ function race() {
     }, randomFrom(random(1e9))));
 
     const sizes = [() => table.size, () => new table.constructor(table).size, () => (table.keys().next(), table.size), () => (table.more = 1, delete table.more, table.size), () => (edenGC(), table.size)];
-    let wasStriped = false;
     try {
         for (const end = preciseTime() + 0.02 * (1 + random(6)), rarity = 1 << random(16); preciseTime() < end || Atomics.load(state, started) < 3;) {
-            wasStriped ||= $vm.isStriped(table);
             const inserted = Atomics.load(state, 1), deleted = Atomics.load(state, 3);
             const size = sizes[random(rarity) ? 0 : random(sizes.length)]();
             assert(!countsChanges || (size >= inserted - Atomics.load(state, 2) && size <= Atomics.load(state, 0) - deleted), "the table never had that size");
@@ -61,7 +59,6 @@ function race() {
     } finally {
         Atomics.store(state, stop, 1);
     }
-    counts.striped += wasStriped;
 
     const models = threads.map(thread => thread.join()), seen = [0, 0, 0];
     shouldBe(table.size, models.flat().length);
@@ -77,4 +74,4 @@ function race() {
 for (const end = preciseTime() + (globalThis.seconds ?? 1); preciseTime() < end;)
     race();
 if (globalThis.seed)
-    print(`done: ${counts.tables} tables, ${counts.striped} striped, ${counts.steps} steps`);
+    print(`done: ${counts.tables} tables, ${counts.steps} steps`);

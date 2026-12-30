@@ -3,18 +3,17 @@
 //
 // Set `seed` and `seconds` with -e. `kind` is a key of `kinds`, and is chosen by the seed if it is not set.
 //
-// With a release build of b278f14c1a on x86-64, three of these bash loops side by side crashed in 23 of 155 runs,
-// and in 0 of 144 with --useConcurrentJIT=0. On an overloaded machine only about one run in twenty crashed.
+// Run a few of these bash loops side by side. An overloaded machine finds less.
 //
 //   for ((end = SECONDS + 150; SECONDS < end;)); do
 //       seed=$((SRANDOM % 1000000)) warm=400 long=1000 more=
 //       ((seed & 16)) || warm=20 long=20
-//       ((seed & 32)) || more="--contendedWritesToStripeMap=1 --pauseFactorAfterSettlingMap=0"
+//       ((seed & 32)) || more="--contendedWritesToStripeMap=1" # For the lastIndex of a RegExp.
 //       ((seed & 192)) || more="$more --collectContinuously=1"
 //       timeout -s KILL 90 jsc --useJSThreads=1 --useJSThreadsJIT=1 --useConcurrentJIT=1 --useDollarVM=1 --scribbleFreeCells=1 \
 //           --validateDoesGC=0 --numberOfGCMarkers=2 --repatchBufferingCountdown=0 --thresholdForJIT{AfterWarmUp,Soon}=10 \
 //           --thresholdFor{,FTL}Optimize{AfterWarmUp,Soon}=$warm --thresholdForOptimizeAfterLongWarmUp=$long $more \
-//           -e "seed = $seed; seconds = 3; kind = seed & 1 ? 'map' : 'set'" compile-race-fuzzer.js || echo "FAILED $? seed $seed"
+//           -e "seed = $seed; seconds = 3" compile-race-fuzzer.js || echo "FAILED $? seed $seed"
 //   done
 
 let state = seed * 2654435761 >>> 0 || 1;

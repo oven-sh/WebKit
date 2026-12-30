@@ -108,8 +108,6 @@ JSC_DECLARE_JIT_OPERATION(operationCompareStringGreaterWithThreads, uintptr_t, (
 JSC_DECLARE_JIT_OPERATION(operationCompareStringGreaterEqWithThreads, uintptr_t, (JSGlobalObject*, JSString*, JSString*));
 JSC_DECLARE_JIT_OPERATION(operationHasOwnPropertyWithThreads, size_t, (JSGlobalObject*, JSObject*, EncodedJSValue));
 JSC_DECLARE_JIT_OPERATION(operationMapHashWithThreads, UCPUStrictInt32, (JSGlobalObject*, EncodedJSValue input));
-// If Graph::usesThreads(), the result of MapGet for a Map is the bits of the value, since an entry in stripes has no lasting address.
-JSC_DECLARE_JIT_OPERATION(operationFindInSharedTable, JSValue*, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));
 JSC_DECLARE_JIT_OPERATION(operationMapGetWithThreads, JSValue*, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));
 JSC_DECLARE_JIT_OPERATION(operationSetGetWithThreads, JSValue*, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));
 JSC_DECLARE_JIT_OPERATION(operationSetAddWithThreads, void, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));

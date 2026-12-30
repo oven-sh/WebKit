@@ -30,7 +30,6 @@
 
 #include "JSDollarVM.h"
 
-#include "AOTStripedTable.h"
 #include "AccessCase.h"
 #include "ArithProfile.h"
 #include "ArrayPrototype.h"
@@ -2325,7 +2324,6 @@ static JSC_DECLARE_HOST_FUNCTION(functionFlattenDictionaryObject);
 static JSC_DECLARE_HOST_FUNCTION(functionMakeStructureUnwatchable);
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenNodes);
 static JSC_DECLARE_HOST_FUNCTION(functionOwnsNewObjects);
-static JSC_DECLARE_HOST_FUNCTION(functionIsStriped);
 #if OS(LINUX) && CPU(X86_64)
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenInstructions);
 static JSC_DECLARE_HOST_FUNCTION(functionAppendSlowly);
@@ -4664,16 +4662,6 @@ JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenNodes, (JSGlobalObject* globalObject
     if (auto* member = globalObject->vm().groupMember())
         member->wordsOfMeeting = words ? static_cast<std::atomic<int32_t>*>(words->vector()) : nullptr;
     return JSValue::encode(jsUndefined());
-}
-
-JSC_DEFINE_HOST_FUNCTION(functionIsStriped, (JSGlobalObject*, [[maybe_unused]] CallFrame* callFrame))
-{
-    DollarVMAssertScope assertScope;
-#if ENABLE(AOT)
-    if (JSObject* table = callFrame->argument(0).getObject(); table && (table->type() == JSMapType || table->type() == JSSetType))
-        return JSValue::encode(jsBoolean(AOT::StripedTable::of(table)));
-#endif
-    return JSValue::encode(jsBoolean(false));
 }
 
 // Whether JIT code of this thread gives new objects its tag, which it stops doing while it has to lock them.
@@ -7181,7 +7169,6 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "makeStructureUnwatchable"_s, functionMakeStructureUnwatchable, 1);
     addFunction(vm, allowIfNotFuzz, "meetBetweenNodes"_s, functionMeetBetweenNodes, 1);
     addFunction(vm, allowIfNotFuzz, "ownsNewObjects"_s, functionOwnsNewObjects, 0);
-    addFunction(vm, allowIfNotFuzz, "isStriped"_s, functionIsStriped, 1);
 #if OS(LINUX) && CPU(X86_64)
     addFunction(vm, allowIfNotFuzz, "meetBetweenInstructions"_s, functionMeetBetweenInstructions, 2);
     addFunction(vm, allowIfNotFuzz, "appendSlowly"_s, functionAppendSlowly, 3);

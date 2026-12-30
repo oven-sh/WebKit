@@ -815,16 +815,17 @@ The first 92 VMs get a tag. The others lock, and so do all if the system refuses
 
 ## Striped tables
 
-In a compiled program and [with the JITs](ThreadsJIT.md#built-in-objects), a `Map` or a `Set` whose writers keep meeting other threads at its lock moves its entries to a `StripedTable`. Only `get()`, `has()`, `set()`, `add()`,
-`delete()`, `getOrInsert()` and `size` know of that. **Whoever else takes the owner's lock *settles* it** (`didLockCell()`): the entries go back into an ordinary table, in
-order, and iterators see a table that has grown. So does whoever gets the lock back after a call to JavaScript or a wait. It is not striped again for twenty times as much work as that took,
-unless it was large and has lost nearly all of its entries, as by `clear()`.
+In a compiled program, a `Map` or a `Set` whose writers keep meeting other threads at its lock moves its entries to a `StripedTable`. Only `get()`, `has()`, `set()`, `add()`,
+`delete()`, `getOrInsert()` and the first 64 compiled reads of `size` know of that. **Whoever else takes the owner's lock *settles* it** (`didLockCell()`): the entries go back into an ordinary table, in
+order, and iterators see a table that has grown. So does whoever gets the lock back after a call to JavaScript or a wait. It is not striped again for twenty times as much work as that took.
+
+A table stays striped after the contention has ended, until something settles it. Until then `get()` and `set()` can take about twice as long (18.5 ns in place of 9.4), also under a `Lock` or on one thread.
+And one that is drained by `delete()` keeps its memory: 182 MB after three million string keys.
 
 - A *segment* has the keys of one range of hashes, and a lock that is also its version. A full one is split by the thread that needs room, so no thread ever copies the whole table.
   The segments are a list, and the directory is only a hint into it. A table whose directory cannot grow or would get too sparse is settled.
 - A lookup writes nothing but, rarely, that hint. An overwrite is a compare-and-swap of key and value together, and whoever moves or deletes an entry takes its key first.
 - An insertion stamps its entry with the monotonic clock, under the segment's lock. Settling sorts by that. Where the clock is coarse or slow, stamps come from one counter.
-- `size` counts under all locks. After that, insertions and deletions keep one counter, until nobody has asked for about two changes for each segment.
 - Settling can neither throw nor collect. So a striped table keeps addresses in the cage, without pages, for an ordinary table with all of its slots (`LargeCellReserve`). If those cannot grow it is settled,
   and the ordinary table throws. The sort does without its buffers if `malloc` has none. What is still fatal is a `malloc` that has no room for the heap's list of large cells or for the helpers' task.
 - A table of 2048 segments or more is settled with up to 15 helper threads, which have no VM. Segments are not merged when they empty.
