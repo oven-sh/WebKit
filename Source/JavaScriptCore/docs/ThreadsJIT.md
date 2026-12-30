@@ -100,7 +100,7 @@ A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSet()`
   The VMs of Threads compile the FTL's lazy slow paths with the rest, which makes code that allocates much about 30% larger.
   A `RegExp` has code on each VM that has matched it, for as long as it lives. So from three eighths of the pool on, the VMs of Threads interpret one that needs code, for good. That includes one that has code for another kind of string or match.
   Prettier on 500 VMs takes 95 MB of the pool, which has 512 MB on ARM64. A thousand patterns take 1.7 MB for each VM.
-- **The compilers.** The limit of each tier grows by one for each further carrier that is busy, up to the slots that the worklist has.
+- **The compilers.** The limit of each tier grows by one for each further carrier that is busy, up to the slots that the worklist has. If no compiler thread can start, a thread compiles for itself.
 - **A switch of Threads** sets the side state of checkpoints and the active scratch buffers aside with the fiber. Frames come back to the same address, and a fiber with a `CachedCall` is pinned.
 
 ## Shared code
