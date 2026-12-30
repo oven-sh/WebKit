@@ -14733,6 +14733,9 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         else if (comparatorNode->isFunctionAllocation())
             comparatorExecutable = comparatorNode->castOperand<FunctionExecutable*>();
     }
+    // An intrinsic would take the call of sort() for its own bytecode, and exit behind that.
+    if (m_graph.usesThreads() && comparatorFunction && (comparatorFunction->isHostFunction() || comparatorFunction->intrinsic() != NoIntrinsic))
+        comparatorFunction = nullptr;
     bool tryInlineComparator = comparatorFunction || comparatorExecutable;
 
     JSGlobalObject* globalObject = m_graph.globalObjectFor(currentNodeOrigin().semantic);
