@@ -858,7 +858,7 @@ private:
     void runMonitor();
     bool watch(ThreadCarrier&, MonotonicTime now, MonotonicTime& next);
     void startOverdueThreads(const Survey&, MonotonicTime);
-    bool updateWarmUps(MonotonicTime now, Seconds sinceLastLook);
+    bool updateWarmUps(MonotonicTime now);
     void terminate(ThreadCarrier&);
     void deactivateIfNoThreadIsLeft();
     void letRootEndIfAllAreDormant();
@@ -931,7 +931,6 @@ private:
     std::atomic<unsigned> m_numberOfDedicatedCarriers { 0 };
     MonotonicTime m_timeOfLastOverdueStart;
     MonotonicTime m_startOfWaitForWarmUps;
-    Seconds m_timeHeldBack;
     MonotonicTime m_timeToTryGrowing;
     ThreadCarrier::Sighting m_sightingOfFinished;
     unsigned m_numberOfOverdueStarts { 1 };

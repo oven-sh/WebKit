@@ -149,10 +149,10 @@ While there are enough of them and nothing is on offer, no Thread is overdue, fo
 - Waiting in that queue is bad for a request. So there are no more backlogs once input has come (`Client::versionOfInput()`), or a timer has started a Thread, while that many were unstarted.
   In Bun, input is data or a connection on any socket, or data from a streamed pipe or terminal. Reads through `node:fs` do not count, nor do signals, `fs.watch()` and the output of a child process.
   An embedder that cannot tell has no backlogs (`Client::mayAnswerRequests()`).
-- What has been held back is still in the way then. So if that has lasted for 100 ms in all, a carrier *splits* its queue before the first Thread of its next turn, and only once.
-  Until the older part is gone, thieves take turns between that and up to 128 later Threads at once. If those spin for older ones, all takes up to three times as long. So after a shorter wait the order stays.
+- What has been held back is still in the way then. So if a VM has warmed up for that backlog, a carrier *splits* its queue before the first Thread of its next turn, and only once.
+  Until the older part is gone, thieves take turns between that and up to 128 later Threads at once.
 
-Babel with a Thread for each file saves about a third of its time and memory on four cores. On one or two it gains little.
+Babel with a Thread for each file saves 15 to 30% of its time on four cores, depending on the machine, and up to a third of its memory. On one or two it gains little.
 The price is that the last Thread starts later, and more so in a longer queue. That is the total time of a race that it wins. With 32 that run Prettier, without and with the rule:
 
 | | One core | Four cores |
@@ -161,8 +161,14 @@ The price is that the last Thread starts later, and more so in a longer queue. T
 | The last has started, if none ends | 0.3 s, 3.1 s | 0.2 s, 1.2 s |
 | All have met at a spinning barrier after the job | 9.2 s, 11.7 s | 2.5 s, 4.2 s |
 
-Requests that come while VMs are being added for 256 of them take about 100 ms on four cores. Without the rule they take longer at first, and 10 to 80 ms after two seconds.
+Three more cases are over twice as slow as without the rule:
+
+- Requests that come two seconds into 256 such Threads take about 100 ms on four cores, while VMs are being added. Without the rule that is over by then, and they take 10 to 80 ms.
+- If a timer starts 64 Threads that spin for 300 short older ones, all takes up to 2.7 times as long on one core and 3.5 times on four. Starting 64 that never end takes about three times as long while a timer starts short ones.
+- A Thread that is started for a signal, `fs.watch()` or the output of a child process waits like the last of the batch.
+
 To wait also while Threads keep ending halves the time of Babel on one core, but made Threads that spin for each other up to ten times slower. Always letting requests pass the queue did the same to those that spin for older ones.
+To split only after a wait of 100 ms helps those, but left an earlier request behind the whole batch for seconds.
 
 The JIT can also make short requests to an overloaded server wait longer. Unless it warms up for a backlog, `watch()` replaces a carrier once one Thread has run for 100 ms. Jobs that end just before that get no further carriers, so others queue behind them.
 With Fastify on four cores and 32 long requests at a time, the median of a short one was 323 ms, and 80 ms if the long ones did more work. A lower limit only moves the case to shorter jobs.

@@ -930,7 +930,7 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
 }
 
 // Whether a VM is warming up on each core. See "Backlogs" in Threads.md.
-COLD bool ThreadCarrierPool::updateWarmUps(MonotonicTime now, Seconds sinceLastLook)
+COLD bool ThreadCarrierPool::updateWarmUps(MonotonicTime now)
 {
     constexpr unsigned fewestCopies = 50;
     constexpr unsigned mostSlicesToWait = 500;
@@ -951,7 +951,6 @@ COLD bool ThreadCarrierPool::updateWarmUps(MonotonicTime now, Seconds sinceLastL
     }
     if (bool hasQueue = unstarted > width(); hasQueue != m_hasQueue) {
         m_hasQueue = hasQueue;
-        m_timeHeldBack = 0_s;
         m_startOfWaitForWarmUps = now;
     }
 
@@ -964,9 +963,7 @@ COLD bool ThreadCarrierPool::updateWarmUps(MonotonicTime now, Seconds sinceLastL
             && !(carrier->m_inbox.load() & (ThreadCarrier::isIdleBit | ThreadCarrier::isInEventLoopBit)) && !(carrier->m_isStuck && carrier->isInBlockingCall());
         count += carrier->m_warmsUpForBacklog;
     }
-    if (count >= width())
-        m_timeHeldBack += std::min(sinceLastLook, slicesUntilOverdue * slice);
-    if (bool hasHeldBack = m_timeHeldBack > slicesUntilOverdueIfThreadsEnd * slice; hasHeldBack != m_hasHeldBackQueue)
+    if (bool hasHeldBack = count || (m_hasHeldBackQueue && m_hasQueue); hasHeldBack != m_hasHeldBackQueue)
         m_hasHeldBackQueue = hasHeldBack;
     // A program can make new functions without end.
     return count >= width() && now - m_startOfWaitForWarmUps < mostSlicesToWait * slice;
@@ -1116,7 +1113,7 @@ void ThreadCarrierPool::runMonitor()
         MonotonicTime now = MonotonicTime::now();
         MonotonicTime next = std::min(m_scheduler.askRootToLookAtFailures(now, m_isActive.load()), m_scheduler.deferredErrors().timeToLook());
         bool isBusy = m_lookouts.load() & ~monitorLooksBit;
-        bool waitsForWarmUps = threadsUseJIT() && updateWarmUps(now, now - timeOfLastLook);
+        bool waitsForWarmUps = threadsUseJIT() && updateWarmUps(now);
         bool isAnyEngrossed = false;
         bool isAnyStuckOutsideLoop = false;
         for (ThreadCarrier* carrier : carriers()) {
