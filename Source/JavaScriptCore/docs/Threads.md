@@ -154,20 +154,25 @@ How Threads are started would not tell: a bundler starts one whenever it has rea
 - What is queued on a carrier that neither is the starter nor works off the backlog is *left behind*. Thieves prefer it, and it still becomes overdue, after a second and one at a time.
 - The first 16 Threads that are started after some input, or in a timer's turn, are *urgent* if the first finds a queue, which holds up to 128 such. They get three of four turns on the carriers that run anyway, and at most three pass the oldest of their queue. If none has been taken for 20 ms, the first is overdue,
   unless more than 64 wait or no other is ahead. They go first for as long again as the backlog has lasted, up to two seconds.
+- What is started behind those 16, until the next such event or an empty queue, is the event's *remainder*. A carrier gives half of its time to one remainder after another, a new one first, and half to the older Threads, with which a new carrier begins.
+  So a request waits in proportion to its own work, not to the length of the queue. A remainder is never overdue, since it may be a whole build. Each of its Threads costs about 0.1 µs more.
 
-Any other Thread waits for all that are ahead of it, so a rare request does too if it starts more than 16, or if others start 16 while it awaits something. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
+Any other Thread waits for all that are ahead of it. A request that awaits something waits for those that others start meanwhile. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
 Threads that each take longer than that still get a VM each, and so may those of several starters.
 
-What loses by it is a rare request to an overloaded process, and a Thread behind others that never end. The first row and the last have to be fixed before the JIT is the default.
+What loses by it is a rare request to an overloaded process, and a Thread behind others that never end. The last row has to be fixed before the JIT is the default.
 
 | What waits | Without backlogs | With |
 | --- | --- | --- |
-| A rare Fastify request that starts 20 Threads behind 256 jobs: the median, and the slowest | 27 ms, 1.2 s | 1,190 ms, 4.6 s |
+| A rare Fastify request that starts 20 Threads behind 256 jobs: the median, and the slowest | 20 ms, 1.4 s | 55 ms, 0.7 s |
 | A rare request beside 8 long ones, in the first 5 s of load | 82 ms | 303 ms |
 | The last of 64 busy Threads that never end, on one core, and on four | 0.5 s, 0.55 s | 6.7 s, 1.8 s |
 
 Beside 32 long requests the second takes up to 1.2 s. A short Thread that neither input nor a timer has started can wait for seconds. A limit of 1 to 3 s on every wait made a build on one core twice as slow.
-A build during steady input is as slow as without backlogs. A queue that a timer refills gets further VMs until its first Threads have all started: 8 on one core, for a queue of 24.
+A build during steady input is as slow as without backlogs, and input every 300 ms can double its time and memory on one core. A queue that a timer refills gets further VMs until its first Threads have all started: 8 on one core, for a queue of 24.
+
+The JIT can also make short requests to an overloaded server wait longer. Outside a backlog, `watch()` replaces a carrier once one Thread has run for 100 ms. Jobs that end just before that get no further carriers, so others queue behind them.
+With Fastify on four cores and 32 long requests at a time, the median of a short one was 323 ms, and 80 ms if the long ones did more work. A lower limit only moves the case to shorter jobs.
 
 ### What Threads of one carrier still share
 
