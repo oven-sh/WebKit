@@ -44,8 +44,12 @@ function testNames(place, key, isCrowded) {
     }
 
     // Some of these need new storage.
-    for (const fillers of [5, 6, 10, 14, 22, 38])
-        check(`(${place} = 5, ${place} + o.filler${fillers - 1})`, { base: () => fill({ }, fillers), key, crowd, before: 4 + fillers, change: Object.preventExtensions, after: NaN, isCached: !crowd || tier < 3 });
+    for (const fillers of [5, 6, 10, 14, 22, 38]) {
+        // In batches, because two of the stores of fill() can have the same places in the table as this one.
+        let batch = [];
+        const base = () => batch.pop() ?? (batch = Array.from({ length: 64 }, () => fill({ }, fillers))).pop();
+        check(`(${place} = 5, ${place} + o.filler${fillers - 1})`, { base, key, crowd, before: 4 + fillers, change: Object.preventExtensions, after: NaN, isCached: !crowd || tier < 3 });
+    }
 }
 
 function testOthers() {
