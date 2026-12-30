@@ -216,7 +216,11 @@ ALWAYS_INLINE bool SoloMarker::isEnabledFor(SlotVisitor& visitor)
 
 bool SoloMarker::canDrain(SlotVisitor& visitor)
 {
-    return isEnabledFor(visitor) && visitor.collector().marksAlone(visitor);
+    // A large table that keeps changing is visited in each round. The faster that goes, the more rounds it takes until the program
+    // leaves the table alone for long enough. Few other collections take that many.
+    constexpr unsigned maximumRounds = 16;
+    // The number can only be read where no other thread conducts.
+    return isEnabledFor(visitor) && visitor.collector().marksAlone(visitor) && (threadsEnabled() || visitor.collector().numberOfRounds() <= maximumRounds);
 }
 
 void SoloMarker::flushBytes()

@@ -276,9 +276,9 @@ function makeSpacesOfInvalidations({ setAwake, withMeetings, callWithMeetings, t
 
     function search(program, counts)
     {
-        // Code that exits in the warm-up takes longer to settle.
+        // Code that exits in the warm-up takes longer to settle. And a last call that is the first to enter the tier, in a loop, has not begun in it.
         let alone = run(program, manyGaps);
-        while (program.calls < (alone.lastCallInTier ? 1000 : 50000) && alone.endedInTier === false)
+        while (program.calls < (alone.lastCallInTier ? 1000 : 50000) && (alone.endedInTier === false || alone.beganInTier === false && !alone.lastCallInTier))
             alone = run(program = { ...program, calls: program.calls * 7 }, manyGaps);
         // Some never does, and is thrown away again and again.
         const hasReachedTier = alone.lastCallInTier;
