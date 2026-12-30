@@ -377,7 +377,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 
 - `accessCaseWithThreads()` is the table of cases. `InlineCacheCompiler::CaseWithThreads` emits those that have a form for threads. All tiers use handlers. They get at objects through `ThreadsAccess` and `ElementAssembler`, and take no lock by themselves.
 - A handler's code depends only on `shapeOfHandlerWithThreads()`, and is [shared](#shared-code). Those of custom and intrinsic getters and of custom values belong to a VM.
-- A custom setter may rely on the lock of its receiver. So the slow operation calls that of a custom accessor, and its case only saves the lookup. Of the custom values only the `ErrorSettings` are cached, and need no lock.
+- The setter of a custom accessor is called behind a store fence and without a lock, as in compiled code. Those of `Iterator.prototype` are not cached. Of the custom values only the `ErrorSettings` are cached, and need no lock.
 - A site has one slow operation for good, in `RepatchWithThreads.cpp`. That notes the structures of the chain before the access (`PrototypeChainSnapshot`), and makes a case only if they are the same afterwards.
   It drops the cases of changed prototypes when it adds one.
 - What `globalThis` lacks or inherits goes by the structure of the global object. So that becomes a dictionary before it gets another variable.

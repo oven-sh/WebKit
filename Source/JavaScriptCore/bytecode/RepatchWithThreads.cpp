@@ -23,6 +23,7 @@
 #include "JITOperations.h"
 #include "JSCInlines.h"
 #include "JSGlobalProxy.h"
+#include "JSIteratorPrototype.h"
 #include "JSModuleNamespaceObject.h"
 #include "LLIntThreads.h"
 #include "MegamorphicCacheWithThreads.h"
@@ -769,7 +770,10 @@ void AccessWithThreads::learnSetter(const PrototypeChainSnapshot& chain, Cacheab
         return cannotCache();
     if (slot.isCustomAccessor() && std::ranges::any_of(chain.links().first(depth + 1), [](auto& link) { return link.structure->typeInfo().overridesPut(); }))
         return cannotCache();
-    // Its case saves little, and leaves most places to others.
+    // These look the property up again, and would throw if another thread had just given the receiver a read-only one.
+    if (isCustom && holder->classInfo() == JSIteratorPrototype::info())
+        return cannotCache();
+    // Its case has code of its own, and leaves most places to others.
     if (slot.isCustomAccessor() && numberOfCasesToKeep() >= Options::maxAccessVariantListSize() / 4)
         return cannotCache();
     if (isValidOffset(offset)) {
@@ -862,13 +866,11 @@ void AccessWithThreads::learnStoreToGlobalObject(const PrototypeChainSnapshot& c
     addCase(AccessCase::createReplace(m_vm, m_codeBlock, name, slot.cachedOffset(), chain[0].structure, /* viaGlobalProxy */ true));
 }
 
-// The code of a case neither grows the storage of an array nor calls the setter of a custom accessor, which may rely on the lock
-// that the caller has. The case still saves the lookup.
+// The code of a case does not grow the storage of an array. The case still saves the lookup.
 ALWAYS_INLINE bool AccessWithThreads::tryPutByCase(JSObject* base, CacheableIdentifier name, JSValue value, PutPropertySlot& slot)
 {
-    auto type = isJSArray(base) ? AccessCase::Transition : AccessCase::CustomAccessorSetter;
     auto matches = [&](AccessCase* accessCase) {
-        return accessCase && accessCase->type() == type && accessCase->structureID() == base->structureID() && accessCase->uid() == name.uid();
+        return accessCase && accessCase->type() == AccessCase::Transition && accessCase->structureID() == base->structureID() && accessCase->uid() == name.uid();
     };
     auto* handler = m_cache.firstHandler();
     while (handler && !matches(handler->accessCase()))
@@ -878,23 +880,7 @@ ALWAYS_INLINE bool AccessWithThreads::tryPutByCase(JSObject* base, CacheableIden
     AccessCase& accessCase = *handler->accessCase();
     if (accessCase.usesPolyProto() || !accessCase.couldStillSucceed())
         return false;
-    if (type == AccessCase::Transition) {
-        base->putDirect(m_vm, name, value, slot);
-        return true;
-    }
-
-    auto* chain = accessCase.polyProtoAccessChain();
-    JSObject* holder = chain ? asObject(chain->knownPrototypes().last().object) : base;
-    PutValueFunc setter = accessCase.as<GetterSetterAccessCase>().customAccessor().retaggedPtr<CFunctionPtrTag, PutValueFunc::Ptr>();
-    if (PropertyOffset offset = accessCase.offset(); isValidOffset(offset)) {
-        WTF::loadLoadFence();
-        JSValue custom = chain ? tryLoadPropertyOfStructure(holder, chain->knownPrototypes().last().structureID, offset) : base->getDirect(offset);
-        if (!custom || uncheckedDowncast<CustomGetterSetter>(custom.asCell())->setter() != setter)
-            return false;
-    }
-    // To a test this is a hit.
-    --m_vm.groupMember()->missesOfInlineCaches;
-    setter(holder->realm(), JSValue::encode(base), JSValue::encode(value), PropertyName(name));
+    base->putDirect(m_vm, name, value, slot);
     return true;
 }
 
@@ -923,7 +909,7 @@ void AccessWithThreads::put(JSValue base, CacheableIdentifier name, JSValue valu
         asObject(base)->setPrivateField(m_globalObject, name, value, slot);
     else if (isDirectPut())
         CommonSlowPaths::putDirectWithReify(m_vm, m_globalObject, asObject(base), name, value, slot);
-    else if (learns || !base.isObject() || !tryPutByCase(asObject(base), name, value, slot))
+    else if (learns || !isJSArray(base) || !tryPutByCase(asObject(base), name, value, slot))
         base.putInline(m_globalObject, name, value, slot);
     RETURN_IF_EXCEPTION(scope, void());
     if (!learns)
