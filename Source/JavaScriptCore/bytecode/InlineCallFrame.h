@@ -261,12 +261,13 @@ inline CodeBlock* baselineCodeBlockForInlineCallFrame(InlineCallFrame* inlineCal
     return inlineCallFrame->baselineCodeBlock.get();
 }
 
-inline BytecodeIndex outermostBytecodeIndex(const CodeOrigin& codeOrigin)
+// Stands for one inlined copy of a site in the exit profile of the outermost function. For an inlined site it is a hash, and no instruction is there.
+inline BytecodeIndex indexOfCopyInExitProfile(const CodeOrigin& codeOrigin)
 {
-    const CodeOrigin* current = &codeOrigin;
-    while (auto* inlineCallFrame = current->inlineCallFrame())
-        current = &inlineCallFrame->directCaller;
-    return current->bytecodeIndex();
+    BytecodeIndex result = codeOrigin.bytecodeIndex();
+    for (auto* frame = codeOrigin.inlineCallFrame(); frame; frame = frame->directCaller.inlineCallFrame())
+        result = BytecodeIndex(WTF::pairIntHash(result.asBits(), frame->directCaller.bytecodeIndex().asBits()) >> 8);
+    return result;
 }
 
 inline CodeBlock* baselineCodeBlockForOriginAndBaselineCodeBlock(const CodeOrigin& codeOrigin, CodeBlock* baselineCodeBlock)

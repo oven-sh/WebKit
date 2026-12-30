@@ -250,7 +250,8 @@ static void emitFindPlaces(CCallHelpers& jit, auto table, GPRReg object, GPRReg 
     using Cache = MegamorphicCacheWithThreads;
     using TrustedImm32 = CCallHelpers::TrustedImm32;
     jit.load32(CCallHelpers::Address(object, JSCell::structureIDOffset()), structureID);
-    jit.add32(structureID, uid, entry);
+    jit.mul32(TrustedImm32(Cache::hashMultiplier), uid, entry);
+    jit.xor32(structureID, entry);
     jit.mul32(TrustedImm32(Cache::hashMultiplier), entry, entry);
     jit.urshift32(TrustedImm32(32 - Cache::hashBits), entry);
     if (passesStore)

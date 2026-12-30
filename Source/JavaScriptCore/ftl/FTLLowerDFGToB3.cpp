@@ -13752,7 +13752,7 @@ IGNORE_CLANG_WARNINGS_END
 
                 storage = storageForTransition(
                     base, variant.offset(),
-                    variant.oldStructureForTransition(), variant.newStructure());
+                    variant.oldStructureForTransition(), variant.newStructure(), data.exitKind);
             }
 
             if (m_node->child2().useKind() == DoubleRepUse)
@@ -22846,7 +22846,7 @@ IGNORE_CLANG_WARNINGS_END
 
     LValue storageForTransition(
         LValue object, PropertyOffset offset,
-        Structure* previousStructure, Structure* nextStructure)
+        Structure* previousStructure, Structure* nextStructure, ExitKind exitKind)
     {
         if (isInlineOffset(offset))
             return object;
@@ -22869,7 +22869,7 @@ IGNORE_CLANG_WARNINGS_END
 
         if (isInWrite) {
             beginWrite(object);
-            speculate(BadCache, noValue(), nullptr, m_out.notEqual(m_out.load32(object, m_heaps.JSCell_structureID), weakStructureID(m_graph.registerStructure(previousStructure))));
+            speculate(exitKind, noValue(), nullptr, m_out.notEqual(m_out.load32(object, m_heaps.JSCell_structureID), weakStructureID(m_graph.registerStructure(previousStructure))));
             replacePropertyStorage(object, result, previousStructure->outOfLineCapacity());
         } else
             nukeStructureAndSetButterfly(result, object);

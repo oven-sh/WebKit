@@ -3687,7 +3687,7 @@ static DetailedExpectation expectationByNamesOfTextsForGuesses(Walker& walker, V
     };
     if (!textsAnswer(firstUsed))
         return { };
-    const bool isHandedToReader = isHandedToReaderOfCharactersInLoop(walker, input);
+    const bool isHandedToReader = program.usesThreads && isHandedToReaderOfCharactersInLoop(walker, input);
     if (!isHandedToReader && !turnsCallReaderOfCharactersForGuesses(walker, walker.currentBodyIndex()))
         return { };
     std::span<const PropertyKeyID> names = walker.namesUsedOff(input);
@@ -5928,7 +5928,7 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
     bool hasEveryPrimitive = expectation.type && (types.at(expectation.type).primitives & Primitive::All) == Primitive::All;
     // What is left of an unknown value behind `!== undefined`, or a test of its truth, is no better known.
     constexpr auto kindsThatPassSuchTests = Primitive::String | Primitive::Symbol | Primitive::BigInt;
-    if (expectation.type && !hasEveryPrimitive && (types.at(expectation.type).primitives & kindsThatPassSuchTests) == kindsThatPassSuchTests) {
+    if (walker.program().usesThreads && expectation.type && !hasEveryPrimitive && (types.at(expectation.type).primitives & kindsThatPassSuchTests) == kindsThatPassSuchTests) {
         if (DetailedExpectation ofText = expectationByNamesOfTextsForGuesses(walker, input, findNameUsedOffValueForGuesses(walker.program(), index, input)); ofText.type)
             return ofText;
     }

@@ -1030,6 +1030,11 @@ bool JSObject::putInlineFastReplacingStaticPropertyIfNeeded(JSGlobalObject* glob
 
 bool JSObject::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned propertyName, JSValue value, bool shouldThrow)
 {
+    return JSC_CALL_WITH_COPY_FOR_THREADS(putByIndexImpl, cell, globalObject, propertyName, value, shouldThrow);
+}
+
+ALWAYS_INLINE bool JSObject::putByIndexImpl(JSCell* cell, JSGlobalObject* globalObject, unsigned propertyName, JSValue value, bool shouldThrow)
+{
     CellLocker threadLocker { cell };
     VM& vm = globalObject->vm();
     JSObject* thisObject = uncheckedDowncast<JSObject>(cell);
@@ -4094,6 +4099,11 @@ ALWAYS_INLINE static bool canDoFastPutDirectIndex(JSObject* object)
 
 // https://tc39.es/ecma262/#sec-ordinarydefineownproperty
 bool JSObject::defineOwnIndexedProperty(JSGlobalObject* globalObject, unsigned index, const PropertyDescriptor& descriptor, bool throwException)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(defineOwnIndexedPropertyImpl, globalObject, index, std::cref(descriptor), throwException);
+}
+
+ALWAYS_INLINE bool JSObject::defineOwnIndexedPropertyImpl(JSGlobalObject* globalObject, unsigned index, const PropertyDescriptor& descriptor, bool throwException)
 {
     CellLocker threadLocker { this };
     VM& vm = globalObject->vm();
