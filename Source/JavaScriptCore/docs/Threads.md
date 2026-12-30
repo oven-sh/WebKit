@@ -145,7 +145,7 @@ That holds whether or not Threads are kept apart.
 
 Waiting in that queue is bad for a request, so there is no backlog during *steady input* (`Client::versionOfInput()`). Each look of the monitor that finds new input, after one that found a queue or while the input is steady, adds 100 ms to a level
 that drains in real time and holds a second at most. Above 400 ms the input is steady, and it counts as that until the Threads from that time have left their starter's queue, which may be for that of a thief. In Bun, input is data or a connection on any socket, or data from a streamed pipe or terminal.
-Reads through `node:fs` do not count, nor does the output of a child process. An embedder that cannot tell has no backlogs (`Client::mayAnswerRequests()`).
+So is a signal, or an event of a file watcher, after a second without any. Reads through `node:fs` do not count, nor does the output of a child process. An embedder that cannot tell has no backlogs (`Client::mayAnswerRequests()`).
 How Threads are started would not tell: a bundler starts one whenever it has read a file, as a server does for each request.
 
 - **Credit.** Any other carrier *works off* the backlog while it runs and has credit. Each function that it copies in a Thread's first second adds a time slice, up to 100 ms. Taking the next Thread, after one has ended
@@ -170,9 +170,16 @@ What loses by it is a rare request to an overloaded process, and a Thread behind
 | A rare request beside 8 long ones, in the first 5 s of load | 82 ms | 303 ms |
 | The last of 64 busy Threads that never end, on one core, and on four | 0.5 s, 0.55 s | 2 s, 1 s |
 | The same while a timer keeps starting Threads that do end | 0.9 s, 0.5 s | 7 s, 3 s |
-| 64 Threads of a timer that spin until 300 older jobs have run, on four cores | 0.6 s | 3.8 s |
+| 64 Threads of a timer that spin until 300 older jobs have run, on one core, and on four | 1.8 s, 0.6 s | 30 s, 3.4 s |
+| The same with `Atomics.wait()` | 1.8 s, 0.5 s | 1.8 s, 0.5 s |
+| 64 Threads of which every other ends at once and the rest spin at a barrier, on one core, and on four | 0.8 s, 0.6 s | 8.4 s, 2 s |
+| The same with `Atomics.wait()` | 51 ms, 18 ms | 53 ms, 19 ms |
+| A request that starts 64 Threads behind 32 that run Prettier, on one core, and on four | 80 ms, 25 ms | 1 s, 0.2 s |
+| The last of those 32 if none ends, as in a race that it wins, on one core, and on four | 0.3 s, 0.2 s | 2.9 s, 2 s |
+| The last of 16 Threads that keep calling functions that are new to their VM, on four cores | 0.1 s | 2.2 s |
 
-A request that starts 64 Threads every 70 ms behind two batches at a time has a median of up to nine times that without backlogs, after its first 5 s. That has to be fixed before the JIT is the default.
+A request that starts 64 Threads every 70 ms behind two batches at a time has a median of 0.6 s instead of 0.2 s after the first 5 s, and anything from 0.1 to 1.2 s in a single run of either.
+If it comes every 100 or 300 ms, the slowest can take several seconds, and on a busy machine so can most of those in the first 5 s. The batches end sooner in return.
 
 Spinning Threads that pass those they wait for take the cores from them. All 16 urgent ones can, which on one core makes 2 s of work take 30 s. A remainder doubles the time, or triples it if Threads share carriers. `Atomics.wait()` does not have this cost.
 
