@@ -83,7 +83,7 @@ void SpeculativeJIT::compileToDecimal(Node* node)
     }
     case UntypedUse: {
         JSValueOperand value(this, node->child1());
-        callDecimalOperation(node, operationToDecimal, LinkableConstant::globalObject(*this, node), value.gpr());
+        callDecimalOperation(node, operationToDecimal, LinkableConstant::globalObject(*this, node), value.gpr(), TrustedImm32(node->origin.wasHoisted));
         return;
     }
     default:
