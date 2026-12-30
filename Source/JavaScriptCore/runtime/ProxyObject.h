@@ -317,7 +317,9 @@ class AllPropertiesLocker : public ThreadLocker {
 public:
     ALWAYS_INLINE explicit AllPropertiesLocker(const JSCell* cell)
     {
-        if (threadsEnabled() && cell) [[unlikely]] {
+        if (threadsEnabled()) [[unlikely]] {
+            if (!cell)
+                return;
             if (TypeInfo::hasStaticPropertyTable(cell->inlineTypeFlags()) && hasPropertyToCreate(asObject(const_cast<JSCell*>(cell))))
                 lockCellWith<ThreadLocks::lockCellUnlessHeld>(cell);
             else
@@ -326,7 +328,7 @@ public:
     }
 
 private:
-    static bool hasPropertyToCreate(JSObject*);
+    JSC_THREADS_CALL static bool hasPropertyToCreate(JSObject*);
 };
 
 } // namespace JSC
