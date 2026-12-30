@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--jsThreadCarriers=3")
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--jsThreadCarriers=4")
 load("./resources/harness.js", "caller relative");
 load("./resources/tiers.js", "caller relative");
 
@@ -20,7 +20,17 @@ for (const flags of allFlags) {
             search(subject);
     });
 }
-while (Atomics.load(state, "started") < allFlags.length) { }
+// Dense searches at the end of one subject say nothing about the start of the next.
+new Thread(() => {
+    "word ".repeat(20000).match(/\w+/g);
+    const regExp = /a*a*a*c|x/y;
+    Atomics.add(state, "started", 1);
+    for (;;) {
+        regExp.lastIndex = 1;
+        regExp.exec(subject);
+    }
+});
+while (Atomics.load(state, "started") <= allFlags.length) { }
 if (state.error) {
     print(state.error);
     $vm.abort();
