@@ -27,6 +27,7 @@
 
 #include "JSPropertyNameEnumerator.h"
 #include "StructureCreateInlines.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 
 #if ENABLE(AOT)
@@ -47,7 +48,7 @@ JS_EXPORT_PRIVATE StructureChain* prototypeChainThatDeterminesPropertyNames(VM&,
 // A hash that changes when a poly proto prototype gets another prototype and then its old one back, which the structures do not show.
 JS_EXPORT_PRIVATE uintptr_t versionOfPolyProtosAbove(JSObject* base);
 // A read without the lock can have given the new value of a prototype's property before the prototype has the structure with the property's new attributes.
-JS_EXPORT_PRIVATE JSC_THREADS_CALL void waitForAttributeChangesAbove(VM&, JSObject* base);
+JS_EXPORT_PRIVATE JSC_THREADS_CALL void waitForAttributeChangesAbove(JSObject* base);
 
 inline JSPropertyNameEnumerator* propertyNameEnumerator(JSGlobalObject* globalObject, JSObject* base)
 {
@@ -63,14 +64,17 @@ inline JSPropertyNameEnumerator* propertyNameEnumerator(JSGlobalObject* globalOb
         if (enumeratorAndFlag) {
             if (!(enumeratorAndFlag & StructureRareData::cachedPropertyNameEnumeratorIsValidatedViaTraversingFlag))
                 return std::bit_cast<JSPropertyNameEnumerator*>(enumeratorAndFlag);
-            if (threadsEnabled()) [[unlikely]]
-                waitForAttributeChangesAbove(vm, base);
             StructureChain* chain = structure->prototypeChain(vm, globalObject, base); // Refresh cached structure chain.
             subscriptionFence();
             if (auto* enumerator = structure->cachedPropertyNameEnumerator()) {
+                if (!threadsEnabled()) [[likely]]
+                    return enumerator;
+                // The count before the structures: a change that is over has left its structure.
+                WTF::loadLoadFence();
+                if (vm.group()->numberOfAttributeChangesOfPrototypes.load(std::memory_order_acquire)) [[unlikely]]
+                    waitForAttributeChangesAbove(base);
                 // Another thread may have replaced both in between.
-                subscriptionFence();
-                if (!threadsEnabled() || structure->prototypeChain(vm, globalObject, base) == chain)
+                if (structure->prototypeChain(vm, globalObject, base) == chain)
                     return enumerator;
             }
         }

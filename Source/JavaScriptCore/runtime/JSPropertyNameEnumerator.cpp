@@ -138,12 +138,8 @@ uintptr_t versionOfPolyProtosAbove(JSObject* base)
     return version;
 }
 
-void waitForAttributeChangesAbove(VM& vm, JSObject* base)
+void waitForAttributeChangesAbove(JSObject* base)
 {
-    // The count before the structures: a change that is over has left its structure.
-    WTF::loadLoadFence();
-    if (!vm.group()->numberOfAttributeChanges.load(std::memory_order_acquire)) [[likely]]
-        return;
     for (JSObject* object = base; (object = object->getPrototypeDirect().getObject());)
         SharedCellLocker threadLocker { targetToLock(object) };
 }

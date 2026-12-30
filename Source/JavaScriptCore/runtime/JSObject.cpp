@@ -3958,16 +3958,23 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         }
         if (newStructure->maxOffset() != structure->maxOffset())
             newOffset = newStructure->maxOffset();
-        // For tryAtomicOnKnownSlot() and, on any prototype, waitForAttributeChangesAbove(). Nobody else reads the new slot yet.
+        // For tryAtomicOnKnownSlot() and waitForAttributeChangesAbove(). Nobody else reads the new slot yet.
         const bool isAnnounced = threadsUseJIT() && newOffset == offset;
+        // An object that becomes a prototype meanwhile waits for this thread's lock in didBecomePrototype().
+        const bool isAnnouncedForPrototype = isAnnounced && mayBePrototype();
         if (isAnnounced) {
             vm.group()->numberOfAttributeChanges.fetch_add(1);
+            if (isAnnouncedForPrototype)
+                vm.group()->numberOfAttributeChangesOfPrototypes.fetch_add(1);
             WTF::storeStoreFence();
         }
         store(newStructure->maxOffset());
         setStructure(vm, newStructure);
-        if (isAnnounced)
+        if (isAnnounced) {
             vm.group()->numberOfAttributeChanges.fetch_sub(1);
+            if (isAnnouncedForPrototype)
+                vm.group()->numberOfAttributeChangesOfPrototypes.fetch_sub(1);
+        }
     }
     if (newOffset != offset)
         RetiredSlots::add(vm, this, offset);
