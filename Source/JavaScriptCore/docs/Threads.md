@@ -498,7 +498,7 @@ So in a compiled program, and with the DFG, a thread that keeps finding another'
   that only a plain flag has told it of. The word in the object is one more stripe, for values that are not numbers and for VMs that have none.
 - The stripes are entered in the group's table, and then the object gets its per-cell bit, under its lock. Each store tests that bit. One that found it clear began before any stamped store, and may count as
   older than those. If it lands on a stamped word, it counts as the next after that one.
-- A thread that finds after 4096 stores that it has been alone goes back to the word, until threads meet again.
+- On x86-64, a thread that finds after 4096 stores that it has been alone goes back to the word, until threads meet again.
 - The end of each collection puts the newest value back into the word and frees the stripes. No thread can stop while it has their address.
 
 Each thread matches with its own copy of a `RegExp` cell (`forCurrentThread()`). The stubs need that only for bytecode: they take an atom, or code of the image, from the original.
