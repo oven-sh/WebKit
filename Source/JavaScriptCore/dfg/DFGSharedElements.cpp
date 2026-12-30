@@ -406,6 +406,20 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationHoldAndOverwriteElement, size_t, (VM*
     return tryStore();
 }
 
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationTryHoldElements, size_t, (VM* vm, JSObject* array, Butterfly* butterfly, uint32_t slotAndShape))
+{
+    assumeThreadsEnabledIs<true>();
+    unsigned slot = slotAndShape >> 8;
+    // A loop that keeps coming here with short arrays is better off without holds, so it has to exit now and then.
+    static thread_local unsigned shortArrays;
+    if ((butterfly->publicLength() < 256 && !(++shortArrays % 16)) || !LoopHolds::tryHoldVector(*vm, array, slot))
+        return false;
+    if ((array->indexingMode() & (IndexingShapeMask | CopyOnWrite)) != static_cast<IndexingType>(slotAndShape) || array->butterflyWithoutLock() != butterfly)
+        return false;
+    vm->heldVectors()[slot] = { butterfly, butterfly->publicLength() };
+    return true;
+}
+
 // The body must not allocate or lock, and the caller must have no holds. Unlike a SharedCellLocker alone, this gets the object a tag in time.
 static ALWAYS_INLINE bool readInOneStep([[maybe_unused]] VM& vm, JSObject* object, NOESCAPE const Invocable<bool()> auto& body)
 {
@@ -548,7 +562,7 @@ bool initializesNewArray(Node* node)
 
 bool mayFindUnfinishedAppend(Graph& graph, Node* node)
 {
-    return graph.usesThreads() && !graph.m_sharedHeap.readsOfNewArrays.contains(node);
+    return graph.usesThreads() && !graph.m_sharedHeap.readsOfNewArrays.contains(node) && !graph.m_sharedHeap.slotsOfHeldReads.contains(node);
 }
 
 bool mayFindConvertedElement(Graph& graph, Node* node)

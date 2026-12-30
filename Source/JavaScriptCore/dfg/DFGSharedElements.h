@@ -96,6 +96,7 @@ JSC_DECLARE_JIT_OPERATION(operationAccessSharedElements, EncodedJSValue, (JSGlob
 
 // Null if the object no longer has the shape, or its elements may move.
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationGetValidatedButterfly, Butterfly*, (JSObject*, uint32_t shape));
+JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationTryHoldElements, size_t, (VM*, JSObject*, Butterfly*, uint32_t slotAndShape));
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationWaitForChangeOfElements, void, (JSObject*));
 
 // For a store that has found no hold. Gives ExitKindUnset if it has stored, and otherwise OutOfBounds or UnstableButterfly.

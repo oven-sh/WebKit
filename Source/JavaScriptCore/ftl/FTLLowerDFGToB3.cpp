@@ -6967,8 +6967,56 @@ IGNORE_CLANG_WARNINGS_END
         RELEASE_ASSERT_NOT_REACHED();
     }
 
+    // Exits unless the array is held, and has the index.
+    NEVER_INLINE COMPILE_FOR_SIZE void holdIfReadIsHeld()
+    {
+        auto slot = m_graph.m_sharedHeap.slotsOfHeldReads.getOptional(m_node);
+        if (!slot)
+            return;
+        m_ftlState.jitCode->numberOfHolds = std::max<uint8_t>(m_ftlState.jitCode->numberOfHolds, *slot + 1);
+        std::array operands { m_vmValue, lowCell(m_graph.child(m_node, 0)), lowStorage(m_graph.child(m_node, 2)), lowInt32(m_graph.child(m_node, 1)) };
+        constexpr unsigned firstExitArgument = 4;
+        OSRExitDescriptor* descriptor = appendOSRExitDescriptor(noValue(), nullptr);
+        auto exitArguments = buildExitArguments(descriptor, m_origin.forExit, noValue());
+        PatchpointValue* patchpoint = m_out.patchpoint(Void);
+        for (LValue operand : operands)
+            patchpoint->appendSomeRegister(operand);
+        patchpoint->appendVectorWithRep(exitArguments, ValueRep::LateColdAny);
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+        patchpoint->numGPScratchRegisters = 1;
+        patchpoint->effects = Effects::forCheck();
+        patchpoint->setGenerator([slot = *slot, shape = toIndexingShape(m_node->arrayMode().type()), descriptor, state = &m_ftlState, origin = m_origin, nodeIndex = m_nodeIndexInGraph](CCallHelpers& jit, const StackmapGenerationParams& params) COMPILE_FOR_SIZE {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            GPRReg vmGPR = params[0].gpr();
+            GPRReg indexGPR = params[3].gpr();
+            auto isNotHeld = ElementAssembler::branchIfIndexIsNotHeld(jit, slot, vmGPR, indexGPR);
+            params.addLatePath([=, done = jit.label()](CCallHelpers& jit) COMPILE_FOR_SIZE {
+                AllowMacroScratchRegisterUsage allowScratch(jit);
+                GPRReg scratchGPR = params.gpScratch(0);
+                isNotHeld.link(&jit);
+                auto failed = ElementAssembler::holdVector(jit, slot, shape, vmGPR, params[1].gpr(), params[2].gpr(), scratchGPR);
+                auto isHeld = jit.label();
+                auto isOutOfBounds = ElementAssembler::branchIfIndexIsNotHeld(jit, slot, vmGPR, indexGPR);
+                // Another thread may just have appended the element.
+                Ordering::fenceLoads(jit);
+                jit.jump().linkTo(done, &jit);
+
+                failed.link(&jit);
+                RegisterSet live = registersLiveUpToExit(params, firstExitArgument);
+                live.merge(RegisterSet { vmGPR, indexGPR });
+                callOperation(state->vm(), live, jit, nullptr, operationTryHoldElements, scratchGPR, vmGPR, params[1].gpr(), params[2].gpr(), CCallHelpers::TrustedImm32(slot << 8 | shape));
+                jit.branchTest32(CCallHelpers::NonZero, scratchGPR).linkTo(isHeld, &jit);
+                descriptor->emitOSRExit(*state, LockedElements, origin, jit, params, nodeIndex, firstExitArgument);
+                isOutOfBounds.link(&jit);
+                descriptor->emitOSRExit(*state, OutOfBounds, origin, jit, params, nodeIndex, firstExitArgument);
+            });
+        });
+    }
+
     void compileGetByVal()
     {
+        if (m_graph.usesThreads()) [[unlikely]]
+            holdIfReadIsHeld();
         LValue result = compileGetByValImpl();
         ArrayMode arrayMode = m_node->arrayMode();
         TypedArrayType type = arrayMode.typedArrayType();
@@ -13510,8 +13558,11 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileCheckReload()
     {
-        auto bitsOf = [&](Edge edge) { return edge->hasDoubleResult() ? m_out.bitCast(lowDouble(edge), Int64) : lowJSValue(edge); };
-        speculate(FailedReload, noValue(), nullptr, m_out.notEqual(bitsOf(m_node->child1()), bitsOf(m_node->child2())));
+        bool areLengths = m_node->child1()->hasInt32Result() && m_node->child2()->hasInt32Result();
+        auto bitsOf = [&](Edge edge) { return areLengths ? lowInt32(edge, ManualOperandSpeculation) : edge->hasDoubleResult() ? m_out.bitCast(lowDouble(edge), Int64) : lowJSValue(edge); };
+        LValue differs = m_out.notEqual(bitsOf(m_node->child1()), bitsOf(m_node->child2()));
+        // The third child is 1 if both are from one place.
+        speculate(FailedReload, noValue(), nullptr, m_node->child3() ? m_out.bitAnd(differs, lowInt32(m_node->child3())) : differs);
     }
 
     void compileStripGoesOn()
