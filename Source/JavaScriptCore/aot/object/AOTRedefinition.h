@@ -16,8 +16,7 @@ class VM;
 
 namespace AOT {
 
-// Under the object's lock. Whether defining a value in place of this accessor stops the other threads to empty its slot, which lets go of
-// the lock. The definition on a prototype can stop them for another reason.
+// Under the object's lock. Whether defining a value in place of this accessor stops the other threads, which lets go of the lock.
 JS_EXPORT_PRIVATE bool replacingAccessorStopsOtherThreads(VM&, JSObject*, PropertyName);
 
 } } // namespace JSC::AOT

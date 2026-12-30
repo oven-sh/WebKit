@@ -758,6 +758,11 @@ static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, co
 
 bool replacingAccessorStopsOtherThreads(VM& vm, JSObject* cell, PropertyName name)
 {
+    if (vm.hasCompiledCode() && RuntimeHooks::isReadInPlaceByOtherThreads(vm, cell)) {
+        unsigned attributes = 0;
+        JSValue current = cell->getDirect(vm, name, attributes);
+        return current && current.isGetterSetter() && !(attributes & PropertyAttribute::DontDelete);
+    }
     Object* object = compiledObjectOrNull(cell);
     const FieldData* field = object ? object->fieldNamed(object->state(), name) : nullptr;
     return field && field->isAccessor() && !(object->attributesOf(*field) & PropertyAttribute::DontDelete) && emptyingSlotStopsOtherThreads(vm, *object, *field);

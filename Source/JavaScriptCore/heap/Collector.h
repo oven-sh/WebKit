@@ -133,6 +133,8 @@ public:
     // Whether no other thread marks or mutates. That lasts until the visitor donates, or its thread is done draining.
     bool marksAlone(const SlotVisitor&);
     bool marksAloneBesideMutators(const SlotVisitor&);
+    // Of constraints, in this collection.
+    unsigned numberOfRounds() const;
 
     bool hasStartedHelpers() const { return m_hasStartedHelpers.load(std::memory_order_relaxed); }
     // Between the two calls, a collection that starts its helpers lazily starts none: the thread that conducts it marks alone.
