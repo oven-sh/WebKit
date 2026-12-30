@@ -2002,7 +2002,7 @@ bool ByteCodeParser::isInLoop(CodeBlock* codeBlock, const ICStatusMap& caches, B
                 mark(0, instructions.size());
                 break;
             }
-            extractStoredJumpTargetsForInstruction(codeBlock, instruction, [&](int32_t distance) {
+            extractStoredJumpTargetsForInstruction(codeBlock, instruction, [&](int32_t distance) NEVER_INLINE {
                 if (distance < 0 && instructions.at(instruction.offset() + distance)->opcodeID() == op_loop_hint)
                     mark(instruction.offset() + distance, instruction.offset());
             });
