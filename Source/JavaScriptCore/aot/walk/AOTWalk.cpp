@@ -5456,7 +5456,7 @@ bool Walker::copy(const BodyValue& value)
         }
         if (draft.opcode == Opcode::Call && has(Mechanism::BuiltinCalls)) {
             nameMethodOfReceiverAsMade(*this, value, draft);
-            if (draft.methodOfReceiverAsMade() == Builtins::MapPrototypeGet)
+            if (draft.methodOfReceiverAsMade() == Builtins::MapPrototypeGet && program().usesThreads)
                 cutKeyAgainInRareLookup(*this, draft);
         }
         if ((draft.opcode == Opcode::CallList || draft.opcode == Opcode::ConstructList || draft.opcode == Opcode::SuperConstructList) && has(Mechanism::EscapeAnalysis))
