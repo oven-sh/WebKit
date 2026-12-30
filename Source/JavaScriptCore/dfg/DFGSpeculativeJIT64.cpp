@@ -6934,6 +6934,7 @@ void SpeculativeJIT::compile(Node* node)
     case MultiPutByOffset:
     case MultiDeleteByOffset:
     case FiatInt52:
+    case CheckNotBothDecimals:
     case CheckBadValue:
     case BottomValue:
     case PhantomNewObject:

@@ -816,6 +816,7 @@
 - enqueueJob
 - resizeAsyncFunctionGenerator
 - decimalLiteral
+- decimalOperator
 
 # JavaScriptCore: builtin function names
 - addDisposableResource

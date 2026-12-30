@@ -294,6 +294,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case Int52Rep:
     case BooleanToNumber:
     case FiatInt52:
+    case CheckNotBothDecimals:
     case MakeRope:
     case MakeAtomString:
     case StrCat:

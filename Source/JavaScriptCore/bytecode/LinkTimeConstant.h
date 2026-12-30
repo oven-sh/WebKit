@@ -163,6 +163,7 @@ class JSGlobalObject;
     v(enqueueJob, nullptr) \
     v(resizeAsyncFunctionGenerator, nullptr) \
     v(decimalLiteral, nullptr) \
+    v(decimalOperator, nullptr) \
 
 #define DECLARE_LINK_TIME_CONSTANT(name, code) name,
 enum class LinkTimeConstant : int32_t {
