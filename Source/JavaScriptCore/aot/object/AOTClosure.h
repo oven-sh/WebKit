@@ -83,6 +83,7 @@ public:
     void setNameProperty(VM&, JSString*, unsigned attributes);
 
 private:
+    static bool putImpl(JSCell*, JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
     static bool putByIndexImpl(JSCell*, JSGlobalObject*, unsigned, JSValue, bool shouldThrow);
 
     Closure(VM& vm, Structure* structure, NativeExecutable* executable, uint64_t entry)

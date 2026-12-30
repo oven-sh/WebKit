@@ -820,7 +820,7 @@ bool Closure::isBuiltinFunction() const
     return kind().isInRuntimeModule && ModuleTable(state().instance.tables()).isRuntimeFunction(function());
 }
 
-static bool canPutDirectly(VM& vm, Closure& closure, PropertyName name, const PutPropertySlot& slot)
+static ALWAYS_INLINE bool canPutDirectly(VM& vm, Closure& closure, PropertyName name, const PutPropertySlot& slot)
 {
     JSObject* above = closure.getPrototypeDirect().getObject();
     if (!above || (above->type() != CompiledClosureType && !isCompiledObject(above)) || slot.thisValue() != JSValue(&closure))
@@ -855,7 +855,7 @@ bool Closure::valueUnderIsHeardByNobody(UniquedStringImpl* uid) const
     return constructed && side == ClassSide::Static && classes.nobodyHearsOfValueUnder(*constructed, side, uid);
 }
 
-static bool tryReplaceStaticFieldOfClassObject(VM& vm, Closure& closure, PropertyName name, JSValue value, PutPropertySlot& slot)
+static ALWAYS_INLINE bool tryReplaceStaticFieldOfClassObject(VM& vm, Closure& closure, PropertyName name, JSValue value, PutPropertySlot& slot)
 {
     Structure* structure = closure.structure();
     if (structure->isDictionary() || structure->isImmutableProperty(name.uid()) || structure->hasFrozenElementsInPlace() || !closure.valueUnderIsHeardByNobody(name.uid()))
@@ -872,9 +872,19 @@ static bool tryReplaceStaticFieldOfClassObject(VM& vm, Closure& closure, Propert
 
 bool Closure::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot)
 {
-    CellLocker locker { cell };
-    VM& vm = globalObject->vm();
+    return JSC_CALL_WITH_COPY_FOR_THREADS(putImpl, cell, globalObject, name, value, std::ref(slot));
+}
+
+ALWAYS_INLINE bool Closure::putImpl(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot)
+{
     Closure* closure = uncheckedDowncast<Closure>(cell);
+    // A store to another object should not back off for this one. Only the lazy properties of a function need more than a shared lock.
+    const JSCell* receiver = receiverToLock(slot, closure);
+    bool isOnlyRead = threadsEnabled() && receiver != cell && name != Identifiers::prototypeAtom() && name != Identifiers::nameAtom() && name != Identifiers::lengthAtom();
+    CellLocker locker { receiver };
+    CellLocker functionLocker { receiver == cell || isOnlyRead ? nullptr : cell };
+    SharedCellLocker holderLocker { isOnlyRead ? cell : nullptr };
+    VM& vm = globalObject->vm();
     if (slot.thisValue() == JSValue(closure) && closure->refusesOwnProperty(vm, name) && !closure->structure()->isImmutablePropertyForReader(name.uid())) [[unlikely]] {
         auto scope = DECLARE_THROW_SCOPE(vm);
         slot.disableCaching();

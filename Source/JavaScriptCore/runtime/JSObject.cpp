@@ -785,6 +785,15 @@ static NEVER_INLINE bool isUnlockedProxy(JSValue receiver)
     return receiver.inherits<ProxyObject>() && !ThreadLocks::holdsExclusively(ThreadLocks::wordOf(receiver.asCell()));
 }
 
+// The definition runs the getter. There is no result if another thread has meanwhile deleted the property or made it an accessor.
+static NEVER_INLINE std::optional<bool> tryReplaceCustomValueThroughProxy(JSGlobalObject* globalObject, JSObject* target, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
+{
+    CellWatch watch { globalObject->vm(), target, propertyName.uid() };
+    watch.markAsStore();
+    bool result = JSObject::definePropertyOnReceiver(globalObject, propertyName, value, slot);
+    return watch.mustStartOver() ? std::nullopt : std::optional { result };
+}
+
 ALWAYS_INLINE bool JSObject::putInlineSlowImpl(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
     const JSCell* lockedReceiver = receiverToLock(slot, this);
@@ -886,6 +895,11 @@ ALWAYS_INLINE bool JSObject::putInlineSlowImpl(JSGlobalObject* globalObject, Pro
             // (The two shortcuts below put on the receiver without asking. A receiver with immutable properties goes on to
             // definePropertyOnReceiver(), where its [[DefineOwnProperty]] decides.)
             if (attributes & PropertyAttribute::CustomValue) {
+                if (threadsEnabled() && obj == lockedReceiver && isThisValueAltered(slot, obj)) [[unlikely]] {
+                    auto result = tryReplaceCustomValueThroughProxy(globalObject, obj, propertyName, value, slot);
+                    RETURN_IF_EXCEPTION(scope, false);
+                    RELEASE_AND_RETURN(scope, result ? *result : putInlineSlow(globalObject, propertyName, value, slot));
+                }
                 if (!isThisValueAltered(slot, obj) && !obj->structure()->isImmutableProperty(propertyName.uid())) {
                     if (customSetter) {
                         // FIXME: We should only be caching these if we're not an uncacheable dictionary:
@@ -5473,6 +5487,8 @@ static NEVER_INLINE bool defineOwnNonIndexPropertyWithThreads(JSObject* object, 
         RETURN_IF_EXCEPTION(throwScope, false);
         if (hasStartedOver && descriptor.stores()) [[unlikely]] {
             // It comes after the other thread's change.
+            if ((!isCurrentDefined || slot.isAccessor()) && CellWatch::tryStartStoreOver(vm, object, propertyName))
+                return false;
             if (!isCurrentDefined)
                 descriptor = PropertyDescriptor::forAdding(descriptor.value());
             else if (slot.attributes() & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor)
@@ -5526,7 +5542,11 @@ static NEVER_INLINE bool defineOwnNonIndexPropertyWithThreads(JSObject* object, 
         bool result = false;
         throwScope.release();
         vm.group()->runWithOtherThreadsStopped(vm, [&] {
-            result = defineOwnNonIndexPropertyWithThreads(object, globalObject, propertyName, descriptor, throwException);
+            // A store that found no property comes after the thread that has added one since.
+            if (descriptor.adds() && !isCurrentDefined && object->getDirect(vm, propertyName))
+                result = ordinarySetWithOwnDescriptor(globalObject, object, propertyName, descriptor.value(), object, PropertyDescriptor(jsUndefined(), 0), throwException);
+            else
+                result = defineOwnNonIndexPropertyWithThreads(object, globalObject, propertyName, descriptor, throwException);
         });
         return result;
     }

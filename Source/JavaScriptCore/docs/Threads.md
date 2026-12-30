@@ -371,7 +371,8 @@ and uses them only if the object is then unlocked, has no other owner that can b
 deletions, which set the held bit, so it does not test the owner. An order word can change and change back, so a list with a compiled prototype in it is
 cached only after each object has been listed again under its own lock.
 
-A store whose receiver is a `Proxy` locks the object behind it before the lookup (`receiverToLock()`), as `assign()` does.
+A store whose receiver is a `Proxy` locks the object behind it before the lookup (`receiverToLock()`), as `assign()` does. So threads that call setters through proxies of one target contend for it, which makes them 2 to 3 times slower.
+The prototypes on the way, compiled ones too, are locked after the receiver and shared, with the exceptions under "Freezing and sealing".
 A native setter may lock the proxy too. That can back off (rule 2 of "Locks"), since class fields and compiled stores and deletions lock a proxy before its target.
 So a store that finds one takes that lock itself and looks again, from the last object on its way that has a `put()` of its own. If that is not the target, or the target is compiled, the setter can overwrite a definition.
 Other threads can see an `assign()` to a proxy half done if it reaches such a setter, or is compiled.
@@ -424,7 +425,8 @@ Any definition first reads the value of a custom property. `defineOwnNonIndexPro
 
 A store to a receiver finds a writable property and then defines only its value (`PropertyDescriptor::stores()`). For a configurable element it keeps the lock in between: the stop for a prototype and the lock of a global proxy come afterwards.
 It looks again, and so comes second, after it has run the getter of a custom value that another Thread has changed, after the stop for a compiled field that gets a value of another type,
-and after the one that moves the static fields of a compiled class. That stop also comes into a store that has found no property (`adds()`).
+and after the one that moves the static fields of a compiled class. That stop also comes into a store that has found no property (`adds()`), as does the one for a `length` on a typed array.
+A store through a proxy starts over if the target's custom value was deleted or became an accessor in its getter (`CellWatch::tryStartStoreOver()`).
 
 These races remain:
 
@@ -436,10 +438,14 @@ These races remain:
 - While the getter of a custom value runs for a definition, another thread's store is missed if a native setter takes it and leaves the property as it is.
 - A store can undo another thread's deletion or redefinition if its receiver passes definitions on, or is a proxy that lets go of the lock for a `getOwnPropertyDescriptor` or `defineProperty` trap or for the lookup of one.
   It can also be refused instead of calling a new setter.
+- A store can let go of its receiver for a prototype that it locks exclusively: a function for `name`, `length` and `prototype`, a compiled function that it is the first to reify,
+  and Bun's `require.extensions`. So can the first store that passes a compiled class, for the stop that moves its static fields (`ensureClassObject()`).
+  It can then be refused instead of calling a new setter, and a native setter further up can overwrite a definition.
 - The check after a `set` trap is a step of its own. It throws if another thread has made the property permanent and given it another read-only value or no setter.
   The stop after a store to a configurable element of a prototype makes that more likely, once in a realm.
-- A store through a proxy looks again only at the target after the getter of a custom value or the callback of a lazy static property. The same goes for the stop for a compiled field if `hasNoTraps()` fails for a handler:
-  it has `undefined` or `null` as its `getOwnPropertyDescriptor` or `defineProperty`, or is or inherits from a proxy or a global object.
+- A store through a proxy looks again only at the target after the callback of a lazy static property, and after the stop for a `length` on a typed array that inherits none.
+  The same goes for the stop for a compiled field if `hasNoTraps()` fails for a handler:
+  it has `undefined` or `null` as its `getOwnPropertyDescriptor` or `defineProperty`, or is or inherits from a proxy, a global object or a restricted object. A restricted proxy has such a handler.
   If another thread has defined a setter, the store is refused. If it has deleted a property that hid an inherited setter or read-only property, the store adds that property again.
 
 ## Strings and symbols

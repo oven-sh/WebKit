@@ -36,6 +36,11 @@ public:
     // A trap has defined the property, so nothing was fitted. What checks its work must not allow for a change either.
     JSC_THREADS_CALL static void ignoreChangesOf(VM&, PropertyName);
 
+    // A store through a proxy uses its watch only to hear that the definition in which it ends has found it out of date.
+    void markAsStore();
+    bool mustStartOver() const;
+    static bool tryStartStoreOver(VM&, JSObject*, PropertyName);
+
     // For whoever deletes a property or changes its attributes, under the same hold of the object's lock. These do not let go of it.
     enum class Change : bool { Redefinition, Deletion };
     JSC_THREADS_CALL static void note(Change, JSObject*, PropertyName);

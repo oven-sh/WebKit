@@ -84,6 +84,8 @@ struct CellWatch::Record {
     const UniquedStringImpl* const ownName;
     std::optional<JSValue> ownReplacement;
     const UniquedStringImpl* ignoredName { nullptr };
+    bool isOfStore { false };
+    bool mustStartOver { false };
     Cell first;
     Record* older { nullptr };
 
@@ -99,12 +101,12 @@ namespace CellWatchInternal {
 // Of all Threads that this native thread carries, so they need not end in order.
 static constinit thread_local CellWatch::Record* s_newestWatch;
 
-static CellWatch::Record* watchOfCaller(VM& vm)
+static CellWatch::Record* watchOfCaller(VM& vm, bool isOfStore = false)
 {
     auto* watch = s_newestWatch;
     while (watch && !watch->isOfCurrentThread(vm))
         watch = watch->older;
-    return watch && watch->entryFrame == vm.topEntryFrame ? watch : nullptr;
+    return watch && watch->entryFrame == vm.topEntryFrame && watch->isOfStore == isOfStore ? watch : nullptr;
 }
 
 class alignas(64) WatchedCells {
@@ -218,6 +220,26 @@ bool CellWatch::explainsAbsence(VM& vm, uint32_t index)
 {
     Record* watch = CellWatchInternal::watchOfCaller(vm);
     return watch && !watch->isExtended() && watch->lastChangeOf(index) == Change::Deletion;
+}
+
+void CellWatch::markAsStore()
+{
+    m_record->isOfStore = true;
+}
+
+bool CellWatch::mustStartOver() const
+{
+    return m_record->mustStartOver;
+}
+
+bool CellWatch::tryStartStoreOver(VM& vm, JSObject* object, PropertyName name)
+{
+    constexpr bool isOfStore = true;
+    Record* watch = CellWatchInternal::watchOfCaller(vm, isOfStore);
+    if (!watch || watch->first.address != object || watch->ownName != name.uid())
+        return false;
+    watch->mustStartOver = true;
+    return true;
 }
 
 void CellWatch::ignoreChangesOf(VM& vm, PropertyName name)

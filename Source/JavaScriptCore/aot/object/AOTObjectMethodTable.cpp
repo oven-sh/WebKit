@@ -1811,8 +1811,23 @@ static NEVER_INLINE std::optional<bool> tryPutOtherTypeThroughProxy(Object* obje
 
 static NEVER_INLINE bool lockAndPutWithKnownField(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot, const FieldData* field, bool chainLetsStoresPass)
 {
-    CellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
-    return !refusesCurrentThread(globalObject, cell) && Object::putWithKnownFieldUnderLock(cell, globalObject, name, value, slot, field, chainLetsStoresPass);
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    Object* object = uncheckedDowncast<Object>(cell);
+    // A store to another object only reads this one, and must not back off for it.
+    const JSCell* receiver = receiverToLock(slot, object);
+    CellLocker locker { receiver == object ? object->cellToLock() : receiver };
+    SharedCellLocker holderLocker { receiver == object ? nullptr : object->cellToLock() };
+    bool isRefused = refusesCurrentThread(globalObject, cell);
+    EXCEPTION_ASSERT(!scope.exception() || isRefused);
+    if (isRefused) [[unlikely]]
+        return false;
+    if (field && slot.thisValue() != JSValue(object)) [[unlikely]] {
+        auto result = tryPutOtherTypeThroughProxy(object, globalObject, name, value, slot, *field);
+        EXCEPTION_ASSERT(!scope.exception() || result);
+        if (result)
+            return *result;
+    }
+    RELEASE_AND_RETURN(scope, Object::putWithKnownFieldUnderLock(cell, globalObject, name, value, slot, field, chainLetsStoresPass));
 }
 
 // A locker in the body would prevent its tail calls, and setters could recurse less deeply.
@@ -1829,12 +1844,6 @@ NEVER_INLINE bool Object::putWithKnownFieldUnderLock(JSCell* cell, JSGlobalObjec
     Object* object = uncheckedDowncast<Object>(cell);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    if (threadsEnabled() && field && slot.thisValue() != JSValue(object)) [[unlikely]] {
-        auto result = tryPutOtherTypeThroughProxy(object, globalObject, name, value, slot, *field);
-        EXCEPTION_ASSERT(!scope.exception() || result);
-        if (result)
-            return *result;
-    }
     if (field && object->orderWord() & orderWordHasFieldOutsideSlot && slot.thisValue() == JSValue(object)) {
         const FieldReturn* back = object->state().propertyCaches->findFieldReturn(object->structureID(), field->name);
         if (back && object->tryRepeat(vm, *back, value))
