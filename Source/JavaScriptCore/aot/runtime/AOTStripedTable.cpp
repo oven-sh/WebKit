@@ -399,6 +399,8 @@ struct alignas(64) Contention {
     bool hasSecondThread { false };
     uint32_t writes { 0 };
     std::atomic<double> endOfPause { 0 };
+    std::atomic<JSCell*> ownerOfPause { nullptr };
+    std::atomic<size_t> bytesAtPause { 0 };
 };
 
 // Stripes find a short string in a large table with fewer cache misses. That pays for them even without contention, once a thread has sought
@@ -909,13 +911,26 @@ bool StripedTable::tryStripe(VM& vm, JSCell* owner)
     return true;
 }
 
+// Zero for a small table. Takes no lock.
+static size_t bytesOfStorage(JSCell* owner)
+{
+    JSCell* storage = static_cast<JSOrderedHashTable<MapTraits>*>(owner)->storage();
+    return storage && storage->isPreciseAllocation() ? storage->preciseAllocation().cellSize() : 0;
+}
+
 NEVER_INLINE void StripedTable::noteContention(VM& vm, JSCell* owner, unsigned writes, bool isHeld)
 {
     auto& contention = StripedTableInternal::Contention::of(owner);
     if (!Options::contendedWritesToStripeMap() || Thread::currentSingleton().stack().contains(owner))
         return;
     MonotonicTime start = MonotonicTime::now();
-    if (start < MonotonicTime::fromRawSeconds(contention.endOfPause.load()) || !contention.lock.tryLock())
+    if (start < MonotonicTime::fromRawSeconds(contention.endOfPause.load())) {
+        // The pause is to keep the same entries from being moved again and again. Those of a large table may all be gone.
+        if (!writes || contention.ownerOfPause != owner || (bytesOfStorage(owner) + 16 * KB) * 16 > contention.bytesAtPause)
+            return;
+        contention.endOfPause = 0;
+    }
+    if (!contention.lock.tryLock())
         return;
     // Nobody waits for this lock, so others can be taken under it.
     Locker locker { AdoptLock, contention.lock };
@@ -945,7 +960,10 @@ NEVER_INLINE void StripedTable::noteContention(VM& vm, JSCell* owner, unsigned w
 void StripedTable::pauseAfterWork(JSCell* owner, MonotonicTime start, unsigned numberOfThreads)
 {
     MonotonicTime now = MonotonicTime::now();
-    StripedTableInternal::Contention::of(owner).endOfPause.store((now + (now - start) * numberOfThreads * Options::pauseFactorAfterSettlingMap()).secondsSinceEpoch().value());
+    auto& contention = StripedTableInternal::Contention::of(owner);
+    contention.ownerOfPause = owner;
+    contention.bytesAtPause = bytesOfStorage(owner);
+    contention.endOfPause.store((now + (now - start) * numberOfThreads * Options::pauseFactorAfterSettlingMap()).secondsSinceEpoch().value());
 }
 
 namespace StripedTableInternal {

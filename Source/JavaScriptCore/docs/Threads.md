@@ -795,7 +795,8 @@ The first 92 VMs get a tag. The others lock, and so do all if the system refuses
 
 In a compiled program and [with the JITs](ThreadsJIT.md#built-in-objects), a `Map` or a `Set` whose writers keep meeting other threads at its lock moves its entries to a `StripedTable`. Only `get()`, `has()`, `set()`, `add()`,
 `delete()`, `getOrInsert()` and `size` know of that. **Whoever else takes the owner's lock *settles* it** (`didLockCell()`): the entries go back into an ordinary table, in
-order, and iterators see a table that has grown. So does whoever gets the lock back after a call to JavaScript or a wait. It is not striped again for twenty times as much work as that took.
+order, and iterators see a table that has grown. So does whoever gets the lock back after a call to JavaScript or a wait. It is not striped again for twenty times as much work as that took,
+unless it was large and has lost nearly all of its entries, as by `clear()`.
 
 - A *segment* has the keys of one range of hashes, and a lock that is also its version. A full one is split by the thread that needs room, so no thread ever copies the whole table.
   The segments are a list, and the directory is only a hint into it. A table whose directory cannot grow or would get too sparse is settled.
