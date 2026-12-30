@@ -714,15 +714,8 @@ private:
     Vector<Loan> m_loans;
 };
 
-static constinit thread_local bool s_spinsLong;
-
 static Outcome waitFor(Entry& entry, Kind kind, Awaited awaited, NOESCAPE const Invocable<bool()> auto& attempt)
 {
-    for (unsigned round = 0; s_spinsLong && round < 1000; ++round) {
-        if (attempt())
-            return Outcome::Acquired;
-        round < 700 ? spinLoopPause(2) : Thread::yield();
-    }
     for (unsigned round = 0; round < 16; ++round) {
         if (attempt())
             return Outcome::Acquired;
@@ -1515,11 +1508,6 @@ void ThreadLocks::lock(Word& word, Kind kind)
     ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::validateOrder(word, kind);
     ThreadLocksInternal::lock(word, kind);
-}
-
-void ThreadLocks::setSpinsLong(bool spinsLong)
-{
-    ThreadLocksInternal::s_spinsLong = spinsLong;
 }
 
 bool ThreadLocks::tryLock(Word& word, Kind kind)

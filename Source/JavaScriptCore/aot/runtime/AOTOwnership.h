@@ -17,7 +17,7 @@ enum Tag : uint8_t {
     Unowned = 3, // A thread other than its maker has locked it.
     Closed, // It has had one of the next two tags, and a locker took that back.
     SharedRead, // Any thread does without the lock what it could do under a shared one.
-    SharedWrite, // An array. Any thread reads, overwrites and appends without the lock. With the JITs, a plain object that any thread uses Atomics on.
+    SharedWrite, // An array. Any thread reads, overwrites and appends without the lock.
     BeingTaken = 8,
     FirstOwner,
     LastOwner = tautologicalThreshold,
@@ -156,18 +156,6 @@ uint32_t takeFromOtherOwner(JSCell*);
 
 // With the held bit. Takes back what all threads may do without the lock.
 void close(JSCell*);
-
-// With the JITs, for a plain object at whose lock Atomics have met another thread. Now and then this makes it SharedWrite.
-bool tryOpenForAtomics(VM&, JSCell*);
-
-ALWAYS_INLINE bool tryBeginSectionOfAtomics(OwnershipWords& words, JSCell* cell)
-{
-    beginSection(words, cell);
-    if (int tag = tagOf(cell); tag == SharedWrite && tag == tagIn(WTF::atomicLoad<MemoryOrder::Acquire>(&words.sharedWrite)))
-        return true;
-    endSection(words);
-    return false;
-}
 void tryCloseForLoop(JSCell*);
 
 // The second fences the threads for which the first is true.
