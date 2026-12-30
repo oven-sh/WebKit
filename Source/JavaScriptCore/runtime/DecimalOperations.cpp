@@ -115,13 +115,29 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationDoubleToDecimal, UGPRPair, (double va
     return inRegisters(Decimal128::fromDouble(value));
 }
 
-JSC_DEFINE_JIT_OPERATION(operationToDecimal, UGPRPair, (JSGlobalObject* globalObject, EncodedJSValue value))
+static bool isCheapToWriteOut(JSValue value)
+{
+    constexpr unsigned mostCharacters = 256;
+    constexpr unsigned mostDigitsOfBigInt = 8;
+    if (value.isString())
+        return asString(value)->length() <= mostCharacters;
+    return !value.isHeapBigInt() || value.asHeapBigInt()->length() <= mostDigitsOfBigInt;
+}
+
+JSC_DEFINE_JIT_OPERATION(operationToDecimal, UGPRPair, (JSGlobalObject* globalObject, EncodedJSValue value, uint32_t wasHoisted))
 {
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
-    OPERATION_RETURN(scope, inRegisters(tryToDecimal128(globalObject, JSValue::decode(value)).value_or(Decimal128::noValue())));
+    // The program may never ask for it.
+    if (wasHoisted && !isCheapToWriteOut(JSValue::decode(value))) [[unlikely]]
+        OPERATION_RETURN(scope, inRegisters(Decimal128::noValue()));
+    auto result = tryToDecimal128(globalObject, JSValue::decode(value));
+    // A text that finds no memory.
+    if (!result) [[unlikely]]
+        std::ignore = scope.tryClearException();
+    OPERATION_RETURN(scope, inRegisters(result.value_or(Decimal128::noValue())));
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationPrimitiveToDecimal, UGPRPair, (EncodedJSValue value))

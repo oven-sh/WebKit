@@ -10507,7 +10507,7 @@ IGNORE_CLANG_WARNINGS_END
                 m_out.appendTo(continuation);
                 return DecimalWords { m_out.phi(Int64, low), m_out.phi(Int64, upper) };
             }, [&] {
-                LValue result = vmCall(words, operationToDecimal, weakPointer(m_graph.globalObjectFor(m_origin.semantic)), value);
+                LValue result = vmCall(words, operationToDecimal, weakPointer(m_graph.globalObjectFor(m_origin.semantic)), value, m_out.constInt32(m_origin.wasHoisted));
                 speculate(exitKindForBadDecimalArgument(), noValue(), nullptr, m_out.equal(m_out.extract(result, 1), m_out.constInt64(Decimal128::upperOfNoValue)));
                 return result;
             });

@@ -40,7 +40,7 @@ JSC_DECLARE_JIT_OPERATION(operationDecimalToExponential, JSString*, (VM*, uint64
 
 // Where the function has an error to throw these answer Decimal128::noValue(), or null. Optimized code is left then, so that an error is the
 // same in every tier.
-JSC_DECLARE_JIT_OPERATION(operationToDecimal, UGPRPair, (JSGlobalObject*, EncodedJSValue));
+JSC_DECLARE_JIT_OPERATION(operationToDecimal, UGPRPair, (JSGlobalObject*, EncodedJSValue, uint32_t wasHoisted));
 // Also where operationToDecimal has to be asked.
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationPrimitiveToDecimal, UGPRPair, (EncodedJSValue));
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationDecimalRoundByValue, UGPRPair, (uint64_t, uint64_t, EncodedJSValue digits, uint32_t mode));

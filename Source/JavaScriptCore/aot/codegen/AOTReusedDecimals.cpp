@@ -33,6 +33,7 @@ public:
         Vector<std::pair<BlockID, uint32_t>> reads { };
         BitVector blocksThatLetGo { };
         BitVector edgesThatLetGo { };
+        BitVector viewsThatLeadToGroup { };
         bool isRefused { false };
         // Of what was there before: it needs no turn.
         bool isOtherName { false };
@@ -424,7 +425,7 @@ public:
             ValueID last = store ? findLastThatSees(store, candidate.value) : ValueID();
             candidate.isRefused |= !store || (last && candidate.kindOfHolder);
             if (last)
-                m_lastThatSeeBehindResults.append({ candidate.value, last });
+                m_lastThatSeeBehindResults.append({ candidate.value, findLastThatSeesThroughNames(candidate, last, store) });
         }
     }
 
@@ -824,13 +825,20 @@ private:
         group.isInStoredHolder |= !!holders.place;
         if (group.isRefused)
             return;
+        auto leadsToGroup = [&](const View& view) {
+            return view.key == laid.key && &groupOf(m_candidates[view.root]) == &holders;
+        };
+        for (size_t view = 0; view < m_views.size(); ++view) {
+            if (leadsToGroup(m_views[view]))
+                group.viewsThatLeadToGroup.set(view);
+        }
         for (Candidate& candidate : m_candidates) {
             if (&groupOf(candidate) == &holders) {
                 group.blocksThatLetGo.merge(candidate.blocksThatLetGo);
                 group.edgesThatLetGo.merge(candidate.edgesThatLetGo);
             }
             group.isRefused |= candidate.isResult() && &groupOf(candidate) == &group && std::ranges::any_of(m_views, [&](const View& view) {
-                return view.key == laid.key && &groupOf(m_candidates[view.root]) == &holders && isAliveBehind(view.liveness, candidate.home, candidate.position) && mayShowSomethingAt(view, candidate);
+                return leadsToGroup(view) && isAliveBehind(view.liveness, candidate.home, candidate.position) && mayShowSomethingAt(view, candidate);
             });
         }
         for (const AccessToContents& around : m_accessesToContents) {
@@ -1024,6 +1032,26 @@ private:
                 return values[index];
         }
         return { };
+    }
+
+    // What is read from the place ahead of the store leads to the older value for as long as it is alive.
+    ValueID findLastThatSeesThroughNames(Candidate& result, ValueID lastThatSeesPlace, ValueID store)
+    {
+        Candidate& group = groupOf(result);
+        Vector<const Candidate*> names;
+        for (Candidate& name : m_candidates) {
+            if (name.isOtherName && &groupOf(name) == &group)
+                names.append(&name);
+        }
+        for (size_t view : group.viewsThatLeadToGroup) {
+            if (!m_candidates[m_views[view].root].isResult())
+                names.append(&m_views[view].liveness);
+        }
+        std::span<const ValueID> values = m_code.valuesOf(result.home);
+        size_t index = std::ranges::find(values, store) - values.begin();
+        while (values[index] != lastThatSeesPlace && std::ranges::none_of(names, [&](const Candidate* name) { return isAliveBehind(*name, result.home, index); }))
+            --index;
+        return values[index];
     }
 
     void forEachArgumentFor(ValueID parameter, NOESCAPE const ScopedLambda<void(ValueID)>& functor) const

@@ -1443,6 +1443,18 @@ private:
         });
     }
 
+    // The collector misses the value of a new property until the object has the structure, so nothing may be allocated in between.
+    static unsigned indexAheadOfTransition(BasicBlock* block, unsigned index)
+    {
+        if (block->at(index)->op() != NukeStructureAndSetButterfly && block->at(index)->op() != PutStructure)
+            return index;
+        for (unsigned ahead = index; ahead && !block->at(ahead)->origin.exitOK;) {
+            if (block->at(--ahead)->op() == PutByOffset)
+                return ahead;
+        }
+        return index;
+    }
+
     // Allocation sinking would follow some through the objects that they are put into.
     void letOutObjectsAtHand()
     {
@@ -1453,9 +1465,10 @@ private:
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             for (unsigned index = 0; index < block->size(); ++index) {
                 Node* node = block->at(index);
+                unsigned ahead = indexAheadOfTransition(block, index);
                 auto letOut = [&](Node* value) {
                     if (Candidate* candidate = candidateFor(value); candidate && candidate->mayHaveObject)
-                        insertionSet.insertNode(index, value->prediction(), Identity, node->origin, Edge(value));
+                        insertionSet.insertNode(ahead, value->prediction(), Identity, block->at(ahead)->origin, Edge(value));
                 };
                 std::ranges::for_each(m_writes.get(node), letOut);
                 std::ranges::for_each(m_escapesAtNodes.get(node), letOut);
