@@ -42,6 +42,7 @@ public:
     WTF_EXPORT_PRIVATE static RefPtr<AtomStringImpl> add(HashTranslatorCharBuffer<char16_t>&);
 #if USE(BUN_JSC_ADDITIONS)
     // Like add(HashTranslatorCharBuffer&), but a new atom aliases the (immortal) characters instead of copying them.
+    // 16-bit characters that are all Latin-1 are still copied, to 8 bits.
     WTF_EXPORT_PRIVATE static Ref<AtomStringImpl> addWithoutCopying(HashTranslatorCharBuffer<Latin1Character>&);
     WTF_EXPORT_PRIVATE static Ref<AtomStringImpl> addWithoutCopying(HashTranslatorCharBuffer<char16_t>&);
     // Like addWithoutCopying(), for characters that live as long as the process: a new atom is never counted and stays in
@@ -77,6 +78,7 @@ public:
     // The ownership bits decide alone, so an external string whose characters nothing frees
     // (ExternalStringImpl::createStatic()) gets a copy too. A string that add() does not take never becomes an atom:
     // every add() of it looks its text up in the table, and makes the atom again if nothing has kept it.
+    // Nor does add() take a 16-bit string of a Latin-1 text, whatever this returns: the atom of such a text is 8-bit.
     static bool ownsCharacters(const StringImpl& string)
     {
         auto ownership = string.bufferOwnership();

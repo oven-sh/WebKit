@@ -574,7 +574,7 @@ static void testAtomMadeBeforeFirstUseIsTaken(LoadedProgram& program)
     AOT_TEST_CHECK(table.uid(beta) == early.impl());
 }
 
-// Relies on: the atom table takes a string that is no atom yet as the atom itself, so an atom first made from a 16-bit string is that string, and the slot of an 8-bit record holds it.
+// Fails if a 16-bit string with a Latin-1 text becomes the atom itself: the slot of the name then keeps a 16-bit atom for good.
 static void testAtomMadeFirstFromWideStringIsTaken(LoadedProgram& program)
 {
     VM& vm = program.vm();
@@ -585,15 +585,14 @@ static void testAtomMadeFirstFromWideStringIsTaken(LoadedProgram& program)
     AOT_TEST_CHECK(!imageText().stringRecords()[alpha].is16Bit());
 
     RefPtr early = AtomStringImpl::add(wide.impl());
-    AOT_TEST_CHECK(early.get() == wide.impl() && !early->is8Bit());
+    AOT_TEST_CHECK(early.get() != wide.impl() && early->is8Bit());
 
     AOT_TEST_CHECK(table.numberOf(early.get()) == alpha);
     AOT_TEST_CHECK(imageText().tryGetUid(alpha) == early.get());
     AOT_TEST_CHECK(table.uid(alpha) == early.get());
     AOT_TEST_CHECK(Identifier::fromString(vm, "alpha"_s).impl() == early.get());
-    // The answers for native texts are compared as 8-bit characters, so such a name is not answered there.
     for (unsigned time = 0; time < 2; ++time)
-        AOT_TEST_CHECK(!table.findAtomOfNativeText("alpha"_span8));
+        AOT_TEST_CHECK(table.findAtomOfNativeText("alpha"_span8) == early.get());
 }
 
 struct NamesWithOneHash {
