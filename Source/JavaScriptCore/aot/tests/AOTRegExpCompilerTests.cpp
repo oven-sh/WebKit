@@ -267,9 +267,12 @@ static void testTwoPlacesOfOneUnitEachAreSearchedForAtOnce()
     AOT_TEST_CHECK((pairSearchedFor("\"(?:_|\\\\u005[Ff])(?:_|\\\\u005[Ff])p"_s, { }, 1) == Pair { Yarr::CharSize::Char16, 1, One, Two }));
     AOT_TEST_CHECK((pairSearchedFor("[cd]:[a-z]+e"_s, { }, 1) == Pair { Yarr::CharSize::Char16, 1, Two, One }));
 #if CPU(X86_64)
-    AOT_TEST_CHECK((pairSearchedFor("\"(?:c|\\\\u0063)(?:o|\\\\u006[Ff])\"\\s*:"_s, { }, 0) == Pair { Yarr::CharSize::Char8, 1, One, Two }));
-    AOT_TEST_CHECK((pairSearchedFor("e[a-z]{2}[0-9]{3}-[a-z]+"_s, { }, 0) == Pair { Yarr::CharSize::Char8, 6, One, One }));
-    AOT_TEST_CHECK((pairSearchedFor("k[0-9]s[0-9]+"_s, { Yarr::Flags::IgnoreCase }, 0) == Pair { Yarr::CharSize::Char8, 2, IgnoreCase, IgnoreCase }));
+    // Where the build targets AVX, 8-bit text has a cheaper vector scan, as it always has on ARM64.
+    if constexpr (!CPUFeatureSet::buildTarget().contains(CPUFeature::AVX)) {
+        AOT_TEST_CHECK((pairSearchedFor("\"(?:c|\\\\u0063)(?:o|\\\\u006[Ff])\"\\s*:"_s, { }, 0) == Pair { Yarr::CharSize::Char8, 1, One, Two }));
+        AOT_TEST_CHECK((pairSearchedFor("e[a-z]{2}[0-9]{3}-[a-z]+"_s, { }, 0) == Pair { Yarr::CharSize::Char8, 6, One, One }));
+        AOT_TEST_CHECK((pairSearchedFor("k[0-9]s[0-9]+"_s, { Yarr::Flags::IgnoreCase }, 0) == Pair { Yarr::CharSize::Char8, 2, IgnoreCase, IgnoreCase }));
+    }
 #endif
     AOT_TEST_CHECK((!pairSearchedFor("[a-z]bz?.7"_s, { }, 1)));
     AOT_TEST_CHECK((!pairSearchedFor("[a-z]:#?[^=]+"_s, { }, 1)));
@@ -296,6 +299,11 @@ static unsigned lengthOfPrefixesSearchedFor(ASCIILiteral patternString, OptionSe
 
 static void testTwoPrefixesAreSearchedTogether()
 {
+    // The search shuffles bytes with SSSE3, which the image may use only where the build targets it.
+    if constexpr (!CPUFeatureSet::buildTarget().contains(CPUFeature::SupplementalSSE3)) {
+        AOT_TEST_CHECK(!lengthOfPrefixesSearchedFor("abcdefgh|hgfedcba"_s));
+        return;
+    }
     OptionSet<Yarr::Flags> ignoreCase { Yarr::Flags::IgnoreCase };
     AOT_TEST_CHECK(lengthOfPrefixesSearchedFor("abcdefgh|hgfedcba"_s) == 8);
     AOT_TEST_CHECK(lengthOfPrefixesSearchedFor("[acg]bcdefgh|hgfed[c-e]ba"_s, ignoreCase) == 8);
