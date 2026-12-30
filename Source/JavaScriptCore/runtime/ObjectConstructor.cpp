@@ -1732,6 +1732,18 @@ NODELETE static CachedPropertyNamesKind inferCachedPropertyNamesKind(PropertyNam
     RELEASE_ASSERT_NOT_REACHED();
 }
 
+// The holder of the lock can have added only some of its keys, or have stored a new value before its new attributes.
+static JSC_THREADS_CALL Structure* structureBetweenChanges(JSObject* object)
+{
+    static_assert(!JSCell::structureIDOffset() && ThreadLocks::offsetOfWordInCell == sizeof(StructureID));
+    WTF::loadLoadFence();
+    uint64_t header = WTF::atomicLoad<MemoryOrder::Acquire>(std::bit_cast<uint64_t*>(object));
+    if (!(header >> 32 & ThreadLocks::heldBit)) [[likely]]
+        return std::bit_cast<StructureID>(static_cast<uint32_t>(header)).decode();
+    SharedCellLocker threadLocker { targetToLock(object) };
+    return WTF::opaque(object->structure());
+}
+
 template <bool Inherit>
 static JSArray* getPropertyKeys(JSGlobalObject* globalObject, JSObject* object, PropertyNameMode propertyNameMode, DontEnumPropertiesMode dontEnumPropertiesMode)
 {
@@ -1752,13 +1764,15 @@ static JSArray* getPropertyKeys(JSGlobalObject* globalObject, JSObject* object, 
         AOT::flattenOnce(vm, object);
 #endif
 
-    // We attempt to look up own property keys cache in Object.keys / Object.getOwnPropertyNames cases.
-    // While another thread changes the attributes of a property, the object is locked and may have the new value already.
+    Structure* structureWithKeys;
     if (threadsEnabled()) [[unlikely]]
-        WTF::loadLoadFence();
-    const bool isLocked = threadsEnabled() && ThreadLocks::wordOf(object).load(std::memory_order_acquire) & ThreadLocks::heldBit;
-    if (!globalObject->isHavingABadTime() && !isLocked) [[likely]] {
-        if (auto* immutableButterfly = object->structure()->cachedPropertyNames(kind)) {
+        structureWithKeys = structureBetweenChanges(object);
+    else
+        structureWithKeys = object->structure();
+
+    // We attempt to look up own property keys cache in Object.keys / Object.getOwnPropertyNames cases.
+    if (!globalObject->isHavingABadTime()) [[likely]] {
+        if (auto* immutableButterfly = structureWithKeys->cachedPropertyNames(kind)) {
             Structure* arrayStructure = globalObject->originalArrayStructureForIndexingType(immutableButterfly->indexingMode());
             return JSArray::createWithButterfly(vm, nullptr, arrayStructure, immutableButterfly->toButterfly());
         }
