@@ -607,7 +607,7 @@ COLD void ThreadCarrierPool::reportIfIdleRootIsInDeadlock(VM& vm)
         unsigned collections = vm.group()->numberOfCollections();
         vm.heap.collectNow(Sync, CollectionScope::Full);
         bool hasCollected = vm.group()->numberOfCollections() != collections || !Options::useGC();
-        // Unless a Thread defers collections, this only takes longer, as where a Thread has got no processor. The next look does it all again.
+        // A Thread that has had no processor catches up by a later look. One that sleeps while it defers collections never does.
         bool isConclusive = (areAllInstalled && hasCollected) || pool.doesSleepingThreadDeferCollections();
         return pool.m_wasStuckAtLastLook.store(isConclusive && isStuck());
     }

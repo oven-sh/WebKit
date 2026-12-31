@@ -34,7 +34,8 @@ function countKept(secondsInNativeCode)
     }
     while (Atomics.load(sleep, "asleep") < rounds)
         Atomics.wait(sleep, "asleep", 0, 1);
-    const references = lists.map(list => new WeakRef(list));
+    let references;
+    callFarBelow(100, () => { references = lists.map(list => new WeakRef(list)); });
     lists.fill(null);
     releaseWeakRefs();
     // A compiler keeps alive what its code will refer to.

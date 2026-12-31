@@ -338,7 +338,7 @@ public:
     JS_EXPORT_PRIVATE void sweepWhileIdle(VM&, const ScopedLambda<bool()>& hasOtherWork);
 #if ENABLE(JIT)
     bool tryInstallCodeWhileIdle(VM&);
-    // From a compiler thread that has finished a plan of the VM.
+    // From a compiler thread that has finished a plan of the VM, or from a look for a deadlock.
     void askToInstallCode(VM&);
     void installCodeInEventLoopOfRoot();
 #endif

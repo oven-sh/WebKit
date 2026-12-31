@@ -36,13 +36,11 @@ for (let turn = 5000; turn < 6500; turn += 50) {
                     break;
                 }
                 sum = (sum + objects[i & 3].a) | 0;
-                if (dfgTrue()) {
-                    if (++turnsInDFG === ${turn})
-                        letDie(objects);
-                    // The loop has asked long before. A busy machine may take longer to compile than the loop to end.
-                    else if (turnsInDFG === 900000)
-                        waitForCompilers();
-                }
+                if (dfgTrue() && ++turnsInDFG === ${turn})
+                    letDie(objects);
+                // A busy machine may take longer to compile than the loop to end. From the first turn on, or the call would leave the DFG code.
+                if (!(i & 0x3ffff))
+                    waitForCompilers();
             }
         }`);
     assert(isInFTL, `the loop whose code died at turn ${turn} stays in the DFG`);
