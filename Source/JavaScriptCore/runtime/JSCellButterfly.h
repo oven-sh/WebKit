@@ -127,9 +127,9 @@ public:
         return array;
     }
 
+    // The caller locks an array that other threads can reach.
     ALWAYS_INLINE static JSCellButterfly* createFromArray(JSGlobalObject* globalObject, VM& vm, JSArray* array)
     {
-        SharedCellLocker threadLocker { array };
         auto throwScope = DECLARE_THROW_SCOPE(vm);
 
         IndexingType indexingType = array->indexingType();

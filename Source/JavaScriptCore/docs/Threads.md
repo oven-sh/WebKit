@@ -678,11 +678,12 @@ It waits for nothing. A Thread that is running, or in a system call without a `B
 
 ## Array built-ins
 
-The native functions of `Array.prototype` lock an array for the whole call, and so do spread and `Array.from()`. One that changes
+The native functions of `Array.prototype` lock an array for the whole call, and so do spread and `Array.from()` if they can skip its iterator. One that changes
 the array is an atomic step. One that reads it sees no such step half done, but can see single elements being overwritten. Both
 end where JavaScript could run: at a callback, an accessor, the conversion of an object, or a hole that is looked up in a module namespace or an exotic object of the host.
 `globalThis` counts as one: with it among the prototypes, another thread can see a length in between when `unshift()` or `splice()` adds to an array that ends in a hole. The functions that take a callback,
 `for`-`of`, and any function on an object that is not an array are the sequences of property accesses that the specification gives.
+Spread and `Array.from()` may be such sequences too: for an instance of a subclass, for example, or once `Array.prototype` or `Object.prototype` has had an element.
 Threads that share an array iterator get each index once.
 In compiled code `join()`, `new Set()` and the constructors of typed arrays read the elements twice, under the exclusive lock. If they find a lock bit set, they work on a
 copy that is made under the shared one, so threads that only read an array do not wait for each other.

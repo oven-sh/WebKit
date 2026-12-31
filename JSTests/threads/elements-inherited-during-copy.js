@@ -15,6 +15,9 @@ function test(copy)
 
 test(array => [...array]);
 test(array => [].concat([], array));
+// Only the first argument stays locked. The others lengthen the time between measuring and copying.
+const e = [];
+test(array => [].concat(e, array, e, e, e, e, e, e, e, e));
 test(array => Float64Array.from(array));
 test(array => new Float64Array(array));
 test(array => Array.from(array));

@@ -6123,6 +6123,7 @@ static ALWAYS_INLINE JSCell* spreadGenericImpl(JSGlobalObject* globalObject, VM&
         array = uncheckedDowncast<JSArray>(arrayResult);
     }
 
+    UnlockedCellAccessScope arrayIsPrivate;
     RELEASE_AND_RETURN(scope, JSCellButterfly::createFromArray(globalObject, vm, array));
 }
 

@@ -1802,6 +1802,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_spread)
         array = uncheckedDowncast<JSArray>(arrayResult);
     }
 
+    UnlockedCellAccessScope arrayIsPrivate;
     RETURN(JSCellButterfly::createFromArray(globalObject, vm, array));
 }
 
