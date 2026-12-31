@@ -263,6 +263,8 @@ namespace JSC::DFG {
     macro(AllocatePropertyStorage, NodeMustGenerate | NodeResultStorage) \
     macro(ReallocatePropertyStorage, NodeMustGenerate | NodeResultStorage) \
     macro(GetButterfly, NodeResultStorage) \
+    macro(GetValidatedButterfly, NodeResultStorage | NodeIsExitOfThreads) \
+    macro(CheckButterfly, NodeMustGenerate | NodeIsExitOfThreads) \
     macro(NukeStructureAndSetButterfly, NodeMustGenerate) \
     macro(CheckArray, NodeMustGenerate) \
     macro(CheckArrayOrEmpty, NodeMustGenerate) \
@@ -287,6 +289,7 @@ namespace JSC::DFG {
     macro(GetUndetachedTypeArrayLength, NodeResultInt32) \
     /* This is only relevant for TypedArrays, as they are the only ones that can have a length that does not fit in 32 bits. */ \
     macro(GetTypedArrayLengthAsInt52, NodeResultInt52) \
+    macro(AccessSharedElements, NodeResultJS | NodeMustGenerate) \
     macro(GetVectorLength, NodeResultInt32) \
     macro(GetTypedArrayByteOffset, NodeResultInt32) \
     macro(GetTypedArrayByteOffsetAsInt52, NodeResultInt52) \
@@ -543,10 +546,13 @@ namespace JSC::DFG {
     macro(ProfileControlFlow, NodeMustGenerate) \
     macro(SetFunctionName, NodeMustGenerate) \
     macro(EnqueueAsyncGeneratorDriver, NodeMustGenerate) \
+    macro(AsyncIteratorNext, NodeResultJS | NodeMustGenerate) \
     macro(HasOwnProperty, NodeMustGenerate | NodeResultBoolean) \
     \
     macro(GetInternalField, NodeResultJS) \
     macro(PutInternalField, NodeMustGenerate) \
+    macro(ClaimGenerator, NodeResultInt32 | NodeMustGenerate) \
+    macro(ReleaseGenerator, NodeResultBoolean | NodeMustGenerate) \
     \
     macro(CreateActivation, NodeResultJS) \
     macro(PushWithScope, NodeResultJS | NodeMustGenerate) \
@@ -606,6 +612,17 @@ namespace JSC::DFG {
     macro(StoreBarrier, NodeMustGenerate) \
     macro(FencedStoreBarrier, NodeMustGenerate) \
     \
+    /* With threads. See "The heap" in docs/ThreadsJIT.md. */\
+    macro(RetestStructure, NodeMustGenerate) \
+    macro(ExpectAccess, NodeMustGenerate) \
+    macro(CheckReload, NodeMustGenerate | NodeIsExitOfThreads) \
+    macro(BeginWrite, NodeMustGenerate) \
+    macro(EndWrite, NodeMustGenerate) \
+    macro(PublicationFence, NodeMustGenerate) \
+    macro(BeginStrip, NodeMustGenerate) \
+    macro(StripGoesOn, NodeResultBoolean | NodeMustGenerate) \
+    macro(ReleaseHolds, NodeMustGenerate) \
+    \
     /* Must generate because of Proxies on the prototype chain */ \
     macro(HasIndexedProperty, NodeMustGenerate | NodeResultBoolean | NodeHasVarArgs) \
     /* For-in enumeration opcodes */\
@@ -622,6 +639,8 @@ namespace JSC::DFG {
     macro(MapGet, NodeResultStorage) \
     macro(LoadMapValue, NodeResultJS) \
     macro(MapIteratorNext, 0) \
+    /* With threads: (key, value, done) from (iterator, iterable, what stands for the key and the value at the end). */ \
+    macro(MapIteratorStep, NodeMustGenerate) \
     macro(MapIteratorKey, NodeResultJS) \
     macro(MapIteratorValue, NodeResultJS) \
     macro(MapStorage, NodeResultJS) /* Get the map storage if exists. */ \
@@ -639,6 +658,8 @@ namespace JSC::DFG {
     macro(WeakSetAdd, NodeMustGenerate) \
     macro(WeakMapSet, NodeMustGenerate | NodeHasVarArgs) \
     macro(ExtractValueFromWeakMapGet, NodeResultJS) \
+    /* The second child if the first is true, and otherwise the third. For where nothing may exit. */\
+    macro(SelectValue, NodeResultJS) \
     \
     macro(StringValueOf, NodeMustGenerate | NodeResultJS) \
     macro(StringSlice, NodeResultJS) \
@@ -684,6 +705,11 @@ namespace JSC::DFG {
     macro(DateGetMilliseconds, NodeResultJS) \
     macro(DateGetTime, NodeResultDouble) \
     macro(DateSetTime, NodeMustGenerate | NodeResultDouble) \
+    macro(BeginHold, NodeMustGenerate) \
+    macro(EndHold, NodeMustGenerate) \
+    macro(GetAsyncContextOfThread, NodeResultJS) \
+    macro(GetThreadLocal, NodeResultJS) \
+    macro(PutThreadLocal, NodeMustGenerate) \
     /* Promise */ \
     macro(ResolvePromiseFirstResolving, NodeMustGenerate) \
     macro(RejectPromiseFirstResolving, NodeMustGenerate) \

@@ -34,14 +34,14 @@ JSValue PropertySlot::functionGetter(JSGlobalObject* globalObject) const
     return m_data.getter.getterSetter->callGetter(globalObject, m_thisValue);
 }
 
-JSValue PropertySlot::customGetter(VM& vm, PropertyName propertyName) const
+JSValue PropertySlot::customGetter(PropertyName propertyName) const
 {
     ASSERT(m_slotBase);
     JSGlobalObject* globalObject = m_slotBase->realm();
     JSValue thisValue = m_attributes & PropertyAttribute::CustomAccessor ? m_thisValue : JSValue(slotBase());
     if (auto domAttribute = this->domAttribute()) {
         if (!thisValue.inherits(domAttribute->classInfo)) {
-            auto scope = DECLARE_THROW_SCOPE(vm);
+            auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
             return throwDOMAttributeGetterTypeError(globalObject, scope, domAttribute->classInfo, propertyName);
         }
     }

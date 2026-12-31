@@ -64,6 +64,7 @@ struct ModuleData {
         IsLibraryCodeWithFilePath = 1 << 13,
         HasTypeInPath = 1 << 13,
         MayRunAsOriginal = 1 << 13,
+        IsNativeAddon = 1 << 13,
         IsOfLibrary = 1 << 14,
         CapturesOnDemand = 1 << 15,
         OnlyPassesLinkOn = 1 << 15,
@@ -142,6 +143,7 @@ struct ModuleData {
     bool isLibraryCodeWithFilePath() const { return isOfLibrary() && kind != ModuleKind::CommonJs && has(Flag::IsLibraryCodeWithFilePath); }
     bool hasTypeInPath() const { return isESModuleOfProgram() && has(Flag::HasTypeInPath); }
     bool mayRunAsOriginal() const { return kind == ModuleKind::CommonJs && has(Flag::MayRunAsOriginal); }
+    bool isNativeAddon() const { return kind == ModuleKind::Data && !isOfLibrary() && has(Flag::IsNativeAddon); }
     bool isOfLibrary() const { return has(Flag::IsOfLibrary); }
     bool hasLinkPlan() const { return isEntryPoint() && isLinkedWithEntryPoint(); }
 
@@ -363,6 +365,9 @@ struct ModuleExportData {
         isFromStarExport = bits >> 3;
     }
     ModuleExportKind kind() const { return static_cast<ModuleExportKind>(kindBits); }
+    // Only a namespace can be deferred, so a variable has that bit for this in a program with threads, and for isSetByOwnBodyAlone() in any other.
+    bool isStoredOnce() const { return kind() == ModuleExportKind::Variable && isDeferred; }
+    void setIsStoredOnce(bool value) { isDeferred = value; }
     ModuleID targetModule() const { return ModuleID(module); }
     bool isSetByOwnBodyAlone() const { return kind() == ModuleExportKind::Variable && isDeferred; }
 };

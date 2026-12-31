@@ -149,6 +149,7 @@ void DirectArguments::overrideThings(JSGlobalObject* globalObject)
 
 void DirectArguments::overrideThingsIfNecessary(JSGlobalObject* globalObject)
 {
+    CellLocker threadLocker { this };
     if (!m_mappedArguments)
         overrideThings(globalObject);
 }

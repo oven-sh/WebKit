@@ -60,7 +60,7 @@ inline MatchingContextHolder::MatchingContextHolder(VM& vm, RegExp* regExp, Matc
     : m_vm(vm)
     , m_matchFrom(matchFrom)
 {
-    if (matchFrom == MatchFrom::VMThread) {
+    if (matchFrom != MatchFrom::CompilerThread) {
         m_stackLimit = vm.softStackLimit();
         vm.m_executingRegExp = regExp;
     } else {
@@ -71,7 +71,7 @@ inline MatchingContextHolder::MatchingContextHolder(VM& vm, RegExp* regExp, Matc
 
 inline MatchingContextHolder::~MatchingContextHolder()
 {
-    if (m_matchFrom == MatchFrom::VMThread)
+    if (m_matchFrom != MatchFrom::CompilerThread)
         m_vm.m_executingRegExp = nullptr;
 }
 

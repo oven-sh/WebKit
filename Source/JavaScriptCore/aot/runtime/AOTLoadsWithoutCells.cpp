@@ -137,6 +137,9 @@ bool LoadsWithoutCells::mayLoadWithoutCells() const
 {
     Modules& modules = m_modules;
     VM& vm = *modules.m_instance.vm;
+    // Other threads share a load through its records, and cannot run the jobs of this one.
+    if (threadsEnabled()) [[unlikely]]
+        return false;
     if (modules.isTestRun() || vm.synchronousModuleQueue())
         return false;
     if (modules.m_mocks || modules.m_activeMockCount || !modules.m_modulesWithPendingMock.isEmpty() || !modules.m_evictedFiles.isEmpty())
@@ -501,7 +504,7 @@ void LoadsWithoutCells::queueSteps(std::span<const QueuedStep> steps)
     JSGlobalObject* realm = m_modules.m_instance.globalObject;
     auto* synchronousQueue = vm.synchronousModuleQueue();
     // A load that runs files counts the jobs in the queue, until it hands the graph over.
-    bool needsOneJobPerStep = synchronousQueue || (m_modules.m_innermostEagerLoad && !(m_modules.m_moduleBeingTransferred && m_modules.m_innermostEagerLoad->transferredModule));
+    bool needsOneJobPerStep = synchronousQueue || (m_modules.ofThread().innermostEagerLoad && !(m_modules.ofThread().moduleBeingTransferred && m_modules.ofThread().innermostEagerLoad->transferredModule));
     bool mayJoinBatch = !m_batches.isEmpty() && !needsOneJobPerStep;
     if (mayJoinBatch && realm->microtaskQueue().endsWith(InternalMicrotask::CompiledModuleLoadStep, jsNumber(m_batches.last().number))) {
         m_batches.last().steps.append(steps);
@@ -547,7 +550,7 @@ void LoadsWithoutCells::runSteps(int32_t number)
         } else
             runStep(batch.steps[place]);
         // As the queue does between two jobs. Steps that Modules::runStepsOfLoaderInFrontOf() runs stand inside a file that is running.
-        bool isBetweenJobs = place + 1 < batch.steps.size() && !m_modules.m_moduleBeingTransferred;
+        bool isBetweenJobs = place + 1 < batch.steps.size() && !m_modules.ofThread().moduleBeingTransferred;
         if (isBetweenJobs && !scope.exception() && vm.isMicrotaskTickCallbackRequested()) [[unlikely]]
             vm.callMicrotaskTickCallback();
         if (scope.exception()) [[unlikely]] {
@@ -654,7 +657,7 @@ ModuleRecord* LoadsWithoutCells::recordOf(ModuleID module)
 {
     // Making the record of a module that a load without cells came to runs no code, see isLoadedWithoutCells().
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(*m_modules.m_instance.vm);
-    SetForScope isWalkingRequests(m_modules.m_isWalkingRequests, true);
+    SetForScope isWalkingRequests(m_modules.ofThread().isWalkingRequests, true);
     ModuleRecord* record = m_modules.exposeRecord(module, Modules::RecordHolder::Loader);
     scope.assertNoExceptionExceptTermination();
     return record;
@@ -822,7 +825,7 @@ void LoadsWithoutCells::runStepOfLoader(LoadedModule& loaded, Step step)
 
 void runCompiledModuleLoadStep(JSGlobalObject* realm, JSValue batch)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->loadsWithoutCells().runSteps(batch.asInt32());
 }
 

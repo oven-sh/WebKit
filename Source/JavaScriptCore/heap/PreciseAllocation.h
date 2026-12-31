@@ -93,7 +93,9 @@ public:
     ALWAYS_INLINE bool isMarked(HeapVersion, HeapCell*) { return isMarked(); }
     bool isLive() { return isMarked() || isNewlyAllocated(); }
     
-    bool hasValidCell() const { return m_hasValidCell; }
+    bool hasValidCell() const { return m_hasValidCell && !m_isDeadAndUnswept; }
+    // Another collection may come before the sweep, and must not find a dead cell on a stack.
+    void postponeSweep() { m_isDeadAndUnswept = m_hasValidCell && !isLive(); }
     
     NODELETE bool isEmpty();
     
@@ -173,6 +175,7 @@ private:
     size_t m_cellSize;
     bool m_isNewlyAllocated : 1;
     bool m_hasValidCell : 1;
+    bool m_isDeadAndUnswept : 1 { false };
     // Worst case adjustment needed would be halfAlignment + portionOfObjectThatMustFitInCacheLine
     // which is 8 + 16 -> 24 bytes i.e. will fit in 5 bits. If we need more bits in the future, we
     // can also encode this number of uintptr_t words to save 3 bits.

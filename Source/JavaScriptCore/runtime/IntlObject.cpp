@@ -92,6 +92,16 @@ STATIC_ASSERT_IS_TRIVIALLY_DESTRUCTIBLE(IntlObject);
 static JSC_DECLARE_HOST_FUNCTION(intlObjectFuncGetCanonicalLocales);
 static JSC_DECLARE_HOST_FUNCTION(intlObjectFuncSupportedValuesOf);
 
+NEVER_INLINE void setConstructorOfIntlPrototype(VM& vm, JSObject* prototype, JSObject* constructor)
+{
+    constexpr unsigned attributes = static_cast<unsigned>(PropertyAttribute::DontEnum);
+    // The prototype is made with the first instance, such as that of localeCompare(). So other threads may have it by now.
+    if (threadsEnabled()) [[unlikely]]
+        prototype->putDirect(vm, Identifiers::constructorAtom(), constructor, attributes);
+    else
+        prototype->putDirectWithoutTransition(vm, Identifiers::constructorAtom(), constructor, attributes);
+}
+
 static JSValue createCollatorConstructor(VM& vm, JSObject* object)
 {
     IntlObject* intlObject = uncheckedDowncast<IntlObject>(object);
@@ -404,6 +414,14 @@ String languageTagForLocaleID(const char* localeID)
         return String();
 
     return String::fromLatin1(canonicalizeUnicodeExtensionsAfterICULocaleCanonicalization(WTF::move(buffer)).span());
+}
+
+// For a name in a table of the process that is copied at each use: threads would contend for its reference count.
+static String uncountedWithThreads(String&& name)
+{
+    if (!threadsEnabled() || name.isEmpty()) [[likely]]
+        return WTF::move(name);
+    return name.is8Bit() ? StringImpl::createStaticStringImpl(name.span8()) : StringImpl::createStaticStringImpl(name.span16());
 }
 
 // Ensure we have xx-ZZ whenever we have xx-Yyyy-ZZ.
@@ -841,7 +859,7 @@ String defaultLocale(JSGlobalObject* globalObject)
 
     // If all else fails, ask ICU. It will probably say something bogus like en_us even if the user
     // has configured some other language, but being wrong is better than crashing.
-    static NeverDestroyed<String> icuDefaultLocalString(languageTagForLocaleID(uloc_getDefault()));
+    static NeverDestroyed<String> icuDefaultLocalString(uncountedWithThreads(languageTagForLocaleID(uloc_getDefault())));
     if (!icuDefaultLocalString->isEmpty())
         return icuDefaultLocalString.get();
 
@@ -1142,7 +1160,7 @@ Vector<String> numberingSystemsForLocale(const String& locale)
             ASSERT(U_SUCCESS(status));
             // Only support algorithmic if it is the default fot the locale, handled below.
             if (!unumsys_isAlgorithmic(numsys.get()))
-                numberingSystems.append(String::fromLatin1(unsafeMakeSpan(result, static_cast<size_t>(resultLength))));
+                numberingSystems.append(uncountedWithThreads(String::fromLatin1(unsafeMakeSpan(result, static_cast<size_t>(resultLength)))));
         }
         return numberingSystems;
     }();
@@ -1741,6 +1759,8 @@ const HashMap<String, CalendarID, ASCIICaseInsensitiveHash>& intlAvailableCalend
     return index.get();
 }
 
+constinit SharedStateLock intlLazyMemberLock;
+
 CalendarID iso8601CalendarIDStorage { std::numeric_limits<CalendarID>::max() };
 CalendarID iso8601CalendarIDSlow()
 {
@@ -2104,13 +2124,13 @@ static const Vector<TimeZoneEntry>& intlAvailableTimeZoneEntries()
         for (auto& name : primaryNames) {
             TimeZoneID id = static_cast<TimeZoneID>(combined.size());
             nameToIndex.add(name, id);
-            combined.append({ WTF::move(name), id });
+            combined.append({ uncountedWithThreads(WTF::move(name)), id });
         }
         primaryTimeZoneCount = static_cast<unsigned>(combined.size());
         for (auto& alias : aliases) {
             auto primaryEntry = nameToIndex.find(alias.primaryName);
             ASSERT(primaryEntry != nameToIndex.end());
-            combined.append({ WTF::move(alias.identifier), primaryEntry->value });
+            combined.append({ uncountedWithThreads(WTF::move(alias.identifier)), primaryEntry->value });
         }
 
         return combined;

@@ -60,6 +60,8 @@ public:
     JSValue fillWatchedValue(JSGlobalObject*, BuiltinCellKey);
     ALWAYS_INLINE JSValue readValueInPlace(uint32_t encodedKey) const
     {
+        if (threadsEnabled()) [[unlikely]]
+            return readValueInPlaceWithThreads(encodedKey);
         for (const ValueReadInPlace& read : m_valuesReadInPlace) {
             if (read.encodedKey == encodedKey)
                 return read.holder->structureID() == read.structure ? read.holder->getDirect(read.offset) : JSValue();
@@ -69,7 +71,7 @@ public:
     void forgetValuesNamed(UniquedStringImpl* key);
     void willWrite(BuiltinID member, UniquedStringImpl* key) final;
     void willAddNameTo(BuiltinID holder) final;
-    void didMakeMember(BuiltinID member, JSObject*);
+    [[nodiscard]] std::optional<uint32_t> didMakeMember(BuiltinID member, JSObject*);
     void cannotHearOfWritesTo(BuiltinID holder);
     void hearsOfWritesTo(BuiltinID holder);
     void noteWriteAboveInstances(BuiltinID holder);
@@ -78,23 +80,20 @@ public:
     void fillCellsUnderModules();
     void didLoadModule(RuntimeModuleID, JSObject* exports);
     void didLoadNativeModule(RuntimeModuleID, JSObject* exports);
-    void didCreateMember(JSObject* holder, UniquedStringImpl* key, JSObject* member);
+    // This and didMakeMember() give the number of a cell. Other threads read that with no lock, so it is filled when the member has been locked.
+    [[nodiscard]] std::optional<uint32_t> didCreateMember(JSObject* holder, UniquedStringImpl* key);
+    void fillCellOfLockedMember(uint32_t number, JSObject* member) { fillAndKeepAlive(number, member); }
     JSObject* takePreallocatedMember(JSObject* holder, UniquedStringImpl* key);
     JSObject* memberMadeAhead(JSObject* holder, UniquedStringImpl* key) const;
 
     bool didLock(BuiltinID, JSObject*);
+    // Like didLock(), but other threads do not find the object here before finishLocking(). Sets isFirst if this thread has begun no other.
+    bool beginLocking(BuiltinID, JSObject*, bool& isFirst);
+    void finishLocking();
     bool hasLocked(BuiltinID id) const { return m_lockedBuiltins.get(id.index()); }
     BuiltinID builtinOfLockedObject(JSObject*) const;
-    void awaitConstructor(JSObject* prototype, BuiltinID constructor) { m_awaitedConstructors.append({ prototype, constructor }); }
-    BuiltinID takeAwaitedConstructor(JSObject* prototype)
-    {
-        size_t index = m_awaitedConstructors.findIf([&](const AwaitedConstructor& awaited) { return awaited.prototype == prototype; });
-        if (index == notFound)
-            return { };
-        BuiltinID constructor = m_awaitedConstructors[index].constructor;
-        m_awaitedConstructors.removeAt(index);
-        return constructor;
-    }
+    void awaitConstructor(JSObject* prototype, BuiltinID constructor);
+    BuiltinID takeAwaitedConstructor(JSObject* prototype);
 
     const BitVector& builtinsToLock() const { return m_builtinsToLock; }
     const BitVector& holdersThatTellOfWrites() const { return m_holdersThatTellOfWrites; }
@@ -111,16 +110,21 @@ public:
     }
 
     using ObjectsByBuiltin = HashMap<uint32_t, JSObject*, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
+    JSObject* lockedObject(BuiltinID) const;
     const ObjectsByBuiltin& lockedObjects() const { return m_lockedObjects; }
 
 private:
     std::optional<uint32_t> numberOf(BuiltinCellKey) const;
     void takeFunctionAsWritten(BuiltinID member);
+    JSValue readValueInPlaceWithThreads(uint32_t encodedKey) const;
     JSObject* findKnownObject(BuiltinID) const;
+    bool isBeingMadeByOtherThread(BuiltinID) const;
     std::expected<JSCell*, BuiltinLookupFailure> find(BuiltinCellKey);
+    std::expected<JSCell*, BuiltinLookupFailure> findUnlessWrittenMeanwhile(BuiltinCellKey);
     std::expected<JSCell*, BuiltinLookupFailure> findInKnownHolder(BuiltinCellKey, JSObject* holder);
-    void fillAndKeepAlive(uint32_t number, JSCell*);
+    JSCell* fillAndKeepAlive(uint32_t number, JSCell*);
     bool awaitCreation(uint32_t number);
+    bool wasStoredInPlaceOfAwaitedMember(uint32_t number);
     void loadModuleOf(BuiltinID);
 
     State& m_state;
@@ -150,7 +154,18 @@ private:
         JSObject* member;
     };
     Vector<MemberMadeAhead> m_membersMadeAhead;
-    std::array<std::pair<BuiltinID, uint32_t>, 16> m_recentObjects { };
+    // Until another thread has found it finished.
+    struct NewlyLocked {
+        BuiltinID id;
+        uint64_t thread;
+        bool isBeingLocked;
+    };
+    mutable Vector<NewlyLocked> m_newlyLocked;
+    struct alignas(uint64_t) RecentObject {
+        BuiltinID id;
+        uint32_t number; // With an initializer, libstdc++ 15 finds no default constructor for the atomic below.
+    };
+    std::array<std::atomic<RecentObject>, 16> m_recentObjects { };
     struct AwaitedConstructor {
         JSObject* prototype;
         BuiltinID constructor;

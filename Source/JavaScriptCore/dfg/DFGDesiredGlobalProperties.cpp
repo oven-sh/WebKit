@@ -65,6 +65,13 @@ bool DesiredGlobalProperties::reallyAdd(CodeBlock* codeBlock, WatchpointCollecto
                 watchpoint.initialize(codeBlock);
             }
             auto& watchpointSet = globalObject->ensureReferencedPropertyWatchpointSet(uid);
+            if (threadsEnabled()) [[unlikely]] {
+                // Another thread adds a binding first and then looks for the set. So either it finds this one, or the binding is found here.
+                SymbolTable* symbolTable = globalObject->globalLexicalEnvironment()->symbolTable();
+                ConcurrentJSLocker locker(symbolTable->m_lock);
+                if (!watchpointSet.isStillValid() || symbolTable->contains(locker, uid))
+                    return false;
+            }
             ASSERT(watchpointSet.isStillValid());
             watchpointSet.add(&watchpoint);
             return true;

@@ -263,15 +263,17 @@ ParserError BytecodeGenerator::generate(unsigned& size)
                         //     }
                         // ```
                         // Therefore, we're guaranteed to have this resolve to a top level variable.
+                        // But between the checks of an eval and its code, another thread can shadow the name with a global let, or delete it.
+                        // A name that sloppy code cannot have in scope always resolves to the variable scope.
                         RefPtr<RegisterID> topLevelObjectScope = shouldHoistInEval
-                            ? emitResolveScopeForHoistingFuncDeclInEval(nullptr, metadata->ident())
+                            ? emitResolveScopeForHoistingFuncDeclInEval(nullptr, threadsEnabled() ? Identifiers::starNamespacePrivateName().impl() : metadata->ident())
                             : emitResolveScope(nullptr, Variable(metadata->ident()));
 
                         topLevelScope = newBlockScopeVariable();
                         move(topLevelScope.get(), topLevelObjectScope.get());
                     }
                     if (shouldHoistInEval)
-                        emitPutToScopeDynamic(topLevelScope.get(), metadata->ident(), temp.get(), ThrowIfNotFound, InitializationMode::NotInitialization);
+                        emitPutToScopeDynamic(topLevelScope.get(), metadata->ident(), temp.get(), threadsEnabled() ? DoNotThrowIfNotFound : ThrowIfNotFound, InitializationMode::NotInitialization);
                     else
                         emitPutToScope(topLevelScope.get(), Variable(metadata->ident()), temp.get(), ThrowIfNotFound, InitializationMode::NotInitialization);
                 } else
@@ -3810,7 +3812,8 @@ JSString* BytecodeGenerator::addStringConstant(UniquedStringImpl* uid)
 {
     JSString*& stringInMap = m_stringMap.add(uid, nullptr).iterator->value;
     if (!stringInMap) {
-        stringInMap = jsString(vm(), *uid);
+        // A TDZ check can be for a variable with a private name.
+        stringInMap = uid->isSymbol() ? jsString(vm(), withoutSymbol(uid).releaseImpl()) : jsString(vm(), *uid);
         addConstantValue(stringInMap);
     }
     return stringInMap;

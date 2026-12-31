@@ -60,8 +60,15 @@ export function from(items /* [ , mapfn [ , thisArg ] ] */)
         if ($isTypedArrayView(items) && iteratorMethod === $typedArrayProtoValues && !$isTypedArrayOutOfBounds(items)) {
             accumulator = [];
             var length = $typedArrayLength(items);
-            for (var i = 0; i < length; ++i)
-                $arrayPush(accumulator, items[i]);
+            for (var i = 0; i < length; ++i) {
+                var element = items[i];
+                // Another thread has detached or shrunk the buffer. The mapper is compiled for elements alone.
+                if (USES_THREADS && element === undefined) {
+                    accumulator = undefined;
+                    break;
+                }
+                $arrayPush(accumulator, element);
+            }
         } else
             accumulator = $arrayFromFastWithoutMapFn($Array, items);
         if (accumulator === undefined) {

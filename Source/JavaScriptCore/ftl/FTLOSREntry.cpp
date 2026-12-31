@@ -50,7 +50,7 @@ void* prepareOSREntry(
     DFG::JITCode* dfgCode = dfgCodeBlock->jitCode()->dfg();
     ForOSREntryJITCode* entryCode = entryCodeBlock->jitCode()->ftlForOSREntry();
 
-    if (!entryCode->dfgCommon()->isStillValid()) {
+    if (!entryCode->dfgCommon()->isStillValid() || entryCodeBlock->isJettisoned()) {
         dfgCode->clearOSREntryBlockAndResetThresholds(dfgCodeBlock);
         return nullptr;
     }
@@ -119,7 +119,7 @@ void* prepareOSREntry(
     RELEASE_ASSERT(values.numberOfLocals() == baseline->numCalleeLocals());
     
     EncodedJSValue* scratch = static_cast<EncodedJSValue*>(
-        entryCode->entryBuffer()->dataBuffer());
+        vm.resolveScratchBuffer(entryCode->entryBuffer())->dataBuffer());
     
     for (int local = values.numberOfLocals(); local--;) {
         std::optional<JSValue> value = values.local(local);

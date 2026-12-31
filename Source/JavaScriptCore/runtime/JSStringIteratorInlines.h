@@ -72,6 +72,7 @@ ALWAYS_INLINE std::pair<JSString*, int32_t> JSStringIterator::advance(JSGlobalOb
 
 ALWAYS_INLINE JSString* JSStringIterator::nextWithAdvance(JSGlobalObject* globalObject, VM& vm)
 {
+    CellLocker threadLocker { this };
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     auto& indexSlot = internalField(Field::Index);

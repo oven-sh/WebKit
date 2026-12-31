@@ -31,6 +31,7 @@
 #include "DFGGraph.h"
 #include "DFGInsertionSet.h"
 #include "DFGPhase.h"
+#include "DFGSharedElements.h"
 #include "JSCJSValueInlines.h"
 
 namespace JSC::DFG {
@@ -117,7 +118,7 @@ private:
             Edge base = m_graph.varArgChild(m_node, 0);
             Edge index = m_graph.varArgChild(m_node, 1);
             Edge storage = m_graph.varArgChild(m_node, 3);
-            if (lowerBoundsCheck(base, index, storage))
+            if (overwritesElement(m_graph, m_node) || lowerBoundsCheck(base, index, storage))
                 break;
             
             if (m_node->arrayMode().isSomeTypedArrayView() && m_node->arrayMode().isOutOfBounds()) {

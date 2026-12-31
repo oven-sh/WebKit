@@ -14,6 +14,7 @@
 #include "AOTCompileUnit.h"
 #include "AOTDriver.h"
 #include "AOTIRPrinter.h"
+#include "AOTImage.h"
 #include "AOTImageFlagNames.h"
 #include "AOTImageFormat.h"
 #include "AOTImageText.h"
@@ -239,6 +240,8 @@ static void runInShellCommand(TestCommandContext& context)
 
     WordsOfShellRun run = splitWordsOfShellRun(context.arguments);
     TemporaryFile image(".image"_s, output->section(Wire::ResultSection::Image));
+    if (auto admitted = Image::admittedCode(output->section(Wire::ResultSection::Image)); admitted && hasFlag(*admitted, AdmittedCode::Threads))
+        run.options.append("--useJSThreads=1"_s);
     ChildProcessResult compiled = startProgramInShell(run, { makeString("--aotImagePath="_s, image.path()) }, makeString("runCompiledEntryPoint("_s, entryModuleIDs[0], ')'));
     printOutputOfShell(context, compiled);
     if (compiled.output.contains(lineOfCalledStandIn))

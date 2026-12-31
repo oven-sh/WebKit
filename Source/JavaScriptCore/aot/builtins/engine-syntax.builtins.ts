@@ -58,6 +58,7 @@ export default b.declarations(
   ),
   b.excluded("GeneratorPrototype", "generatorResume"),
   b.excluded("ShadowRealmPrototype", "crossRealmThrow", "evaluate", "importValue", "wrapRemoteValue"),
+  b.excluded("ThreadOperations", "arrayIteratorNextWithThreads", "generatorNextWithThreads", "generatorReturnWithThreads", "generatorStepWithThreads", "hold", "iteratorHelperNextWithThreads"),
   b.handwritten(
     "ArrayConstructor",
     "ArrayIteratorPrototype",
@@ -192,6 +193,7 @@ export default b.declarations(
   ),
 
   linkTimeConstants(
+    "appendToDisposableStack",
     "arrayFromFastWithoutMapFn",
     "asyncFromSyncIteratorCreate",
     "instanceOf",
@@ -203,6 +205,7 @@ export default b.declarations(
     "promiseReject",
     "promiseResolve",
     "toIntegerOrInfinity",
+    "tryClaimDisposableStack",
     "typedArrayFromFast",
     "typedArrayLength",
     "wrapForValidIteratorCreate",

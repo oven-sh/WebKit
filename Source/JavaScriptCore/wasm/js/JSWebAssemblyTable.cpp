@@ -35,6 +35,7 @@
 #include "JSWebAssemblyHelpers.h"
 #include "JSWebAssemblyInstance.h"
 #include "ObjectConstructor.h"
+#include "WasmThreads.h"
 
 namespace JSC {
 
@@ -57,6 +58,7 @@ JSWebAssemblyTable::JSWebAssemblyTable(VM& vm, Structure* structure, Ref<Wasm::T
     : Base(vm, structure)
     , m_table(WTF::move(table))
 {
+    Wasm::willBelongToCurrentThread(vm, m_ownerThread);
 }
 
 NEVER_INLINE void JSWebAssemblyTable::destroy(JSCell* cell)

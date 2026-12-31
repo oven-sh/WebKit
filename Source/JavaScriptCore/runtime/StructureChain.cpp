@@ -45,28 +45,21 @@ StructureChain* StructureChain::create(VM& vm, JSObject* head)
     // FIXME: Make StructureChain::create fail for large chain. Caching large chain is not so profitable.
     // By making the size <= UINT16_MAX, we can store length in a high bits of auxiliary pointer.
     // https://bugs.webkit.org/show_bug.cgi?id=200290
-    size_t size = 0;
-    for (JSObject* current = head; current; current = current->structure()->storedPrototypeObject(current))
-        ++size;
-    ++size; // Sentinel nullptr.
-    size_t bytes = Checked<size_t>(size) * sizeof(StructureID);
-    void* vector = vm.auxiliarySpace().allocate(vm, bytes, nullptr, AllocationFailureMode::Assert);
-    static_assert(!StructureID().bits(), "Make sure the value we're going to memcpy below matches the default StructureID");
-    memset(vector, 0, bytes);
-    StructureChain* chain = new (NotNull, allocateCell<StructureChain>(vm)) StructureChain(vm, vm.structureChainStructure.get(), static_cast<StructureID*>(vector));
-    chain->finishCreation(vm, head);
-    return chain;
-}
-
-void StructureChain::finishCreation(VM& vm, JSObject* head)
-{
-    Base::finishCreation(vm);
-    size_t i = 0;
-    for (JSObject* current = head; current; current = current->structure()->storedPrototypeObject(current)) {
+    // Other threads can change the chain, so it is walked once. No collection ends while the caller holds its lock.
+    ASSERT(!threadsEnabled() || ThreadLocks::holdsAny());
+    Vector<StructureID, 16> structureIDs;
+    for (JSObject* current = head; current;) {
         Structure* structure = current->structure();
-        m_vector.get()[i++] = structure->id();
-        vm.writeBarrier(this);
+        structureIDs.append(structure->id());
+        current = structure->storedPrototypeObject(current);
     }
+    structureIDs.append(StructureID()); // Sentinel nullptr.
+    void* vector = vm.auxiliarySpace().allocate(vm, structureIDs.sizeInBytes(), nullptr, AllocationFailureMode::Assert);
+    memcpy(vector, structureIDs.span().data(), structureIDs.sizeInBytes());
+    StructureChain* chain = new (NotNull, allocateCell<StructureChain>(vm)) StructureChain(vm, vm.structureChainStructure.get(), static_cast<StructureID*>(vector));
+    chain->finishCreation(vm);
+    ensureStillAliveHere(head);
+    return chain;
 }
 
 template<typename Visitor>

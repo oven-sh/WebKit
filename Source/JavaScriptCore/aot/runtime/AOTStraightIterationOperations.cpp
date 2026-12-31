@@ -12,6 +12,7 @@
 #include "AOTBuiltinIDs.h"
 #include "AOTErrorMessages.h"
 #include "AOTInstance.h"
+#include "AOTObject.h"
 #include "AOTOperationArguments.h"
 #include "AOTOperationScope.h"
 #include "AOTRuntimeFunctions.h"
@@ -435,7 +436,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStepEnumeration, UGPRPair, (Instance* insta
     SavedFrame* state = cellArgument<SavedFrame>(cell, entry);
     JSValue enumerator = readWordOfStraightState(state, WordOfStraightEnumeration::Enumerator);
     uint64_t position = static_cast<uint64_t>(readWordOfStraightState(state, WordOfStraightEnumeration::Position).asNumber());
-    EnumeratedKey found = findEnumeratedKey(globalObject, cellArgument<JSPropertyNameEnumerator>(enumerator.isCell() ? enumerator.asCell() : nullptr, entry), JSValue::decode(object), position);
+    EnumeratedKey found = lockAndFindEnumeratedKey(globalObject, cellArgument<JSPropertyNameEnumerator>(enumerator.isCell() ? enumerator.asCell() : nullptr, entry), JSValue::decode(object), position);
     OPERATION_RETURN_IF_EXCEPTION(scope, makeUGPRPair(0, 0));
     storeWordOfStraightState(state, WordOfStraightEnumeration::Position, jsNumber(static_cast<double>(found.position + 1)));
     OPERATION_RETURN(scope, resultOfStraightStep(!found.key, found.key ? found.key : jsEmptyString(vm)));

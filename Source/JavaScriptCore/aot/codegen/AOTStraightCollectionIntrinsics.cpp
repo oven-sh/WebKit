@@ -85,7 +85,7 @@ static void generateStepOfCollection(StraightEmitter& emitter, const BodyValue& 
     CCallHelpers& jit = emitter.jit();
     GPRReg entry = operationArgumentGPR(3);
     loadEntryOfCollectionStep(emitter, value.entryOperand(), entry);
-    emitter.callOperation(value, operation, { collection, value.tableOperand(), StraightArgument::inRegister(entry), StraightArgument::addressInScratchArea(0) });
+    emitter.callOperation(value, emitter.isShared(value) ? RuntimeOperation::StepSharedCollection : operation, { collection, value.tableOperand(), StraightArgument::inRegister(entry), StraightArgument::addressInScratchArea(0) });
 
     BodyBlock block = emitter.currentBlock();
     for (uint32_t next = value.id().index() + 1; next < block.endOfValues().index(); ++next) {
@@ -117,6 +117,11 @@ void StraightEmitter::generateCollectionIntrinsic(const BodyValue& value)
 {
     switch (value.opcode()) {
     case Opcode::CollectionTable: {
+        if (isShared(value)) {
+            callOperation(value, RuntimeOperation::TableOfSharedCollection, { value.collectionOperand() });
+            define(value);
+            return;
+        }
         GPRReg result = loadIntoResultRegister(value.collectionOperand());
         jit().loadPtr(CCallHelpers::Address(result, JSMap::offsetOfStorage()), result);
         defineTableOrNull(*this, value, result);

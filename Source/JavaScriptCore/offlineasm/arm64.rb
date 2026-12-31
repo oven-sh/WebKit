@@ -713,7 +713,7 @@ def arm64InsertBTI(list)
             addressTakenLabels << operand.label if operand.is_a? LabelReference
         }
     }
-    isOnlyJumpedTo = lambda { | label | label.alignTo or label.name =~ /\A_llint_(aot_)?op_|_return_location(_wide16|_wide32)?\z/ }
+    isOnlyJumpedTo = lambda { | label | label.alignTo or label.name =~ /\A_llint_(aot_|threads_)?op_|_return_location(_wide16|_wide32)?\z/ }
 
     newList = []
     pendingLabels = []

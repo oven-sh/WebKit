@@ -45,6 +45,7 @@ export default b.declarations(
     "setDecoratorMetadata",
   ),
   b.frontEndFunctions("prelude/iterator-consumers", "forEach", "from", "fromIterable", "toArray", "viewFrom"),
+  b.frontEndFunctions("prelude/threads", "hold"),
   b.frontEndFunctions(
     "prelude/written-lists",
     "arrayFromLength",

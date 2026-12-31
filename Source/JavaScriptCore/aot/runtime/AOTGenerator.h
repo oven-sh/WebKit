@@ -48,6 +48,7 @@ public:
     };
 
     JSValue resume(JSGlobalObject*, ResumeMode, JSValue);
+    bool tryEndAtStart();
     bool isSuspendedAtStart() const { return m_state == State::SuspendedAtStart; }
 
     State state() const { return m_state; }
@@ -77,6 +78,7 @@ public:
     static constexpr ptrdiff_t offsetOfSavedFrame() { return OBJECT_OFFSETOF(Generator, m_savedFrame); }
     static constexpr ptrdiff_t offsetOfState() { return OBJECT_OFFSETOF(Generator, m_state); }
     static constexpr ptrdiff_t offsetOfHasOtherPrototype() { return OBJECT_OFFSETOF(Generator, m_hasOtherPrototype); }
+    static constexpr ptrdiff_t offsetOfIsClaimed() { return OBJECT_OFFSETOF(Generator, m_isClaimed); }
 
 private:
     Generator(VM& vm, Structure* structure)
@@ -84,10 +86,15 @@ private:
     {
     }
 
+    bool tryClaim();
+
     SavedFrame* m_savedFrame { nullptr };
     State m_state { State::SuspendedAtStart };
     bool m_hasOtherPrototype { false };
     bool m_leavesAtOnce { false };
+    // With useJSThreads: set, under the cell's lock, by the thread that resumes the body, and cleared once it has yielded.
+    // m_state cannot tell, because the body stores it before it has saved its frame.
+    bool m_isClaimed { false };
 };
 static_assert(sizeof(Generator) == 32);
 static_assert(Generator::offsetOfSavedFrame() == sizeof(JSObjectWithButterfly) && Generator::offsetOfState() == Generator::offsetOfSavedFrame() + 8);

@@ -56,6 +56,7 @@ static DateCache::UseSharedCache useSharedCacheFor(PlainGregorianDateTime cached
 
 PlainGregorianDateTime DateInstance::calculateGregorianDateTime(DateCache& cache) const
 {
+    CellLocker threadLocker { this };
     double milli = internalNumber();
     if (std::isnan(milli))
         return { };
@@ -67,6 +68,7 @@ PlainGregorianDateTime DateInstance::calculateGregorianDateTime(DateCache& cache
 
 PlainGregorianDateTime DateInstance::calculateGregorianDateTimeUTC(DateCache& cache) const
 {
+    CellLocker threadLocker { this };
     double milli = internalNumber();
     if (std::isnan(milli))
         return { };

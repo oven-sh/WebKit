@@ -27,6 +27,7 @@
 
 #include "HeapInlines.h"
 #include "LocalAllocator.h"
+#include <wtf/Threading.h>
 
 namespace JSC {
 
@@ -39,6 +40,8 @@ namespace JSC {
 ALWAYS_INLINE void* LocalAllocator::allocate(JSC::Heap& heap, size_t cellSize, GCDeferralContext* deferralContext, AllocationFailureMode failureMode)
 {
     VM& vm = heap.vm();
+    // No thread allocates in the heap of another, not even in VMGroup::actAsEachVM(). sanitizeStackForVM() checks only the slow path.
+    ASSERT(!vm.group() || !vm.currentThreadIsHoldingAPILock() || Thread::currentSingleton().stack().contains(vm.lastStackTop()));
     if constexpr (validateDFGDoesGC)
         vm.verifyCanGC();
     return m_freeList.allocateWithCellSize(

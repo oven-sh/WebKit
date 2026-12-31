@@ -59,7 +59,7 @@ static void setFunctionEntrypoint(CodeBlock* codeBlock)
     CodeSpecializationKind kind = codeBlock->specializationKind();
     
 #if ENABLE(JIT)
-    if (Options::useJIT()) {
+    if (mayCompileJavaScript()) {
         if (kind == CodeSpecializationKind::CodeForCall) {
             static DirectJITCode* jitCode = new DirectJITCode(functionForCallEntryThunk(), functionForCallArityCheckThunk().code(), JITType::InterpreterThunk, JITCode::ShareAttribute::Shared);
 
@@ -95,7 +95,7 @@ static void setFunctionEntrypoint(CodeBlock* codeBlock)
 static void setEvalEntrypoint(CodeBlock* codeBlock)
 {
 #if ENABLE(JIT)
-    if (Options::useJIT()) {
+    if (mayCompileJavaScript()) {
         static NativeJITCode* jitCode = new NativeJITCode(evalEntryThunk(), JITType::InterpreterThunk, Intrinsic::NoIntrinsic, JITCode::ShareAttribute::Shared);
         codeBlock->setJITCode(*jitCode);
         return;
@@ -113,7 +113,7 @@ static void setEvalEntrypoint(CodeBlock* codeBlock)
 static void setProgramEntrypoint(CodeBlock* codeBlock)
 {
 #if ENABLE(JIT)
-    if (Options::useJIT()) {
+    if (mayCompileJavaScript()) {
         static NativeJITCode* jitCode = new NativeJITCode(programEntryThunk(), JITType::InterpreterThunk, Intrinsic::NoIntrinsic, JITCode::ShareAttribute::Shared);
         codeBlock->setJITCode(*jitCode);
         return;
@@ -131,7 +131,7 @@ static void setProgramEntrypoint(CodeBlock* codeBlock)
 static void setModuleProgramEntrypoint(CodeBlock* codeBlock)
 {
 #if ENABLE(JIT)
-    if (Options::useJIT()) {
+    if (mayCompileJavaScript()) {
         static NativeJITCode* jitCode = new NativeJITCode(moduleProgramEntryThunk(), JITType::InterpreterThunk, Intrinsic::NoIntrinsic, JITCode::ShareAttribute::Shared);
         codeBlock->setJITCode(*jitCode);
         return;
@@ -149,7 +149,7 @@ static void setModuleProgramEntrypoint(CodeBlock* codeBlock)
 MacroAssemblerCodeRef<JSEntryPtrTag> defaultCall()
 {
 #if ENABLE(JIT)
-    if (Options::useJIT())
+    if (usesJITForJavaScript())
         return defaultCallThunk();
 #endif // ENABLE(JIT)
     return LLInt::getCodeRef<JSEntryPtrTag>(llint_default_call_trampoline);
@@ -160,7 +160,7 @@ MacroAssemblerCodeRef<JSEntryPtrTag> defaultCall()
 MacroAssemblerCodeRef<JSEntryPtrTag> unlinkedCall()
 {
 #if ENABLE(JIT)
-    if (Options::useJIT())
+    if (usesJITForJavaScript())
         return unlinkedCallThunk();
 #endif // ENABLE(JIT)
     return LLInt::getCodeRef<JSEntryPtrTag>(llint_unlinked_call_trampoline);
@@ -169,7 +169,7 @@ MacroAssemblerCodeRef<JSEntryPtrTag> unlinkedCall()
 CodePtr<JITThunkPtrTag> arityFixup()
 {
 #if ENABLE(JIT)
-    if (Options::useJIT())
+    if (mayCompileJavaScript())
         return CodePtr<JITThunkPtrTag>::fromTaggedPtr(g_jscConfig.arityFixupThunk);
 #endif
     return nullptr;
@@ -178,7 +178,7 @@ CodePtr<JITThunkPtrTag> arityFixup()
 MacroAssemblerCodeRef<JSEntryPtrTag> getHostCallReturnValueEntrypoint()
 {
 #if ENABLE(JIT)
-    if (Options::useJIT())
+    if (usesJITForJavaScript())
         return getHostCallReturnValueThunk();
 #endif // ENABLE(JIT)
     return LLInt::getCodeRef<JSEntryPtrTag>(llint_get_host_call_return_value);
@@ -187,7 +187,7 @@ MacroAssemblerCodeRef<JSEntryPtrTag> getHostCallReturnValueEntrypoint()
 MacroAssemblerCodeRef<JSEntryPtrTag> fuzzerReturnEarlyFromLoopHintEntrypoint()
 {
 #if ENABLE(JIT)
-    if (Options::useJIT())
+    if (usesJITForJavaScript())
         return fuzzerReturnEarlyFromLoopHintThunk();
 #endif // ENABLE(JIT)
     return LLInt::getCodeRef<JSEntryPtrTag>(fuzzer_return_early_from_loop_hint);
@@ -196,7 +196,7 @@ MacroAssemblerCodeRef<JSEntryPtrTag> fuzzerReturnEarlyFromLoopHintEntrypoint()
 MacroAssemblerCodeRef<JSEntryPtrTag> genericReturnPointEntrypoint(OpcodeSize size)
 {
 #if ENABLE(JIT)
-    if (Options::useJIT())
+    if (usesJITForJavaScript())
         return genericReturnPointThunk(size);
 #endif // ENABLE(JIT)
     switch (size) {

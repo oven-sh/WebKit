@@ -40,6 +40,7 @@
 #include "ParserTokens.h"
 #include "RegExp.h"
 #include "SourceCode.h"
+#include "ThreadLocks.h"
 #include "VariableEnvironment.h"
 #include <wtf/Box.h>
 #include <wtf/FixedVector.h>
@@ -95,6 +96,7 @@ public:
             return Identifiers::nullIdentifier();
         if (m_nameIsDeferred) [[unlikely]]
             materializeDeferredNameSlow();
+        subscriptionFence();
         return m_ecmaOrInferredName;
     }
     // Like JSFunction::nameWithoutGC(): also for the stack traces the collector's end phase builds
@@ -106,6 +108,7 @@ public:
             return String();
         if (m_nameIsDeferred) [[unlikely]]
             return ecmaNameWithoutGCSlow();
+        subscriptionFence();
         return m_ecmaOrInferredName.string();
     }
     String nameWithoutGC() const { return m_hasName ? ecmaNameWithoutGC() : String(); }
@@ -130,6 +133,7 @@ public:
     {
         if (m_nameIsDeferred) [[unlikely]]
             materializeDeferredNameSlow();
+        subscriptionFence();
         return m_ecmaOrInferredName;
     }
     unsigned parameterCount() const { return m_parameterCount; }; // Excluding 'this'!
@@ -156,6 +160,7 @@ public:
     {
         if (m_membersAreDeferred) [[unlikely]]
             materializeDeferredMembersSlow();
+        subscriptionFence();
     }
     // Likewise for the source positions only introspection reads (toString, debugger, profilers, FunctionExecutable
     // rare data): line count, parameters start, function end, body end column -- CachedFunctionExecutable's cold tail.
@@ -164,6 +169,7 @@ public:
     {
         if (m_scalarsAreDeferred) [[unlikely]]
             materializeDeferredScalarsSlow();
+        subscriptionFence();
     }
 
     bool isInStrictContext() const { return m_lexicallyScopedFeatures & StrictModeLexicallyScopedFeature; }
@@ -272,7 +278,7 @@ public:
         if (!m_members.live().rareData || !m_members.live().rareData->m_parentDeclaredNames)
             return nullptr;
         RefPtr<DeclaredNamesLink> result = std::exchange(m_members.live().rareData->m_parentDeclaredNames, nullptr);
-        if (m_members.live().rareData->isEmpty())
+        if (m_members.live().rareData->isEmpty() && !threadsEnabled())
             m_members.live().rareData = nullptr;
         return result;
     }
@@ -303,7 +309,12 @@ public:
     bool isArrowFunction() const { return isArrowFunctionParseMode(parseMode()); }
 
     bool singletonHasBeenInvalidated() const { return m_singletonHasBeenInvalidated; }
-    void setSingletonHasBeenInvalidated() { m_singletonHasBeenInvalidated = true; }
+    void setSingletonHasBeenInvalidated()
+    {
+        // A hint for the optimizing compilers, in a word that threads write under EngineLock::Code only.
+        if (!m_singletonHasBeenInvalidated && !threadsEnabled()) [[unlikely]]
+            m_singletonHasBeenInvalidated = true;
+    }
 
     JSC::DerivedContextType derivedContextType() const {return static_cast<JSC::DerivedContextType>(m_derivedContextType); }
     EvalContextType evalContextType() const { return static_cast<EvalContextType>(m_evalContextType); }
@@ -533,6 +544,7 @@ inline void UnlinkedFunctionExecutable::DeferredMembers::settle(Live&& live)
     ASSERT(isPending());
     m_pending.~Pending();
     new (&m_live) Live(WTF::move(live));
+    publicationFence();
     owner().m_membersAreDeferred = false;
 }
 

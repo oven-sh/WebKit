@@ -28,6 +28,7 @@
 
 #include "CPU.h"
 #include "Options.h"
+#include "ThreadsEnabled.h"
 #include <wtf/SequesteredAutomaticThread.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Threading.h>
@@ -100,6 +101,14 @@ private:
         : HelperThreadPoolWorkerBase(locker, pool.m_lock, pool.m_workAvailable.copyRef(), ThreadType::Compiler, compilerThreadQOS(), idleTimeout)
         , m_pool(pool)
     {
+    }
+#endif
+
+#if ENABLE(AOT)
+    // With useJSThreads, the collector thread marks with or without help, and a thread can compile its own JavaScript.
+    bool isOptional() const final WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+    {
+        return threadsEnabled() && !m_pool.runnableTasks(NoLockingNecessary, HelperThreadClass::Wasm);
     }
 #endif
 
@@ -213,6 +222,16 @@ void HelperThreadPool::unregisterClient(HelperThreadClient& client)
     while (client.m_running)
         m_clientBecameIdle.wait(*m_lock);
     m_clients.removeFirst(&client);
+}
+
+bool HelperThreadPool::tryEnsureThread()
+{
+    Locker locker { *m_lock };
+    assertIsHolding(locker);
+    // One that sleeps may be about to time out.
+    if (!m_running && std::ranges::none_of(m_workers, [&](auto& worker) { return worker->isAwaitingWork(locker); }))
+        m_workAvailable->notifyOne(locker);
+    return liveThreads(locker);
 }
 
 void HelperThreadPool::setDemand(HelperThreadClient& client, unsigned demand)

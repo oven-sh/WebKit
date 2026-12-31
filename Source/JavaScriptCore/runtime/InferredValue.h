@@ -25,7 +25,9 @@
 
 #pragma once
 
+#include "CPU.h"
 #include "JSScope.h"
+#include "ThreadsEnabled.h"
 #include "VM.h"
 
 namespace JSC {
@@ -72,7 +74,8 @@ public:
     // state if you also add a watchpoint.
     WatchpointState state() const
     {
-        uintptr_t data = m_data;
+        // Only another mutator needs the ordering. On x86-64 it costs less than the test would.
+        uintptr_t data = isX86_64() || threadsEnabled() ? WTF::atomicLoad<MemoryOrder::Acquire>(&m_data) : WTF::atomicLoad<MemoryOrder::Relaxed>(&m_data);
         if (isFat(data))
             return fat(data)->state();
         return decodeState(data);
@@ -83,7 +86,7 @@ public:
     // only in the case of races, and should be rare.
     bool hasBeenInvalidated() const
     {
-        return state() == IsInvalidated;
+        return isInvalidatedOrBeingFired(state());
     }
     
     // Like hasBeenInvalidated(), may be called from another thread.
@@ -96,6 +99,9 @@ public:
     
     void invalidate(VM& vm, const FireDetail& detail)
     {
+        if (threadsEnabled() && state() == IsInvalidated) [[unlikely]]
+            return;
+        EngineLocker locker { EngineLock::Watchpoints };
         if (isFat())
             fat()->invalidate(vm, detail);
         else
@@ -201,7 +207,7 @@ private:
     void notifyWriteSlow(VM&, JSCell* owner, JSCellType*, const FireDetail&);
     void notifyWriteSlow(VM&, JSCell* owner, JSCellType*, const char* reason);
     
-    uintptr_t m_data;
+    mutable uintptr_t m_data; // For state(), since an atomic load takes no pointer to const everywhere.
 };
 
 template<typename JSCellType>
@@ -222,8 +228,11 @@ void InferredValue<JSCellType>::InferredValueWatchpointSet::notifyWriteSlow(VM& 
         return;
 
     case IsInvalidated:
-        ASSERT_NOT_REACHED();
+        ASSERT(threadsEnabled());
         return;
+
+    case IsBeingFired:
+        break;
     }
 
     ASSERT_NOT_REACHED();
@@ -232,29 +241,33 @@ void InferredValue<JSCellType>::InferredValueWatchpointSet::notifyWriteSlow(VM& 
 template<typename JSCellType>
 void InferredValue<JSCellType>::notifyWriteSlow(VM& vm, JSCell* owner, JSCellType* value, const FireDetail& detail)
 {
+    EngineLocker locker { EngineLock::Watchpoints };
     uintptr_t data = m_data;
     if (isFat(data)) {
         fat(data)->notifyWriteSlow(vm, owner, value, detail);
         return;
     }
 
-    switch (state()) {
+    switch (decodeState(data)) {
     case ClearWatchpoint:
-        ASSERT(decodeState(m_data) != IsInvalidated);
+        publicationFence();
         m_data = (std::bit_cast<uintptr_t>(value) & ValueMask) | encodeState(IsWatched);
         vm.writeBarrier(owner, value);
         return;
 
     case IsWatched:
-        ASSERT(!!inferredValue());
-        if (inferredValue() == value)
+        ASSERT(data & ValueMask);
+        if (std::bit_cast<JSCellType*>(data & ValueMask) == value)
             return;
         invalidate(vm, detail);
         return;
 
     case IsInvalidated:
-        ASSERT_NOT_REACHED();
+        ASSERT(threadsEnabled());
         return;
+
+    case IsBeingFired:
+        break;
     }
 
     ASSERT_NOT_REACHED();
@@ -275,6 +288,9 @@ void InferredValue<JSCellType>::add(Watchpoint* watchpoint)
 template<typename JSCellType>
 auto InferredValue<JSCellType>::inflateSlow() -> InferredValueWatchpointSet*
 {
+    EngineLocker locker { EngineLock::Watchpoints };
+    if (threadsEnabled() && isFat()) [[unlikely]]
+        return fat();
     ASSERT(isThin());
     ASSERT(!isCompilationThread());
     uintptr_t data = m_data;

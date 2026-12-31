@@ -13,6 +13,7 @@
 #include "AOTRuntimeTable.h"
 #include "AOTStubHelpers.h"
 #include "AOTStubRegisters.h"
+#include "AOTStubsCallAdapters.h"
 #include "AOTStubsCallFrames.h"
 #include "AOTVector.h"
 #include "CallFrame.h"
@@ -193,6 +194,12 @@ void generateCatch(StubAssembler& jit)
     isJSCallee.link(&jit);
     loadCellVM(jit, vm);
     vmReady.link(&jit);
+    if (jit.options().usesThreads) {
+        jit.move(CCallHelpers::stackPointerRegister, GPRInfo::regT0);
+        jit.andPtr(TrustedImm32(-static_cast<int32_t>(stackAlignmentBytes())), GPRInfo::regT0);
+        jit.move(GPRInfo::regT0, CCallHelpers::stackPointerRegister);
+        emitCallWithoutInstance(jit, Entry::VMOfCurrentThread, vm, vm, vm);
+    }
 
     restoreCalleeSavesAndClearBuffer(jit, vm, GPRInfo::regT0);
     jit.loadPtr(Address(vm, VM::callFrameForCatchOffset()), GPRInfo::callFrameRegister);

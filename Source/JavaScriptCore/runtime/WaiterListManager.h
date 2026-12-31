@@ -37,12 +37,17 @@ namespace JSC {
 enum class AtomicsWaitType : uint8_t { Sync, Async };
 enum class AtomicsWaitValidation : uint8_t { Pass, Fail };
 
+class ThreadParker;
+
 class Waiter final : public WTF::BasicRawSentinelNode<Waiter>, public ThreadSafeRefCounted<Waiter> {
     WTF_MAKE_TZONE_ALLOCATED(Waiter);
 
 public:
     Waiter(VM*);
     Waiter(JSPromise*);
+
+    // Takes the place of waitUntil() and notify().
+    ThreadParker* parker { nullptr };
 
     bool isAsync() const
     {

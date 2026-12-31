@@ -871,6 +871,7 @@ public:
     struct ICEntrypointImagePointers {
         uint32_t callee;
         uint32_t genericEntrypoint;
+        bool usesThreads { false };
     };
     bool mayHaveICEntrypointInImage() const;
     RegisterAtOffsetList icEntrypointSavedRegisters() const;

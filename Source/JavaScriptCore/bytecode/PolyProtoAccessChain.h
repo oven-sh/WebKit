@@ -45,6 +45,17 @@ public:
     static RefPtr<PolyProtoAccessChain> tryCreate(JSGlobalObject*, JSCell* base, CacheableIdentifier, const PropertySlot&);
     static RefPtr<PolyProtoAccessChain> tryCreate(JSGlobalObject*, JSCell* base, CacheableIdentifier, JSObject* target);
 
+    // With threads no case has watchpoints, so each one that looks at a prototype has a chain.
+    struct Prototype {
+        JSCell* object { nullptr };
+        StructureID structureID;
+    };
+    static Ref<PolyProtoAccessChain> createWithThreads(std::span<const Prototype>);
+
+    // Empty without threads. The prototype of a poly proto object has a null object, since no structure keeps that alive.
+    const FixedVector<Prototype>& knownPrototypes() const LIFETIME_BOUND { return m_knownPrototypes; }
+    bool usesPolyProto() const { return m_usesPolyProto; }
+
     const FixedVector<StructureID>& chain() const LIFETIME_BOUND { return m_chain; }
 
     void dump(Structure* baseStructure, PrintStream& out) const;
@@ -77,9 +88,11 @@ private:
     {
     }
 
+    bool m_usesPolyProto { true };
     // This does not include the base. We rely on AccessCase providing it for us. That said, this data
     // structure is tied to the base that it was created with.
     FixedVector<StructureID> m_chain;
+    FixedVector<Prototype> m_knownPrototypes;
 };
 
 }

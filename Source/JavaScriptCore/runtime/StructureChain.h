@@ -60,7 +60,7 @@ public:
 private:
     friend class LLIntOffsetsExtractor;
 
-    void finishCreation(VM&, JSObject* head);
+    DECLARE_DEFAULT_FINISH_CREATION;
 
     StructureChain(VM&, Structure*, StructureID*);
     AuxiliaryBarrier<StructureID*> m_vector;

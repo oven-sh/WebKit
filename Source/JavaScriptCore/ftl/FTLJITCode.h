@@ -28,6 +28,7 @@
 #if ENABLE(FTL_JIT)
 
 #include "DFGCommonData.h"
+#include "DFGJITCode.h"
 #include "FTLLazySlowPath.h"
 #include "FTLOSRExit.h"
 #include "JITCode.h"
@@ -103,8 +104,12 @@ public:
     }
     
     DFG::CommonData common;
+    // How many HeldVectors an exit has to release.
+    uint8_t numberOfHolds { 0 };
     OSRExitStream m_osrExits;
     DFG::OSRExitStubs m_osrExitStubs;
+    DFG::OSRExitStubs& osrExitStubsOf(CodeBlock*) LIFETIME_BOUND;
+    Vector<DFG::UnlinkedPropertyInlineCache> m_unlinkedPropertyInlineCaches; // With threads.
     RegisterAtOffsetList m_calleeSaveRegisters;
     SegmentedVector<OSRExitDescriptor, 8> osrExitDescriptors;
     Vector<EncodedJSValue, 0, CrashOnOverflow, 16, ValuesMalloc> osrExitConstants;

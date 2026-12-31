@@ -27,6 +27,7 @@
 #include "JSGlobalProxy.h"
 #include "JSObject.h"
 #include "JSType.h"
+#include "OrderingAssembler.h"
 #include "PureNaN.h"
 #include "RegExpObject.h"
 #include <bit>
@@ -107,16 +108,32 @@ static bool hasStoreArm(SlotHandlerTableTraits traits, Slot::Kind kind)
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-struct ClosureAdditionRegisters {
-    GPRReg closure;
-    GPRReg name;
-    GPRReg value;
-    GPRReg addition;
-    GPRReg storage;
-    GPRReg allocator;
-    GPRReg scratch;
-    FPRReg pair;
-};
+// As SlimClosure::becomeReified(). A call is no access to the sharing analysis, so other threads may be calling a closure whose stores are not Shared.
+[[nodiscard]] static JumpList tryReplaceHeaderAndWordOfClosure(StubAssembler& jit, const ClosureAdditionRegisters& r)
+{
+    constexpr uint64_t bitsOfLock = static_cast<uint64_t>(ThreadLocks::heldBit | ThreadLocks::sharedBit) << 8 * ThreadLocks::offsetOfWordInCell;
+    constexpr int32_t shiftOfType = 8 * JSCell::typeInfoTypeOffset();
+    const GPRReg oldHeader = r.allocator;
+    const GPRReg newHeader = r.scratch;
+    JumpList failed;
+    {
+        const OwnedScratchRegister part(jit);
+        jit.load64(Address(r.closure), oldHeader);
+        jit.move(TrustedImm64(bitsOfLock), part);
+        failed.append(jit.branchTest64(CCallHelpers::NonZero, oldHeader, part));
+        jit.load32(Address(r.addition, OBJECT_OFFSETOF(ClosureAddition, structureBefore)), part);
+        failed.append(jit.branch32(CCallHelpers::NotEqual, oldHeader, part));
+        jit.move(TrustedImm64(~(static_cast<int64_t>(UINT32_MAX) | static_cast<int64_t>(UINT16_MAX) << shiftOfType)), part);
+        jit.and64(oldHeader, part, newHeader);
+        jit.load32(Address(r.addition, OBJECT_OFFSETOF(ClosureAddition, structureAfter)), part);
+        jit.or64(part, newHeader);
+        jit.load16(Address(r.addition, OBJECT_OFFSETOF(ClosureAddition, typeAndFlagsAfter)), part);
+        jit.lshift64(TrustedImm32(shiftOfType), part);
+        jit.or64(part, newHeader);
+    }
+    failed.append(Ordering::tryCompareAndSwapPair(jit, r.closure, oldHeader, newHeader, r.storage));
+    return failed;
+}
 
 static void addFirstPropertyOfClosureAndReturn(StubAssembler& jit, const ClosureAdditionRegisters& r, unsigned capacity, JumpList& cannot)
 {
@@ -140,6 +157,11 @@ static void addFirstPropertyOfClosureAndReturn(StubAssembler& jit, const Closure
     jit.addPtr(TrustedImm32(storageSize + sizeof(IndexingHeader)), r.storage);
 
     static_assert(JSCell::typeInfoFlagsOffset() == JSCell::typeInfoTypeOffset() + 1);
+    if (jit.options().usesThreads) {
+        cannot.append(tryReplaceHeaderAndWordOfClosure(jit, r));
+        jit.jumpToStub(writeBarrier());
+        return emitLateRefill(jit, refill, cannot);
+    }
     jit.load32(Address(r.addition, OBJECT_OFFSETOF(ClosureAddition, structureAfter)), r.scratch);
     jit.or32(TrustedImm32(StructureID::nukedStructureIDBit), Address(r.closure, JSCell::structureIDOffset()));
     jit.storeFence();
@@ -152,7 +174,7 @@ static void addFirstPropertyOfClosureAndReturn(StubAssembler& jit, const Closure
     emitLateRefill(jit, refill, cannot);
 }
 
-static void addFirstPropertyOfClosureAndReturn(StubAssembler& jit, const ClosureAdditionRegisters& r, SlotOrigin origin, JumpList& cannot)
+void addFirstPropertyOfClosureAndReturn(StubAssembler& jit, const ClosureAdditionRegisters& r, SlotOrigin origin, JumpList& cannot)
 {
     static_assert(SlimClosure::offsetOfWord() == JSObject::butterflyOffset() && hasOneBitSet(ClosureAddition::numberOfPlaces));
     const GPRReg upperHalfOfWord = r.allocator;
@@ -161,7 +183,9 @@ static void addFirstPropertyOfClosureAndReturn(StubAssembler& jit, const Closure
     RELEASE_ASSERT(isUnderKey || origin == SlotOrigin::ById);
     RELEASE_ASSERT(noOverlap(r.closure, r.name, r.value, r.addition, r.storage, r.allocator, r.scratch, instanceGPR));
     if (isUnderKey) {
-        loadNameOfKey(jit, r.name, uid, r.allocator, cannot);
+        // Without a key, the caller has loaded the uid.
+        if (r.name != InvalidGPRReg)
+            loadNameOfKey(jit, r.name, uid, r.allocator, cannot);
         jit.urshift64(uid, TrustedImm32(ClosureAddition::uidShift), r.addition);
     } else
         jit.lshift32(r.name, TrustedImm32(ClosureAddition::nameShift), r.addition);

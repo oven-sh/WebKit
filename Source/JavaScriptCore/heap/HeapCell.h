@@ -84,6 +84,8 @@ public:
     // a runtime option and its default value is small (400 bytes).
     inline JSC::Heap* heap() const; // Defined in HeapCellInlines.h
     inline VM& vm() const; // Defined in HeapCellInlines.h
+    // The VM of heap(). With useJSThreads, vm() is the calling thread's, which may be another one.
+    inline VM& owningVM() const;
     
     size_t cellSize() const;
     CellAttributes cellAttributes() const;

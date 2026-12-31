@@ -108,6 +108,7 @@ NEVER_INLINE void JITThunks::initialize(VM& vm)
     JSC_REMOVABLE_DEFINITION(JIT, &JITThunks::initialize);
     ASSERT(!isCompilationThread());
     sharedCommonThunks();
+    SharedCodeScope sharedCode { vm };
 #define JSC_DEFINE_COMMON_JIT_THUNK(name, func) \
     m_eagerCommonThunks[static_cast<unsigned>(CommonJITThunkID::name) - numberOfVMIndependentCommonThunkIDs] = func(vm);
 JSC_FOR_EACH_VM_DEPENDENT_EAGER_COMMON_THUNK(JSC_DEFINE_COMMON_JIT_THUNK)
@@ -215,7 +216,9 @@ MacroAssemblerCodeRef<JITThunkPtrTag> JITThunks::ctiStubImpl(ThunkGenerator key,
     Locker locker { m_lock };
 
     auto handleEntry = [&] (Entry& entry) {
-        if (entry.needsCrossModifyingCodeFence && !isCompilationThread()) {
+        if (threadsUseJIT() && !isCompilationThread()) [[unlikely]]
+            SharedCodeScope::willRunSharedCode();
+        else if (entry.needsCrossModifyingCodeFence && !isCompilationThread()) {
             // The main thread will issue a crossModifyingCodeFence before running
             // any code the compiler thread generates, including any thunks that they
             // generate. However, the main thread may grab the thunk a compiler thread
@@ -238,15 +241,25 @@ MacroAssemblerCodeRef<JITThunkPtrTag> JITThunks::ctiStubImpl(ThunkGenerator key,
     // We do two lookups on first addition to the hash table because generateThunk may add to it.
     MacroAssemblerCodeRef<JITThunkPtrTag> codeRef = generateThunk();
 
+    // Where an intrinsic has no code of its own, its generator returns a common thunk.
+    if (!codeRef.executableMemory()) [[unlikely]]
+        return codeRef;
+
     bool needsCrossModifyingCodeFence = isCompilationThread();
     auto addResult = m_ctiStubMap.add(key, Entry { PackedRefPtr<ExecutableMemoryHandle>(codeRef.executableMemory()), needsCrossModifyingCodeFence });
     RELEASE_ASSERT(addResult.isNewEntry); // Thunks aren't recursive, so anything we generated transitively shouldn't have generated 'key'.
     return handleEntry(addResult.iterator->value);
 }
 
+static JITThunks& thunksOfGroup(VM& vm)
+{
+    return *(threadsUseJIT() ? vm.rootVM() : vm).jitStubs;
+}
+
 MacroAssemblerCodeRef<JITThunkPtrTag> JITThunks::ctiStub(VM& vm, ThunkGenerator generator)
 {
-    return ctiStubImpl(generator, [&] {
+    return thunksOfGroup(vm).ctiStubImpl(generator, [&] {
+        SharedCodeScope sharedCode { vm };
         return generator(vm);
     });
 }
@@ -260,11 +273,11 @@ MacroAssemblerCodeRef<JITThunkPtrTag> JITThunks::ctiStub(VM& vm, CommonJITThunkI
         return sharedLazyCommonThunk(thunkID);
     unsigned vmDependentIndex = index - numberOfVMIndependentCommonThunkIDs;
     if (vmDependentIndex < numberOfVMDependentEagerCommonThunkIDs) {
-        auto result = m_eagerCommonThunks[vmDependentIndex];
+        auto result = thunksOfGroup(vm).m_eagerCommonThunks[vmDependentIndex];
         ASSERT(result);
         return result;
     }
-    return lazyCommonThunk(vm, thunkID);
+    return thunksOfGroup(vm).lazyCommonThunk(vm, thunkID);
 }
 
 MacroAssemblerCodeRef<JITThunkPtrTag> JITThunks::sharedLazyCommonThunk(CommonJITThunkID thunkID)
@@ -297,14 +310,19 @@ MacroAssemblerCodeRef<JITThunkPtrTag> JITThunks::lazyCommonThunk(VM& vm, CommonJ
         Locker locker { thunk.lock };
         state = thunk.state.loadRelaxed();
         if (state == LazyThunkState::NotGenerated) {
-            thunk.codeRef = generatorForLazyCommonThunk(thunkID)(vm);
+            {
+                SharedCodeScope sharedCode { vm };
+                thunk.codeRef = generatorForLazyCommonThunk(thunkID)(vm);
+            }
             ASSERT(thunk.codeRef);
             state = isCompilationThread() ? LazyThunkState::GeneratedOnCompilationThread : LazyThunkState::Generated;
             thunk.state.store<MemoryOrder::Release>(state);
         }
     }
 
-    if (state == LazyThunkState::GeneratedOnCompilationThread && !isCompilationThread()) {
+    if (threadsUseJIT() && !isCompilationThread()) [[unlikely]]
+        SharedCodeScope::willRunSharedCode();
+    else if (state == LazyThunkState::GeneratedOnCompilationThread && !isCompilationThread()) {
         // The main thread will issue a crossModifyingCodeFence before running
         // any code the compiler thread generates, including any thunks that they
         // generate. However, the main thread may grab the thunk a compiler thread
@@ -321,7 +339,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> JITThunks::lazyCommonThunk(VM& vm, CommonJ
 MacroAssemblerCodeRef<JITThunkPtrTag> JITThunks::ctiSlowPathFunctionStub(VM& vm, SlowPathFunction slowPathFunction)
 {
     auto key = std::bit_cast<ThunkGenerator>(slowPathFunction);
-    return ctiStubImpl(key, [&] {
+    return thunksOfGroup(vm).ctiStubImpl(key, [&] {
+        SharedCodeScope sharedCode { vm };
         return JITSlowPathCall::generateThunk(vm, slowPathFunction);
     });
 }
@@ -379,7 +398,7 @@ NativeExecutable* JITThunks::hostFunctionStub(VM& vm, TaggedNativeFunction funct
 
     RefPtr<JSC::JITCode> forCall;
     if (generator) {
-        MacroAssemblerCodeRef<JSEntryPtrTag> entry = generator(vm).retagged<JSEntryPtrTag>();
+        MacroAssemblerCodeRef<JSEntryPtrTag> entry = (threadsEnabled() ? ctiStub(vm, generator) : generator(vm)).retagged<JSEntryPtrTag>();
         forCall = adoptRef(new DirectJITCode(entry, entry.code(), JITType::HostCallThunk, intrinsic));
     } else if (signature)
         forCall = adoptRef(new NativeDOMJITCode(MacroAssemblerCodeRef<JSEntryPtrTag>::createSelfManagedCodeRef(ctiNativeCall(vm).retagged<JSEntryPtrTag>()), JITType::HostCallThunk, intrinsic, signature));

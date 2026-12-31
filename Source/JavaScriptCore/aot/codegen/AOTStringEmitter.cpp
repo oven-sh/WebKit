@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBurstEmitter.h"
 #include "AOTConstantEmitter.h"
 #include "AOTConversionEmitter.h"
 #include "AOTElementAccessEmitter.h"
@@ -82,7 +83,9 @@ std::optional<FlatStringCell> StringEmitter::flatStringByType(ValueID string)
 {
     if (!typeOf(string).isOpaque(OpaqueKind::FlatString))
         return std::nullopt;
-    return FlatStringCell(in<CellPointer>(string));
+    CellPointer cell = in<CellPointer>(string);
+    RELEASE_ASSERT(!generator().isReadInPlace(string) || m_openedStrings.contains(cell.value()));
+    return FlatStringCell(cell);
 }
 
 Pointer StringEmitter::implOfFlatString(FlatStringCell flatString)
@@ -817,16 +820,25 @@ void StringEmitter::generateFlattenString(const ValueContext& value)
     ScopeFork fork = m_out.forkScope();
     m_out.branch(isAlreadyFlat.value(), normalEdge(isFlat), unlikelyEdge(isRope));
 
-    m_out.appendToArm(isFlat, fork);
-    ValueFromBlock cellWhenFlat = m_out.anchor(string.value());
-    Vector<ValueFromBlock, 3> cells { cellWhenFlat };
-    Vector<ValueFromBlock, 3> impls { m_out.anchor(fiber.value()) };
-    m_out.jump(continuation);
-    auto join = [&](CellPointer cell) {
+    // The value of a string that is read in place is the cell that owns the characters: for a substring, its base.
+    const bool isReadInPlace = generator().isReadInPlace(value.id());
+    Vector<ValueFromBlock, 3> cells;
+    Vector<ValueFromBlock, 3> impls;
+    Vector<ValueFromBlock, 3> characters;
+    Vector<ValueFromBlock, 3> lengths;
+    auto implOf = [&](CellPointer cell) { return loadField<Pointer>(cell, m_heaps.JSString_value); };
+    auto join = [&](CellPointer cell, Pointer impl, std::optional<std::pair<Pointer, Word32>> part = std::nullopt) {
         cells.append(m_out.anchor(cell.value()));
-        impls.append(m_out.anchor(loadField<Pointer>(cell, m_heaps.JSString_value).value()));
+        impls.append(m_out.anchor(impl.value()));
+        if (isReadInPlace) {
+            characters.append(m_out.anchor((part ? part->first : loadField<Pointer>(impl, m_heaps.StringImpl_data)).value()));
+            lengths.append(m_out.anchor((part ? part->second : loadField<Word32>(impl, m_heaps.StringImpl_length)).value()));
+        }
         m_out.jump(continuation);
     };
+
+    m_out.appendToArm(isFlat, fork);
+    join(string, fiber);
 
     m_out.appendToArm(isRope, fork);
     LBasicBlock isNotRead = value->isReadOperands().empty() ? nullptr : newBlock();
@@ -835,22 +847,41 @@ void StringEmitter::generateFlattenString(const ValueContext& value)
         m_out.branch(in<Condition>(isRead).value(), normalEdge(mayBeRead), normalEdge(isNotRead));
         m_out.appendTo(mayBeRead);
     }
-    join(CellPointer(callStub(value, flattenString(), { string.value() }).first));
+    if (BurstEmitter::partOf(m_code, value.id())) [[unlikely]] {
+        // Never taken: see BurstChecker::canLeaveRopeAlone().
+        CellPointer empty = emptyString();
+        join(empty, implOf(empty));
+    } else if (isReadInPlace) {
+        Word32 length = loadField<Word32>(string, m_heaps.JSRopeString_length);
+        StubCallResult found = callStub(value, ownerOfCharacters(), { string.value() });
+        join(CellPointer(found.first), implOf(CellPointer(found.first)), std::pair { Pointer(found.second), length });
+    } else {
+        CellPointer resolved(callStub(value, flattenString(), { string.value() }).first);
+        join(resolved, implOf(resolved));
+    }
     if (isNotRead) {
         m_out.appendTo(isNotRead);
-        join(emptyString());
+        CellPointer empty = emptyString();
+        join(empty, implOf(empty));
     }
 
     m_out.appendToJoin(continuation, fork);
     CellPointer flat(m_out.phi(machineTypeOf(CellPointer::representation), cells));
     Pointer impl(m_out.phi(machineTypeOf(Pointer::representation), impls));
-    m_openedStrings.add(flat.value(), OpenedString { impl, sourceInImpl(impl) });
+    if (isReadInPlace) {
+        Pointer joinedCharacters(m_out.phi(machineTypeOf(Pointer::representation), characters));
+        Word32 joinedLength(m_out.phi(machineTypeOf(Word32::representation), lengths));
+        m_openedStrings.add(flat.value(), OpenedString { impl, { joinedCharacters, joinedLength, flagsInImpl(impl) } });
+    } else
+        m_openedStrings.add(flat.value(), OpenedString { impl, sourceInImpl(impl) });
     define(value, flat);
 }
 
 void StringEmitter::generateTryResolveRope(const ValueContext& value)
 {
     CellPointer string = in<CellPointer>(value->stringOperand());
+    if (BurstEmitter::partOf(m_code, value.id())) [[unlikely]]
+        return defineTest(value, Condition(m_out.isZero32(isRopeString(string).value())));
     LBasicBlock isFlat = newBlock();
     LBasicBlock isRope = newBlock();
     LBasicBlock continuation = newBlock();

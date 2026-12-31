@@ -515,6 +515,12 @@ DEFINE_BUILTIN_IMPLEMENTATION(jsstring, fromCharCodeArray, JSGlobalObject* globa
 
     auto chars = array->span<char16_t>();
     auto slice = chars.subspan(start, end - start);
+    // Another thread can change the array between the two passes.
+    Vector<char16_t, 64> copy;
+    if (threadsEnabled()) [[unlikely]] {
+        copy.append(slice);
+        slice = copy.mutableSpan();
+    }
     JSString* result = jsString(vm, StringImpl::create8BitIfPossible(slice));
     RELEASE_AND_RETURN(scope, JSValue::encode(result));
 }

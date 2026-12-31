@@ -271,6 +271,8 @@ static void generateNewRegExp(StraightEmitter& emitter, const BodyValue& value)
     OptionSet<Yarr::Flags> flags = toYarrFlags(operation.regExpFlags());
     StraightArgument record = StraightArgument::number(emitter.mentions().regExp(operation.pattern(), flags));
     emitter.callOperation(value, RuntimeOperation::NewRegExpLiteral, { record, StraightArgument::word(flags.toRaw()), StraightArgument::word(noSharedRegExpOffset) });
+    if (emitter.facts().sharing().sharesRegExpMadeAt(emitter.function(), value.position()))
+        emitter.callOperation(value, RuntimeOperation::MarkRegExpAsShared, { StraightArgument::inRegister(GPRInfo::returnValueGPR) });
     emitter.define(value);
 }
 

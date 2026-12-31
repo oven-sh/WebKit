@@ -409,6 +409,9 @@ ClassRecordParts collectClassRecordParts(const TableEncoder& encoder, LayoutID c
         return std::pair { laid.layout, laid.key };
     });
     data.classObjectLacksHasInstance = data.isChangedInSightAlone(ClassSide::Static) && encoder.classesWhoseClassObjectsFindNoHasInstance.quickGet(classLayout.index());
+    // A settled literal has no guard, and an heir may have defined the class before it was stored.
+    data.allocationSitesTakeClassPrototype = encoder.program.usesThreads && encoder.program.at(classLayout).has(Typed::LayoutFlags::IsConstructorFunction)
+        && encoder.facts.isEvaluatedAtMostOnce(classLayout) && !linked.layout(classLayout).prototypeLiteralIsSettled;
     data.privateNamesAreKnownToTexts = encoder.classesWhosePrivateNamesTextsKnow.quickGet(classLayout.index());
     data.hasComputedMemberNames = std::ranges::any_of(parts.methods, [](const MethodData& method) {
         return !!(method.flags & methodHasComputedName);

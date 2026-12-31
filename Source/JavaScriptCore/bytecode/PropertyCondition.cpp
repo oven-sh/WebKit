@@ -258,10 +258,11 @@ bool PropertyCondition::isStillValidAssumingImpurePropertyWatchpoint(
     }
         
     case Equivalence: {
+        SharedCellLocker threadLocker { base };
         Locker<JSCellLock> cellLocker { NoLockingNecessary };
-        if (concurrency != Concurrency::MainThread && base)
+        if (concurrency != Concurrency::MainThread && base && !threadsEnabled())
             cellLocker = Locker { base->cellLock() };
-        if (!base || base->structure() != structure) {
+        if (!base || Structure::ofObjectInTransition(base) != structure) {
             // Conservatively return false, since we cannot verify this one without having the
             // object.
             dataLogLnIf(PropertyConditionInternal::verbose,
@@ -280,6 +281,10 @@ bool PropertyCondition::isStillValidAssumingImpurePropertyWatchpoint(
                 RawPointer(base));
             return false;
         }
+
+        // It gets this structure only later, and the value may move to another slot then.
+        if (threadsEnabled() && base->structure() != structure && base->structure()->get(structure->vm(), concurrency, uid()) != currentOffset) [[unlikely]]
+            return false;
 
         JSValue currentValue = base->getDirect(cellLocker, concurrency, structure, currentOffset);
         if (currentValue != requiredValue() || !currentValue) {
@@ -365,6 +370,9 @@ bool PropertyCondition::isStillValid(Concurrency concurrency, Structure* structu
 
 bool PropertyCondition::isWatchableWhenValid(Structure* structure, WatchabilityEffort effort, Concurrency concurrency) const
 {
+    // A compiler only guesses. The condition is tested again when its code is installed.
+    if (threadsEnabled() && !isCompilationThread())
+        structure->prepareToWatchTransitions();
     if (structure->transitionWatchpointSetHasBeenInvalidated())
         return false;
     
@@ -415,6 +423,7 @@ bool PropertyCondition::isWatchableWhenValid(Structure* structure, WatchabilityE
         
         if (!set || !set->isStillValid())
             return false;
+
         
         break;
     }
@@ -458,6 +467,7 @@ bool PropertyCondition::isWatchable(Structure* structure, JSObject* base, Watcha
 
 bool PropertyCondition::isWatchable(Structure* structure, JSObject* base, WatchabilityEffort effort, Concurrency concurrency) const
 {
+    SharedCellLocker threadLocker { base };
     return isStillValid(concurrency, structure, base) && isWatchableWhenValid(structure, effort, concurrency);
 }
 
@@ -490,7 +500,8 @@ PropertyCondition PropertyCondition::attemptToMakeEquivalenceWithoutBarrier(JSOb
 {
     JSValue value;
     {
-        Locker cellLocker { base->cellLock() };
+        SharedCellLocker threadLocker { base };
+        Locker<JSCellLock> cellLocker { threadsEnabled() ? nullptr : &base->cellLock() };
         Structure* structure = base->structure();
 
         value = base->getDirectConcurrently(cellLocker, structure, offset());

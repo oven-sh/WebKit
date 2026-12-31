@@ -33,6 +33,7 @@
 #include "JITCompilationMode.h"
 #include "JITPlanStage.h"
 #include "ReleaseHeapAccessScope.h"
+#include <wtf/DoublyLinkedList.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/ThreadSafeRefCounted.h>
 
@@ -43,7 +44,7 @@ class CodeBlock;
 class JITWorkerSlot;
 class VM;
 
-class JITPlan : public ThreadSafeRefCounted<JITPlan> {
+class JITPlan : public ThreadSafeRefCounted<JITPlan>, public DoublyLinkedListNode<JITPlan> {
 protected:
     JITPlan(JITCompilationMode, CodeBlock*);
 
@@ -141,6 +142,11 @@ protected:
     CheckedPtr<JITWorkerSlot> m_workerSlot;
     Vector<Ref<SharedTask<void()>>> m_mainThreadFinalizationTasks;
     UTF8CString m_signpostMessage; // Non-null iff Options::useCompilerSignpost()
+
+private:
+    friend class WTF::DoublyLinkedListNode<JITPlan>;
+    JITPlan* m_prev { nullptr };
+    JITPlan* m_next { nullptr };
 };
 
 } // namespace JSC

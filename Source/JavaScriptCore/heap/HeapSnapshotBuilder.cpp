@@ -36,6 +36,7 @@
 #include "MarkedSpace.h"
 #include "PreventCollectionScope.h"
 #include "VM.h"
+#include "VMGroup.h"
 #include <wtf/HexNumber.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/StringBuilder.h>
@@ -50,12 +51,18 @@ HeapSnapshotBuilder::HeapSnapshotBuilder(HeapProfiler& profiler, SnapshotType ty
     , m_profiler(profiler)
     , m_snapshotType(type)
 {
+    // None of its cells may die before it is written.
+    if (VMGroup* group = m_snapshotType == SnapshotType::GCDebuggingSnapshot ? m_profiler.vm().group() : nullptr) [[unlikely]]
+        group->stopOtherThreadsWhereCollectionIsPossible(m_profiler.vm());
 }
 
 HeapSnapshotBuilder::~HeapSnapshotBuilder()
 {
-    if (m_snapshotType == SnapshotType::GCDebuggingSnapshot)
-        m_profiler.clearSnapshots();
+    if (m_snapshotType != SnapshotType::GCDebuggingSnapshot)
+        return;
+    m_profiler.clearSnapshots();
+    if (VMGroup* group = m_profiler.vm().group()) [[unlikely]]
+        group->resumeOtherThreads();
 }
 
 NEVER_INLINE void HeapSnapshotBuilder::buildSnapshot()
@@ -428,6 +435,7 @@ NEVER_INLINE void HeapSnapshotBuilder::dumpToStream(PrintStream& out, KeepEdges 
     }
 
     VM& vm = m_profiler.vm();
+    StopOtherThreadsScope stopOtherThreads { vm };
     DeferGCForAWhile deferGC(vm);
 
     // Decide every allowed node before serializing any, since the reachable ones depend on the edges.

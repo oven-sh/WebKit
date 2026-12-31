@@ -250,15 +250,24 @@ ALWAYS_INLINE Structure* JSObjectWithButterfly::visitButterflyImpl(Visitor& visi
             locker = Locker { cellLock() };
         break;
     }
+    // See nukeStructureAndSetButterfly().
+    auto mayBeChangingUnderLock = [&] {
+        if (!threadsEnabled() || locker) [[likely]]
+            return false;
+        WTF::loadLoadFence();
+        bool isLocked = cellLock().isLocked();
+        WTF::loadLoadFence();
+        return isLocked;
+    };
     butterfly = butterflyAfter(dependency);
     if (!butterfly)
         return structure;
-    if (structureIDAfter(dependency) != structureID)
+    if (mayBeChangingUnderLock() || structureIDAfter(dependency) != structureID)
         return nullptr;
     maxOffset = structure->maxOffsetAfter(dependency);
     if (butterflyAfter(dependency) != butterfly)
         return nullptr;
-    if (structureIDAfter(dependency) != structureID)
+    if (mayBeChangingUnderLock() || structureIDAfter(dependency) != structureID)
         return nullptr;
     
     markAuxiliaryAndVisitOutOfLineProperties(visitor, butterfly, structure, maxOffset);

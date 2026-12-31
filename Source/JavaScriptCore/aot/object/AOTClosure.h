@@ -83,12 +83,16 @@ public:
     void setNameProperty(VM&, JSString*, unsigned attributes);
 
 private:
+    static bool putImpl(JSCell*, JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
+    static bool putByIndexImpl(JSCell*, JSGlobalObject*, unsigned, JSValue, bool shouldThrow);
+
     Closure(VM& vm, Structure* structure, NativeExecutable* executable, uint64_t entry)
         : Base(vm, executable, structure->realm(), structure)
         , m_entry(entry)
     {
     }
 
+    static bool defineOwnPropertyImpl(JSObject*, JSGlobalObject*, PropertyName, const PropertyDescriptor&, bool shouldThrow);
     bool ensurePrototypeProperty(VM&);
     bool tryCreatePrototypeProperty(VM&, JSValue);
 

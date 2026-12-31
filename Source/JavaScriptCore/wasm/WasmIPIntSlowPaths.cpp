@@ -42,6 +42,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "JSWebAssemblyInstance.h"
 #include "LLIntData.h"
 #include "LLIntExceptions.h"
+#include "ThreadCarrier.h"
 #include "WasmBBQPlan.h"
 #include "WasmBaselineData.h"
 #include "WasmCallProfile.h"
@@ -1253,6 +1254,9 @@ static ALWAYS_INLINE UGPRPair prepareCallIndirectImpl(JSWebAssemblyInstance* ins
     if (!function->rtt->isSubRTT(rtt)) [[unlikely]]
         IPINT_THROW(Wasm::ExceptionType::BadSignature);
 
+    if (threadsEnabled() && function->targetInstance->ownerThread() != instance->ownerThread()) [[unlikely]]
+        IPINT_THROW(Wasm::ExceptionType::FunctionOfAnotherThread);
+
     auto boxedCallee = function->boxedCallee.encodedBits();
     Wasm::FunctionSpaceIndex savedFunctionIndex = callIndex;
     Register* calleeReturn = std::bit_cast<Register*>(functionIndex);
@@ -1295,6 +1299,8 @@ static ALWAYS_INLINE UGPRPair prepareCallRefImpl(JSWebAssemblyInstance* instance
     auto* wasmFunction = uncheckedDowncast<WebAssemblyFunctionBase>(referenceAsObject);
     auto& function = wasmFunction->importableFunction();
     JSWebAssemblyInstance* calleeInstance = wasmFunction->instance();
+    if (threadsEnabled() && calleeInstance->ownerThread() != instance->ownerThread()) [[unlikely]]
+        IPINT_THROW(Wasm::ExceptionType::FunctionOfAnotherThread);
     auto boxedCallee = function.boxedCallee.encodedBits();
     sp->ref = boxedCallee;
     Register& functionInfoSlot = std::bit_cast<Register*>(sp)[1];
@@ -1516,6 +1522,8 @@ WASM_IPINT_EXTERN_CPP_DECL(check_stack_and_vm_traps, void* candidateNewStackPoin
     UNUSED_PARAM(callFrame);
 #endif
 
+    Wasm::mayStopForCollection(vm);
+    ThreadCarrier::preemptIfRequested(vm);
     if (vm.traps().handleTrapsIfNeeded()) {
         if (vm.hasPendingTerminationException())
             IPINT_THROW(Wasm::ExceptionType::Termination);
@@ -1527,6 +1535,13 @@ WASM_IPINT_EXTERN_CPP_DECL(check_stack_and_vm_traps, void* candidateNewStackPoin
         IPINT_RETURN(encodedJSValue()); // No stack overflow. Carry on.
 
     IPINT_THROW(Wasm::ExceptionType::StackOverflow);
+}
+
+WASM_IPINT_EXTERN_CPP_DECL(poll, CallFrame* callFrame)
+{
+    if (threadsEnabled() && Wasm::operationWasmPoll(instance, callFrame, nullptr) != toUCPUStrictInt32(0))
+        IPINT_THROW(Wasm::ExceptionType::Termination);
+    IPINT_END();
 }
 
 #if ENABLE(WEBASSEMBLY_DEBUGGER)

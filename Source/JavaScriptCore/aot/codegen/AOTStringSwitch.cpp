@@ -276,6 +276,7 @@ private:
         ScopeFork fork = m_out.forkScope();
         branch(m_strings.holdsName(string), { normalEdge(holdsName), normalEdge(holdsOtherText) });
         m_out.appendToArm(holdsName, fork);
+        string = m_strings.behindFlagOfName(string);
         Vector<Pointer, maxHeadersComparedOneByOne> atoms;
         for (const SwitchCase* switchCase : cases)
             atoms.append(m_strings.branchOnAtomOfName(string, switchCase->string, switchCase->target));

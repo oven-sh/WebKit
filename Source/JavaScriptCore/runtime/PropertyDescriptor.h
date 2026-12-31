@@ -49,6 +49,36 @@ public:
         ASSERT(!m_value.isGetterSetterSlow());
         ASSERT(!m_value.isCustomGetterSetterSlow());
     }
+
+    // What Object.seal() and Object.freeze() define. With threads these two can be out of date by the time that they
+    // are applied, and are then fitted to the property. See "Freezing and sealing" in docs/Threads.md.
+    static PropertyDescriptor forSealing() { return withSeenAttributes(Seals | ConfigurablePresent); }
+    static PropertyDescriptor forFreezing(bool isAccessor) { return withSeenAttributes(Freezes | ConfigurablePresent | (isAccessor ? 0 : WritablePresent)); }
+    bool sealsOrFreezes() const { return m_seenAttributes & (Seals | Freezes); }
+    bool freezesOtherKind(bool isAccessor) const { return m_seenAttributes & Freezes && writablePresent() == isAccessor; }
+    PropertyDescriptor forOtherKind() const
+    {
+        ASSERT(m_seenAttributes & Freezes);
+        return withSeenAttributes(m_seenAttributes ^ WritablePresent);
+    }
+
+    // What a store defines on a receiver in which it has found a writable property.
+    static PropertyDescriptor forStoring(JSValue value)
+    {
+        PropertyDescriptor descriptor = withSeenAttributes(Stores);
+        descriptor.m_value = value;
+        return descriptor;
+    }
+    // And on one in which it has found none.
+    static PropertyDescriptor forAdding(JSValue value)
+    {
+        PropertyDescriptor descriptor(value, 0);
+        descriptor.m_seenAttributes |= Adds;
+        return descriptor;
+    }
+    bool stores() const { return m_seenAttributes & Stores; }
+    bool adds() const { return m_seenAttributes & Adds; }
+
     NODELETE JS_EXPORT_PRIVATE bool writable() const;
     NODELETE JS_EXPORT_PRIVATE bool enumerable() const;
     NODELETE JS_EXPORT_PRIVATE bool configurable() const;
@@ -87,8 +117,15 @@ public:
 private:
     static constexpr unsigned defaultAttributes = PropertyAttribute::DontDelete | PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly;
 
+    static PropertyDescriptor withSeenAttributes(unsigned seenAttributes)
+    {
+        PropertyDescriptor descriptor;
+        descriptor.m_seenAttributes = seenAttributes;
+        return descriptor;
+    }
+
     bool operator==(const PropertyDescriptor&) { return false; }
-    enum { WritablePresent = 1, EnumerablePresent = 2, ConfigurablePresent = 4};
+    enum { WritablePresent = 1, EnumerablePresent = 2, ConfigurablePresent = 4, Seals = 8, Freezes = 16, Stores = 32, Adds = 64 };
     // May be a getter/setter
     JSValue m_value;
     JSValue m_getter;

@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <cstring>
 #include <wtf/Compiler.h>
+#include <wtf/MonotonicTime.h>
 #include <wtf/Threading.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -345,6 +346,30 @@ float ffi_call_cb_ret_f32(float (*cb)(void)) { return cb(); }
 double ffi_call_cb_ret_f64(double (*cb)(void)) { return cb(); }
 const char* ffi_call_cb_ret_cstring(const char* (*cb)(void)) { return cb(); }
 void* ffi_call_cb_ret_ptr(void* (*cb)(void)) { return cb(); }
+
+const char* ffi_pass_result_to_cb(const char* (*first)(void), const char* (*second)(const void*)) { return second(first()); }
+
+uint32_t ffi_call_cb_then_wait(uint32_t* (*cb)(void), uint32_t* p)
+{
+    return ffi_repeat_cb_then_wait(cb, p, 1, Seconds::infinity().value());
+}
+
+uint32_t ffi_repeat_cb_then_wait(uint32_t* (*cb)(void), uint32_t* p, uint32_t count, double seconds)
+{
+    uint32_t* result = nullptr;
+    while (count--)
+        result = cb();
+    WTF::atomicStore(p, 1U);
+    for (auto end = MonotonicTime::now() + Seconds(seconds); WTF::atomicLoad(p) == 1 && MonotonicTime::now() < end;)
+        Thread::yield();
+    return result ? *result : 0;
+}
+
+uint32_t ffi_wait_between_cbs(uint32_t* (*first)(void), uint32_t* p, uint32_t (*second)(void*), void* argument)
+{
+    ffi_call_cb_then_wait(first, p);
+    return second(argument);
+}
 
 uint32_t ffi_call_cb_then_read_u32(uint32_t (*cb)(void), uint32_t* p)
 {
@@ -777,7 +802,11 @@ std::span<const FFIFixtureEntry> ffiTestFixtures()
         FFI_FIXTURE(ffi_call_cb_ret_f64),
         FFI_FIXTURE(ffi_call_cb_ret_cstring),
         FFI_FIXTURE(ffi_call_cb_ret_ptr),
+        FFI_FIXTURE(ffi_pass_result_to_cb),
         FFI_FIXTURE(ffi_call_cb_then_read_u32),
+        FFI_FIXTURE(ffi_call_cb_then_wait),
+        FFI_FIXTURE(ffi_repeat_cb_then_wait),
+        FFI_FIXTURE(ffi_wait_between_cbs),
         FFI_FIXTURE(ffi_canary_call),
         FFI_FIXTURE(ffi_sum_i32_x10),
         FFI_FIXTURE(ffi_call_cb_from_thread),

@@ -28,6 +28,7 @@
 
 #include "AOTRemovableFeature.h"
 #include "JSCInlines.h"
+#include "VMGroup.h"
 
 namespace JSC {
 
@@ -38,6 +39,8 @@ void JSWeakObjectRef::finishCreation(VM& vm, JSCell* value)
     m_lastAccessVersion = vm.currentWeakRefVersion();
     m_value.set(vm, this, value);
     Base::finishCreation(vm);
+    if (threadsEnabled()) [[unlikely]]
+        derefWithThreads(vm);
 }
 
 template<typename Visitor>
@@ -48,13 +51,23 @@ ALWAYS_INLINE void JSWeakObjectRef::visitChildrenImpl(JSCell* cell, Visitor& vis
     ASSERT_GC_OBJECT_INHERITS(thisObject, info());
     Base::visitChildren(thisObject, visitor);
     // This doesn't need to be atomic because if we are out of date we will get write barriered and revisit ourselves.
-    if (thisObject->vm().currentWeakRefVersion() == thisObject->m_lastAccessVersion) {
+    if (thisObject->owningVM().currentWeakRefVersion() == thisObject->m_lastAccessVersion) {
         ASSERT(thisObject->m_value);
         visitor.append(thisObject->m_value);
     }
 }
 
 DEFINE_VISIT_CHILDREN(JSWeakObjectRef);
+
+NEVER_INLINE JSCell* JSWeakObjectRef::derefWithThreads(VM& vm)
+{
+    // The version of any other VM also ends with the jobs of its other Threads.
+    if (&vm == &owningVM() && !vm.isThreadVM())
+        return derefOnOwningThread(vm);
+    if (m_value)
+        vm.groupMember()->keptWeakRefTargets.ofJob(vm.currentWeakRefVersion()).add(m_value.get());
+    return m_value.get();
+}
 
 void JSWeakObjectRef::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionScope)
 {

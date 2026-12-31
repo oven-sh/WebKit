@@ -50,6 +50,8 @@ namespace JSC::Wasm {
 
 class ConstExprGenerator;
 
+inline constexpr size_t extSIMDOpLimit = 512;
+
 enum class BlockType {
     If,
     Else,
@@ -478,9 +480,9 @@ private:
     } while (0)
 
 #define WASM_HANDLER_FAIL_IF_HELPER_FAILS(...) do { \
-        auto helperResult = __VA_ARGS__; \
-        if (!helperResult) [[unlikely]] \
-            return parser->failWithPartialResultError(WTF::move(helperResult.error())); \
+        HelperResult helperResult { __VA_ARGS__ }; \
+        if (!helperResult.value) [[unlikely]] \
+            return parser->failWithPartialResultError(WTF::move(helperResult.value.error())); \
     } while (0)
 
 #define WASM_HANDLER_TRY_ADD_TO_CONTEXT(...) WASM_HANDLER_FAIL_IF_HELPER_FAILS(parser->m_context.at(pc).__VA_ARGS__)
@@ -590,11 +592,10 @@ private:
 
     template<OpType op, BinaryOperationHandler handler, TypeKind returnKind, TypeKind lhsKind, TypeKind rhsKind, bool isCompare>
     static WASM_PARSER_PRESERVE_NONE HandlerResult parseBinaryOp(FunctionParser*, std::span<const uint8_t>, const OpcodeDispatchTable&, uint32_t);
-    template<OpType op, TypeKind lhsKind>
+    template<TypeKind lhsKind>
     static NEVER_INLINE WASM_PARSER_PRESERVE_NONE HandlerResult failBinaryOp(FunctionParser*, std::span<const uint8_t>, const OpcodeDispatchTable&, uint32_t);
     template<OpType op, UnaryOperationHandler handler, TypeKind returnKind, TypeKind operandKind, bool isCompare>
     static WASM_PARSER_PRESERVE_NONE HandlerResult parseUnaryOp(FunctionParser*, std::span<const uint8_t>, const OpcodeDispatchTable&, uint32_t);
-    template<OpType op>
     static NEVER_INLINE WASM_PARSER_PRESERVE_NONE HandlerResult failUnaryOp(FunctionParser*, std::span<const uint8_t>, const OpcodeDispatchTable&, uint32_t);
     template<OpType op, TypeKind memoryKind>
     static WASM_PARSER_PRESERVE_NONE HandlerResult parseLoadOp(FunctionParser*, std::span<const uint8_t>, const OpcodeDispatchTable&, uint32_t);
@@ -621,7 +622,7 @@ private:
     static WASM_PARSER_PRESERVE_NONE HandlerResult parseExtAtomicOp(FunctionParser*, std::span<const uint8_t>, const OpcodeDispatchTable&, uint32_t);
     static WASM_PARSER_PRESERVE_NONE HandlerResult parseExtSIMDOp(FunctionParser*, std::span<const uint8_t>, const OpcodeDispatchTable&, uint32_t);
 #if ENABLE(B3_JIT)
-    template<ExtSIMDOpType op, SIMDLaneOperation laneOp, SIMDLane lane, SIMDSignMode signMode>
+    template<bool hasRelation>
     static WASM_PARSER_PRESERVE_NONE HandlerResult parseExtSIMDSubOp(FunctionParser*, std::span<const uint8_t>, const OpcodeDispatchTable&, uint32_t);
     static B3::Air::Arg simdRelation(ExtSIMDOpType);
 #endif
@@ -684,7 +685,7 @@ private:
     using Ext1DispatchTable = std::array<OpcodeHandler, 32>;
     using ExtGCDispatchTable = std::array<OpcodeHandler, 32>;
     using ExtAtomicDispatchTable = std::array<OpcodeHandler, 128>;
-    using ExtSIMDDispatchTable = std::array<OpcodeHandler, 512>;
+    using ExtSIMDDispatchTable = std::array<OpcodeHandler, extSIMDOpLimit>;
 
     static constexpr OpcodeDispatchTable makeOpcodeDispatchTable();
     static inline constexpr OpcodeDispatchTable s_opcodeDispatchTable = makeOpcodeDispatchTable();
@@ -1430,9 +1431,10 @@ WASM_PARSER_PRESERVE_NONE auto FunctionParser<Context>::parseBodyOp(FunctionPars
 }
 
 template<typename Context>
-template<OpType op, TypeKind lhsKind>
+template<TypeKind lhsKind>
 NEVER_INLINE WASM_PARSER_PRESERVE_NONE auto FunctionParser<Context>::failBinaryOp(FunctionParser* parser, std::span<const uint8_t> pc, const OpcodeDispatchTable&, uint32_t) -> HandlerResult
 {
+    OpType op = parser->currentOpcode();
     constexpr Type lhsType = Type::fromBareKind(lhsKind);
 
     size_t stackSize = parser->m_expressionStack.size();
@@ -1454,13 +1456,13 @@ WASM_PARSER_PRESERVE_NONE auto FunctionParser<Context>::parseBinaryOp(FunctionPa
 
     size_t stackSize = parser->m_expressionStack.size();
     if (stackSize - parser->m_currentStackBegin < 2) [[unlikely]]
-        MUST_TAIL_CALL return failBinaryOp<op, lhsKind>(parser, pc, dispatchTable, pendingCostOps);
+        MUST_TAIL_CALL return failBinaryOp<lhsKind>(parser, pc, dispatchTable, pendingCostOps);
 
     TypedExpression right = parser->peekExpression(stackSize, 1);
     TypedExpression left = parser->peekExpression(stackSize, 2);
 
     if (left.type() != lhsType || right.type() != rhsType) [[unlikely]]
-        MUST_TAIL_CALL return failBinaryOp<op, lhsKind>(parser, pc, dispatchTable, pendingCostOps);
+        MUST_TAIL_CALL return failBinaryOp<lhsKind>(parser, pc, dispatchTable, pendingCostOps);
 
     if constexpr (isCompare && Context::shouldFuseBranchCompare) {
         if (!pc.empty() && (pc[0] == OpType::BrIf || pc[0] == OpType::If)) {
@@ -1478,9 +1480,9 @@ WASM_PARSER_PRESERVE_NONE auto FunctionParser<Context>::parseBinaryOp(FunctionPa
 }
 
 template<typename Context>
-template<OpType op>
 NEVER_INLINE WASM_PARSER_PRESERVE_NONE auto FunctionParser<Context>::failUnaryOp(FunctionParser* parser, std::span<const uint8_t> pc, const OpcodeDispatchTable&, uint32_t) -> HandlerResult
 {
+    OpType op = parser->currentOpcode();
     WASM_HANDLER_PARSER_FAIL_IF(parser->m_expressionStack.size() == parser->m_currentStackBegin, "can't pop empty stack in "_s, "unary"_s);
     return parser->failWithValidationError(op, " value type mismatch"_s);
 }
@@ -1496,12 +1498,12 @@ WASM_PARSER_PRESERVE_NONE auto FunctionParser<Context>::parseUnaryOp(FunctionPar
 
     size_t stackSize = parser->m_expressionStack.size();
     if (stackSize == parser->m_currentStackBegin) [[unlikely]]
-        MUST_TAIL_CALL return failUnaryOp<op>(parser, pc, dispatchTable, pendingCostOps);
+        MUST_TAIL_CALL return failUnaryOp(parser, pc, dispatchTable, pendingCostOps);
 
     TypedExpression value = parser->peekExpression(stackSize, 1);
 
     if (value.type() != operandType) [[unlikely]]
-        MUST_TAIL_CALL return failUnaryOp<op>(parser, pc, dispatchTable, pendingCostOps);
+        MUST_TAIL_CALL return failUnaryOp(parser, pc, dispatchTable, pendingCostOps);
 
     if constexpr (isCompare && Context::shouldFuseBranchCompare) {
         if (!pc.empty() && (pc[0] == OpType::BrIf || pc[0] == OpType::If)) {
@@ -4930,12 +4932,28 @@ ALWAYS_INLINE B3::Air::Arg FunctionParser<Context>::simdRelation(ExtSIMDOpType o
     }
 }
 
+// Bun: upstream has a handler for each opcode, which is up to 220 KB in all.
+struct ExtSIMDOpDescription {
+    SIMDLaneOperation laneOp;
+    SIMDLane lane;
+    SIMDSignMode signMode;
+};
+inline constexpr auto extSIMDOpDescriptions = [] {
+    std::array<ExtSIMDOpDescription, extSIMDOpLimit> descriptions { };
+#define DESCRIBE_SIMD_OP(name, id, laneOp, lane, signMode, ...) descriptions[id] = { SIMDLaneOperation::laneOp, lane, signMode };
+    FOR_EACH_WASM_EXT_SIMD_OP(DESCRIBE_SIMD_OP)
+#undef DESCRIBE_SIMD_OP
+    return descriptions;
+}();
+
 template<typename Context>
-template<ExtSIMDOpType op, SIMDLaneOperation laneOp, SIMDLane lane, SIMDSignMode signMode>
+template<bool hasRelation>
 WASM_PARSER_PRESERVE_NONE auto FunctionParser<Context>::parseExtSIMDSubOp(FunctionParser* parser, std::span<const uint8_t> pc, const OpcodeDispatchTable& dispatchTable, uint32_t pendingCostOps) -> HandlerResult
 {
     constexpr bool isReachable = true;
-    WASM_HANDLER_FAIL_IF_HELPER_FAILS(parser->simd<isReachable>(pc, laneOp, lane, signMode, simdRelation(op)));
+    uint32_t op = parser->currentExtendedOpcode();
+    const auto& [laneOp, lane, signMode] = extSIMDOpDescriptions[op];
+    WASM_HANDLER_FAIL_IF_HELPER_FAILS(parser->simd<isReachable>(pc, laneOp, lane, signMode, hasRelation ? simdRelation(static_cast<ExtSIMDOpType>(op)) : B3::Air::Arg()));
     WASM_DISPATCH_NEXT(parser, pc, dispatchTable, pendingCostOps);
 }
 #endif
@@ -5116,7 +5134,7 @@ constexpr auto FunctionParser<Context>::makeExtSIMDDispatchTable() -> ExtSIMDDis
 
 #define SET_SIMD_HANDLER(name, id, laneOp, lane, signMode, ...) \
     static_assert(static_cast<uint32_t>(ExtSIMDOpType::name) < std::tuple_size_v<ExtSIMDDispatchTable>); \
-    table[static_cast<uint32_t>(ExtSIMDOpType::name)] = &FunctionParser::parseExtSIMDSubOp<ExtSIMDOpType::name, SIMDLaneOperation::laneOp, lane, signMode>;
+    table[static_cast<uint32_t>(ExtSIMDOpType::name)] = &FunctionParser::parseExtSIMDSubOp<false __VA_OPT__(|| true)>;
     FOR_EACH_WASM_EXT_SIMD_OP(SET_SIMD_HANDLER)
 #undef SET_SIMD_HANDLER
 

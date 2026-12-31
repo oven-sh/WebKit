@@ -105,9 +105,13 @@ public:
         ASSERT_WITH_SECURITY_IMPLICATION(isMappedArgument(i));
         unsigned namedLength = m_table->length();
         if (i < namedLength) {
+            auto* watchpointSet = m_table->getWatchpointSet(i);
+            if (threadsEnabled() && watchpointSet) [[unlikely]] {
+                watchpointSet->storeAndTouch(vm, StringFireDetail("Write to ScopedArgument."), [&] { m_scope->variableAt(m_table->get(i)).set(vm, m_scope.get(), value); });
+                return;
+            }
             m_scope->variableAt(m_table->get(i)).set(vm, m_scope.get(), value);
 
-            auto* watchpointSet = m_table->getWatchpointSet(i);
             if (watchpointSet) {
 #if ASSERT_ENABLED
                 ASSERT(m_scope->symbolTable()->hasScopedWatchpointSet(watchpointSet));

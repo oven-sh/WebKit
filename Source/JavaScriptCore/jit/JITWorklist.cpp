@@ -30,10 +30,15 @@
 
 #include "AOTRemovableFeature.h"
 #include "CodeBlock.h"
+#include "CodeInvalidation.h"
 #include "DeferGCInlines.h"
 #include "HeapInlines.h"
+#include "JITWorklistInlines.h"
 #include "SlotVisitorInlines.h"
+#include "ThreadCarrier.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
+#include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Threading.h>
 
@@ -144,7 +149,7 @@ unsigned JITWorklist::numberOfRunnablePlans(const AbstractLocker&) const
 {
     unsigned plans = 0;
     for (unsigned tier = 0; tier < static_cast<unsigned>(JITPlan::Tier::Count); tier++)
-        plans += std::min<unsigned>(m_ongoingCompilationsPerTier[tier] + m_queues[tier].size(), m_maximumNumberOfConcurrentCompilationsPerTier[tier]);
+        plans += std::min<unsigned>(m_ongoingCompilationsPerTier[tier] + m_queues[tier].size(), limitOfTier(tier));
     return plans;
 }
 
@@ -175,7 +180,7 @@ void JITWorklist::wakeThreads(const AbstractLocker& locker, unsigned enqueuedTie
     unsigned targetNumThreads;
 
     if (m_numberOfActiveThreads < Options::minNumberOfWorklistThreads()
-        && m_ongoingCompilationsPerTier[enqueuedTier] < m_maximumNumberOfConcurrentCompilationsPerTier[enqueuedTier]) {
+        && m_ongoingCompilationsPerTier[enqueuedTier] < limitOfTier(enqueuedTier)) {
         targetNumThreads = m_numberOfActiveThreads + 1;
     } else {
         unsigned maxThreads = std::min<unsigned>(numberOfRunnablePlans(locker), m_slots.size());
@@ -189,7 +194,7 @@ void JITWorklist::wakeThreads(const AbstractLocker& locker, unsigned enqueuedTie
 
 CompilationResult JITWorklist::enqueue(Ref<JITPlan> plan)
 {
-    if (!Options::useConcurrentJIT()) {
+    if (!Options::useConcurrentJIT() || (threadsEnabled() && !HelperThreadPool::singleton().tryEnsureThread())) {
 #if USE(PROTECTED_JIT)
         // Must be constructed before we allocate anything using SequesteredArenaMalloc
         ArenaLifetime saLifetime;
@@ -211,8 +216,12 @@ CompilationResult JITWorklist::enqueue(Ref<JITPlan> plan)
 
     auto tier = static_cast<unsigned>(plan->tier());
 
+    if (auto* member = threadsEnabled() ? plan->vm()->groupMember() : nullptr; member && member->carrier) [[unlikely]]
+        m_numberOfOtherBusyCarriers = member->carrier->numberOfOtherBusyCarriers();
+
     ASSERT(m_plans.find(plan->key()) == m_plans.end());
     m_plans.add(plan->key(), plan.copyRef());
+    plan->vm()->pendingJITPlans.append(plan.ptr());
     m_totalLoad += planLoad(plan);
     m_queues[tier].append(WTF::move(plan));
     wakeThreads(locker, tier);
@@ -232,7 +241,7 @@ void JITWorklist::publishDemand(const AbstractLocker& locker)
 
 bool JITWorklist::canDequeueFromTier(unsigned tier) const
 {
-    return !m_queues[tier].isEmpty() && m_ongoingCompilationsPerTier[tier] < m_maximumNumberOfConcurrentCompilationsPerTier[tier];
+    return !m_queues[tier].isEmpty() && m_ongoingCompilationsPerTier[tier] < limitOfTier(tier);
 }
 
 bool JITWorklist::hasDequeueablePlan() const
@@ -303,8 +312,14 @@ void JITWorklist::compileOnSlot(JITWorkerSlot& slot)
             dataLog(": Compiled ", slot.m_plan->key(), " asynchronously\n");
         }
 
-        m_readyPlans.append(slot.m_plan.releaseNonNull());
+        Ref plan = slot.m_plan.releaseNonNull();
+        plan->vm()->pendingJITPlans.remove(plan.ptr());
+        VM& vm = *plan->vm();
+        vm.readyJITPlans.append(plan.ptr());
         m_planCompiledOrCancelled.notifyAll();
+        // Only its own thread can install it, and that may be asleep. The lock keeps the VM alive.
+        if (threadsEnabled()) [[unlikely]]
+            vm.group()->askToInstallCode(vm);
     }
 }
 
@@ -424,6 +439,8 @@ bool JITWorklist::isCompiled(VM& vm, JITCompilationKey key)
 
 auto JITWorklist::completeAllReadyPlansForVM(VM& vm, JITCompilationKey requestedKey) -> State
 {
+    // The caller may go on to enter the code that is installed.
+    CodeInvalidation::finish(vm);
     if (!vm.numberOfActiveJITPlans())
         return NotKnown;
 
@@ -439,6 +456,15 @@ auto JITWorklist::completeAllReadyPlansForVM(VM& vm, JITCompilationKey requested
             RELEASE_ASSERT(plan->stage() == JITPlanStage::Ready);
             plan->finalize();
             plan->endSignpost();
+        }
+        if (threadsEnabled() && !myReadyPlans.isEmpty()) [[unlikely]] {
+            myReadyPlans.clear();
+            // Either this sees the waiter, or that sees that the plans are gone.
+            WTF::storeLoadFence();
+            if (m_numberOfWaitersForInstallation.load(std::memory_order_relaxed)) {
+                Locker locker { m_lock };
+                m_planCompiledOrCancelled.notifyAll();
+            }
         }
     }
 
@@ -458,7 +484,10 @@ auto JITWorklist::completeAllReadyPlansForVM(VM& vm, JITCompilationKey requested
 
 void JITWorklist::waitUntilAllPlansForVMAreReady(VM& vm)
 {
-    DeferGC deferGC(vm);
+    // A thread that defers collections would hold them off for the others too.
+    std::optional<DeferGC> deferGC;
+    if (!threadsEnabled())
+        deferGC.emplace(vm);
 
     // While we are waiting for the compiler to finish, the collector might have already suspended
     // the compiler and then it will be waiting for us to stop. That's a deadlock. We avoid that
@@ -467,7 +496,11 @@ void JITWorklist::waitUntilAllPlansForVMAreReady(VM& vm)
     // There can be the case where we already released heap access, for example when the VM is being
     // destroyed as a result of JSLock::unlock unlocking the last reference to the VM.
     // So we use a Release access scope that checks if we currently have access before releasing and later restoring.
-    ReleaseHeapAccessIfNeededScope releaseHeapAccessScope(vm.heap);
+    // With threads a compiler thread may also be waiting for a lock that this one holds.
+    BlockingScopeInOperation blockingScope;
+    std::optional<ReleaseHeapAccessIfNeededScope> releaseHeapAccessScope;
+    if (!threadsEnabled())
+        releaseHeapAccessScope.emplace(vm.heap);
 
     // Wait for all of the plans for the given VM to complete. The idea here
     // is that we want all of the caller VM's plans to be done. We don't care
@@ -481,22 +514,39 @@ void JITWorklist::waitUntilAllPlansForVMAreReady(VM& vm)
         dataLog(": Waiting for all in VM to complete.\n");
     }
 
-    for (;;) {
-        bool allAreCompiled = true;
-        for (const auto& entry : m_plans) {
-            if (entry.value->vm() != &vm)
-                continue;
-            if (entry.value->stage() != JITPlanStage::Ready) {
-                allAreCompiled = false;
-                break;
-            }
-        }
-
-        if (allAreCompiled)
-            break;
-
+    while (!vm.pendingJITPlans.isEmpty())
         m_planCompiledOrCancelled.wait(m_lock);
+}
+
+auto JITWorklist::waitUntilThreadsHaveInstalledAllPlans(VMGroup& group, Seconds patience) -> Installation
+{
+    MonotonicTime deadline = MonotonicTime::now() + patience;
+    auto vms = group.vms();
+    BlockingScope blockingScope;
+    Locker locker { m_lock };
+    ++m_numberOfWaitersForInstallation;
+    auto stopWaiting = makeScopeExit([&] {
+        --m_numberOfWaitersForInstallation;
+    });
+    WTF::storeLoadFence();
+    auto isCompiling = [](VM* vm) {
+        return !vm->pendingJITPlans.isEmpty();
+    };
+    auto isUnfinished = [&](VM* vm) {
+        return isCompiling(vm) || (vm->isThreadVM() && vm->numberOfActiveJITPlans());
+    };
+    // One that could not install its code when it was woken for that has not been asked again.
+    for (VM* vm : vms) {
+        if (vm->isThreadVM() && vm->numberOfReadyJITPlans())
+            group.askToInstallCode(*vm);
     }
+    // What has become ready shortly before the deadline has had no time to be installed.
+    bool wasCompiling = std::ranges::any_of(vms, isCompiling);
+    while (std::ranges::any_of(vms, isUnfinished)) {
+        if (!m_planCompiledOrCancelled.waitUntil(m_lock, deadline))
+            return wasCompiling || std::ranges::any_of(vms, isCompiling) ? Installation::IsCompiling : Installation::IsBlocked;
+    }
+    return Installation::IsDone;
 }
 
 NEVER_INLINE void JITWorklist::completeAllPlansForVM(VM& vm)
@@ -505,7 +555,9 @@ NEVER_INLINE void JITWorklist::completeAllPlansForVM(VM& vm)
     if (!vm.numberOfActiveJITPlans())
         return;
 
-    DeferGC deferGC(vm);
+    std::optional<DeferGC> deferGC;
+    if (!threadsEnabled())
+        deferGC.emplace(vm);
     waitUntilAllPlansForVMAreReady(vm);
     completeAllReadyPlansForVM(vm);
 }
@@ -527,6 +579,21 @@ void JITWorklist::cancelAllPlansForVM(VM& vm)
         ASSERT(plan->stage() == JITPlanStage::Ready);
         plan->endSignpost(JITPlan::SignpostDetail::Canceled);
     }
+}
+
+NEVER_INLINE void JITWorklist::cancelOptimizingPlans(VM& vm)
+{
+    JSC_REMOVABLE_DEFINITION(JIT, &JITWorklist::cancelOptimizingPlans);
+    suspendAllThreads();
+    removeMatchingPlansForVM(vm, [](JITPlan& plan) {
+        return plan.tier() != JITPlan::Tier::Baseline && !plan.safepointKeepsDependenciesLive();
+    });
+    for (CheckedRef slot : m_slots) {
+        slot->m_rightToRun.assertIsOwner();
+        if (Safepoint* safepoint = slot->m_safepoint; safepoint && safepoint->vm() == &vm && safepoint->plan().stage() == JITPlanStage::Canceled)
+            safepoint->cancel();
+    }
+    resumeAllThreads();
 }
 
 void JITWorklist::removeDeadPlans(VM& vm)
@@ -580,11 +647,9 @@ void JITWorklist::visitWeakReferences(VM& vm, Visitor& visitor)
         return;
     {
         Locker locker { m_lock };
-        for (auto& entry : m_plans) {
-            if (entry.value->vm() != &vm)
-                continue;
-            entry.value->checkLivenessAndVisitChildren(visitor);
-        }
+        forEachPlanOf(locker, vm, [&](JITPlan& plan) {
+            plan.checkLivenessAndVisitChildren(visitor);
+        });
     }
     // This loop doesn't need locking because:
     // (1) m_slots has a fixed size, so it is immutable and needs no locks.
@@ -610,7 +675,7 @@ void JITWorklist::dump(const AbstractLocker& locker, PrintStream& out) const
 {
     out.print(
         "JITWorklist(", RawPointer(this), ")[Queue Length = ", queueLength(locker),
-        ", Map Size = ", m_plans.size(), ", Num Ready = ", m_readyPlans.size(),
+        ", Map Size = ", m_plans.size(), ", Num Ready = ", std::ranges::count_if(m_plans, [](auto& entry) { return entry.value->stage() == JITPlanStage::Ready; }),
         ", Num Active Threads = ", m_numberOfActiveThreads, "/", m_slots.size(), "]");
 }
 
@@ -621,17 +686,11 @@ JITWorklist::State JITWorklist::removeAllReadyPlansForVM(VM& vm, Vector<Ref<JITP
 
     bool isCompiled = false;
     if (vm.numberOfReadyJITPlans()) {
-        m_readyPlans.removeAllMatching([&](Ref<JITPlan> plan) {
-            if (plan->vm() != &vm)
-                return false;
-            if (plan->stage() != JITPlanStage::Ready)
-                return false;
+        while (JITPlan* plan = vm.readyJITPlans.removeHead()) {
             if (plan->key() == requestedKey)
                 isCompiled = true;
-            m_plans.remove(plan->key());
-            myReadyPlans.append(WTF::move(plan));
-            return true;
-        });
+            myReadyPlans.append(m_plans.take(plan->key()).releaseNonNull());
+        }
         if (!myReadyPlans.isEmpty())
             vm.changeNumberOfReadyJITPlans(-static_cast<int64_t>(myReadyPlans.size()));
         ASSERT(!vm.numberOfReadyJITPlans());
@@ -660,16 +719,17 @@ void JITWorklist::removeMatchingPlansForVM(VM& vm, NOESCAPE const MatchFunction&
 {
     Locker locker { m_lock };
     HashSet<JITCompilationKey> deadPlanKeys;
-    for (auto& entry : m_plans) {
-        JITPlan* plan = entry.value.get();
-        if (plan->vm() != &vm)
-            continue;
-        if (!matches(*plan))
-            continue;
-        RELEASE_ASSERT(plan->stage() != JITPlanStage::Canceled);
-        deadPlanKeys.add(plan->key());
-    }
+    bool isAnyQueued = false;
+    forEachPlanOf(locker, vm, [&](JITPlan& plan) {
+        if (!matches(plan))
+            return;
+        RELEASE_ASSERT(plan.stage() != JITPlanStage::Canceled);
+        deadPlanKeys.add(plan.key());
+        isAnyQueued |= plan.stage() == JITPlanStage::Preparing;
+    });
     for (auto& queue : m_queues) {
+        if (!isAnyQueued)
+            break;
         Deque<RefPtr<JITPlan>> newQueue;
         while (!queue.isEmpty()) {
             RefPtr<JITPlan> plan = queue.takeFirst();
@@ -689,15 +749,15 @@ void JITWorklist::removeMatchingPlansForVM(VM& vm, NOESCAPE const MatchFunction&
     int64_t removedReadyPlans = 0;
     for (JITCompilationKey key : deadPlanKeys) {
         RefPtr plan = m_plans.take(key);
-        if (plan->stage() == JITPlanStage::Ready)
+        if (plan->stage() == JITPlanStage::Ready) {
+            vm.readyJITPlans.remove(plan.get());
             ++removedReadyPlans;
+        } else
+            vm.pendingJITPlans.remove(plan.get());
         plan->cancel();
     }
     if (removedReadyPlans)
         vm.changeNumberOfReadyJITPlans(-removedReadyPlans);
-    m_readyPlans.removeAllMatching([](auto& plan) {
-        return plan->stage() == JITPlanStage::Canceled;
-    });
     if (didCancelPlans)
         m_planCompiledOrCancelled.notifyAll();
 }

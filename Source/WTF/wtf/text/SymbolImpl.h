@@ -49,6 +49,8 @@ public:
     bool isRegistered() const { return m_flags & s_flagIsRegistered; }
     bool isPrivate() const { return m_flags & s_flagIsPrivate; }
     bool passesThroughProxies() const { return m_flags & s_flagPassesThroughProxies; }
+    // Whether it is a StaticSymbolImpl. isStatic() also turns true for any other symbol that becomes immortal.
+    bool isStaticSymbol() const { return bufferOwnership() == BufferInternal; }
 
     RegisteredSymbolImpl* asRegisteredSymbolImpl();
 

@@ -73,6 +73,8 @@
 #include "SparseArrayValueMap.h"
 #include "StructureCreateInlines.h"
 #include "SymbolTable.h"
+#include "ThreadRestriction.h"
+#include "ThreadScheduler.h"
 #include <algorithm>
 #include <array>
 #include <iterator>
@@ -493,7 +495,7 @@ JSValue JSInjectedScriptHost::arrayIndexes(JSGlobalObject* globalObject, CallFra
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     JSArray* array = dynamicDowncast<JSArray>(callFrame->uncheckedArgument(0));
-    if (!array)
+    if (!array || isRestrictedToThread(array))
         return jsNull();
 
     uint32_t startIndex = static_cast<uint32_t>(std::min<double>(std::max(0.0, callFrame->uncheckedArgument(1).toNumber(globalObject)), std::numeric_limits<uint32_t>::max()));
@@ -516,6 +518,7 @@ JSValue JSInjectedScriptHost::arrayIndexes(JSGlobalObject* globalObject, CallFra
         return indexes.size() < maxCount;
     };
 
+    SharedCellLocker threadLocker { array };
     switch (array->indexingType()) {
     case ALL_BLANK_INDEXING_TYPES:
     case ALL_UNDECIDED_INDEXING_TYPES:
@@ -575,6 +578,7 @@ JSValue JSInjectedScriptHost::arrayIndexes(JSGlobalObject* globalObject, CallFra
         return jsNull();
     }
 
+    threadLocker.unlockEarly();
     JSArray* presentIndexes = constructEmptyArray(globalObject, nullptr, static_cast<unsigned>(indexes.size()));
     RETURN_IF_EXCEPTION(scope, { });
     for (size_t i = 0; i < indexes.size(); ++i) {
@@ -1311,8 +1315,7 @@ JSValue JSInjectedScriptHost::queryInstances(JSGlobalObject* globalObject, CallF
     RETURN_IF_EXCEPTION(scope, { });
 
     {
-        HeapIterationScope iterationScope(vm.heap);
-        vm.heap.objectSpace().forEachLiveCell(iterationScope, [&] (HeapCell* cell, HeapCell::Kind kind) {
+        vm.heap.forEachLiveCellOfGroup([&] (HeapCell* cell, HeapCell::Kind kind) {
             if (!isJSCellKind(kind))
                 return IterationStatus::Continue;
 
@@ -1387,7 +1390,7 @@ public:
     void analyzeEdge(JSCell* from, JSCell* to, RootMarkReason reason) final
     {
         ASSERT(to);
-        ASSERT(to->vm().heapProfiler()->activeHeapAnalyzer() == this);
+        ASSERT(to->vm().activeHeapAnalyzer() == this);
 
         Locker locker { m_mutex };
 
@@ -1484,6 +1487,9 @@ JSValue JSInjectedScriptHost::queryHolders(JSGlobalObject* globalObject, CallFra
         return throwTypeError(globalObject, scope, "queryHolders first argument must be an object."_s);
 
     JSArray* result = constructEmptyArray(globalObject, nullptr);
+    RETURN_IF_EXCEPTION(scope, { });
+
+    ThreadScheduler::prepareForHeapSnapshot(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
     {

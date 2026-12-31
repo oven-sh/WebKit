@@ -31,6 +31,7 @@
 #include "CodeOrigin.h"
 #include "DFGBasicBlockInlines.h"
 #include "DFGBlockInsertionSet.h"
+#include "DFGBlockWorklist.h"
 #include "DFGCFAPhase.h"
 #include "DFGCloneHelper.h"
 #include "DFGGraph.h"
@@ -38,6 +39,7 @@
 #include "DFGNodeOrigin.h"
 #include "DFGNodeType.h"
 #include "DFGPhase.h"
+#include "DFGSharedHeap.h"
 #include "FunctionAllowlist.h"
 
 namespace JSC::DFG {
@@ -523,7 +525,7 @@ public:
                     return false;
                 }
 
-                bool isCloneable = CloneHelper::isNodeCloneable(m_graph, cloneableCache, node);
+                bool isCloneable = (node->op() == CheckTraps && node == pollOf(data)) || CloneHelper::isNodeCloneable(m_graph, cloneableCache, node);
 #if ASSERT_ENABLED
                 ASSERT(CloneHelper::debugVisitingSet().isEmpty());
 #endif
@@ -540,6 +542,32 @@ public:
             dumpLoopNodeTypeStats(data);
 
         return data.isProfitableToUnroll();
+    }
+
+    Node* pollOf(LoopData& data)
+    {
+        if (!m_graph.usesThreads())
+            return nullptr;
+        for (Node* node : *data.header()) {
+            if (node->op() == CheckTraps)
+                return node;
+        }
+        return nullptr;
+    }
+
+    // Another back edge passes for the pre-header if an entry also leads to it.
+    bool isReenteredWithoutPoll(LoopData& data)
+    {
+        BitVector polls = blocksWithPoll(m_graph);
+        BlockWorklist worklist;
+        worklist.push(data.preHeader);
+        while (BasicBlock* block = worklist.pop()) {
+            if (block == data.header())
+                return true;
+            if (!polls.get(block->index()))
+                worklist.pushAll(block->predecessors);
+        }
+        return false;
     }
 
     void unrollLoop(LoopData& data)
@@ -587,6 +615,12 @@ public:
         } else
             cloneCount = Options::maxPartialLoopUnrollingIterationCount() - 1;
 
+
+        Node* poll = pollOf(data);
+        bool keepsPoll = poll && (!data.shouldFullyUnroll() || isReenteredWithoutPoll(data));
+        if (poll)
+            poll->removeWithoutChecks();
+
         while (cloneCount--) {
             m_cloneHelper.clear();
             taken = m_cloneHelper.cloneBlock(header, [&](BasicBlock* block, BasicBlock* clone) {
@@ -611,6 +645,9 @@ public:
 #endif
         }
         updateTailBranch(tail, taken);
+
+        if (keepsPoll)
+            poll->setOpAndDefaultFlags(CheckTraps);
 
         m_cloneHelper.finalize();
         ASSERT(m_graph.m_form == LoadStore);
@@ -862,6 +899,8 @@ bool LoopUnrollingPhase::LoopData::isMaterialNode(Graph& graph, Node* node)
         break;
     }
     // This aligns with LowerDFGToB3::compileNode.
+    case RetestStructure:
+    case ExpectAccess:
     case PhantomLocal:
     case MovHint:
     case ZombieHint:

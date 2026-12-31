@@ -6,6 +6,7 @@
 # Between jsc_bti_text_begin and jsc_bti_text_end an indirect branch must arrive at BTI, PACIASP or PACIBSP. So every address there that the binary keeps in data, exports or
 # makes in a register has to hold one. The compiler sees to that for what it generates, and offlineasm for LLInt: what fails here is inline assembly, or a part of the build that has lost
 # the flag. Whether the BTI is of the kind that the branch needs is not checked: the tests do that, on a processor that has the feature.
+# Exempt are the ends of ranges of code, and jscBeginStack, which is only a return address.
 import bisect
 import struct
 import subprocess
@@ -85,6 +86,8 @@ for index, word in enumerate(code):
 invalid = [address for address in sorted(taken) if code[(address - start) // 4] not in valid_targets]
 # What asks whether an address lies in a range of code names the ends of the range.
 invalid = [address for address in invalid if address not in (start, address_of.get('jsc_llint_begin'), address_of.get('jsc_llint_end'))]
+# The signed return address of a Thread's first frame (runtime/ThreadPlatform.cpp). Only RET arrives there.
+invalid = [address for address in invalid if address != address_of.get('jscBeginStack')]
 
 errors = []
 if start + size > end:
@@ -94,7 +97,7 @@ if not taken:
 if invalid:
     errors.append(f'{len(invalid)} addresses are taken and are not valid targets:\n' + '\n'.join(
         f'    {describe(address)}, {taken[address] if isinstance(taken[address], str) else "made in " + describe(taken[address])}' for address in invalid[:200]))
-print(f'{len(taken)} addresses of code are taken. {len(taken) - len(invalid)} are valid targets or end a range.')
+print(f'{len(taken)} addresses of code are taken. {len(taken) - len(invalid)} are valid targets or exempt.')
 for error in errors:
     print(f'error: {error}')
 sys.exit(1 if errors else 0)

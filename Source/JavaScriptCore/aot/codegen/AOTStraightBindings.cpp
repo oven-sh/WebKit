@@ -114,8 +114,23 @@ static void generatePutEnvironmentField(StraightEmitter& emitter, const BodyValu
     emitter.jit().store64(stored, CCallHelpers::Address(environment, static_cast<int32_t>(slot.offset)));
 }
 
+static bool mayLoseRaceForFirstObjectInStraightForm(StraightEmitter& emitter, const BodyValue& value)
+{
+    const Program& program = emitter.program();
+    if (!program.usesThreads)
+        return false;
+    bool keepsFirstObject = value.opcode() == Opcode::PutEnvironmentField
+        ? fieldAt(program, FieldReference { value.layout(), value.field() }).flags.contains(FieldFlags::KeepsFirstObject)
+        : value.opcode() == Opcode::PutModuleVariable && program.at(value.variable()).flags.contains(VariableFlags::KeepsFirstObject);
+    return keepsFirstObject && !emitter.isConstant(value.valueOperand());
+}
+
 void StraightEmitter::generateBinding(const BodyValue& value)
 {
+    if (mayLoseRaceForFirstObjectInStraightForm(*this, value)) {
+        fail(value);
+        return;
+    }
     switch (value.opcode()) {
     case Opcode::GetModuleVariable:
         generateGetModuleVariable(*this, value);

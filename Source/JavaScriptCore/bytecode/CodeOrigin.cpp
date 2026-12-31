@@ -42,6 +42,11 @@ unsigned CodeOrigin::inlineDepth() const
     return result;
 }
 
+static CodeBlock* identityOfInlinedCode(InlineCallFrame* frame)
+{
+    return threadsEnabled() ? frame->baselineCodeBlock->firstCopy() : frame->baselineCodeBlock.get();
+}
+
 bool CodeOrigin::isApproximatelyEqualTo(const CodeOrigin& other, InlineCallFrame* terminal) const
 {
     CodeOrigin a = *this;
@@ -74,7 +79,7 @@ bool CodeOrigin::isApproximatelyEqualTo(const CodeOrigin& other, InlineCallFrame
         if (!aHasInlineCallFrame)
             return true;
         
-        if (aInlineCallFrame->baselineCodeBlock.get() != bInlineCallFrame->baselineCodeBlock.get())
+        if (identityOfInlinedCode(aInlineCallFrame) != identityOfInlinedCode(bInlineCallFrame))
             return false;
         
         a = aInlineCallFrame->directCaller;
@@ -102,7 +107,7 @@ unsigned CodeOrigin::approximateHash(InlineCallFrame* terminal) const
         if (inlineCallFrame == terminal)
             return result;
         
-        result += WTF::PtrHash<JSCell*>::hash(inlineCallFrame->baselineCodeBlock.get());
+        result += WTF::PtrHash<JSCell*>::hash(identityOfInlinedCode(inlineCallFrame));
         
         codeOrigin = inlineCallFrame->directCaller;
     }

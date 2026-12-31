@@ -16,6 +16,10 @@
 #include <wtf/OrderedHashSet.h>
 
 namespace JSC {
+struct AnyModule;
+}
+
+namespace JSC {
 
 class JSModuleRecord;
 class ModuleGraphLoadingState;
@@ -41,6 +45,7 @@ public:
 
 private:
     Modules* m_modules;
+    EntryFrame* m_outerEntryFrame { nullptr };
     unsigned m_count { 0 };
     unsigned m_lowestIndex { 0 };
     bool m_wasLinking { false };
@@ -71,6 +76,22 @@ public:
     DECLARE_VISIT_CHILDREN;
 
     ModuleID module() const { return m_module; }
+    // Those that exist, of the modules that are evaluated before this one.
+    WTF::Vector<AbstractModuleRecord*, 8> recordsOfImports() const;
+    // Returns whether it waited. May throw termination.
+    bool waitForOtherThreads();
+    void waitForImportsOnOtherThreads();
+    AnyModule asAnyModule() const;
+    // For DirectLoad in ModuleThreads.cpp. Taking a step runs a CommonJS file, captures the exports of a built-in module (of all of
+    // them, if the step is this module), or gives the request for uncompiled code. One without a module throws the error of a
+    // statement that the build could not resolve.
+    static bool canLoadDirectly(JSGlobalObject*, const Identifier& key);
+    WTF::Vector<ModuleID> stepsOfDirectLoad();
+    std::optional<ModuleRequest> takeStepOfDirectLoad(ModuleID);
+    void keepErrorOfDirectLoad(ModuleID external, AbstractModuleRecord*, JSValue);
+    bool isEvaluatingOnOtherThread();
+    AbstractModuleRecord* boundUncompiledRecord(ModuleID external) const;
+    void bindUncompiledRecord(ModuleID external, AbstractModuleRecord*);
     bool isMocked() const;
     JSGlobalObject* instanceRealm() const;
     bool isOf(const Instance& instance) const { return &m_instance == &instance; }
@@ -87,6 +108,9 @@ public:
     using AbstractModuleRecord::forgetCachedResolutions;
     void forgetRequests()
     {
+        // Another thread may be going through them, and have let go of the lock to run or wait for an import.
+        if (threadsEnabled()) [[unlikely]]
+            return;
         AbstractModuleRecord::forgetRequests();
         m_compiledRequests.clear();
         m_nextCompiledRequest = 0;
@@ -167,10 +191,15 @@ public:
     static Vector<CyclicModuleRecord*> recordsOfProgram(JSGlobalObject*);
     static void didFailModulesInJob(JSGlobalObject*);
     static void didFailLink(JSGlobalObject*);
+    static bool takeStepOutsideLink(JSGlobalObject*);
     void setExtraLoadSteps(uint32_t steps) { m_extraLoadSteps = steps; }
     bool takeExtraLoadStep() { return m_extraLoadSteps && m_extraLoadSteps--; }
     bool tryDeferForEarlierImports(JSCell* payload, bool isDeferred);
     void adoptStatusIfNeeded();
+    // With threads, an evicted record has the one that was evaluated in its place as its cycle root.
+    ModuleRecord* recordThatRan();
+    // With threads. The record that links and evaluates the module, if this one was evicted before it ran. Otherwise null.
+    ModuleRecord* replacement();
     bool isEvaluatingCommonJSModule();
     bool keepsToModule() const { return m_keepsToModule; }
     bool takesNamesFromModuleItself();
@@ -243,7 +272,8 @@ public:
 
 private:
     ModuleRecord(Instance&, Structure*, JSModuleLoader*, const Identifier& moduleKey, ModuleID);
-    Modules& modules() const;
+    // Locked until the end of the expression.
+    Modules& modules(const EngineLocker& = EngineLocker(EngineLock::Modules)) const;
     void appendDynamicStarTargets(StarExportTargets&);
     void appendDynamicStarTargets(const Identifier& exportName, StarExportTargets&);
     bool appendStarsThatMayProvide(const Identifier& exportName, unsigned index, StarExportTargets&);
@@ -252,7 +282,6 @@ private:
     Instance& m_instance;
     ModuleID m_module;
     const ModuleEvaluationStack* m_evaluationStack { nullptr };
-    Vector<UniquedStringImpl*, 2> m_resolveSet;
     Vector<std::pair<UniquedStringImpl*, ModuleID>, 2> m_compiledRequests;
     unsigned m_nextCompiledRequest { 0 };
     unsigned m_nextKeyOfCompiledRequest { 0 };

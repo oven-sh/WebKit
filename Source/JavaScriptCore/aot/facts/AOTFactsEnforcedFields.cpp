@@ -10,6 +10,7 @@
 
 #include "AOTFacts.h"
 #include "AOTIRProgram.h"
+#include "AOTSharing.h"
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -47,13 +48,14 @@ static void writeForFactsOfEnforcedFields(FieldFacts& facts, TypeID slotType, bo
     facts.facts.set(FieldFact::SlotHoldsUndefinedAndNull, holdsUndefinedAndNull);
 }
 
-EnforcedFieldCounts fillEnforcedFieldsForFacts(Program& program, const LinkTables& linked, const LinkTables& held, const Families& families, Mechanisms mechanisms, FactTables& tables)
+EnforcedFieldCounts fillEnforcedFieldsForFacts(Program& program, const LinkTables& linked, const LinkTables& held, const Families& families, Mechanisms mechanisms, const SharingFacts& sharing, FactTables& tables)
 {
     if (!withoutMechanismsMissingDependencies(mechanisms).contains(Mechanism::TypedSlots))
         return { };
     uint32_t numberOfLayouts = static_cast<uint32_t>(program.layouts.size());
     RELEASE_ASSERT(linked.layouts.size() == numberOfLayouts && tables.firstFieldOfLayout.size() == numberOfLayouts + 1);
-    giveRowsToFieldsThatPlanNumbersForFactsOfEnforcedFields(linked, tables);
+    if (!sharing.hasThreads())
+        giveRowsToFieldsThatPlanNumbersForFactsOfEnforcedFields(linked, tables);
     FamiliesOfInstances familiesOfInstances(program, families);
 
     auto rowOf = [&](FieldReference field) -> FieldFacts& {
@@ -99,7 +101,7 @@ EnforcedFieldCounts fillEnforcedFieldsForFacts(Program& program, const LinkTable
     }, [&](FieldReference field) {
         if (isTakenFromAbove(field))
             return;
-        EnforcedField answer = enforcedTypeOfField(program, linked, held, families, familiesOfInstances, writtenInFamilies, types, field);
+        EnforcedField answer = enforcedTypeOfField(program, linked, held, families, familiesOfInstances, writtenInFamilies, types, field, sharing);
         counts.seen += answer.type && answer.source == SourceOfSlotType::Seen && !isMadeByLibrary(field.layout);
         counts.ofFamily += answer.type && answer.source == SourceOfSlotType::WrittenInFamily && !isLibraryLayout(program, field.layout);
         writeForFactsOfEnforcedFields(rowOf(field), answer.type, answer.holdsUndefinedAndNull);

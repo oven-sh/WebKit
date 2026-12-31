@@ -76,7 +76,7 @@ void IntlRelativeTimeFormatConstructor::finishCreation(VM& vm, IntlRelativeTimeF
 {
     Base::finishCreation(vm, 0, "RelativeTimeFormat"_s, PropertyAdditionMode::WithoutStructureTransition);
     putDirectWithoutTransition(vm, Identifiers::prototypeAtom(), relativeTimeFormatPrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
-    relativeTimeFormatPrototype->putDirectWithoutTransition(vm, Identifiers::constructorAtom(), this, static_cast<unsigned>(PropertyAttribute::DontEnum));
+    setConstructorOfIntlPrototype(vm, relativeTimeFormatPrototype, this);
 }
 
 // https://tc39.es/ecma402/#sec-Intl.RelativeTimeFormat

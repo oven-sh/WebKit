@@ -27,17 +27,22 @@
 
 #include "RegExpCachedResult.h"
 #include "RegExpSubstringGlobalAtomCache.h"
+#include <wtf/Lock.h>
+#include <wtf/Vector.h>
 
 namespace JSC {
 
 class JSGlobalObject;
 
 class RegExpGlobalData {
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(RegExpGlobalData);
 public:
     RegExpCachedResult& cachedResult() LIFETIME_BOUND { return m_cachedResult; }
 
     void setMultiline(bool multiline) { m_multiline = multiline; }
     bool multiline() const { return m_multiline; }
+
+    void reset(VM&, JSGlobalObject* owner);
 
     void setInput(JSGlobalObject*, JSString*);
     inline JSString* input(JSGlobalObject* owner) LIFETIME_BOUND;
@@ -66,6 +71,19 @@ private:
     RegExpCachedResult m_cachedResult;
     RegExpSubstringGlobalAtomCache m_substringGlobalAtomCache;
     bool m_multiline { false };
+};
+
+// What the threads started by `new Thread` have in one realm. None of it moves or goes away before the realm does.
+class RegExpGlobalDataOfThreads {
+public:
+    RegExpGlobalData& ensure(VM&, JSGlobalObject* owner);
+
+    DECLARE_VISIT_AGGREGATE;
+
+private:
+    Lock m_lock;
+    // By VMGroupMember::index().
+    Vector<std::unique_ptr<RegExpGlobalData>> m_data WTF_GUARDED_BY_LOCK(m_lock);
 };
 
 }

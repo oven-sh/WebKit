@@ -238,7 +238,12 @@ public:
         }
         return nullptr;
     }
-    ALWAYS_INLINE static constexpr void setNextTable(VM& vm, Storage& storage, Storage* next) { setWithWriteBarrier(vm, storage, aliveEntryCountIndex(), next); }
+    ALWAYS_INLINE static void setNextTable(VM& vm, Storage& storage, Storage* next)
+    {
+        // The owner gets it next.
+        publicationFence();
+        setWithWriteBarrier(vm, storage, aliveEntryCountIndex(), next);
+    }
 
     ALWAYS_INLINE static constexpr TableIndex deletedEntriesStartIndex() { return capacityIndex(); }
 
@@ -640,6 +645,7 @@ public:
     }
     ALWAYS_INLINE static JSCell* nextAndUpdateIterationEntry(VM& vm, Storage& storage, Entry entry)
     {
+        ASSERT_WITH_MESSAGE(!threadsEnabled(), "Threads that iterate at the same time would share the IterationEntry");
         auto result = transitAndNext(vm, storage, entry);
         if (!result.storage)
             return vm.orderedHashTableSentinel();

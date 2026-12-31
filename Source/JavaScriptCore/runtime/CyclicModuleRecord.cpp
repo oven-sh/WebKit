@@ -240,6 +240,7 @@ bool CyclicModuleRecord::hasLazyExportsOfImports(JSGlobalObject* globalObject)
 
 void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, RefPtr<ScriptFetcher> scriptFetcher)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     // InitializeEnvironment
     // https://tc39.es/ecma262/#sec-source-text-module-record-initialize-environment
 
@@ -734,6 +735,7 @@ void CyclicModuleRecord::finishLinking([[maybe_unused]] VM& vm, Status status)
 
 void CyclicModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetcher> scriptFetcher)
 {
+    ModuleLocker moduleLocker;
     // Link()
     // https://tc39.es/ecma262/#sec-moduledeclarationlinking
 
@@ -745,6 +747,21 @@ void CyclicModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetcher
     if (status() == Status::New && AOT::compiledModule(vm, this))
         setStatus(Status::Unlinked);
 #endif
+    // Linking can run compiled CommonJS files and built-in getters, and a second walk must not meet records that are half linked.
+    ModuleClaim claim;
+    if (threadsEnabled() && (status() == Status::Unlinked || status() == Status::Linking)) [[unlikely]] {
+        claim.acquireForLink(vm, this);
+        if (!scope.exception() && status() == Status::Linking && ModuleClaim::isOwnedByOtherThread(vm, vm.group()))
+            throwTypeError(globalObject, scope, "Cannot load a module that another thread is still linking"_s);
+        if (scope.exception()) {
+#if ENABLE(AOT)
+            // Otherwise this thread's next link would count as the one that willLinkListedModules() announced.
+            AOT::LinkScope linkScope(globalObject);
+#endif
+            return;
+        }
+    }
+
     // 1. Assert: module.[[Status]] is one of UNLINKED, LINKED, EVALUATING-ASYNC, or EVALUATED.
 #if USE(BUN_JSC_ADDITIONS)
     // A record that is evaluating may be linked and evaluated again where require() of an ES module re-enters it.
@@ -800,6 +817,18 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    ModuleLocker moduleLocker;
+    if (threadsEnabled()) [[unlikely]] {
+        waitForEvaluationByOtherThreads(globalObject, this);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        if (isCyclicAcrossThreads(vm, m_cycleRoot ? m_cycleRoot.get() : this))
+            RELEASE_AND_RETURN(scope, JSPromise::resolvedPromise(globalObject, jsUndefined()));
+    }
+    auto didEvaluate = makeScopeExit([&] {
+        if (threadsEnabled()) [[unlikely]]
+            resumePostponedEndsOfAsyncEvaluation(globalObject);
+    });
+
     // 1. Assert: This call to Evaluate is not happening at the same time as another call to Evaluate within the surrounding agent.
     // FIXME: is this needed?
     // 2. Assert: module.[[Status]] is one of LINKED, EVALUATING-ASYNC, or EVALUATED.
@@ -852,6 +881,9 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
             capability->rejectWithCaughtException(vm, scope);
             RELEASE_AND_RETURN(scope, capability);
         }
+        // A termination in the wait for other threads that follows a compiled module. Its evaluation is under way, and settles the promise.
+        if (threadsEnabled() && vm.isTerminationException(exception) && module->status() == Status::EvaluatingAsync) [[unlikely]]
+            RELEASE_AND_RETURN(scope, capability);
         if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(module))
             compiled->recordTerminationAfterEvaluation(vm, exception);
 #endif
@@ -861,10 +893,10 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
             // 9.a.i. Assert: m.[[Status]] is EVALUATING.
             auto* cyclic = uncheckedDowncast<CyclicModuleRecord>(abstractRecord);
             ASSERT(cyclic->status() == Status::Evaluating);
-            // 9.a.ii. Set m.[[Status]] to EVALUATED.
-            cyclic->setStatus(Status::Evaluated);
             // 9.a.iii. Set m.[[EvaluationError]] to result.
             cyclic->setEvaluationError(vm, exception->value());
+            // 9.a.ii. Set m.[[Status]] to EVALUATED. Last, for the threads that read it without the lock.
+            cyclic->setStatus(Status::Evaluated);
 #if USE(BUN_JSC_ADDITIONS)
             // An import() from a module that require() loaded may wait for m too.
             if (JSPromise* waiting = cyclic == module ? nullptr : cyclic->topLevelCapability(); waiting && !vm.isTerminationException(exception)) [[unlikely]]
@@ -881,6 +913,9 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
         ASSERT(module->evaluationError() == exception->value());
         // 9.d. Perform ! Call(capability.[[Reject]], undefined, « result.[[Value]] »).
         capability->rejectWithCaughtException(vm, scope);
+    } else if (threadsEnabled() && module->evaluationError()) [[unlikely]] {
+        // Another thread has ended its asynchronous evaluation while this one waited at the end of the walk.
+        capability->reject(vm, module->evaluationError());
     // 10. Else,
     } else {
         // 10.a. Assert: module.[[Status]] is either EVALUATING-ASYNC or EVALUATED.
@@ -1149,6 +1184,8 @@ void CyclicModuleRecord::asyncExecutionRejected(JSGlobalObject* globalObject, JS
     stack.append(this);
     while (!stack.isEmpty()) {
         CyclicModuleRecord* module = stack.takeLast();
+        if (threadsEnabled() && tryPostponeEndOfAsyncEvaluation(vm, module, std::to_underlying(JSPromise::Status::Rejected), error)) [[unlikely]]
+            continue;
         // 1. If module.[[Status]] is EVALUATED, then
         if (module->status() == CyclicModuleRecord::Status::Evaluated) {
             // 1.a. Assert: module.[[EvaluationError]] is not EMPTY.
@@ -1224,6 +1261,8 @@ void CyclicModuleRecord::asyncExecutionFulfilled(JSGlobalObject* globalObject)
         // 7.b. Perform ! Call(module.[[TopLevelCapability]].[[Resolve]], undefined, « undefined »).
         capability->fulfill(vm, jsUndefined());
     }
+    if (threadsEnabled()) [[unlikely]]
+        RELEASE_AND_RETURN(scope, executeImportersWithThreads(globalObject, this));
     // 8. Let execList be a new empty List.
     // (Note: it's safe to use a Vector instead of a MarkedArgumentsBuffer here because all the contents are accessed through WriteBarriers starting at `this`.)
     Vector<CyclicModuleRecord*, 8> execList;

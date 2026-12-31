@@ -26,6 +26,7 @@
 #include "config.h"
 #include "SetConstructor.h"
 
+#include "ForEachCursor.h"
 #include "GetterSetter.h"
 #include "IteratorOperations.h"
 #include "JSCInlines.h"
@@ -145,6 +146,8 @@ JSC_DEFINE_HOST_FUNCTION(setPrivateFuncSetStorage, (JSGlobalObject* globalObject
 {
     ASSERT(is<JSSet>(callFrame->argument(0)));
     JSSet* set = uncheckedDowncast<JSSet>(callFrame->uncheckedArgument(0));
+    if (threadsEnabled()) [[unlikely]]
+        return ForEachCursor::create(getVM(globalObject), set);
     return JSValue::encode(set->storageOrSentinel(getVM(globalObject)));
 }
 
@@ -156,6 +159,9 @@ JSC_DEFINE_HOST_FUNCTION(setPrivateFuncSetIterationNext, (JSGlobalObject* global
     JSCell* cell = callFrame->uncheckedArgument(0).asCell();
     if (cell == vm.orderedHashTableSentinel())
         return JSValue::encode(vm.orderedHashTableSentinel());
+
+    if (threadsEnabled()) [[unlikely]]
+        return ForEachCursor::advance<JSSet>(vm, cell, callFrame->uncheckedArgument(1));
 
 #if ENABLE(AOT)
     if (JSSet::Helper::isCompact(*cell)) [[unlikely]]
@@ -175,6 +181,9 @@ JSC_DEFINE_HOST_FUNCTION(setPrivateFuncSetIterationEntry, (JSGlobalObject* globa
     JSCell* cell = callFrame->uncheckedArgument(0).asCell();
     ASSERT_UNUSED(vm, cell != vm.orderedHashTableSentinel());
 
+    if (threadsEnabled()) [[unlikely]]
+        return JSValue::encode(ForEachCursor::get(cell, ForEachCursor::Field::Entry));
+
 #if ENABLE(AOT)
     if (JSSet::Helper::isCompact(*cell)) [[unlikely]]
         return JSValue::encode(JSSet::Helper::getIterationEntry(*cell));
@@ -191,6 +200,9 @@ JSC_DEFINE_HOST_FUNCTION(setPrivateFuncSetIterationEntryKey, (JSGlobalObject* gl
     VM& vm = globalObject->vm();
     JSCell* cell = callFrame->uncheckedArgument(0).asCell();
     ASSERT_UNUSED(vm, cell != vm.orderedHashTableSentinel());
+
+    if (threadsEnabled()) [[unlikely]]
+        return JSValue::encode(ForEachCursor::get(cell, ForEachCursor::Field::Key));
 
 #if ENABLE(AOT)
     if (JSSet::Helper::isCompact(*cell)) [[unlikely]]

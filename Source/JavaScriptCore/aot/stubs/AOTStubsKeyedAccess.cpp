@@ -18,10 +18,12 @@
 #include "AOTStubsBarriers.h"
 #include "AOTStubsElements.h"
 #include "AOTStubsField.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyAccessors.h"
 #include "AOTStubsPropertyExtraProperties.h"
 #include "AOTStubsPropertyProbes.h"
 #include "AOTStubsStrings.h"
+#include "AtomsOfOtherWidth.h"
 #include "Butterfly.h"
 #include "IndexingType.h"
 #include "JSArrayBufferView.h"
@@ -94,8 +96,9 @@ void loadNameOfKey(StubAssembler& jit, GPRReg key, GPRReg uid, GPRReg, JumpList&
 {
     constexpr bool keyIsString = false;
     constexpr bool keyIsSymbol = false;
+    constexpr bool canBeRope = true;
     RELEASE_ASSERT(noOverlap(key, uid, instanceGPR));
-    hasNoName.append(jit.loadCacheableIdentifierImpl(key, uid, keyIsString, keyIsSymbol));
+    hasNoName.append(jit.loadCacheableIdentifierImpl(key, uid, keyIsString, keyIsSymbol, canBeRope, jit.options().usesThreads));
 }
 
 static void emitLeafLookupCall(StubAssembler& jit, Entry entry, GPRReg base, GPRReg second, std::optional<GPRReg> value)
@@ -518,12 +521,13 @@ static void rememberInheritedValueOfKeyAndReturn(StubAssembler& jit, const Keyed
     JumpList isNotRemembered;
     jit.urshift64(wordInCellCage, TrustedImm32(32), place);
     isNotRemembered.append(jit.branchTest64(CCallHelpers::NonZero, place));
-    jit.sub32(TrustedImm32(KeyedValuePlace::minInheritedWordIndex), wordIndex);
-    isNotRemembered.append(jit.branch32(CCallHelpers::AboveOrEqual, wordIndex, TrustedImm32(KeyedValuePlace::numberOfInheritedWordIndices)));
+    const auto inherited = KeyedValuePlace::inheritedValues(jit.options().usesThreads);
+    jit.sub32(TrustedImm32(inherited.minWordIndex), wordIndex);
+    isNotRemembered.append(jit.branch32(CCallHelpers::AboveOrEqual, wordIndex, TrustedImm32(inherited.count)));
     locateKeyedValuePlace(jit, SlotAccess::Read, registers.key, registers.structureID, place);
     jit.storePtr(registers.key, inKeyedValuePlace(place, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, key)));
     jit.add32(wordIndex, registers.structureID);
-    jit.add32(TrustedImm32(KeyedValuePlace::minInheritedValueKind), registers.structureID);
+    jit.add32(TrustedImm32(inherited.minKind), registers.structureID);
     jit.store32(registers.structureID, inKeyedValuePlace(place, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, structureID)));
     jit.store32(wordInCellCage, inKeyedValuePlace(place, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, wordInCellCage)));
     jit.store8(TrustedImm32(1), Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.placesSayAbsence)));
@@ -537,10 +541,11 @@ static Jump returnInheritedValueByPlace(StubAssembler& jit, const KeyedProbeRegi
     const GPRReg wordIndex = registers.uid;
     const GPRReg holder = kind;
     RELEASE_ASSERT(noOverlap(wordIndex, kind, registers.entry, registers.structureID));
-    jit.sub32(kind, TrustedImm32(KeyedValuePlace::minInheritedValueKind), wordIndex);
-    Jump isOfOtherKind = jit.branch32(CCallHelpers::AboveOrEqual, wordIndex, TrustedImm32(KeyedValuePlace::numberOfInheritedWordIndices));
+    const auto inherited = KeyedValuePlace::inheritedValues(jit.options().usesThreads);
+    jit.sub32(kind, TrustedImm32(inherited.minKind), wordIndex);
+    Jump isOfOtherKind = jit.branch32(CCallHelpers::AboveOrEqual, wordIndex, TrustedImm32(inherited.count));
     jit.load32(inKeyedValuePlace(registers.entry, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, wordInCellCage)), holder);
-    jit.add32(TrustedImm32(KeyedValuePlace::minInheritedWordIndex), wordIndex);
+    jit.add32(TrustedImm32(inherited.minWordIndex), wordIndex);
     jit.signExtend32ToPtr(wordIndex, wordIndex);
     Jump isInCell = jit.branchTest64(CCallHelpers::PositiveOrZero, wordIndex);
     jit.loadPtr(BaseIndex(cellCageBaseGPR, holder, CCallHelpers::TimesEight, JSObject::butterflyOffset()), holder);
@@ -1089,6 +1094,41 @@ static void loadWordsOfRope(StubAssembler& jit, const KeyedProbeRegisters& regis
     jit.addPtr(TrustedImm32(sizeOfText), stackPointer);
 }
 
+// With threads a 16-bit string never gets its 8-bit atom. Falls through, with uid as it was, if the thread has none for the key.
+static Jump branchIfKeyHasAtomOfOtherWidth(StubAssembler& jit, const KeyedProbeRegisters& registers)
+{
+    const GPRReg table = registers.entry;
+    const GPRReg index = registers.header;
+    const GPRReg slot = registers.payload;
+    const Address mask(table, OBJECT_OFFSETOF(AtomsOfOtherWidth, mask));
+    const Address owner(slot, OBJECT_OFFSETOF(AtomOfOtherWidth, owner));
+    jit.loadPtr(AOT_OWNERSHIP_WORD(atomsOfOtherWidth), table);
+    // As in firstIndexFor().
+    jit.move(TrustedImm64(static_cast<int64_t>(AtomsOfOtherWidth::hashMultiplier)), index);
+    jit.urshift64(registers.key, TrustedImm32(4), slot);
+    jit.mul64(slot, index);
+    jit.urshift64(TrustedImm32(32), index);
+    jit.load32(mask, slot);
+    jit.mul64(slot, index);
+    jit.urshift64(TrustedImm32(32), index);
+    Label probe = jit.label();
+    jit.load32(mask, slot);
+    jit.and32(index, slot);
+    static_assert(sizeof(AtomOfOtherWidth) == 1 << 4);
+    jit.lshift64(TrustedImm32(4), slot);
+    jit.addPtr(Address(table, OBJECT_OFFSETOF(AtomsOfOtherWidth, slots)), slot);
+    Jump isOfOtherString = jit.branchPtr(CCallHelpers::NotEqual, owner, registers.key);
+    Label hasSlot = jit.label();
+    jit.loadPtr(Address(slot, OBJECT_OFFSETOF(AtomOfOtherWidth, atom)), registers.uid);
+    Jump found = jit.jump();
+    isOfOtherString.link(&jit);
+    jit.add32(TrustedImm32(1), index);
+    jit.branchTestPtr(CCallHelpers::NonZero, owner).linkTo(probe, &jit);
+    jit.addPtr(TrustedImm32(OBJECT_OFFSETOF(AtomsOfOtherWidth, latest)), table, slot);
+    jit.branchPtr(CCallHelpers::Equal, owner, registers.key).linkTo(hasSlot, &jit);
+    return found;
+}
+
 static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& registers, StructureIDOfBase structureIDOfBase, JumpList& hasNoName)
 {
     const GPRReg key = registers.key;
@@ -1104,7 +1144,10 @@ static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& reg
     const GPRReg characters = registers.entry;
     const GPRReg length = registers.structureID;
     jit.loadPtr(Address(key, JSString::offsetOfValue()), uid);
-    Jump isKnownAtom = jit.branchTest8(CCallHelpers::NonZero, Address(key, JSCell::typeInfoFlagsOffset()), TrustedImm32(TypeInfoPerCellBit));
+    // Another thread can have made it an atom since the load.
+    JumpList isKnownAtom;
+    if (!jit.options().usesThreads)
+        isKnownAtom.append(jit.branchTest8(CCallHelpers::NonZero, Address(key, JSCell::typeInfoFlagsOffset()), TrustedImm32(TypeInfoPerCellBit)));
     Jump isRope = jit.branchIfRopeStringImpl(uid);
     Jump isAtom = jit.branchTest32(CCallHelpers::NonZero, Address(uid, StringImpl::hashAndFlagsOffset()), TrustedImm32(StringImpl::flagIsAtom()));
     jit.load32(Address(uid, StringImpl::lengthMemoryOffset()), length);
@@ -1113,6 +1156,9 @@ static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& reg
     Jump hasCharacters = jit.jump();
 
     isWide.link(&jit);
+    JumpList hasAtomOfOtherWidth;
+    if (jit.options().usesThreads)
+        hasAtomOfOtherWidth.append(branchIfKeyHasAtomOfOtherWidth(jit, registers));
     jit.move(TrustedImm32(0), characters);
     Label isPartOfWideText = jit.label();
     jit.lshift64(TrustedImm32(1), characters);
@@ -1134,9 +1180,11 @@ static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& reg
     isSubstring.link(&jit);
     using Uses = UsesOfSubstringAsKey;
     static_assert(!(~JSRopeString::stringMask & (Uses::one | Uses::two)) && (~JSRopeString::stringMask | Uses::one | Uses::two) <= UINT8_MAX);
-    hasNoName.append(jit.branchTestPtr(CCallHelpers::NonZero, uid, TrustedImm32(Uses::two)));
-    jit.add64(TrustedImm32(Uses::one), uid);
-    jit.store64(uid, Address(key, JSString::offsetOfValue()));
+    if (!jit.options().usesThreads) {
+        hasNoName.append(jit.branchTestPtr(CCallHelpers::NonZero, uid, TrustedImm32(Uses::two)));
+        jit.add64(TrustedImm32(Uses::one), uid);
+        jit.store64(uid, Address(key, JSString::offsetOfValue()));
+    }
     jit.load32(Address(key, JSRopeString::offsetOfLength()), length);
     loadSubstringBaseAndOffset(jit, key, uid, characters);
     jit.loadPtr(Address(uid, JSString::offsetOfValue()), uid);
@@ -1150,11 +1198,22 @@ static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& reg
     // So is an old flat text that has a name.
     hasNoName.append(jit.branch8(CCallHelpers::NotEqual, Address(key, JSCell::cellStateOffset()), TrustedImm32(static_cast<int32_t>(CellState::DefinitelyWhite))));
     hasNameOfRope.link(&jit);
+    hasAtomOfOtherWidth.link(&jit);
     if (structureIDOfBase == StructureIDOfBase::IsLoaded)
         jit.load32(Address(registers.base, JSCell::structureIDOffset()), registers.structureID);
     isKnownAtom.link(&jit);
     isAtom.link(&jit);
     isLoaded.link(&jit);
+}
+
+void findNameOfKey(StubAssembler& jit, GPRReg key, GPRReg uid, const std::array<GPRReg, 4>& scratches, JumpList& hasNoName)
+{
+    loadNameOfKeyCell(jit, { .base = InvalidGPRReg, .key = key, .uid = uid, .structureID = scratches[0], .entry = scratches[1], .header = scratches[2], .payload = scratches[3] }, StructureIDOfBase::IsNotLoaded, hasNoName);
+}
+
+void findIndexOfKey(StubAssembler& jit, GPRReg base, GPRReg key, const std::array<GPRReg, 5>& scratches, JumpList& isNoIndex)
+{
+    loadIndexOfText(jit, { .base = base, .key = key, .uid = scratches[0], .structureID = scratches[1], .entry = scratches[2], .header = scratches[3], .payload = scratches[4] }, isNoIndex, ElementUnderText::MayBeAdded);
 }
 
 static ProbedSlot findKeyedSlot(StubAssembler& jit, SlotAccess access, const KeyedProbeRegisters& registers, StructureIDOfBase structureIDOfBase, JumpList& hasNoName, JumpList& isInNoTable)
@@ -2506,6 +2565,32 @@ void generatePutByValCached(StubAssembler& jit)
     exitOnStoreMiss(jit, mode, registers, value);
 }
 
+void branchUnlessReceiverDefinesInTarget(StubAssembler& jit, GPRReg base, GPRReg receiver, const std::array<GPRReg, 4>& scratches, JumpList& otherwise)
+{
+    const auto [handler, word, structureID, entry] = scratches;
+    Jump targetReceives = jit.branch64(CCallHelpers::Equal, base, receiver);
+    otherwise.append(jit.branchIfNotCell(receiver));
+    otherwise.append(jit.branchIfNotType(receiver, ProxyObjectType));
+    auto inProxy = [&](ProxyObject::Field field) {
+        return Address(receiver, ProxyObject::offsetOfInternalField(static_cast<unsigned>(field)));
+    };
+    otherwise.append(jit.branch64(CCallHelpers::NotEqual, base, inProxy(ProxyObject::Field::Target)));
+    jit.load64(inProxy(ProxyObject::Field::Handler), handler);
+    otherwise.append(jit.branchIfNotCell(handler));
+    constexpr int32_t offsetOfEntries = AOT_INSTANCE_OFFSET(propertyCaches.forwardingProxyHandlers);
+    auto inEntry = [&](ptrdiff_t offset) {
+        return BaseIndex(instanceGPR, entry, CCallHelpers::TimesOne, offsetOfEntries + static_cast<int32_t>(offset));
+    };
+    jit.load32(Address(handler, JSCell::structureIDOffset()), structureID);
+    jit.urshift32(structureID, TrustedImm32(ForwardingProxyHandlers::shiftOfStructureID), entry);
+    jit.and32(TrustedImm32(static_cast<int32_t>(ForwardingProxyHandlers::offsetMask)), entry);
+    jit.load32(inEntry(OBJECT_OFFSETOF(ForwardingProxyHandlers::Entry, structureID)), word);
+    otherwise.append(jit.branch32(CCallHelpers::NotEqual, word, structureID));
+    jit.load64(inEntry(OBJECT_OFFSETOF(ForwardingProxyHandlers::Entry, wordAfterHeader)), word);
+    otherwise.append(jit.branch64(CCallHelpers::NotEqual, word, Address(handler, JSObject::butterflyOffset())));
+    targetReceives.link(&jit);
+}
+
 void generateReflectSet(StubAssembler& jit)
 {
     constexpr GPRReg stackPointer = CCallHelpers::stackPointerRegister;
@@ -2520,28 +2605,7 @@ void generateReflectSet(StubAssembler& jit)
 
     asksOperation.append(jit.branchIfNotCell(key));
     asksOperation.append(jit.branchIfNotCell(base));
-    Jump targetReceives = jit.branch64(CCallHelpers::Equal, base, receiver);
-    asksOperation.append(jit.branchIfNotCell(receiver));
-    asksOperation.append(jit.branchIfNotType(receiver, ProxyObjectType));
-    auto inProxy = [&](ProxyObject::Field field) {
-        return Address(receiver, ProxyObject::offsetOfInternalField(static_cast<unsigned>(field)));
-    };
-    asksOperation.append(jit.branch64(CCallHelpers::NotEqual, base, inProxy(ProxyObject::Field::Target)));
-    jit.load64(inProxy(ProxyObject::Field::Handler), handler);
-    asksOperation.append(jit.branchIfNotCell(handler));
-    constexpr int32_t offsetOfEntries = AOT_INSTANCE_OFFSET(propertyCaches.forwardingProxyHandlers);
-    const GPRReg word = registers.uid;
-    auto inEntry = [&](ptrdiff_t offset) {
-        return BaseIndex(instanceGPR, registers.entry, CCallHelpers::TimesOne, offsetOfEntries + static_cast<int32_t>(offset));
-    };
-    jit.load32(Address(handler, JSCell::structureIDOffset()), registers.structureID);
-    jit.urshift32(registers.structureID, TrustedImm32(ForwardingProxyHandlers::shiftOfStructureID), registers.entry);
-    jit.and32(TrustedImm32(static_cast<int32_t>(ForwardingProxyHandlers::offsetMask)), registers.entry);
-    jit.load32(inEntry(OBJECT_OFFSETOF(ForwardingProxyHandlers::Entry, structureID)), word);
-    asksOperation.append(jit.branch32(CCallHelpers::NotEqual, word, registers.structureID));
-    jit.load64(inEntry(OBJECT_OFFSETOF(ForwardingProxyHandlers::Entry, wordAfterHeader)), word);
-    asksOperation.append(jit.branch64(CCallHelpers::NotEqual, word, Address(handler, JSObject::butterflyOffset())));
-    targetReceives.link(&jit);
+    branchUnlessReceiverDefinesInTarget(jit, base, receiver, { handler, registers.uid, registers.structureID, registers.entry }, asksOperation);
     JumpList hasNoPlace;
     storeKeyedElementAndReturn(jit, SlotOperation::StoreSloppy, registers, value, hasNoPlace);
 

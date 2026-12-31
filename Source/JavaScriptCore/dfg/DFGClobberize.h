@@ -32,9 +32,11 @@
 #include "DFGHeapLocation.h"
 #include "DFGLazyNode.h"
 #include "DFGPureValue.h"
+#include "DFGSharedElements.h"
 #include "DOMJITCallDOMGetterSnippet.h"
 #include "DOMJITSignature.h"
 #include "InlineCallFrame.h"
+#include "JSArrayIterator.h"
 #include "JSCellButterfly.h"
 
 namespace JSC::DFG {
@@ -631,6 +633,12 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case CheckTierUpInLoop:
     case CheckTierUpAtReturn:
     case CheckTierUpAndOSREnter:
+    case BeginWrite:
+    case EndWrite:
+    case PublicationFence:
+    case ReleaseHolds:
+    case BeginStrip:
+    case StripGoesOn:
     case LoopHint:
     case ProfileType:
     case ProfileControlFlow:
@@ -641,6 +649,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case FilterPutByStatus:
     case FilterInByStatus:
     case FilterDeleteByStatus:
+    case ExpectAccess:
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
         write(SideState);
@@ -657,6 +666,14 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         return;
 
     case CheckTraps:
+        // Other Threads run here, or stop this one for any change, and a loop has to see what they write.
+        if (graph.usesThreads()) [[unlikely]] {
+            if (Options::validateDFGClobberize())
+                clobberTopFunctor();
+            read(Heap);
+            write(Heap);
+            return;
+        }
         read(InternalState);
         write(InternalState);
         return;
@@ -730,29 +747,29 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         return;
 
     case ToThis:
-        read(MiscFields);
+        read(SharedHeap::fixedMiscFields());
         read(HeapObjectCount);
         write(HeapObjectCount);
         return;
 
     case TypeOfIsObject:
-        read(MiscFields);
-        def(HeapLocation(TypeOfIsObjectLoc, MiscFields, node->child1(), graph.globalObjectFor(node->origin.semantic)), LazyNode(node));
+        read(SharedHeap::fixedMiscFields());
+        def(HeapLocation(TypeOfIsObjectLoc, SharedHeap::fixedMiscFields(), node->child1(), graph.globalObjectFor(node->origin.semantic)), LazyNode(node));
         return;
 
     case TypeOfIsFunction:
-        read(MiscFields);
-        def(HeapLocation(TypeOfIsFunctionLoc, MiscFields, node->child1(), graph.globalObjectFor(node->origin.semantic)), LazyNode(node));
+        read(SharedHeap::fixedMiscFields());
+        def(HeapLocation(TypeOfIsFunctionLoc, SharedHeap::fixedMiscFields(), node->child1(), graph.globalObjectFor(node->origin.semantic)), LazyNode(node));
         return;
         
     case IsCallable:
-        read(MiscFields);
-        def(HeapLocation(IsCallableLoc, MiscFields, node->child1()), LazyNode(node));
+        read(SharedHeap::fixedMiscFields());
+        def(HeapLocation(IsCallableLoc, SharedHeap::fixedMiscFields(), node->child1()), LazyNode(node));
         return;
 
     case IsConstructor:
-        read(MiscFields);
-        def(HeapLocation(IsConstructorLoc, MiscFields, node->child1()), LazyNode(node));
+        read(SharedHeap::fixedMiscFields());
+        def(HeapLocation(IsConstructorLoc, SharedHeap::fixedMiscFields(), node->child1()), LazyNode(node));
         return;
 
     case ArrayIsArray:
@@ -764,6 +781,34 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case MatchStructure:
         read(JSCell_structureID);
         return;
+
+    case AccessSharedElements: {
+        auto access = SharedElementAccess::of(node);
+        if (access.doesAnything()) {
+            clobberTop();
+            return;
+        }
+        if (access.kind == SharedElementAccess::Kind::Advance) {
+            AbstractHeap index(JSInternalFields, static_cast<int64_t>(JSArrayIterator::Field::Index));
+            read(index);
+            write(index);
+            return;
+        }
+        read(JSCell_indexingType);
+        read(JSCell_structureID);
+        read(JSObject_butterfly);
+        read(Butterfly_publicLength);
+        for (auto elements : { IndexedInt32Properties, IndexedDoubleProperties, IndexedContiguousProperties, IndexedArrayStorageProperties }) {
+            read(elements);
+            if (access.hasValue())
+                write(elements);
+        }
+        if (access.appends)
+            write(Butterfly_publicLength);
+        // A read stays in its loop, to see what other threads write.
+        write(SideState);
+        return;
+    }
 
     case ArraySlice:
         read(MiscFields);
@@ -894,6 +939,11 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case HasOwnProperty:
     case ValueNegate:
     case SetFunctionName:
+    case ClaimGenerator:
+    case ReleaseGenerator:
+    case BeginHold:
+    case EndHold:
+    case AsyncIteratorNext:
     case EnqueueAsyncGeneratorDriver:
     case GetDynamicVar:
     case PutDynamicVar:
@@ -1002,7 +1052,8 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case AtomicsXor: {
         unsigned numExtraArgs = numExtraAtomicsArgs(node->op());
         Edge storageEdge = graph.child(node, 2 + numExtraArgs);
-        if (!storageEdge) {
+        // With threads it orders every access of the heap.
+        if (!storageEdge || graph.usesThreads()) {
             clobberTop();
             return;
         }
@@ -1578,7 +1629,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         return;
 
     case CheckDetached:
-        read(MiscFields);
+        read(SharedHeap::fixedMiscFields());
         return; 
         
     case CheckTypeInfoFlags:
@@ -1649,6 +1700,24 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         def(HeapLocation(ButterflyLoc, JSObject_butterfly, node->child1()), LazyNode(node->child2().node()));
         return;
         
+    case RetestStructure:
+        read(JSCell_structureID);
+        write(SideState);
+        return;
+
+    case CheckReload:
+        def(PureValue(node));
+        return;
+
+    case CheckButterfly:
+        read(JSObject_butterfly);
+        return;
+
+    case GetValidatedButterfly:
+        read(JSObject_butterfly);
+        def(HeapLocation(ButterflyLoc, JSObject_butterfly, node->child1(), std::bit_cast<void*>(static_cast<uintptr_t>(node->arrayMode().type()))), LazyNode(node));
+        return;
+
     case GetButterfly:
         read(JSObject_butterfly);
         def(HeapLocation(ButterflyLoc, JSObject_butterfly, node->child1()), LazyNode(node));
@@ -1759,8 +1828,8 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         
     case GetIndexedPropertyStorage:
         ASSERT(node->arrayMode().type() != Array::String);
-        read(MiscFields);
-        def(HeapLocation(IndexedPropertyStorageLoc, MiscFields, node->child1()), LazyNode(node));
+        read(SharedHeap::fixedMiscFields());
+        def(HeapLocation(IndexedPropertyStorageLoc, SharedHeap::fixedMiscFields(), node->child1()), LazyNode(node));
         return;
 
     case ResolveRope:
@@ -1775,11 +1844,11 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
             write(SideState);
             return;
         default:
-            read(MiscFields);
+            read(node->arrayMode().mayBeResizableOrGrowableSharedTypedArray() ? AbstractHeap(MiscFields) : SharedHeap::fixedMiscFields());
             if (node->arrayMode().mayBeResizableOrGrowableSharedTypedArray())
                 write(MiscFields);
             else
-                def(HeapLocation(TypedArrayByteOffsetLoc, MiscFields, node->child1()), LazyNode(node));
+                def(HeapLocation(TypedArrayByteOffsetLoc, SharedHeap::fixedMiscFields(), node->child1()), LazyNode(node));
             return;
         }
         return;
@@ -1793,11 +1862,11 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
             write(SideState);
             return;
         default:
-            read(MiscFields);
+            read(node->arrayMode().mayBeResizableOrGrowableSharedTypedArray() ? AbstractHeap(MiscFields) : SharedHeap::fixedMiscFields());
             if (node->arrayMode().mayBeResizableOrGrowableSharedTypedArray())
                 write(MiscFields);
             else
-                def(HeapLocation(TypedArrayByteOffsetInt52Loc, MiscFields, node->child1()), LazyNode(node));
+                def(HeapLocation(TypedArrayByteOffsetInt52Loc, SharedHeap::fixedMiscFields(), node->child1()), LazyNode(node));
             return;
         }
         return;
@@ -1845,6 +1914,9 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         // that the constructor with an extra state should be used only after LICM
         // since it might affect performance.
         auto location = node->hasDoubleResult() ? NamedPropertyDoubleLoc : NamedPropertyLoc;
+        // Another thread can change the kind of a property between two tests.
+        if (node->op() == GetGetterSetterByOffset && graph.usesThreads())
+            location = NamedAccessorLoc;
         if (graph.m_planStage >= PlanStage::LICMAndLater)
             def(HeapLocation(location, heap, node->child2(), &node->storageAccessData()), LazyNode(node));
         else
@@ -1918,7 +1990,8 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         case Array::ArrayStorage:
         case Array::SlowPutArrayStorage:
             read(Butterfly_publicLength);
-            def(HeapLocation(ArrayLengthLoc, Butterfly_publicLength, node->child1()), LazyNode(node));
+            // Another thread can give the array a shorter vector, so a length only holds for the butterfly that it is from.
+            def(HeapLocation(ArrayLengthLoc, Butterfly_publicLength, graph.usesThreads() ? node->child2() : node->child1()), LazyNode(node));
             return;
             
         case Array::String:
@@ -1938,23 +2011,23 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
 
         default:
             DFG_ASSERT(graph, node, mode.isSomeTypedArrayView());
-            read(MiscFields);
+            read(mode.mayBeResizableOrGrowableSharedTypedArray() ? AbstractHeap(MiscFields) : SharedHeap::fixedMiscFields());
             if (mode.mayBeResizableOrGrowableSharedTypedArray())
                 write(MiscFields);
             else
-                def(HeapLocation(ArrayLengthLoc, MiscFields, node->child1()), LazyNode(node));
+                def(HeapLocation(ArrayLengthLoc, SharedHeap::fixedMiscFields(), node->child1()), LazyNode(node));
             return;
         }
     }
 
     case DataViewGetByteLength:
     case DataViewGetByteLengthAsInt52: {
-        read(MiscFields);
+        read(node->mayBeResizableOrGrowableSharedArrayBuffer() ? AbstractHeap(MiscFields) : SharedHeap::fixedMiscFields());
         if (node->mayBeResizableOrGrowableSharedArrayBuffer())
             write(MiscFields);
         else {
             auto location = node->op() == DataViewGetByteLength ? DataViewByteLengthLoc : DataViewByteLengthAsInt52Loc;
-            def(HeapLocation(location, MiscFields, node->child1()), LazyNode(node));
+            def(HeapLocation(location, SharedHeap::fixedMiscFields(), node->child1()), LazyNode(node));
         }
         return;
     }
@@ -1976,11 +2049,11 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
             write(SideState);
             return;
         default:
-            read(MiscFields);
+            read(mode.mayBeResizableOrGrowableSharedTypedArray() ? AbstractHeap(MiscFields) : SharedHeap::fixedMiscFields());
             if (mode.mayBeResizableOrGrowableSharedTypedArray())
                 write(MiscFields);
             else
-                def(HeapLocation(TypedArrayLengthInt52Loc, MiscFields, node->child1()), LazyNode(node));
+                def(HeapLocation(TypedArrayLengthInt52Loc, SharedHeap::fixedMiscFields(), node->child1()), LazyNode(node));
             return;
         }
     }
@@ -2043,7 +2116,8 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
 
     case GetRegExpObjectLastIndex:
         read(RegExpObject_lastIndex);
-        def(HeapLocation(RegExpObjectLastIndexLoc, RegExpObject_lastIndex, node->child1()), LazyNode(node));
+        if (!node->getsLastIndexOnlyForTypeCheck())
+            def(HeapLocation(RegExpObjectLastIndexLoc, RegExpObject_lastIndex, node->child1()), LazyNode(node));
         return;
 
     case SetRegExpObjectLastIndex:
@@ -2417,13 +2491,10 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         return;
 
     case RegExpMatchFast:
-        read(RegExpState);
-        read(RegExpObject_lastIndex);
-        write(RegExpState);
-        write(RegExpObject_lastIndex);
-        return;
-
     case RegExpExecSticky:
+        // Another thread can store an object in lastIndex behind its check.
+        if (graph.usesThreads())
+            return clobberTop();
         read(RegExpState);
         read(RegExpObject_lastIndex);
         write(RegExpState);
@@ -2439,7 +2510,8 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case StringReplace:
     case StringReplaceAll:
     case StringReplaceRegExp:
-        if (node->child1().useKind() == StringUse
+        if (!graph.usesThreads()
+            && node->child1().useKind() == StringUse
             && node->child2().useKind() == RegExpObjectUse
             && node->child3().useKind() == StringUse) {
             read(RegExpState);
@@ -2590,6 +2662,25 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         return;
     }
 
+    case GetAsyncContextOfThread:
+        // A VM keeps its tuple. A switch of Threads changes the fields.
+        def(PureValue(node));
+        return;
+
+    case GetThreadLocal:
+        read(SharedHeap::fixedMiscFields());
+        return;
+
+    case PutThreadLocal:
+        write(MiscFields);
+        return;
+
+    case MapIteratorStep:
+        read(node->child1().useKind() == MapIteratorObjectUse ? JSMapFields : JSSetFields);
+        read(JSInternalFields);
+        write(JSInternalFields);
+        return;
+
     case MapIteratorNext: {
         Edge& iteratedObjectEdge = node->child2();
         AbstractHeapKind ownerHeap = (iteratedObjectEdge.useKind() == MapObjectUse) ? JSMapFields : JSSetFields;
@@ -2730,6 +2821,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         return;
     }
 
+    case SelectValue:
     case ExtractValueFromWeakMapGet:
         def(PureValue(node));
         return;
@@ -2923,6 +3015,8 @@ bool accessesOverlap(Graph&, Node*, AbstractHeap);
 bool writesOverlap(Graph&, Node*, AbstractHeap);
 
 bool clobbersHeap(Graph&, Node*);
+
+bool clobbersTopForValidation(Graph&, Node*);
 
 // We would have used bind() for these, but because of the overlaoding that we are doing,
 // it's quite a bit of clearer to just write this out the traditional way.

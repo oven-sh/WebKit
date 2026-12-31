@@ -185,6 +185,10 @@ public:
     {
         return hasExitSite(locker, FrequentExitSite(kind));
     }
+    unsigned numberOfExitSites(const ConcurrentJSLocker&, ExitKind kind) const
+    {
+        return m_frequentExitSites ? std::ranges::count(*m_frequentExitSites, kind, &FrequentExitSite::kind) : 0;
+    }
     
 private:
     friend class QueryableExitProfile;

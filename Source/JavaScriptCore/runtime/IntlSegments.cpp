@@ -68,6 +68,7 @@ IntlSegments::IntlSegments(VM& vm, Structure* structure, std::unique_ptr<UBreakI
 // https://tc39.es/proposal-intl-segmenter/#sec-intl.segmenter.prototype.containing
 JSValue IntlSegments::containing(JSGlobalObject* globalObject, JSValue indexValue)
 {
+    CellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -100,6 +101,7 @@ JSValue IntlSegments::containing(JSGlobalObject* globalObject, JSValue indexValu
 // https://tc39.es/proposal-intl-segmenter/#sec-%segmentsprototype%-@@iterator
 JSObject* IntlSegments::createSegmentIterator(JSGlobalObject* globalObject)
 {
+    CellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 

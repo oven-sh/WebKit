@@ -158,6 +158,9 @@ void JITCode::validateReferences(const TrackedReferences& trackedReferences)
 
 RegisterSet JITCode::liveRegistersToPreserveAtExceptionHandlingCallSite(CodeBlock*, CallSiteIndex callSiteIndex)
 {
+    // Then a cache is a call of a handler, which other sites use too. Unwinding restores the callee saves.
+    if (threadsEnabled())
+        return { };
     for (const OSRExitStream::ExceptionHandlerExit& handler : m_osrExits.exceptionHandlerExits()) {
         if (handler.callSiteIndex.bits() == callSiteIndex.bits())
             return ValueRep::usedRegisters(/* isSIMDContext = */ false, m_osrExits.valueReps(handler.valueRepsOffset));
@@ -165,9 +168,14 @@ RegisterSet JITCode::liveRegistersToPreserveAtExceptionHandlingCallSite(CodeBloc
     return { };
 }
 
+DFG::OSRExitStubs& JITCode::osrExitStubsOf(CodeBlock* codeBlock)
+{
+    return common.shared ? codeBlock->dfgJITData()->exitStubs() : m_osrExitStubs;
+}
+
 std::optional<CodeOrigin> JITCode::findPC(CodeBlock* codeBlock, void* pc)
 {
-    for (const DFG::OSRExitStub& stub : m_osrExitStubs) {
+    for (const DFG::OSRExitStub& stub : osrExitStubsOf(codeBlock)) {
         if (ExecutableMemoryHandle* handle = stub.code.executableMemory()) {
             if (handle->contains(pc))
                 return std::optional<CodeOrigin>(osrExit(stub.exitIndex).m_codeOriginForExitProfile);

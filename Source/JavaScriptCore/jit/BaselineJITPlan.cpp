@@ -45,6 +45,10 @@ auto BaselineJITPlan::compileInThreadImpl(JITCompilationEffort effort) -> Compil
 {
     m_codeBlock->updatePredictionsConcurrently();
 
+    // Threads that start together ask for the same code.
+    if (threadsEnabled() && (m_jitCode = m_codeBlock->sharedBaselineCode())) [[unlikely]]
+        return BaselinePath;
+
     // BaselineJITPlan can keep underlying CodeBlock alive while running.
     // So we do not need to suspend this compilation thread while running GC.
     Safepoint::Result result;
@@ -57,6 +61,7 @@ auto BaselineJITPlan::compileInThreadImpl(JITCompilationEffort effort) -> Compil
             auto jitCode = jit.compileAndLinkWithoutFinalizing(effort);
             m_jitCode = WTF::move(jitCode);
         } else {
+            SharedCodeScope sharedCode { *m_vm };
             JIT jit(*m_vm, *this, m_codeBlock);
             auto jitCode = jit.compileAndLinkWithoutFinalizing(effort);
             m_jitCode = WTF::move(jitCode);
@@ -64,6 +69,12 @@ auto BaselineJITPlan::compileInThreadImpl(JITCompilationEffort effort) -> Compil
     }
     if (result.didGetCancelled())
         return CancelPath;
+    // Not when it is finalized: its thread may be waiting for one of the others.
+    if (threadsEnabled() && m_jitCode) [[unlikely]] {
+        m_codeBlock->shareBaselineCode(*m_jitCode);
+        if (RefPtr first = m_codeBlock->sharedBaselineCode())
+            m_jitCode = WTF::move(first);
+    }
     return BaselinePath;
 }
 
@@ -87,7 +98,7 @@ size_t BaselineJITPlan::codeSize() const
 void BaselineJITPlan::notifyReady()
 {
     Base::notifyReady();
-    m_codeBlock->unlinkedCodeBlock()->llintExecuteCounter().forceSlowPathConcurrently();
+    m_codeBlock->llintExecuteCounter().forceSlowPathConcurrently();
 }
 
 bool BaselineJITPlan::isKnownToBeLiveAfterGC()

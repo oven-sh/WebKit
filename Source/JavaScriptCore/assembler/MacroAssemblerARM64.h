@@ -4610,14 +4610,45 @@ public:
         moveInternal<TrustedImm32, int32_t>(imm, dest);
     }
 
+    // Only if threadsUseJIT(). Like the next one, it changes nothing but dest, which may be a temp register.
+    void loadCurrentVM(RegisterID dest)
+    {
+#if OS(WINDOWS)
+        m_assembler.ldr<64>(dest, ARM64Registers::x18, static_cast<unsigned>(CurrentVMSlot::offset()));
+#else
+#if OS(DARWIN)
+        m_assembler.mrs_TPIDRRO_EL0(dest);
+        m_assembler.and_<64>(dest, dest, LogicalImmediate::create64(~7ull));
+#else
+        m_assembler.mrs_TPIDR_EL0(dest);
+#endif
+        load64WithoutTemp(dest, CurrentVMSlot::offset(), dest);
+#endif
+    }
+
+    NEVER_INLINE void moveRelativeToVM(TrustedImm64 imm, RegisterID dest)
+    {
+        auto address = *VMRelativeAddress::of(*m_vmOfSharedCode, std::bit_cast<const void*>(imm.m_value));
+        auto base = static_cast<RegisterID>(address.base.value_or(dest));
+        if (!address.base)
+            loadCurrentVM(dest);
+        for (int32_t field : address.fields)
+            load64WithoutTemp(std::exchange(base, dest), field, dest);
+        add64InPlace(address.offset, dest);
+    }
+
     void move(TrustedImmPtr imm, RegisterID dest)
     {
+        if (isRelativeToVM(imm)) [[unlikely]]
+            return moveRelativeToVM(TrustedImm64(imm), dest);
         recordImmediate(imm);
         moveInternal<TrustedImmPtr, intptr_t>(imm, dest);
     }
 
     void move(TrustedImm64 imm, RegisterID dest)
     {
+        if (isRelativeToVM(imm)) [[unlikely]]
+            return moveRelativeToVM(imm, dest);
         recordImmediate(imm);
         moveInternal<TrustedImm64, int64_t>(imm, dest);
     }
@@ -6981,6 +7012,12 @@ public:
         m_assembler.dmbISH();
     }
 
+    // Earlier loads come before later loads and stores. Unlike loadFence(), it does not wait for earlier stores.
+    void acquireFence()
+    {
+        m_assembler.dmbISHLD();
+    }
+
     void loadAcq8SignedExtendTo32(Address address, RegisterID dest)
     {
         loadAcq8(address, dest);
@@ -7139,6 +7176,16 @@ public:
     void storeCondRel64(RegisterID src, Address address, RegisterID result)
     {
         m_assembler.stlxr<64>(result, src, extractSimpleAddress(address));
+    }
+
+    void loadLinkAcqPair64(Address address, RegisterID first, RegisterID second)
+    {
+        m_assembler.ldaxp64(first, second, extractSimpleAddress(address));
+    }
+
+    void storeCondRelPair64(RegisterID first, RegisterID second, Address address, RegisterID result)
+    {
+        m_assembler.stlxp64(result, first, second, extractSimpleAddress(address));
     }
     
     template<typename AddressType>
@@ -7401,6 +7448,14 @@ public:
 
     static constexpr bool supportsLSE(CPUFeatureSet features) { return features.contains(CPUFeature::LSE); }
     ALWAYS_INLINE bool supportsLSE() const { return supportsLSE(policy().features); }
+
+    // For instructions that are reached only behind a test of the processor.
+    void assumingLSE(NOESCAPE const Invocable<void()> auto& emit)
+    {
+        const CPUFeatureSet features = std::exchange(m_policy.features, m_policy.features.with(CPUFeature::LSE));
+        emit();
+        m_policy.features = features;
+    }
 
     static constexpr bool supportsDoubleToInt32ConversionUsingJavaScriptSemantics(CPUFeatureSet features) { return features.contains(CPUFeature::JSCVT); }
     ALWAYS_INLINE bool supportsDoubleToInt32ConversionUsingJavaScriptSemantics() const { return supportsDoubleToInt32ConversionUsingJavaScriptSemantics(policy().features); }
@@ -8768,8 +8823,30 @@ protected:
         m_assembler.movk<32>(dest, getHalfword(value, 1), 16);
     }
 
+    void add64InPlace(int32_t offset, RegisterID reg)
+    {
+        RELEASE_ASSERT(std::abs(offset) < 1 << 24);
+        for (int shift : { 12, 0 }) {
+            int part = std::abs(offset) >> shift & 0xfff;
+            if (part && offset > 0)
+                m_assembler.add<64>(reg, reg, UInt12(part), shift);
+            else if (part)
+                m_assembler.sub<64>(reg, reg, UInt12(part), shift);
+        }
+    }
+
+    void load64WithoutTemp(RegisterID base, int32_t offset, RegisterID dest)
+    {
+        if (offset & ~0x7ff8) {
+            move(std::exchange(base, dest), dest);
+            add64InPlace(offset & ~0x7ff8, dest);
+        }
+        m_assembler.ldr<64>(dest, base, static_cast<unsigned>(offset & 0x7ff8));
+    }
+
     void moveWithFixedWidth(TrustedImmPtr imm, RegisterID dest)
     {
+        ASSERT(!isRelativeToVM(imm));
         recordImmediate(imm);
         didEmitPatchablePointer();
         intptr_t value = reinterpret_cast<intptr_t>(imm.m_value);
@@ -8795,6 +8872,10 @@ protected:
     template<int datasize>
     ALWAYS_INLINE void load(const void* address, RegisterID dest)
     {
+        if (isRelativeToVM(address)) [[unlikely]] {
+            moveRelativeToVM(TrustedImm64(TrustedImmPtr(address)), getCachedMemoryTempRegisterIDAndInvalidate());
+            return loadUnsignedImmediate<datasize>(dest, memoryTempRegister, 0);
+        }
         recordPointer(address);
         intptr_t currentRegisterContents;
         if (cachedMemoryTempRegister().value(currentRegisterContents)) {
@@ -8844,6 +8925,10 @@ protected:
     {
         recordPointer(address);
         ASSERT(src != memoryTempRegister);
+        if (isRelativeToVM(address)) [[unlikely]] {
+            moveRelativeToVM(TrustedImm64(TrustedImmPtr(address)), getCachedMemoryTempRegisterIDAndInvalidate());
+            return storeUnsignedImmediate<datasize>(src, memoryTempRegister, 0);
+        }
         intptr_t currentRegisterContents;
         if (cachedMemoryTempRegister().value(currentRegisterContents)) {
             intptr_t addressAsInt = reinterpret_cast<intptr_t>(address);
@@ -8928,6 +9013,8 @@ protected:
     // The 32-bit immediate of a 64-bit operation stands for its sign extension, as on x86-64. A 32-bit move clears the high half.
     void moveToCachedReg(TrustedImmPtr imm, CachedTempRegister& dest)
     {
+        if (isRelativeToVM(imm)) [[unlikely]]
+            return moveRelativeToVM(TrustedImm64(imm), dest.registerIDInvalidate());
         recordImmediate(imm);
         if (tryMoveUsingCacheRegisterContents<64>(imm.asIntptr(), dest))
             return;
@@ -8938,6 +9025,8 @@ protected:
 
     void moveToCachedReg(TrustedImm64 imm, CachedTempRegister& dest)
     {
+        if (isRelativeToVM(imm)) [[unlikely]]
+            return moveRelativeToVM(imm, dest.registerIDInvalidate());
         recordImmediate(imm);
         if (tryMoveUsingCacheRegisterContents<64>(static_cast<intptr_t>(imm.m_value), dest))
             return;

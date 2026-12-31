@@ -1071,7 +1071,7 @@ void JIT::emitMathICSlow(JITUnaryMathIC<Generator>* mathIC, const JSInstruction*
 
     UnaryArithProfile* arithProfile = mathIC->arithProfile();
     loadGlobalObject(globalObjetGPR);
-    if (arithProfile && shouldEmitProfiling()) {
+    if (emitsSharedCode() || (arithProfile && shouldEmitProfiling())) {
         if (mathICGenerationState.shouldSlowPathRepatch)
             mathICGenerationState.slowPathCall = callOperationWithResult(reinterpret_cast<J_JITOperation_GJMic>(profiledRepatchFunction), resultGPR, globalObjetGPR, srcGPR, TrustedImmPtr(mathIC));
         else
@@ -1121,6 +1121,15 @@ void JIT::emitMathICSlow(JITBinaryMathIC<Generator>* mathIC, const JSInstruction
 
     ASSERT(!(Generator::isLeftOperandValidConstant(leftOperand) && Generator::isRightOperandValidConstant(rightOperand)));
 
+    // What other code gets by being patched.
+    JumpList hasResult;
+    if (emitsSharedCode() && std::exchange(mathICGenerationState.shouldSlowPathRepatch, false)) {
+        JumpList needsOperation;
+        if (mathIC->m_generator.generateFastPath(*this, hasResult, needsOperation, mathIC->arithProfile(), true))
+            hasResult.append(jump());
+        needsOperation.link(this);
+    }
+
     if (Generator::isLeftOperandValidConstant(leftOperand))
         emitGetVirtualRegister(op1, leftGPR);
     else if (Generator::isRightOperandValidConstant(rightOperand))
@@ -1132,7 +1141,7 @@ void JIT::emitMathICSlow(JITBinaryMathIC<Generator>* mathIC, const JSInstruction
 
     BinaryArithProfile* arithProfile = mathIC->arithProfile();
     loadGlobalObject(globalObjetGPR);
-    if (arithProfile && shouldEmitProfiling()) {
+    if (emitsSharedCode() || (arithProfile && shouldEmitProfiling())) {
         if (mathICGenerationState.shouldSlowPathRepatch)
             mathICGenerationState.slowPathCall = callOperationWithResult(std::bit_cast<J_JITOperation_GJJMic>(profiledRepatchFunction), resultGPR, globalObjetGPR, leftGPR, rightGPR, TrustedImmPtr(mathIC));
         else
@@ -1148,6 +1157,7 @@ void JIT::emitMathICSlow(JITBinaryMathIC<Generator>* mathIC, const JSInstruction
     });
 #endif
 
+    hasResult.link(this);
     emitPutVirtualRegister(result, resultGPR);
 
     addLinkTask([=, this] (LinkBuffer& linkBuffer) {

@@ -227,7 +227,7 @@ inline JSString* JSFunction::originalName(JSGlobalObject* globalObject)
     if (ecmaName == Identifiers::starDefaultPrivateName())
         name = Identifiers::defaultAtom().string();
     else
-        name = ecmaName.string();
+        name = withoutSymbol(ecmaName.impl());
 
     if (jsExecutable()->isGetter()) {
         name = makeNameWithOutOfMemoryCheck(globalObject, scope, "Getter "_s, "get "_s, name);
@@ -299,6 +299,9 @@ inline bool JSFunction::canUseAllocationProfiles()
         unsigned attributes;
         JSValue prototype = getDirect(vm, Identifiers::prototypeAtom(), attributes);
         if (!prototype || (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue))
+            return false;
+        // Another thread could make it an accessor before the caller reads it.
+        if (!(attributes & PropertyAttribute::DontDelete) && threadsEnabled()) [[unlikely]]
             return false;
     }
 

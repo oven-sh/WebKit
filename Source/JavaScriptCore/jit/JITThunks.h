@@ -127,6 +127,11 @@ class NativeExecutable;
 // VM-independent thunks generated on first use by any VM. Like the VM-dependent lazy thunks below,
 // they are only ever requested while compiling an inline cache.
 #define JSC_FOR_EACH_VM_INDEPENDENT_LAZY_COMMON_THUNK(macro) \
+    macro(BeginExclusiveWrite, beginExclusiveWriteThunk) \
+    macro(BeginSharedWrite, beginSharedWriteThunk) \
+    macro(EndWrite, endWriteThunk) \
+    macro(EndWriteWithBarrier, endWriteWithBarrierThunk) \
+    macro(LoadMegamorphicPropertyWithThreads, loadMegamorphicPropertyWithThreadsThunk) \
     macro(GetByValIndexedInt32LoadHandler, getByValIndexedInt32LoadHandler) \
     macro(GetByValIndexedDoubleLoadHandler, getByValIndexedDoubleLoadHandler) \
     macro(GetByValIndexedContiguousLoadHandler, getByValIndexedContiguousLoadHandler) \
@@ -365,6 +370,7 @@ public:
 
     MacroAssemblerCodeRef<JITThunkPtrTag> ctiStub(VM&, CommonJITThunkID);
     MacroAssemblerCodeRef<JITThunkPtrTag> ctiStub(VM&, ThunkGenerator);
+    static MacroAssemblerCodeRef<JITThunkPtrTag> sharedLazyCommonThunk(CommonJITThunkID);
     MacroAssemblerCodeRef<JITThunkPtrTag> ctiSlowPathFunctionStub(VM&, SlowPathFunction);
 
     NativeExecutable* hostFunctionStub(VM&, TaggedNativeFunction, TaggedNativeFunction constructor, ImplementationVisibility, unsigned length, const String& name);
@@ -378,7 +384,6 @@ private:
     MacroAssemblerCodeRef<JITThunkPtrTag> ctiStubImpl(ThunkGenerator key, GenerateThunk);
 
     MacroAssemblerCodeRef<JITThunkPtrTag> lazyCommonThunk(VM&, CommonJITThunkID);
-    static MacroAssemblerCodeRef<JITThunkPtrTag> sharedLazyCommonThunk(CommonJITThunkID);
 
     FinalizeResult finalize(Handle<Unknown>, void* context) final;
 

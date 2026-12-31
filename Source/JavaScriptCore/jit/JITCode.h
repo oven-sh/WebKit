@@ -267,6 +267,18 @@ public:
 
     bool isShared() const { return m_shareAttribute == ShareAttribute::Shared; }
 
+    // Shared code is never destroyed, and every call from C++ on every thread would write to its count.
+    void ref() const
+    {
+        if (!isShared())
+            ThreadSafeRefCounted::ref();
+    }
+    void deref() const
+    {
+        if (!isShared())
+            ThreadSafeRefCounted::deref();
+    }
+
     virtual PCToCodeOriginMap* pcToCodeOriginMap() { return nullptr; }
 
     const RegisterAtOffsetList* calleeSaveRegisters() const;

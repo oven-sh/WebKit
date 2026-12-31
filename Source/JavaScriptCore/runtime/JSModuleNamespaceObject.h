@@ -65,6 +65,7 @@ public:
     DECLARE_EXPORT_INFO;
 
 #if USE(BUN_JSC_ADDITIONS)
+    // With threads, a constant needs JSGlobalObject::prepareToOverrideExports() first.
     bool overrideExportValue(JSGlobalObject*, PropertyName, JSValue);
     void overrideExports(JSGlobalObject* globalObject, const WTF::Function<bool(JSGlobalObject* globalObject, const Identifier& exportName, JSC::JSValue &result)>& iter);
 #endif
@@ -104,7 +105,6 @@ private:
     WriteBarrier<AbstractModuleRecord> m_moduleRecord;
     const bool m_isDeferred;
 #if USE(BUN_JSC_ADDITIONS)
-    bool m_isOverridingValue = false;
     // m_isDeferred, or the record or one it re-exports from has live exports. A record has them from the time it is created.
     // Where upstream tests m_isDeferred, this is tested instead. So any other namespace object does no more work than upstream's.
     bool m_isDeferredOrLive;

@@ -1,0 +1,44 @@
+# The tests of JSTests/stress that JSTests/threads-stress.yaml leaves out, as globs.
+
+always:
+  # They expect the frames and the path of a script that the shell has started.
+  - async-stack-trace-{basic,bound-functions-basic,nested,switch,promise-*-basic}.js
+  - captureStackTrace{,-on-error-object}.js
+  - error-stack-trace-limit.js
+  - function-bind-{throw,double-wrap-throw,double-wrap-throw-more}.js
+  - pow-to-number-should-be-executed-in-code-side.js
+  - regress-267728.js
+  - sampling-profiler-{anonymous-function,basic,bound-function-name,deep-stack,display-name,internal-function-name,regexp-direct-jit-call}.js
+  - stack-trace-error-subclasses.js
+  # Modules.
+  - "*.mjs"
+  - async-stack-trace-tla.js
+  # It turns $vm off.
+  - regress-187543-3.js
+  # They expect the storage that a frozen array has without threads.
+  - array-allocation-profile-should-not-select-array-storage.js
+  - bun-frozen-array-without-compiled-code.js
+  - frozen-array-keeps-vector-storage.js
+  # With threads no mutator conducts, so the helpers leave only while the collector waits for a straggler: threads/gc-helpers-beside-straggler.js.
+  - marking-helper-comes-back-to-its-collection.js
+  # Threads turn useFFIICStub off.
+  - ffi-callffi-was-compiled.js
+
+# They set a limit to numberOfDFGCompiles(), which is a million if the DFG is off.
+withoutDFG:
+  - bit-op-with-object-returning-int32.js
+  - bitwise-not-fixup-rules.js
+  - buffer-accessor-jit-{byteoffset,fractional-value,large}.js
+  - call-that-only-threw-does-not-force-exit.js
+  - dfg-type-check-proven-to-fail-should-not-recompile-repeatedly.js
+  - ffi-non-int32-int-args.js
+  - for-of-{fast-path-osr-exit-profiles-iterated-value,mixed-element-types-value-profile,mixed-iteration-modes-should-not-keep-exiting}.js
+  - object-assign-result-indexed-access.js
+  - "{to-this-undefined,unary-arith-other}-should-not-speculate-heap-bigint.js"
+  - typed-array-set-intrinsic-non-int32-argument.js
+
+# They use or count something that the process has once. So do those that match USES_STATE_OF_PROCESS in run-jsc-stress-tests.
+inSeveralThreads:
+  - ffi-threadsafe-callback*.js
+  - module-code-released-after-evaluation.js
+  - worker-uncaught-exception-exits.js

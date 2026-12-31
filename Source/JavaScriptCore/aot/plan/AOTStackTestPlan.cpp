@@ -30,7 +30,8 @@ static constexpr uint32_t mostOperationsOfBodyBuiltIntoFrameOfCaller = 40;
 static_assert(maxNestedFunctionsWithoutStackCheck <= std::numeric_limits<uint8_t>::max());
 
 static constexpr size_t maxEntryFramesWithoutStackCheck = 3;
-static_assert((maxNestedFunctionsWithoutStackCheck + maxEntryFramesWithoutStackCheck) * (maxFrameSizeWithoutStackCheck + 2 * sizeof(void*)) + sizeOfSpilledArgumentRegisters + maxUncheckedFrameSize + 2 * sizeof(void*) <= maxStackUsedWithoutCheck);
+// With threads a function may test the stack before it sets its own frame up.
+static_assert((1 + maxNestedFunctionsWithoutStackCheck + maxEntryFramesWithoutStackCheck) * (maxFrameSizeWithoutStackCheck + 2 * sizeof(void*)) + sizeOfSpilledArgumentRegisters + maxUncheckedFrameSize + 2 * sizeof(void*) <= maxStackUsedWithoutCheck);
 
 namespace {
 

@@ -9,6 +9,7 @@
 
 #include "AOTBitVector.h"
 #include "AOTBuildContext.h"
+#include "AOTBuiltinIDTypes.h"
 #include "AOTBuiltinIDs.h"
 #include "AOTFamilies.h"
 #include "AOTIRProgram.h"
@@ -365,6 +366,12 @@ public:
     bool isNameOfSomeHierarchy(PropertyKeyID name) const { return m_isNameOfSomeHierarchy.get(name.index()); }
     bool isNameOfSomeLayout(PropertyKeyID name) const { return !holdersOf(name).empty(); }
     bool severalLayoutsHold(PropertyKeyID name) const { return holdersOf(name).size() > 1; }
+
+    void forEachHolder(PropertyKeyID name, const auto& functor) const
+    {
+        for (uint32_t holder : holdersOf(name))
+            functor(LayoutID(holder));
+    }
 
     template<typename Predicate>
     bool isAnyOfFewHolders(PropertyKeyID name, const Predicate& predicate) const

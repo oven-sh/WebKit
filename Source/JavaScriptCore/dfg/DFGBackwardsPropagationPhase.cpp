@@ -32,6 +32,7 @@
 #include <wtf/IndexMap.h>
 #include "DFGGraph.h"
 #include "DFGPhase.h"
+#include "DFGSharedElements.h"
 #include "JSCJSValueInlines.h"
 #include <wtf/MathExtras.h>
 
@@ -497,6 +498,14 @@ private:
                 break;
             }
             node->child1()->mergeFlags(childFlags);
+            break;
+        }
+
+        case AccessSharedElements: {
+            bool hasIndex = SharedElementAccess::of(node).hasIndex();
+            m_graph.doToChildren(node, [&](Edge& child) {
+                child->mergeFlags(hasIndex && &child == &node->child2() ? NodeBytecodeUsesAsArrayIndex : NodeBytecodeUsesAsValue);
+            });
             break;
         }
 

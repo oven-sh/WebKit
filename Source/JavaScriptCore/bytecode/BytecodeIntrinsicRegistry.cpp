@@ -77,6 +77,7 @@ BytecodeIntrinsicRegistry::BytecodeIntrinsicRegistry(VM& vm)
     } constants[] = {
         JSC_FOREACH_LINK_TIME_CONSTANTS(LINK_TIME_CONSTANT_OF_BYTECODE_INTRINSIC)
     };
+    m_bytecodeIntrinsicMap.reserveInitialCapacity(std::size(emitters) + std::size(constants));
     for (const auto& [name, emitter] : emitters)
         m_bytecodeIntrinsicMap.add(static_cast<UniquedStringImpl*>(&static_cast<SymbolImpl&>(*name)), Entry(emitter));
     for (const auto& [name, constant] : constants)

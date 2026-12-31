@@ -281,8 +281,10 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileOSRExit, void, (CallFrame* cal
     // really be profitable.
     DeferGCForAWhile deferGC(vm);
 
-    JITCode* jitCode = codeBlock->jitCode()->dfg();
+    JITCode* jitCode = codeBlock->borrowJITCode()->dfg();
     uint32_t exitIndex = jitCode->isUnlinked() ? vm.osrExitIndex : jitCode->osrExitIndexForReturnPC(vm.osrExitReturnPC);
+    if (jitCode->common.shared && (vm.osrExitJumpDestination = codeBlock->dfgJITData()->findExitStub(exitIndex))) [[unlikely]]
+        return;
     OSRExit exit = jitCode->m_osrExits.at(exitIndex);
 
     ASSERT(!vm.callFrameForCatch || exit.m_kind == GenericUnwind);
@@ -332,15 +334,18 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileOSRExit, void, (CallFrame* cal
                 exitIndex, exit.m_dfgNodeIndex, toUTF8CString(exit.m_codeOrigin),
                 toUTF8CString(exit.m_kind), toUTF8CString(*codeBlock),
                 toUTF8CString(ignoringContext<DumpContext>(operands)));
-        codeBlock->dfgJITData()->appendExitStub(exitIndex, exitCode);
     }
+
+    vm.osrExitJumpDestination = exitCode.code().taggedPtr();
+    if (!vm.groupMember()) [[likely]]
+        codeBlock->dfgJITData()->appendExitStub(exitIndex, exitCode);
+    else if (!tryKeepExitStubWithThreads(vm, *codeBlock, codeBlock->dfgJITData()->exitStubs(), exitIndex, exitCode) || jitCode->common.shared)
+        return;
 
     if (jitCode->isUnlinked())
         codeBlock->dfgJITData()->setExitJumpTableEntry(exitIndex, exitCode.code());
     else
         MacroAssembler::replaceWithJump(jitCode->osrExitEntrance(exitIndex), CodeLocationLabel<OSRExitPtrTag>(exitCode.code()));
-
-    vm.osrExitJumpDestination = exitCode.code().taggedPtr();
 }
 
 IGNORE_WARNINGS_BEGIN("frame-address")
@@ -432,7 +437,7 @@ void OSRExit::compileExit(CCallHelpers& jit, VM& vm, const OSRExit& exit, const 
     // Refine some array and/or value profile, if appropriate.
 
     if (!!exit.m_jsValueSource) {
-        if (exit.m_kind == BadCache || exit.m_kind == BadIndexingType || exit.m_kind == UnexpectedResizableArrayBufferView) {
+        if (exit.m_kind == BadCache || exit.m_kind == UnstableStructure || exit.m_kind == BadIndexingType || exit.m_kind == UnexpectedResizableArrayBufferView) {
             // If the instruction that this originated from has an array profile, then
             // refine it. If it doesn't, then do nothing. The latter could happen for
             // hoisted checks, or checks emitted for operations that didn't have array

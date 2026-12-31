@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBarrierEmitter.h"
 #include "AOTClosureTestEmitter.h"
 #include "AOTConstantEmitter.h"
 #include "AOTHintEmitter.h"
@@ -116,12 +117,40 @@ void BindingEmitter::generateGetModuleVariable(const ValueContext& value)
     RELEASE_ASSERT_NOT_REACHED();
 }
 
+bool BindingEmitter::mayLoseRaceForFirstObject(const ValueContext& store)
+{
+    if (!store->isShared() || !typeOf(store->valueOperand()).hasCells())
+        return false;
+    if (store->opcode == Opcode::PutEnvironmentField)
+        return fieldAt(m_program, FieldReference { store->layout(), store->field() }).flags.contains(FieldFlags::KeepsFirstObject);
+    return store->variable().index() < m_program.variables.size() && m_program.at(store->variable()).flags.contains(VariableFlags::KeepsFirstObject);
+}
+
+void BindingEmitter::storeFirstObject(const ValueContext& store, TypedPointer place, SlotRepresentation representation)
+{
+    if (representation != SlotRepresentation::JSValue) {
+        fail(store, InternalErrorKind::SlotAccessNotPlaced);
+        return;
+    }
+    Operand arguments[] { Integer(m_out.valueOf(place)), in<Boxed>(store->valueOperand()) };
+    callWithoutSite(RuntimeOperation::StoreFirstObject, arguments, Representation::Void, { });
+}
+
+void BindingEmitter::storeFirstObject(const ValueContext& store, VariableID variable)
+{
+    storeFirstObject(store, emitter<StaticsEmitter>().addressOf(variable), m_plan.variable(variable).representation);
+    emitter<BarrierEmitter>().markCard(m_mentions.add(NumberSpace::CardOfVariable, variable));
+}
+
 void BindingEmitter::generatePutModuleVariable(const ValueContext& value)
 {
     VariableID variable = value->variable();
     switch (m_plan.variable(variable).storage) {
     case VariableStorage::Statics:
-        emitter<StaticsEmitter>().storeVariable(variable, get(value->valueOperand()), typeOf(value->valueOperand()), m_code.writesWhatTurnHasMade(value.id()));
+        if (mayLoseRaceForFirstObject(value))
+            storeFirstObject(value, variable);
+        else
+            emitter<StaticsEmitter>().storeVariable(variable, get(value->valueOperand()), typeOf(value->valueOperand()), m_code.writesWhatTurnHasMade(value.id()));
         return;
     case VariableStorage::ClosureTable:
         fail(value, InternalErrorKind::SlotAccessNotPlaced);
@@ -203,15 +232,21 @@ void BindingEmitter::generatePutEnvironmentField(const ValueContext& value)
         return;
     }
     if (VariableID variable = m_plan.promotedEnvironments().variableOf(layout, field)) {
-        emitter<StaticsEmitter>().storeFieldOfEnvironment(variable, layout, field, get(value->valueOperand()), typeOf(value->valueOperand()), m_code.writesWhatTurnHasMade(value.id()));
+        if (mayLoseRaceForFirstObject(value))
+            storeFirstObject(value, variable);
+        else
+            emitter<StaticsEmitter>().storeFieldOfEnvironment(variable, layout, field, get(value->valueOperand()), typeOf(value->valueOperand()), m_code.writesWhatTurnHasMade(value.id()));
         m_generator.noteThatOwnerIsRememberedBehind(value.id());
         return;
     }
     CellPointer environment = in<CellPointer>(value->environmentOperand());
     emitter<HintEmitter>().crashIfLifetimeEnded(value, environment);
     ValueID storedValue = value->valueOperand();
-    Operand stored = get(storedValue);
-    emitter<SlotEmitter>().storeSlot(environment, slot, MemoryLocation::environmentField(layout, field), stored);
+    MemoryLocation location = MemoryLocation::environmentField(layout, field);
+    if (mayLoseRaceForFirstObject(value))
+        storeFirstObject(value, emitter<SlotEmitter>().addressOf(environment, slot, location), slot.representation);
+    else
+        emitter<SlotEmitter>().storeSlot(environment, slot, location, get(storedValue));
     barrierAfterStore(value, environment, typeOf(storedValue));
 }
 

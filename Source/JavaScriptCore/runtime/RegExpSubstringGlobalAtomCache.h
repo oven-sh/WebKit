@@ -45,7 +45,15 @@ class RegExp;
 class RegExpSubstringGlobalAtomCache {
 public:
     JSValue collectMatches(JSGlobalObject*, JSRopeString* substring, RegExp*);
+    bool isEmpty() const { return !m_lastRegExp; }
     void clearMatchesButterfly() { m_lastMatchesButterfly.clear(); }
+
+    void clear()
+    {
+        m_lastSubstringBase.clear();
+        m_lastRegExp.clear();
+        m_lastMatchesButterfly.clear();
+    }
 
     DECLARE_VISIT_AGGREGATE;
 

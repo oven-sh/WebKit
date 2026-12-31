@@ -31,9 +31,11 @@
 #include "JSDollarVM.h"
 
 #include "AccessCase.h"
+#include "ArithProfile.h"
 #include "ArrayPrototype.h"
 #include "BlockDirectoryInlines.h"
 #include "BuiltinNames.h"
+#include "BytecodeStructs.h"
 #include "CachedCall.h"
 #include "CharacterPropertyDataGenerator.h"
 #include "CodeBlock.h"
@@ -47,6 +49,7 @@
 #include "FastMallocAlignedMemoryAllocator.h"
 #include "FrameTracers.h"
 #include "FunctionCodeBlock.h"
+#include "GetByStatus.h"
 #include "GetterSetter.h"
 #include "HeapProfiler.h"
 #include "HeapSnapshotBuilder.h"
@@ -56,6 +59,7 @@
 #include "InterpreterInlines.h"
 #include "JITSizeStatistics.h"
 #include "JSArray.h"
+#include "JSArrayBuffer.h"
 #include "JSAsyncGenerator.h"
 #include "JSCInlines.h"
 #include "JSGenerator.h"
@@ -67,8 +71,10 @@
 #include "JSLexicalEnvironmentInlines.h"
 #include "JSPromise.h"
 #include "JSString.h"
+#include "LLIntPCRanges.h"
 #include "LinkBuffer.h"
 #include "MarkedSpaceInlines.h"
+#include "ModuleThreads.h"
 #include "NativeCallee.h"
 #include "ObjectConstructor.h"
 #include "ObjectPropertyCondition.h"
@@ -79,17 +85,20 @@
 #include "ProbeContext.h"
 #include "PropertyInlineCacheClearingWatchpoint.h"
 #include "PropertyRun.h"
+#include "PutByStatus.h"
 #include "Scribble.h"
 #include "ShadowChicken.h"
 #include "Snippet.h"
 #include "SnippetParams.h"
 #include "Strong.h"
 #include "StructureCreateInlines.h"
+#include "ThreadScheduler.h"
 #include "TopExceptionScope.h"
 #include "TerminationDeadline.h"
 #include "TypeProfiler.h"
 #include "TypeProfilerLog.h"
 #include "VMEntryScopeInlines.h"
+#include "VMGroup.h"
 #include "VMInspector.h"
 #include "VMTrapsInlines.h"
 #include "WasmCapabilities.h"
@@ -128,6 +137,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 #if ENABLE(RETURN_ADDRESS_SIGNING)
 #include <sys/auxv.h>
+#endif
+
+#if OS(LINUX) && CPU(X86_64)
+#include <sys/syscall.h>
 #endif
 
 #if ENABLE(WEBASSEMBLY)
@@ -2207,6 +2220,10 @@ static JSC_DECLARE_HOST_FUNCTION(functionCpuPause);
 static JSC_DECLARE_HOST_FUNCTION(functionCpuClflush);
 static JSC_DECLARE_HOST_FUNCTION(functionLLintTrue);
 static JSC_DECLARE_HOST_FUNCTION(functionBaselineJITTrue);
+static JSC_DECLARE_HOST_FUNCTION(functionCurrentTier);
+static JSC_DECLARE_HOST_FUNCTION(functionMissesOfInlineCaches);
+static JSC_DECLARE_HOST_FUNCTION(functionRunsTakenCode);
+static JSC_DECLARE_HOST_FUNCTION(functionFillExecutablePool);
 static JSC_DECLARE_HOST_FUNCTION(functionNoInline);
 static JSC_DECLARE_HOST_FUNCTION(functionSetStartupJITDeferralScale);
 static JSC_DECLARE_HOST_FUNCTION(functionTriggerMemoryPressure);
@@ -2214,6 +2231,15 @@ static JSC_DECLARE_HOST_FUNCTION(functionGC);
 static JSC_DECLARE_HOST_FUNCTION(functionCallWithTimeLimit);
 static JSC_DECLARE_HOST_FUNCTION(functionCancelTermination);
 static JSC_DECLARE_HOST_FUNCTION(functionHasPendingTermination);
+static JSC_DECLARE_HOST_FUNCTION(functionTerminateThreads);
+static JSC_DECLARE_HOST_FUNCTION(functionNumberOfThreadVMs);
+static JSC_DECLARE_HOST_FUNCTION(functionWithOtherThreadsStopped);
+static JSC_DECLARE_HOST_FUNCTION(functionWithCollectionsDeferred);
+static JSC_DECLARE_HOST_FUNCTION(functionWithModuleClaim);
+static JSC_DECLARE_HOST_FUNCTION(functionSleepWithArgumentBuffer);
+static JSC_DECLARE_HOST_FUNCTION(functionWaitWithoutStopping);
+static JSC_DECLARE_HOST_FUNCTION(functionLockAroundEngineLock);
+static JSC_DECLARE_HOST_FUNCTION(functionIsMarking);
 static JSC_DECLARE_HOST_FUNCTION(functionEdenGC);
 static JSC_DECLARE_HOST_FUNCTION(functionGCSweepAsynchronously);
 static JSC_DECLARE_HOST_FUNCTION(functionDumpSubspaceHashes);
@@ -2225,6 +2251,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionNumberOfOwnCallLinkInfos);
 static JSC_DECLARE_HOST_FUNCTION(functionHasValueProfilePredictions);
 static JSC_DECLARE_HOST_FUNCTION(functionDumpSourceFor);
 static JSC_DECLARE_HOST_FUNCTION(functionDumpBytecodeFor);
+static JSC_DECLARE_HOST_FUNCTION(functionProfilesFor);
 static JSC_DECLARE_HOST_FUNCTION(functionDataLog);
 static JSC_DECLARE_HOST_FUNCTION(functionPrint);
 static JSC_DECLARE_HOST_FUNCTION(functionDumpCallFrame);
@@ -2235,6 +2262,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionDumpHeapSnapshot);
 static JSC_DECLARE_HOST_FUNCTION(functionIndexingMode);
 static JSC_DECLARE_HOST_FUNCTION(functionInlineCapacity);
 static JSC_DECLARE_HOST_FUNCTION(functionUnusedInlineStorageIsEmpty);
+static JSC_DECLARE_HOST_FUNCTION(functionImitateByHand);
 static JSC_DECLARE_HOST_FUNCTION(functionTryMarkPristine);
 static JSC_DECLARE_HOST_FUNCTION(functionIsPristine);
 static JSC_DECLARE_HOST_FUNCTION(functionHasPristineNames);
@@ -2288,9 +2316,19 @@ static JSC_DECLARE_HOST_FUNCTION(functionGetHiddenValue);
 static JSC_DECLARE_HOST_FUNCTION(functionSetHiddenValue);
 static JSC_DECLARE_HOST_FUNCTION(functionShadowChickenFunctionsOnStack);
 static JSC_DECLARE_HOST_FUNCTION(functionSetGlobalConstRedeclarationShouldNotThrow);
+static JSC_DECLARE_HOST_FUNCTION(functionCreateCountedBuffer);
+static JSC_DECLARE_HOST_FUNCTION(functionNumberOfCountedBuffers);
 static JSC_DECLARE_HOST_FUNCTION(functionFindTypeForExpression);
 static JSC_DECLARE_HOST_FUNCTION(functionReturnTypeFor);
 static JSC_DECLARE_HOST_FUNCTION(functionFlattenDictionaryObject);
+static JSC_DECLARE_HOST_FUNCTION(functionMakeStructureUnwatchable);
+static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenNodes);
+static JSC_DECLARE_HOST_FUNCTION(functionOwnsNewObjects);
+static JSC_DECLARE_HOST_FUNCTION(functionLastIndexMayBeStriped);
+#if OS(LINUX) && CPU(X86_64)
+static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenInstructions);
+static JSC_DECLARE_HOST_FUNCTION(functionAppendSlowly);
+#endif
 static JSC_DECLARE_HOST_FUNCTION(functionDumpBasicBlockExecutionRanges);
 static JSC_DECLARE_HOST_FUNCTION(functionHasBasicBlockExecuted);
 static JSC_DECLARE_HOST_FUNCTION(functionBasicBlockExecutionCount);
@@ -2331,6 +2369,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionWasmStructFieldOffsets);
 static JSC_DECLARE_HOST_FUNCTION(functionWasmStructPayloadSize);
 static JSC_DECLARE_HOST_FUNCTION(functionWasmCalleeIDs);
 static JSC_DECLARE_HOST_FUNCTION(functionMake16BitStringIfPossible);
+static JSC_DECLARE_HOST_FUNCTION(functionCountStringsHoldingSymbols);
 static JSC_DECLARE_HOST_FUNCTION(functionGetStructureTransitionList);;
 static JSC_DECLARE_HOST_FUNCTION(functionGetConcurrently);
 static JSC_DECLARE_HOST_FUNCTION(functionHasOwnLengthProperty);
@@ -2359,6 +2398,8 @@ static JSC_DECLARE_HOST_FUNCTION(functionReturnAddressOfCallerIsSigned);
 static JSC_DECLARE_HOST_FUNCTION(functionCorruptSignatureOfReturnAddressOfCaller);
 static JSC_DECLARE_HOST_FUNCTION(functionIsGigacageEnabled);
 static JSC_DECLARE_HOST_FUNCTION(functionToCacheableDictionary);
+static JSC_DECLARE_HOST_FUNCTION(functionOverrideExportValue);
+static JSC_DECLARE_HOST_FUNCTION(functionForgetOverriddenExports);
 static JSC_DECLARE_HOST_FUNCTION(functionToUncacheableDictionary);
 static JSC_DECLARE_HOST_FUNCTION(functionMakeGetterSetterSummaryBitStale);
 static JSC_DECLARE_HOST_FUNCTION(functionIsPrivateSymbol);
@@ -2851,6 +2892,81 @@ JSC_DEFINE_HOST_FUNCTION(functionBaselineJITTrue, (JSGlobalObject* globalObject,
     return JSValue::encode(jsBoolean(functor.jitType() == JITType::BaselineJIT));
 }
 
+// Leaks executable memory until about 4 MB of the pool are left, or until a little over half of it is in use.
+// Usage: $vm.fillExecutablePool(onlyHalf)
+JSC_DEFINE_HOST_FUNCTION(functionFillExecutablePool, (JSGlobalObject*, [[maybe_unused]] CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+#if ENABLE(JIT)
+    constexpr size_t size = 512 * KB;
+    static size_t total;
+    while (ExecutableAllocator::singleton().allocate(size, JITCompilationCanFail).leakRef()) {
+        total += size;
+        if (callFrame->argument(0).isTrue() && ExecutableAllocator::memoryPressureMultiplier(0) > 4)
+            return JSValue::encode(jsUndefined());
+    }
+    // A quarter is kept for what must not fail.
+    for (size_t left = std::exchange(total, 0) / 3; left > 4 * MB; left -= size)
+        RELEASE_ASSERT(ExecutableAllocator::singleton().allocate(size, JITCompilationMustSucceed).leakRef());
+#endif
+    return JSValue::encode(jsUndefined());
+}
+
+// Returns whether a call of the function on this VM runs optimized code that another VM has compiled.
+// Usage: isTaken = $vm.runsTakenCode(func)
+JSC_DEFINE_HOST_FUNCTION(functionRunsTakenCode, ([[maybe_unused]] JSGlobalObject* globalObject, [[maybe_unused]] CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+#if ENABLE(DFG_JIT)
+    auto* function = dynamicDowncast<JSFunction>(callFrame->argument(0));
+    if (CodeBlock* first = threadsUseJIT() && function && !function->isHostFunction() ? function->jsExecutable()->codeBlockForCall() : nullptr) {
+        if (CodeBlock* version = first->versionFor(globalObject->vm()))
+            return JSValue::encode(jsBoolean(version->hasTakenItsCode()));
+    }
+#endif
+    return JSValue::encode(jsBoolean(false));
+}
+
+// Returns the tier of the machine code that calls it: 0 for the LLInt, 1 for the baseline JIT, 2 for the DFG and 3 for the FTL.
+// Unlike dfgTrue() and ftlTrue(), it does not depend on the call being inlined.
+// Usage: tier = $vm.currentTier()
+JSC_DEFINE_HOST_FUNCTION(functionCurrentTier, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+#if ENABLE(JIT)
+    // A frame can stay in the LLInt after its CodeBlock has been compiled.
+    if (LLInt::isLLIntPC(callFrame->returnPCForInspection()))
+        return JSValue::encode(jsNumber(0));
+#endif
+    JITType jitType = JITType::None;
+    StackVisitor::visit(callFrame, globalObject->vm(), [&](StackVisitor& visitor) {
+        if (visitor->callFrame() == callFrame)
+            return IterationStatus::Continue;
+        if (visitor->codeBlock())
+            jitType = visitor->callFrame()->codeBlock()->jitType();
+        return IterationStatus::Done;
+    });
+    switch (jitType) {
+    case JITType::BaselineJIT:
+        return JSValue::encode(jsNumber(1));
+    case JITType::DFGJIT:
+        return JSValue::encode(jsNumber(2));
+    case JITType::FTLJIT:
+        return JSValue::encode(jsNumber(3));
+    default:
+        return JSValue::encode(jsNumber(0));
+    }
+}
+
+// With threads, how often the property caches of this VM's JIT code have called their operations.
+// Usage: count = $vm.missesOfInlineCaches()
+JSC_DEFINE_HOST_FUNCTION(functionMissesOfInlineCaches, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    auto* member = globalObject->vm().groupMember();
+    return JSValue::encode(jsNumber(member ? member->missesOfInlineCaches : 0));
+}
+
 // Set that the argument function should not be inlined.
 // Usage:
 // function f() { };
@@ -2977,6 +3093,126 @@ JSC_DEFINE_HOST_FUNCTION(functionHasPendingTermination, (JSGlobalObject* globalO
     return JSValue::encode(jsBoolean(globalObject->vm().hasPendingTermination()));
 }
 
+// Usage: $vm.terminateThreads()
+JSC_DEFINE_HOST_FUNCTION(functionTerminateThreads, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    if (VMGroup* group = globalObject->vm().group())
+        group->scheduler().terminateThreads();
+    return encodedJSUndefined();
+}
+
+// Usage: $vm.numberOfThreadVMs()
+JSC_DEFINE_HOST_FUNCTION(functionNumberOfThreadVMs, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    VMGroup* group = globalObject->vm().group();
+    return JSValue::encode(jsNumber(group ? group->vms().size() - 1 : 0));
+}
+
+// Usage: $vm.isMarking()
+JSC_DEFINE_HOST_FUNCTION(functionIsMarking, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsBoolean(globalObject->vm().heap.objectSpace().isMarking()));
+}
+
+// Usage: $vm.sleepWithArgumentBuffer(milliseconds, count)
+// Returns an array of the objects that only a MarkedArgumentBuffer has kept alive, each with its index.
+JSC_DEFINE_HOST_FUNCTION(functionSleepWithArgumentBuffer, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    double milliseconds = callFrame->argument(0).toNumber(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    uint32_t count = callFrame->argument(1).toUInt32(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    MarkedArgumentBuffer objects;
+    for (uint32_t i = 0; i < count; ++i) {
+        JSObject* object = constructEmptyObject(globalObject);
+        object->putDirect(vm, Identifier::fromString(vm, "index"_s), jsNumber(i));
+        objects.append(object);
+    }
+    if (objects.hasOverflowed()) [[unlikely]] {
+        throwOutOfMemoryError(globalObject, scope);
+        return { };
+    }
+    if (vm.group())
+        ThreadScheduler::sleep(vm, Seconds::fromMilliseconds(milliseconds));
+    RETURN_IF_EXCEPTION(scope, { });
+    RELEASE_AND_RETURN(scope, JSValue::encode(constructArray(globalObject, static_cast<ArrayAllocationProfile*>(nullptr), objects)));
+}
+
+// Usage: $vm.withOtherThreadsStopped(function)
+JSC_DEFINE_HOST_FUNCTION(functionWithOtherThreadsStopped, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    StopOtherThreadsScope stopOtherThreads { globalObject->vm() };
+    return JSValue::encode(call(globalObject, callFrame->argument(0), ArgList(), "Expected a function"_s));
+}
+
+// Usage: $vm.withCollectionsDeferred(() => { })
+JSC_DEFINE_HOST_FUNCTION(functionWithCollectionsDeferred, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    DeferGCForAWhile deferGC(globalObject->vm());
+    return JSValue::encode(call(globalObject, callFrame->argument(0), ArgList(), "Expected a function"_s));
+}
+
+// Usage: $vm.withModuleClaim(anyObject, () => { })
+JSC_DEFINE_HOST_FUNCTION(functionWithModuleClaim, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    const void* key = callFrame->argument(0).getObject();
+    RELEASE_ASSERT(key);
+    ModuleClaim claim { vm, key };
+    RETURN_IF_EXCEPTION(scope, { });
+    JSValue result = call(globalObject, callFrame->argument(1), ArgList(), "Expected a function"_s);
+    RETURN_IF_EXCEPTION(scope, { });
+    return JSValue::encode(result);
+}
+
+// Sets the first element to one and stays in native code until it is zero, without a BlockingScope.
+// Usage: $vm.waitWithoutStopping(new Int32Array(new SharedArrayBuffer(4)))
+JSC_DEFINE_HOST_FUNCTION(functionWaitWithoutStopping, (JSGlobalObject*, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    auto* view = dynamicDowncast<JSArrayBufferView>(callFrame->argument(0));
+    RELEASE_ASSERT(view && view->type() == Int32ArrayType && view->isShared() && view->length());
+    auto* state = static_cast<std::atomic<int32_t>*>(view->vector());
+    state->store(1);
+    while (state->load())
+        WTF::sleep(1_ms);
+    return encodedJSUndefined();
+}
+
+// Locks the array, a lock of the engine and the second object. Then it counts the first element down, and locks the third object
+// once that is zero. Returns whether the array has kept its length.
+// Usage: $vm.lockAroundEngineLock(array, second, third, new Int32Array(new SharedArrayBuffer(4)))
+JSC_DEFINE_HOST_FUNCTION(functionLockAroundEngineLock, (JSGlobalObject*, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    UnlockedCellAccessScope breaksTheRulesOnPurpose;
+    auto* array = dynamicDowncast<JSArray>(callFrame->argument(0));
+    auto* view = dynamicDowncast<JSArrayBufferView>(callFrame->argument(3));
+    RELEASE_ASSERT(array && view && view->type() == Int32ArrayType && view->isShared() && view->length());
+    auto& missingThreads = *static_cast<std::atomic<int32_t>*>(view->vector());
+
+    CellLocker arrayLocker { array };
+    unsigned length = array->length();
+    SharedStateLock engineLock;
+    SharedStateLocker engineLocker { engineLock };
+    CellLocker secondLocker { callFrame->argument(1).getObject() };
+    for (--missingThreads; missingThreads.load() > 0;)
+        Thread::yield();
+    CellLocker thirdLocker { callFrame->argument(2).getObject() };
+    WTF::sleep(1_ms);
+    return JSValue::encode(jsBoolean(array->length() == length));
+}
+
 // Runs a full GC synchronously.
 // Usage: $vm.triggerMemoryPressure()
 JSC_DEFINE_HOST_FUNCTION(functionTriggerMemoryPressure, (JSGlobalObject* globalObject, CallFrame*))
@@ -3096,6 +3332,8 @@ static CodeBlock* codeBlockFromArg(JSGlobalObject* globalObject, CallFrame* call
                 candidateCodeBlock = nullptr;
             else
                 candidateCodeBlock = func->jsExecutable()->eitherCodeBlock();
+            if (candidateCodeBlock && threadsUseJIT())
+                candidateCodeBlock = candidateCodeBlock->versionFor(func->vm());
         } else
             candidateCodeBlock = static_cast<CodeBlock*>(value.asCell());
     }
@@ -3108,6 +3346,109 @@ static CodeBlock* codeBlockFromArg(JSGlobalObject* globalObject, CallFrame* call
     else
         dataLog("Invalid codeBlock: ", value, "\n");
     return nullptr;
+}
+
+#if ENABLE(DFG_JIT)
+static void dumpProfiles(PrintStream& out, CodeBlock* codeBlock, ICStatusMap& statusMap, const JSInstructionStream::Ref& instruction)
+{
+    DollarVMAssertScope assertScope;
+    BytecodeIndex index = instruction.index();
+    OpcodeID opcode = instruction->opcodeID();
+
+    unsigned numberOfValues = opcode == op_iterator_next ? 3 : opcode == op_iterator_open || opcode == op_async_iterator_open || opcode == op_instanceof ? 2 : 1;
+    for (unsigned checkpoint = 0; checkpoint < numberOfValues; ++checkpoint) {
+        if (auto profile = codeBlock->tryGetValueProfileForBytecodeIndex(index.withCheckpoint(checkpoint)))
+            out.print(" ", SpeculationDump(profile.computeUpdatedPrediction()));
+    }
+    if (auto* profile = codeBlock->getArrayProfile(index))
+        out.print(" [", profile->briefDescription(codeBlock), "]");
+    if (auto* profile = codeBlock->binaryArithProfileForBytecodeIndex(index))
+        out.print(" ", *profile);
+    if (auto* profile = codeBlock->unaryArithProfileForBytecodeIndex(index))
+        out.print(" ", *profile);
+
+    ICStatusContextStack noContexts;
+    switch (opcode) {
+    case op_get_by_id:
+    case op_get_by_id_direct:
+    case op_get_length: {
+        auto status = GetByStatus::computeFor(codeBlock, statusMap, noContexts, CodeOrigin(index));
+        out.print(" status ", status.state());
+        for (auto& variant : status.variants())
+            out.print(" loads ", variant.offset());
+        break;
+    }
+    case op_put_by_id: {
+        auto status = PutByStatus::computeFor(codeBlock, statusMap, noContexts, CodeOrigin(index));
+        out.print(" status ", status.state());
+        for (auto& variant : status.variants()) {
+            if (variant.kind() == PutByVariant::Transition)
+                out.print(" adds ", variant.offset(), " after ", variant.oldStructureForTransition()->maxOffset());
+            else if (variant.kind() == PutByVariant::Replace)
+                out.print(" replaces ", variant.offset());
+        }
+        break;
+    }
+    case op_call:
+    case op_call_ignore_result:
+    case op_construct:
+    case op_tail_call:
+        out.print(" callees ", CallLinkStatus::computeFor(codeBlock, index, statusMap).size());
+        break;
+    case op_create_this:
+        if (JSCell* callee = instruction->as<OpCreateThis>().metadata(codeBlock).m_cachedCallee.unvalidatedGet())
+            out.print(callee == JSCell::seenMultipleCalleeObjects() ? " several callees" : " one callee");
+        break;
+    case op_to_this:
+        out.print(" ", instruction->as<OpToThis>().metadata(codeBlock).m_toThisStatus);
+        break;
+    case op_iterator_open:
+        out.print(" modes ", instruction->as<OpIteratorOpen>().metadata(codeBlock).m_iterationMetadata.seenModes);
+        break;
+    case op_iterator_next:
+        out.print(" modes ", instruction->as<OpIteratorNext>().metadata(codeBlock).m_iterationMetadata.seenModes);
+        break;
+    case op_enumerator_next:
+        out.print(" modes ", static_cast<unsigned>(instruction->as<OpEnumeratorNext>().metadata(codeBlock).m_enumeratorMetadata));
+        break;
+    case op_enumerator_get_by_val:
+        out.print(" modes ", static_cast<unsigned>(instruction->as<OpEnumeratorGetByVal>().metadata(codeBlock).m_enumeratorMetadata));
+        break;
+    case op_enumerator_put_by_val:
+        out.print(" modes ", static_cast<unsigned>(instruction->as<OpEnumeratorPutByVal>().metadata(codeBlock).m_enumeratorMetadata));
+        break;
+    default:
+        break;
+    }
+}
+#endif
+
+// Usage: $vm.profilesFor(functionObj)
+// A line for each instruction, with those of its profiles that dumpProfiles() knows. It is of this thread's copy of the function, if there is one.
+JSC_DEFINE_HOST_FUNCTION(functionProfilesFor, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto* function = dynamicDowncast<JSFunction>(callFrame->argument(0));
+    CodeBlock* codeBlock = function && !function->isHostFunction() ? function->jsExecutable()->eitherCodeBlock() : nullptr;
+    if (!codeBlock)
+        return JSValue::encode(jsUndefined());
+    if (CodeBlock* copy = threadsEnabled() ? codeBlock->copyForThread(vm.groupMember()->index()) : nullptr)
+        codeBlock = copy;
+
+    StringPrintStream out;
+#if ENABLE(DFG_JIT)
+    DeferGCForAWhile deferGC(vm);
+    codeBlock = codeBlock->baselineAlternative();
+    ICStatusMap statusMap;
+    codeBlock->getICStatusMap(statusMap);
+    for (const auto& instruction : codeBlock->instructions()) {
+        out.print(instruction->name());
+        dumpProfiles(out, codeBlock, statusMap, instruction);
+        out.print("\n");
+    }
+#endif
+    return JSValue::encode(jsString(vm, out.toString()));
 }
 
 // Usage: $vm.hasDecodedExpressionInfo(functionObj) or $vm.hasDecodedExpressionInfo(codeBlockToken)
@@ -3277,6 +3618,9 @@ JSC_DEFINE_HOST_FUNCTION(functionDumpHeapSnapshot, (JSGlobalObject* globalObject
 {
     VM& vm = globalObject->vm();
     DollarVMAssertScope assertScope;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    ThreadScheduler::prepareForHeapSnapshot(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
 
     sanitizeStackForVM(vm);
 
@@ -3485,11 +3829,53 @@ JSC_DEFINE_HOST_FUNCTION(functionMakePropertiesImmutable, (JSGlobalObject* globa
     return JSValue::encode(object);
 }
 
+// Takes one step towards making an object like a model. Only "replace" has regard for "Slots" in docs/ThreadsJIT.md.
+// Usage: $vm.imitateByHand("store" | "storeWithoutBarrier" | "clear" | "replace" | "transition" | "structure", object, model, name)
+JSC_DEFINE_HOST_FUNCTION(functionImitateByHand, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    String step = callFrame->argument(0).toWTFString(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    Identifier name = callFrame->argument(3).toPropertyKey(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    JSObject* object = callFrame->argument(1).getObject();
+    JSObject* model = callFrame->argument(2).getObject();
+    CellLocker threadLocker { object };
+    SharedCellLocker modelLocker { model };
+    unsigned attributes = 0;
+    PropertyOffset offset = model ? model->getDirectOffset(vm, name, attributes) : invalidOffset;
+    if (!object || !isValidOffset(offset))
+        return throwVMTypeError(globalObject, scope, "imitateByHand: expects an object, and a model that has the property"_s);
+
+    Structure* structure = object->structure();
+    bool hasSameStorage = structure->inlineCapacity() == model->structure()->inlineCapacity() && structure->outOfLineCapacity() == model->structure()->outOfLineCapacity();
+    bool hasRoom = isInlineOffset(offset) ? static_cast<unsigned>(offset) < structure->inlineCapacity() : Structure::outOfLineSize(offset) <= structure->outOfLineCapacity();
+    if (step == "store"_s && hasRoom)
+        object->putDirectOffset(vm, offset, model->getDirect(offset));
+    else if (step == "storeWithoutBarrier"_s && hasRoom) {
+        object->putDirectWithoutBarrier(offset, model->getDirect(offset));
+        vm.writeBarrier(object);
+    } else if (step == "clear"_s && hasRoom)
+        object->putDirectOffset(vm, offset, JSValue());
+    else if (step == "replace"_s && threadsEnabled() && object->getDirect(vm, name))
+        object->replaceValueAndAttributesAtomically(vm, name, object->getDirectOffset(vm, name), model->getDirect(offset), attributes);
+    else if (step == "transition"_s && object->getDirect(vm, name))
+        Structure::attributeChangeTransition(vm, structure, name, attributes);
+    else if (step == "structure"_s && hasSameStorage)
+        object->changeStructure(vm, model->structure());
+    else
+        return throwVMTypeError(globalObject, scope, "imitateByHand: the object cannot take that step"_s);
+    return JSValue::encode(jsUndefined());
+}
+
 JSC_DEFINE_HOST_FUNCTION(functionTryMarkPristine, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
     VM& vm = globalObject->vm();
     JSObject* object = callFrame->argument(0).getObject();
+    CellLocker threadLocker { object };
     if (!object || !object->structure()->tryMarkPristine(vm))
         return JSValue::encode(jsBoolean(false));
     object->setStructure(vm, object->structure());
@@ -4164,6 +4550,42 @@ JSC_DEFINE_HOST_FUNCTION(functionSetGlobalConstRedeclarationShouldNotThrow, (JSG
     return JSValue::encode(jsUndefined());
 }
 
+static std::atomic<unsigned> s_numberOfCountedBuffers;
+
+// An embedder's buffer of 16 bytes, which are freed with the last reference to its destructor.
+// Usage: $vm.createCountedBuffer()
+JSC_DEFINE_HOST_FUNCTION(functionCreateCountedBuffer, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    struct Destructor final : SharedTask<void(void*)> {
+        Destructor()
+        {
+            DollarVMAssertScope assertScope;
+            ++s_numberOfCountedBuffers;
+        }
+
+        ~Destructor() final
+        {
+            DollarVMAssertScope assertScope;
+            --s_numberOfCountedBuffers;
+        }
+
+        void run(void*) final { }
+        const Ref<ArrayBuffer> bytes { ArrayBuffer::create(16, 1) };
+    };
+    Ref destructor = adoptRef(*new Destructor);
+    Ref buffer = ArrayBuffer::createFromBytesInPlace(destructor->bytes->span(), destructor.copyRef());
+    return JSValue::encode(JSArrayBuffer::create(globalObject->vm(), globalObject->arrayBufferStructure(ArrayBufferSharingMode::Default), WTF::move(buffer)));
+}
+
+// Those whose bytes have not been freed.
+// Usage: $vm.numberOfCountedBuffers()
+JSC_DEFINE_HOST_FUNCTION(functionNumberOfCountedBuffers, (JSGlobalObject*, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsNumber(s_numberOfCountedBuffers.load()));
+}
+
 JSC_DEFINE_HOST_FUNCTION(functionFindTypeForExpression, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
@@ -4208,6 +4630,16 @@ JSC_DEFINE_HOST_FUNCTION(functionReturnTypeFor, (JSGlobalObject* globalObject, C
     return JSValue::encode(JSONParse(globalObject, jsonString));
 }
 
+// As if another object had left the structure of this one.
+// Usage: $vm.makeStructureUnwatchable(object)
+JSC_DEFINE_HOST_FUNCTION(functionMakeStructureUnwatchable, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    if (JSObject* object = callFrame->argument(0).getObject())
+        object->structure()->transitionWatchpointSet().fireAll(globalObject->vm(), "$vm.makeStructureUnwatchable()");
+    return encodedJSUndefined();
+}
+
 JSC_DEFINE_HOST_FUNCTION(functionFlattenDictionaryObject, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
@@ -4217,6 +4649,146 @@ JSC_DEFINE_HOST_FUNCTION(functionFlattenDictionaryObject, (JSGlobalObject* globa
         value.getObject()->flattenDictionaryObject(vm);
     return encodedJSUndefined();
 }
+
+// Code that the DFG and the FTL compile for this thread from now on counts down words[0] in front of each node. When that gets to zero,
+// it sets words[1] to 1, and waits up to words[2] milliseconds (20 if that is zero) for another thread to change that. The caller keeps the array alive.
+// Usage: $vm.meetBetweenNodes(words = new Int32Array(new SharedArrayBuffer(12)))
+JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenNodes, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    auto* words = dynamicDowncast<JSArrayBufferView>(callFrame->argument(0));
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    if (words && words->byteLength() < 3 * sizeof(int32_t))
+        return throwVMTypeError(globalObject, scope, "A meeting needs three words"_s);
+    if (auto* member = globalObject->vm().groupMember())
+        member->wordsOfMeeting = words ? static_cast<std::atomic<int32_t>*>(words->vector()) : nullptr;
+    return JSValue::encode(jsUndefined());
+}
+
+// Exact for a RegExp without elements.
+JSC_DEFINE_HOST_FUNCTION(functionLastIndexMayBeStriped, (JSGlobalObject*, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    JSObject* object = callFrame->argument(0).getObject();
+    return JSValue::encode(jsBoolean(object && object->type() == RegExpObjectType && object->perCellBit()));
+}
+
+// Whether JIT code of this thread gives new objects its tag, which it stops doing while it has to lock them.
+JSC_DEFINE_HOST_FUNCTION(functionOwnsNewObjects, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsBoolean(WTF::atomicLoad<MemoryOrder::Relaxed>(&globalObject->vm().ownership().bitsOfBirth)));
+}
+
+#if OS(LINUX) && CPU(X86_64)
+static constexpr greg_t trapFlag = 0x100;
+static struct {
+    std::atomic<int32_t>* words;
+    bool countsAllCode;
+    bool goesOn;
+    unsigned stepsSinceMeeting;
+    struct sigaction previousAction;
+} s_stepping;
+
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+static void didStep(int, siginfo_t* info, void* context)
+{
+    DollarVMAssertScope assertScope;
+    if (info->si_code != TRAP_TRACE) {
+        sigaction(SIGTRAP, &s_stepping.previousAction, nullptr);
+        raise(SIGTRAP);
+        return;
+    }
+    auto& registers = static_cast<ucontext_t*>(context)->uc_mcontext.gregs;
+    auto* pc = std::bit_cast<uint8_t*>(registers[REG_RIP]);
+    auto* words = s_stepping.words;
+    // A system call may block the signal, or hand the flag to a new thread.
+    auto isHarmless = [](greg_t call) {
+        return call == SYS_futex || call == SYS_membarrier || call == SYS_sched_yield || call == SYS_mmap || call == SYS_mprotect || call == SYS_madvise || call == SYS_clock_gettime;
+    };
+    if (!words || (pc[0] == 0x0f && pc[1] == 0x05 && !(s_stepping.goesOn && isHarmless(registers[REG_RAX])))) {
+        registers[REG_EFL] &= ~trapFlag;
+        return;
+    }
+    // The other thread has not finished the last meeting, and may be stopped for long.
+    if (s_stepping.goesOn && words[1] && ++s_stepping.stepsSinceMeeting < 10000)
+        return;
+    if (s_stepping.goesOn && (words[1] || words[0] <= 0)) {
+        registers[REG_EFL] &= ~trapFlag;
+        return;
+    }
+    if (!(s_stepping.countsAllCode || isJITPC(pc)) || --words[0])
+        return;
+    s_stepping.stepsSinceMeeting = 0;
+    if (!s_stepping.goesOn)
+        registers[REG_EFL] &= ~trapFlag;
+    words[1] = 1;
+    // The other thread may be stopped until this one is. Once it has begun, it may need a lock that this one has.
+    for (MonotonicTime deadline = MonotonicTime::now() + 50_ms; words[1] == 1 && MonotonicTime::now() < deadline;)
+        sched_yield();
+    for (MonotonicTime deadline = MonotonicTime::now() + 1_ms; words[1] && MonotonicTime::now() < deadline;)
+        sched_yield();
+}
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+
+// Like meetBetweenNodes(), but words[0] counts the instructions of JIT code that run from here on, or those of any code.
+// The other thread stores any other number in words[1] when it begins, and zero when it is done. The wait does not depend on words[2].
+// Stepping ends at the meeting, at a system call, or at a call without words. Only for the main thread.
+// With goesOn it passes the usual system calls, and also the meeting if the other thread has set words[0] again.
+// Usage: $vm.meetBetweenInstructions(words, countsAllCode, goesOn)
+JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenInstructions, (JSGlobalObject*, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    s_stepping.words = nullptr;
+    auto* words = dynamicDowncast<JSArrayBufferView>(callFrame->argument(0));
+    if (!words || words->byteLength() < 2 * sizeof(int32_t))
+        return JSValue::encode(jsUndefined());
+    static std::once_flag once;
+    std::call_once(once, [] {
+        DollarVMAssertScope assertScope;
+        struct sigaction action { };
+        action.sa_sigaction = didStep;
+        action.sa_flags = SA_SIGINFO;
+        sigaction(SIGTRAP, &action, &s_stepping.previousAction);
+    });
+    s_stepping.words = static_cast<std::atomic<int32_t>*>(words->vector());
+    s_stepping.countsAllCode = callFrame->argument(1).isTrue();
+    s_stepping.goesOn = callFrame->argument(2).isTrue();
+    WTF::compilerFence();
+    __builtin_ia32_writeeflags_u64(__builtin_ia32_readeflags_u64() | trapFlag);
+    return JSValue::encode(jsUndefined());
+}
+
+// A push() to a dense array that has room, which answers a request of meetBetweenInstructions() between the element and the length.
+// It then waits for words[2] to be set, and sets it itself after a while, since the other thread may be waiting for the lock.
+// Usage: $vm.appendSlowly(array, int32, words)
+JSC_DEFINE_HOST_FUNCTION(functionAppendSlowly, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    auto* array = dynamicDowncast<JSArray>(callFrame->argument(0));
+    JSValue value = callFrame->argument(1);
+    auto* view = dynamicDowncast<JSInt32Array>(callFrame->argument(2));
+    if (!array || !value.isInt32() || !view || view->length() < 3)
+        return throwVMTypeError(globalObject, scope, "Expected an array, an int32 and three words"_s);
+    auto words = view->typedSpan();
+    CellLocker locker { array };
+    Butterfly* butterfly = array->butterfly();
+    IndexingType mode = array->indexingMode();
+    if ((mode != ArrayWithInt32 && mode != ArrayWithDouble && mode != ArrayWithContiguous) || butterfly->publicLength() == butterfly->vectorLength()) {
+        locker.unlockEarly();
+        return throwVMTypeError(globalObject, scope, "Expected a dense array with room"_s);
+    }
+    unsigned length = butterfly->publicLength();
+    unsafeMakeSpan(butterfly->indexingPayload<int64_t>(), butterfly->vectorLength())[length] = hasDouble(array->indexingType()) ? std::bit_cast<int64_t>(value.asNumber()) : JSValue::encode(value);
+    WTF::atomicStore(&words[1], 0);
+    for (auto deadline = MonotonicTime::now() + 1_ms; !WTF::atomicLoad(&words[2]) && MonotonicTime::now() < deadline;)
+        Thread::yield();
+    WTF::atomicStore(&words[2], 1);
+    butterfly->setPublicLength(length + 1);
+    return JSValue::encode(jsUndefined());
+}
+#endif
 
 JSC_DEFINE_HOST_FUNCTION(functionDumpBasicBlockExecutionRanges, (JSGlobalObject* globalObject, CallFrame*))
 {
@@ -4570,14 +5142,14 @@ JSC_DEFINE_HOST_FUNCTION(functionGlobalObjectForObject, (JSGlobalObject*, CallFr
 JSC_DEFINE_HOST_FUNCTION(functionAsyncContext, (JSGlobalObject* globalObject, CallFrame*))
 {
     DollarVMAssertScope assertScope;
-    return JSValue::encode(globalObject->m_asyncContextData.get()->getInternalField(0));
+    return JSValue::encode(globalObject->asyncContextData()->getInternalField(0));
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionSetAsyncContext, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
     globalObject->vm().setAsyncContextTrackingEnabled();
-    globalObject->m_asyncContextData.get()->putInternalField(globalObject->vm(), 0, callFrame->argument(0));
+    globalObject->asyncContextData()->putInternalField(globalObject->vm(), 0, callFrame->argument(0));
     return JSValue::encode(jsUndefined());
 }
 
@@ -4659,6 +5231,12 @@ JSC_DEFINE_HOST_FUNCTION(functionCreateCustomTestGetterSetterWithSharedStructure
 // state while it transitions sibling, which shares proto's Structure, to fire the watchpoint.
 JSC_DEFINE_HOST_FUNCTION(functionInstallPropertyInlineCacheClearingWatchpointWithDeadOwner, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (VM& vm = globalObject->vm(); vm.isThreadVM()) {
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        ThreadScheduler::prepareForHeapSnapshot(globalObject);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
 #if ENABLE(JIT)
     DollarVMAssertScope assertScope;
     VM& vm = globalObject->vm();
@@ -4972,6 +5550,21 @@ JSC_DEFINE_HOST_FUNCTION(functionMake16BitStringIfPossible, (JSGlobalObject* glo
     return JSValue::encode(jsString(vm, string.releaseImpl()));
 }
 
+// See withoutSymbol().
+JSC_DEFINE_HOST_FUNCTION(functionCountStringsHoldingSymbols, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    unsigned count = 0;
+    vm.heap.forEachLiveCellOfGroup([&](HeapCell* cell, HeapCell::Kind kind) {
+        auto* string = isJSCellKind(kind) ? dynamicDowncast<JSString>(static_cast<JSCell*>(cell)) : nullptr;
+        auto* impl = string ? string->tryGetValueImpl() : nullptr;
+        count += impl && impl->isSymbol();
+        return IterationStatus::Continue;
+    });
+    return JSValue::encode(jsNumber(count));
+}
+
 JSC_DEFINE_HOST_FUNCTION(functionGetStructureTransitionList, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
@@ -4998,7 +5591,7 @@ JSC_DEFINE_HOST_FUNCTION(functionGetStructureTransitionList, (JSGlobalObject* gl
         result->push(globalObject, JSValue(structure->maxOffset()));
         RETURN_IF_EXCEPTION(scope, { });
         if (structure->transitionPropertyName())
-            result->push(globalObject, jsString(vm, String(*structure->transitionPropertyName()).releaseImpl()));
+            result->push(globalObject, jsString(vm, withoutSymbol(*structure->transitionPropertyName()).releaseImpl()));
         else
             result->push(globalObject, jsNull());
         RETURN_IF_EXCEPTION(scope, { });
@@ -5302,6 +5895,32 @@ JSC_DEFINE_HOST_FUNCTION(functionToCacheableDictionary, (JSGlobalObject* globalO
     return JSValue::encode(object);
 }
 
+// The next $vm.overrideExportValue() is a first one again. Nothing may be being compiled.
+// Usage: $vm.forgetOverriddenExports()
+JSC_DEFINE_HOST_FUNCTION(functionForgetOverriddenExports, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    RELEASE_ASSERT(!Options::useConcurrentJIT());
+    VMGroup* group = globalObject->vm().group();
+    if (threadsUseJIT() && group->constantExportsWatchpointSet().hasBeenInvalidated())
+        group->setConstantExportsWatchpointSet(WatchpointSet::create(IsWatched));
+    return encodedJSUndefined();
+}
+
+// Usage: $vm.overrideExportValue(namespace, name, value)
+JSC_DEFINE_HOST_FUNCTION(functionOverrideExportValue, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    auto* object = dynamicDowncast<JSModuleNamespaceObject>(callFrame->argument(0));
+    if (!object)
+        return throwVMTypeError(globalObject, scope, "Expected a module namespace"_s);
+    Identifier name = callFrame->argument(1).toPropertyKey(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    globalObject->prepareToOverrideExports();
+    RELEASE_AND_RETURN(scope, JSValue::encode(jsBoolean(object->overrideExportValue(globalObject, name, callFrame->argument(2)))));
+}
+
 JSC_DEFINE_HOST_FUNCTION(functionToUncacheableDictionary, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
@@ -5512,8 +6131,10 @@ JSC_DEFINE_HOST_FUNCTION(functionEnsureArrayStorage, (JSGlobalObject* globalObje
     VM& vm = globalObject->vm();
 
     JSValue arg = callFrame->argument(0);
-    if (auto* object = dynamicDowncast<JSObjectWithButterfly>(arg))
+    if (auto* object = dynamicDowncast<JSObjectWithButterfly>(arg)) {
+        CellLocker threadLocker { object };
         object->ensureArrayStorage(vm);
+    }
     return JSValue::encode(jsUndefined());
 }
 
@@ -6417,6 +7038,15 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "callWithTimeLimit"_s, functionCallWithTimeLimit, 2);
     addFunction(vm, allowIfNotFuzz, "cancelTermination"_s, functionCancelTermination, 0);
     addFunction(vm, allowIfNotFuzz, "hasPendingTermination"_s, functionHasPendingTermination, 0);
+    addFunction(vm, allowIfNotFuzz, "terminateThreads"_s, functionTerminateThreads, 0);
+    addFunction(vm, allowIfNotFuzz, "numberOfThreadVMs"_s, functionNumberOfThreadVMs, 0);
+    addFunction(vm, allowIfNotFuzz, "withOtherThreadsStopped"_s, functionWithOtherThreadsStopped, 1);
+    addFunction(vm, allowIfNotFuzz, "withCollectionsDeferred"_s, functionWithCollectionsDeferred, 1);
+    addFunction(vm, allowIfNotFuzz, "withModuleClaim"_s, functionWithModuleClaim, 2);
+    addFunction(vm, allowIfNotFuzz, "sleepWithArgumentBuffer"_s, functionSleepWithArgumentBuffer, 2);
+    addFunction(vm, allowIfNotFuzz, "waitWithoutStopping"_s, functionWaitWithoutStopping, 1);
+    addFunction(vm, allowIfNotFuzz, "lockAroundEngineLock"_s, functionLockAroundEngineLock, 4);
+    addFunction(vm, allowIfNotFuzz, "isMarking"_s, functionIsMarking, 0);
     addFunction(vm, allowIfNotFuzz, "breakpoint"_s, functionBreakpoint, 0);
     addFunction(vm, allowIfNotFuzz, "exit"_s, functionExit, 0);
     addFunction(vm, allowIfNotFuzz, "failAssertionOnAnotherThread"_s, functionFailAssertionOnAnotherThread, 0);
@@ -6437,6 +7067,10 @@ void JSDollarVM::finishCreation(VM& vm)
 
     addFunction(vm, alwaysAllow, "llintTrue"_s, functionLLintTrue, 0);
     addFunction(vm, alwaysAllow, "baselineJITTrue"_s, functionBaselineJITTrue, 0);
+    addFunction(vm, alwaysAllow, "currentTier"_s, functionCurrentTier, 0);
+    addFunction(vm, allowIfNotFuzz, "missesOfInlineCaches"_s, functionMissesOfInlineCaches, 0);
+    addFunction(vm, alwaysAllow, "runsTakenCode"_s, functionRunsTakenCode, 1);
+    addFunction(vm, allowIfNotFuzz, "fillExecutablePool"_s, functionFillExecutablePool, 0);
 
     addFunction(vm, alwaysAllow, "noInline"_s, functionNoInline, 1);
     addFunction(vm, alwaysAllow, "setStartupJITDeferralScale"_s, functionSetStartupJITDeferralScale, 1);
@@ -6456,6 +7090,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "dumpSourceFor"_s, functionDumpSourceFor, 1);
     addFunction(vm, allowIfNotFuzz, "lineStartTableIsBuilt"_s, functionLineStartTableIsBuilt, 1);
     addFunction(vm, allowIfNotFuzz, "dumpBytecodeFor"_s, functionDumpBytecodeFor, 1);
+    addFunction(vm, allowIfNotFuzz, "profilesFor"_s, functionProfilesFor, 1);
 
     addFunction(vm, alwaysAllow, "dataLog"_s, functionDataLog, 1);
     addFunction(vm, alwaysAllow, "print"_s, functionPrint, 1);
@@ -6533,11 +7168,21 @@ void JSDollarVM::finishCreation(VM& vm)
 
     addFunction(vm, allowIfNotFuzz, "shadowChickenFunctionsOnStack"_s, functionShadowChickenFunctionsOnStack, 0);
     addFunction(vm, allowIfNotFuzz, "setGlobalConstRedeclarationShouldNotThrow"_s, functionSetGlobalConstRedeclarationShouldNotThrow, 0);
+    addFunction(vm, allowIfNotFuzz, "createCountedBuffer"_s, functionCreateCountedBuffer, 0);
+    addFunction(vm, allowIfNotFuzz, "numberOfCountedBuffers"_s, functionNumberOfCountedBuffers, 0);
 
     addFunction(vm, allowIfNotFuzz, "findTypeForExpression"_s, functionFindTypeForExpression, 2);
     addFunction(vm, allowIfNotFuzz, "returnTypeFor"_s, functionReturnTypeFor, 1);
 
     addFunction(vm, allowIfNotFuzz, "flattenDictionaryObject"_s, functionFlattenDictionaryObject, 1);
+    addFunction(vm, allowIfNotFuzz, "makeStructureUnwatchable"_s, functionMakeStructureUnwatchable, 1);
+    addFunction(vm, allowIfNotFuzz, "meetBetweenNodes"_s, functionMeetBetweenNodes, 1);
+    addFunction(vm, allowIfNotFuzz, "ownsNewObjects"_s, functionOwnsNewObjects, 0);
+    addFunction(vm, allowIfNotFuzz, "lastIndexMayBeStriped"_s, functionLastIndexMayBeStriped, 1);
+#if OS(LINUX) && CPU(X86_64)
+    addFunction(vm, allowIfNotFuzz, "meetBetweenInstructions"_s, functionMeetBetweenInstructions, 2);
+    addFunction(vm, allowIfNotFuzz, "appendSlowly"_s, functionAppendSlowly, 3);
+#endif
 
     addFunction(vm, allowIfNotFuzz, "dumpBasicBlockExecutionRanges"_s, functionDumpBasicBlockExecutionRanges , 0);
     addFunction(vm, allowIfNotFuzz, "hasBasicBlockExecuted"_s, functionHasBasicBlockExecuted, 2);
@@ -6588,6 +7233,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "wasmCalleeIDs"_s, functionWasmCalleeIDs, 1);
     addFunction(vm, alwaysAllow, "make16BitStringIfPossible"_s, functionMake16BitStringIfPossible, 1);
 
+    addFunction(vm, allowIfNotFuzz, "countStringsHoldingSymbols"_s, functionCountStringsHoldingSymbols, 0);
     addFunction(vm, allowIfNotFuzz, "getStructureTransitionList"_s, functionGetStructureTransitionList, 1);
     addFunction(vm, allowIfNotFuzz, "getConcurrently"_s, functionGetConcurrently, 2);
 
@@ -6621,6 +7267,8 @@ void JSDollarVM::finishCreation(VM& vm)
 
     addFunction(vm, allowIfNotFuzz, "toCacheableDictionary"_s, functionToCacheableDictionary, 1);
     addFunction(vm, allowIfNotFuzz, "toUncacheableDictionary"_s, functionToUncacheableDictionary, 1);
+    addFunction(vm, allowIfNotFuzz, "overrideExportValue"_s, functionOverrideExportValue, 3);
+    addFunction(vm, allowIfNotFuzz, "forgetOverriddenExports"_s, functionForgetOverriddenExports, 0);
     addFunction(vm, allowIfNotFuzz, "makeGetterSetterSummaryBitStale"_s, functionMakeGetterSetterSummaryBitStale, 1);
 
     addFunction(vm, allowIfNotFuzz, "isPrivateSymbol"_s, functionIsPrivateSymbol, 1);
@@ -6686,6 +7334,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "ffiArenaDepth"_s, functionFFIArenaDepth, 0);
     addFunction(vm, allowIfNotFuzz, "ffiCompileCounts"_s, functionFFICompileCounts, 0);
 #endif
+    addFunction(vm, allowIfNotFuzz, "imitateByHand"_s, functionImitateByHand, 4);
 
     if (allowIfNotFuzz) {
         m_objectDoingSideEffectPutWithoutCorrectSlotStatusStructureID.set(vm, this, ObjectDoingSideEffectPutWithoutCorrectSlotStatus::createStructure(vm, globalObject, jsNull()));

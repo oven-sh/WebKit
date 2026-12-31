@@ -46,6 +46,11 @@ public:
 
     static void remove(RegisteredSymbolImpl&);
 
+#if USE(BUN_JSC_ADDITIONS)
+    // For a process whose threads share their symbols. Before any symbol is registered, and before there is another thread.
+    WTF_EXPORT_PRIVATE static void willBeUsedByThreads();
+#endif
+
 private:
     template<Type> friend struct RegisteredSymbolTranslator;
 

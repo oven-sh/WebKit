@@ -40,6 +40,8 @@ class BuiltinTable;
 
 namespace Typed {
 
+class RaceAssumptions;
+
 enum class SchemaHashCheck : uint8_t { Required, Skipped };
 
 class Program final {
@@ -68,8 +70,11 @@ public:
     Vector<PropertyKeyID> keysTakenForAbsent() const;
     void noteLockedAbsentName(BuiltinID holder, PropertyKeyID) const;
     Vector<std::pair<BuiltinID, PropertyKeyID>> lockedAbsentNames() const;
+    void forgetLockedAbsentNames();
     bool isSomeNameOpenedOn(BuiltinID canonicalHolder) const { return m_holdersOfOpenedNames.get(canonicalHolder.index()); }
     bool testsReplaceBuiltins() const { return m_testsReplaceBuiltins; }
+    // testsReplaceBuiltins() for another reason than openedNames.
+    bool replacesLockedMembers() const { return m_replacesLockedMembers; }
     std::span<const uint8_t> buffer() const { return m_bytes.borrowed; }
     void borrowBuffer(std::span<const uint8_t> bytes) { m_bytes.borrowed = bytes; }
     bool ownsBuffer() const { return !!m_bytes.owned.sizeInBytes(); }
@@ -109,6 +114,7 @@ public:
     Vector<BuiltinUsedAtStart> builtinsUsedAtStart;
     Wire::ExcludedCode excludedCode { };
     bool admitsReplacedBuiltins { false };
+    bool usesThreads { false };
     bool shouldAssumeNullishHostResults { false };
     uint16_t builtinInjectedAsMinimumInteger { 0 };
     uint16_t builtinInjectedAsNull { 0 };
@@ -116,6 +122,7 @@ public:
     uint16_t builtinInjectedAsHoldingNull { 0 };
     uint16_t builtinInjectedAsFresh { 0 };
     bool admitsInspector { false };
+    RaceAssumptions* raceAssumptions { nullptr }; // Only while computeFacts() is there to check them.
 
     Function& at(FunctionID id) { return functions[id.index()]; }
     const Function& at(FunctionID id) const { return functions[id.index()]; }
@@ -283,6 +290,7 @@ private:
     BitVector m_holdersOfOpenedNames;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesOpened;
     bool m_testsReplaceBuiltins { false };
+    bool m_replacesLockedMembers { false };
     BitVector m_builtinsThatMayBeTrimmed;
     Bytes m_bytes;
     Vector<Vector<ConstructionStart>> m_constructionStartsOfModules;

@@ -27,12 +27,15 @@
 #include "JSModuleNamespaceObject.h"
 
 #include "AbstractModuleRecord.h"
+#include "CellWatch.h"
 #include "CodeCache.h"
 #include "CyclicModuleRecord.h"
 #include "ExceptionHelpers.h"
 #include "JSCInlines.h"
 #include "JSModuleEnvironment.h"
 #include "JSModuleRecord.h"
+#include "ModuleThreads.h"
+#include "VMInlines.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "SyntheticModuleRecord.h"
 #endif
@@ -77,7 +80,7 @@ JSModuleNamespaceObject::JSModuleNamespaceObject(VM& vm, Structure* structure, A
 
 #if USE(BUN_JSC_ADDITIONS)
     m_isDeferredOrLive = isDeferred;
-    if (vm.codeCache()->hasModuleRecordWithLiveExports()) [[unlikely]] {
+    if (vm.rootVM().codeCache()->hasModuleRecordWithLiveExports()) [[unlikely]] {
         m_isDeferredOrLive |= moduleRecord->hasLiveExports();
         for (auto& entry : m_exports.values())
             m_isDeferredOrLive |= entry.moduleRecord->hasLiveExports();
@@ -144,9 +147,19 @@ void JSModuleNamespaceObject::ensureDeferredNamespaceEvaluation(JSGlobalObject* 
     // We must consult [[CycleRoot]] here because Evaluate() redirects to it; for a non-root SCC
     // member, status/evaluationError on the module itself may not reflect the cycle's outcome.
     if (auto* cyclic = dynamicDowncast<CyclicModuleRecord>(m_moduleRecord.get())) {
-        CyclicModuleRecord* root = cyclic->cycleRoot() ? cyclic->cycleRoot() : cyclic;
-        if (root->status() == CyclicModuleRecord::Status::Evaluated && !root->evaluationError())
+        // An evaluated module without a root has failed, or another thread is about to store its root.
+        CyclicModuleRecord* root = cyclic->cycleRoot();
+        bool isEvaluated = root && root->status() == CyclicModuleRecord::Status::Evaluated;
+        subscriptionFence();
+        if (isEvaluated && !root->evaluationError())
             return;
+    }
+    // A lookup may hold the lock of its receiver, and evaluation locks promises: lock rule 7 of docs/Threads.md.
+    if (threadsEnabled()) [[unlikely]] {
+        SuspendLocksScope suspendLocks;
+        // So a VMEntryObserver knows that the receiver may have changed, even if no code is left to run.
+        globalObject->vm().didEnterVM = true;
+        return m_moduleRecord->evaluateSync(globalObject);
     }
     //   1.a. Let m be O.[[Module]].
     //   1.b. Perform ? EvaluateModuleSync(m).
@@ -158,7 +171,8 @@ static JSValue getValue(JSModuleEnvironment* environment, PropertyName localName
 {
     SymbolTable* symbolTable = environment->symbolTable();
     {
-        ConcurrentJSLocker locker(symbolTable->m_lock);
+        SharedStateReadLocker threadLocker { symbolTable->m_lock.forThreads() };
+        ConcurrentJSLocker locker(threadsEnabled() && !symbolTable->hasCachedEntriesPending() ? nullptr : &symbolTable->m_lock);
         auto iter = symbolTable->find(locker, localName.uid());
         ASSERT(iter != symbolTable->end(locker));
         SymbolTableEntry& entry = iter->value;
@@ -236,6 +250,8 @@ bool JSModuleNamespaceObject::getOwnPropertySlotCommon(JSGlobalObject* globalObj
             // We call getModuleNamespace() to ensure materialization. And after that, looking up the value from the scope to encourage module namespace object IC.
             exportEntry.moduleRecord->getModuleNamespace(globalObject);
             RETURN_IF_EXCEPTION(scope, false);
+            // Another thread may have stored it in the variable and then in the record, and only the record has been asked.
+            subscriptionFence();
         }
         JSModuleEnvironment* environment = exportEntry.moduleRecord->environmentForBinding(exportEntry.localName);
         ASSERT(environment);
@@ -384,9 +400,7 @@ bool JSModuleNamespaceObject::put(JSCell* cell, JSGlobalObject* globalObject, Pr
 
 #if USE(BUN_JSC_ADDITIONS)
     auto* thisObject = uncheckedDowncast<JSModuleNamespaceObject>(cell);
-    if (thisObject->m_isOverridingValue) {
-        return true;
-    } else if (propertyName == Identifiers::__esModuleAtom() && !thisObject->m_exports.contains(propertyName.uid())) [[unlikely]] {
+    if (propertyName == Identifiers::__esModuleAtom() && !thisObject->m_exports.contains(propertyName.uid())) [[unlikely]] {
         RELEASE_AND_RETURN(scope, Base::put(thisObject, globalObject, propertyName, value, slot));
     }
     if (JSObject* source = thisObject->liveExportsSource()) [[unlikely]] {
@@ -488,6 +502,7 @@ void JSModuleNamespaceObject::getOwnPropertyNames(JSObject* cell, JSGlobalObject
     if (JSObject* source = thisObject->liveExportsSource()) [[unlikely]] {
         if (!canForwardToLiveExportsSource(globalObject, scope)) [[unlikely]]
             return;
+        CellWatch::extend(thisObject, source);
         PropertyNameArrayBuilder names(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
         source->methodTable()->getOwnPropertyNames(source, globalObject, names, DontEnumPropertiesMode::Exclude);
         RETURN_IF_EXCEPTION(scope, void());
@@ -552,9 +567,7 @@ bool JSModuleNamespaceObject::defineOwnProperty(JSObject* cell, JSGlobalObject* 
     RETURN_IF_EXCEPTION(scope, false);
 
 #if USE(BUN_JSC_ADDITIONS)
-    if (thisObject->m_isOverridingValue) {
-        return true;
-    } else if (propertyName == Identifiers::__esModuleAtom() && !thisObject->m_exports.contains(propertyName.uid())) {
+    if (propertyName == Identifiers::__esModuleAtom() && !thisObject->m_exports.contains(propertyName.uid())) {
         RELEASE_AND_RETURN(scope, Base::defineOwnProperty(thisObject, globalObject, propertyName, descriptor, shouldThrow));
     }
 #endif
@@ -640,22 +653,19 @@ void JSModuleNamespaceObject::overrideExports(JSGlobalObject* globalObject, cons
             }
             // DFG and FTL drop the TDZ check once a binding is initialized, so it must never go back to empty.
             RELEASE_ASSERT(value);
-            auto* moduleNamespaceObject = pair.value.moduleRecord->getModuleNamespace(globalObject);
+            pair.value.moduleRecord->getModuleNamespace(globalObject);
             RETURN_IF_EXCEPTION(scope, void());
             bool putResult = false;
-            moduleNamespaceObject->m_isOverridingValue = true;
             if (JSModuleEnvironment* moduleEnvironment = pair.value.moduleRecord->moduleEnvironmentMayBeNull()) {
                 symbolTablePutTouchWatchpointSet(moduleEnvironment, globalObject, name, value, false, true, putResult);
             }
-            JSC::PutPropertySlot putter = JSC::PutPropertySlot(moduleNamespaceObject, false);
-            moduleNamespaceObject->put(moduleNamespaceObject, globalObject, name, value, putter);
-            moduleNamespaceObject->m_isOverridingValue = false;
         }
     }
 }
 
 bool JSModuleNamespaceObject::overrideExportValue(JSGlobalObject* globalObject, PropertyName name, JSValue value)
 {
+    ModuleLocker moduleLocker;
     auto& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSC::Identifier identifier = Identifier::fromUid(vm, name.uid());
@@ -694,20 +704,15 @@ bool JSModuleNamespaceObject::overrideExportValue(JSGlobalObject* globalObject, 
     }
     // DFG and FTL drop the TDZ check once a binding is initialized, so it must never go back to empty.
     RELEASE_ASSERT(value);
-    auto* moduleNamespaceObject = record->getModuleNamespace(globalObject);
+    record->getModuleNamespace(globalObject);
     RETURN_IF_EXCEPTION(scope, false);
 
     bool putResult = false;
-    moduleNamespaceObject->m_isOverridingValue = true;
     if (JSModuleEnvironment* moduleEnvironment = record->moduleEnvironmentMayBeNull()) {
         symbolTablePutTouchWatchpointSet(moduleEnvironment, globalObject, resolution.localName, value, false, true, putResult);
         RETURN_IF_EXCEPTION(scope, {});
     }
-    JSC::PutPropertySlot putter = JSC::PutPropertySlot(moduleNamespaceObject, false);
-    putResult = moduleNamespaceObject->put(moduleNamespaceObject, globalObject, name, value, putter);
-    RETURN_IF_EXCEPTION(scope, {});
-    moduleNamespaceObject->m_isOverridingValue = false;
-    return putResult;
+    return true;
 }
 
 #endif

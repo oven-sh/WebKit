@@ -33,7 +33,9 @@
 #include "ButterflyInlines.h"
 #include "CacheableIdentifierInlines.h"
 #include "ClonedArguments.h"
+#include "CodeInvalidation.h"
 #include "CodeBlock.h"
+#include "DFGSharedElements.h"
 #include "JumpTable.h"
 #include "CodeBlockInlines.h"
 #include "CommonSlowPathsInlines.h"
@@ -428,13 +430,16 @@ JSC_DEFINE_JIT_OPERATION(operationCreateThis, JSCell*, (JSGlobalObject* globalOb
             scope.releaseAssertNoException();
             ObjectAllocationProfileWithPrototype* allocationProfile = rareData->objectAllocationProfile();
             Structure* structure = allocationProfile->structure();
+            JSObject* prototype = allocationProfile->prototype();
+            CommonSlowPaths::waitForAllocationProfile(globalObject, uncheckedDowncast<JSFunction>(constructor), inlineCapacity, *allocationProfile, structure, prototype);
+            scope.releaseAssertNoException();
             result = constructEmptyObject(vm, structure);
             if (structure->hasPolyProto()) {
-                JSObject* prototype = allocationProfile->prototype();
-                ASSERT(prototype == uncheckedDowncast<JSFunction>(constructor)->prototypeForConstruction(vm, globalObject));
+                ASSERT(threadsEnabled() || prototype == uncheckedDowncast<JSFunction>(constructor)->prototypeForConstruction(vm, globalObject));
                 result->putDirectOffset(vm, knownPolyProtoOffset, prototype);
                 prototype->didBecomePrototype(vm);
                 ASSERT_WITH_MESSAGE(!hasIndexedProperties(result->indexingType()), "We rely on JSFinalObject not starting out with an indexing type otherwise we would potentially need to convert to slow put storage");
+                publicationFence();
             }
         }
         OPERATION_RETURN(scope, result);
@@ -940,6 +945,7 @@ JSC_DEFINE_JIT_OPERATION(operationGetByValStringInt, EncodedJSValue, (JSGlobalOb
 
 JSC_DEFINE_JIT_OPERATION(operationGetByValObjectString, EncodedJSValue, (JSGlobalObject* globalObject, JSCell* base, JSCell* string))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -965,6 +971,7 @@ JSC_DEFINE_JIT_OPERATION(operationGetByValObjectSymbol, EncodedJSValue, (JSGloba
 
 JSC_DEFINE_JIT_OPERATION(operationPutByValCellStringStrict, void, (JSGlobalObject* globalObject, JSCell* cell, JSCell* string, EncodedJSValue encodedValue))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -976,6 +983,7 @@ JSC_DEFINE_JIT_OPERATION(operationPutByValCellStringStrict, void, (JSGlobalObjec
 
 JSC_DEFINE_JIT_OPERATION(operationPutByValCellStringSloppy, void, (JSGlobalObject* globalObject, JSCell* cell, JSCell* string, EncodedJSValue encodedValue))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -1277,6 +1285,7 @@ JSC_DEFINE_JIT_OPERATION(operationPutByValDirectBeyondArrayBoundsSaneChainSloppy
 
 JSC_DEFINE_JIT_OPERATION(operationArrayPush, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue encodedValue, JSArray* array))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -1346,6 +1355,7 @@ JSC_DEFINE_JIT_OPERATION(operationArrayPushDoubleMultiple, EncodedJSValue, (JSGl
 
 JSC_DEFINE_JIT_OPERATION(operationArrayPushMultipleSlow, EncodedJSValue, (JSGlobalObject* globalObject, JSArray* array, EncodedJSValue* buffer, int32_t elementCount))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -1546,6 +1556,7 @@ static ALWAYS_INLINE JSValue arrayUnshiftSingleImpl(JSGlobalObject* globalObject
 
 JSC_DEFINE_JIT_OPERATION(operationArrayUnshift, EncodedJSValue, (JSGlobalObject* globalObject, JSArray* array, EncodedJSValue encodedValue))
 {
+    RELEASE_ASSERT(!threadsEnabled());
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -1555,6 +1566,7 @@ JSC_DEFINE_JIT_OPERATION(operationArrayUnshift, EncodedJSValue, (JSGlobalObject*
 
 JSC_DEFINE_JIT_OPERATION(operationArrayUnshiftDouble, EncodedJSValue, (JSGlobalObject* globalObject, JSArray* array, double value))
 {
+    RELEASE_ASSERT(!threadsEnabled());
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -1859,6 +1871,7 @@ static ALWAYS_INLINE JSString* arrayJoinWithStringSeparator(JSGlobalObject* glob
 
 JSC_DEFINE_JIT_OPERATION(operationArrayJoin, JSString*, (JSGlobalObject* globalObject, JSArray* array, JSString* separator))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -1940,6 +1953,7 @@ JSC_DEFINE_JIT_OPERATION(operationRegExpExecGeneric, EncodedJSValue, (JSGlobalOb
 
 JSC_DEFINE_JIT_OPERATION(operationRegExpExecNonGlobalOrSticky, EncodedJSValue, (JSGlobalObject* globalObject, RegExp* regExp, JSString* string))
 {
+    assumeThreadsEnabledIs<false>();
     SuperSamplerScope superSamplerScope(false);
 
     VM& vm = globalObject->vm();
@@ -2291,6 +2305,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationPerformPromiseThenOneHandler, void, (
 
 JSC_DEFINE_JIT_OPERATION(operationRegExpTestString, size_t, (JSGlobalObject* globalObject, RegExpObject* regExpObject, JSString* input))
 {
+    assumeThreadsEnabledIs<false>();
     SuperSamplerScope superSamplerScope(false);
     
     VM& vm = globalObject->vm();
@@ -3056,6 +3071,8 @@ JSC_DEFINE_JIT_OPERATION(operationNewArrayBuffer, JSCell*, (VM* vmPointer, Struc
         if (auto* arrayBuffer = dynamicDowncast<JSArrayBuffer>(firstValue)) \
             isResizableOrGrowableShared = arrayBuffer->isResizableOrGrowableShared(); \
         Structure* structure = globalObject->typedArrayStructure(Type##type, isResizableOrGrowableShared); \
+        if (threadsEnabled() && isJSArray(firstValue)) [[unlikely]] \
+            OPERATION_RETURN(scope, reinterpret_cast<char*>(tryConstructGenericTypedArrayViewFromArrayWithThreads<JS##type##Array>(globalObject, structure, asArray(firstValue)))); \
         OPERATION_RETURN(scope, reinterpret_cast<char*>(operationConstructGenericTypedArrayViewWithOneArgumentImpl<JS##type##Array>(globalObject, structure, firstValue))); \
     } \
 
@@ -3441,6 +3458,7 @@ JSC_DEFINE_JIT_OPERATION(operationEnsureInt32, Butterfly*, (VM* vmPointer, JSCel
     if (!cell->isObject())
         OPERATION_RETURN(scope, nullptr);
 
+    CellLocker threadLocker { cell };
     auto* result = reinterpret_cast<Butterfly*>(asObject(cell)->tryMakeWritableInt32(vm).data());
     ASSERT((!isCopyOnWrite(asObject(cell)->indexingMode()) && hasInt32(cell->indexingMode())) || !result);
     OPERATION_RETURN(scope, result);
@@ -3457,6 +3475,7 @@ JSC_DEFINE_JIT_OPERATION(operationEnsureDouble, Butterfly*, (VM* vmPointer, JSCe
         OPERATION_RETURN(scope, nullptr);
 
     ASSERT(Options::allowDoubleShape());
+    CellLocker threadLocker { cell };
     auto* result = reinterpret_cast<Butterfly*>(asObject(cell)->tryMakeWritableDouble(vm).data());
     ASSERT((!isCopyOnWrite(asObject(cell)->indexingMode()) && hasDouble(cell->indexingMode())) || !result);
     OPERATION_RETURN(scope, result);
@@ -3472,6 +3491,7 @@ JSC_DEFINE_JIT_OPERATION(operationEnsureContiguous, Butterfly*, (VM* vmPointer, 
     if (!cell->isObject())
         OPERATION_RETURN(scope, nullptr);
     
+    CellLocker threadLocker { cell };
     auto* result = reinterpret_cast<Butterfly*>(asObject(cell)->tryMakeWritableContiguous(vm).data());
     ASSERT((!isCopyOnWrite(asObject(cell)->indexingMode()) && hasContiguous(cell->indexingMode())) || !result);
     OPERATION_RETURN(scope, result);
@@ -3487,6 +3507,7 @@ JSC_DEFINE_JIT_OPERATION(operationEnsureArrayStorage, Butterfly*, (VM* vmPointer
     if (!cell->isObject())
         OPERATION_RETURN(scope, nullptr);
 
+    CellLocker threadLocker { cell };
     auto* result = reinterpret_cast<Butterfly*>(asObject(cell)->ensureArrayStorage(vm));
     ASSERT((!isCopyOnWrite(asObject(cell)->indexingMode()) && hasAnyArrayStorage(cell->indexingMode())) || !result);
     OPERATION_RETURN(scope, result);
@@ -3927,6 +3948,7 @@ JSC_DEFINE_JIT_OPERATION(operationStringReplaceStringGeneric, JSString*, (JSGlob
 
 JSC_DEFINE_JIT_OPERATION(operationStringSubstr, JSCell*, (JSGlobalObject* globalObject, JSCell* cell, int32_t from, int32_t span))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -4148,6 +4170,7 @@ JSC_DEFINE_JIT_OPERATION(operationStringIndexOf, UCPUStrictInt32, (JSGlobalObjec
 
 JSC_DEFINE_JIT_OPERATION(operationStringIndexOfWithOneChar, UCPUStrictInt32, (JSGlobalObject* globalObject, JSString* base, int32_t character))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -4957,7 +4980,7 @@ JSC_DEFINE_JIT_OPERATION(operationNewSymbolWithStringDescription, Symbol*, (JSGl
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto value = description->value(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
-    OPERATION_RETURN(scope, Symbol::createWithDescription(vm, value->get(), description));
+    OPERATION_RETURN(scope, Symbol::createWithDescription(vm, *value->get(), description));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationNewSymbolWithDescription, Symbol*, (JSGlobalObject* globalObject, EncodedJSValue encodedDescription))
@@ -4977,7 +5000,7 @@ JSC_DEFINE_JIT_OPERATION(operationNewSymbolWithDescription, Symbol*, (JSGlobalOb
     auto value = string->value(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
 
-    OPERATION_RETURN(scope, Symbol::createWithDescription(vm, value->get(), string));
+    OPERATION_RETURN(scope, Symbol::createWithDescription(vm, *value->get(), string));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationSymbolToString, JSString*, (JSGlobalObject* globalObject, Symbol* symbol))
@@ -5224,6 +5247,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompareHeapBigIntEq, uintptr_t, (JSCe
 
 JSC_DEFINE_JIT_OPERATION(operationCompareStringLess, uintptr_t, (JSGlobalObject* globalObject, JSString* a, JSString* b))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -5237,6 +5261,7 @@ JSC_DEFINE_JIT_OPERATION(operationCompareStringLess, uintptr_t, (JSGlobalObject*
 
 JSC_DEFINE_JIT_OPERATION(operationCompareStringLessEq, uintptr_t, (JSGlobalObject* globalObject, JSString* a, JSString* b))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -5250,6 +5275,7 @@ JSC_DEFINE_JIT_OPERATION(operationCompareStringLessEq, uintptr_t, (JSGlobalObjec
 
 JSC_DEFINE_JIT_OPERATION(operationCompareStringGreater, uintptr_t, (JSGlobalObject* globalObject, JSString* a, JSString* b))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -5263,6 +5289,7 @@ JSC_DEFINE_JIT_OPERATION(operationCompareStringGreater, uintptr_t, (JSGlobalObje
 
 JSC_DEFINE_JIT_OPERATION(operationCompareStringGreaterEq, uintptr_t, (JSGlobalObject* globalObject, JSString* a, JSString* b))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -5279,6 +5306,11 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationNotifyWrite, void, (VM* vmPointer, In
     VM& vm = *vmPointer;
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
+    if (threadsEnabled()) [[unlikely]] {
+        // The store comes after this.
+        set->invalidate(vm, StringFireDetail("Executed NotifyWrite"));
+        return;
+    }
     set->touch(vm, "Executed NotifyWrite");
 }
 
@@ -5305,6 +5337,7 @@ JSC_DEFINE_JIT_OPERATION(operationSizeOfVarargs, UCPUStrictInt32, (JSGlobalObjec
 
 JSC_DEFINE_JIT_OPERATION(operationHasOwnProperty, size_t, (JSGlobalObject* globalObject, JSObject* thisObject, EncodedJSValue encodedKey))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -6064,18 +6097,14 @@ JSC_DEFINE_JIT_OPERATION(operationCreateImmutableButterfly, JSCell*, (JSGlobalOb
     OPERATION_RETURN(scope, nullptr);
 }
 
-JSC_DEFINE_JIT_OPERATION(operationSpreadGeneric, JSCell*, (JSGlobalObject* globalObject, JSCell* iterable))
+static ALWAYS_INLINE JSCell* spreadGenericImpl(JSGlobalObject* globalObject, VM& vm, JSCell* iterable)
 {
-    VM& vm = globalObject->vm();
-    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
-    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
-
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     auto* result = CommonSlowPaths::trySpreadFast(globalObject, iterable);
-    OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
+    RETURN_IF_EXCEPTION(scope, nullptr);
     if (result)
-        OPERATION_RETURN(scope, result);
+        return result;
 
     // FIXME: we can probably make this path faster by having our caller JS code call directly into
     // the iteration protocol builtin: https://bugs.webkit.org/show_bug.cgi?id=164520
@@ -6090,11 +6119,35 @@ JSC_DEFINE_JIT_OPERATION(operationSpreadGeneric, JSCell*, (JSGlobalObject* globa
             JSValue::encode(iterable),
         });
         JSValue arrayResult = call(globalObject, iterationFunction, callData, jsNull(), ArgList { arguments.data(), arguments.size() });
-        OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
+        RETURN_IF_EXCEPTION(scope, nullptr);
         array = uncheckedDowncast<JSArray>(arrayResult);
     }
 
-    OPERATION_RETURN(scope, JSCellButterfly::createFromArray(globalObject, vm, array));
+    RELEASE_AND_RETURN(scope, JSCellButterfly::createFromArray(globalObject, vm, array));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationSpreadGeneric, JSCell*, (JSGlobalObject* globalObject, JSCell* iterable))
+{
+    assumeThreadsEnabledIs<false>();
+    VM& vm = globalObject->vm();
+    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
+    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    OPERATION_RETURN(scope, spreadGenericImpl(globalObject, vm, iterable));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationSpreadWithThreads, JSCell*, (JSGlobalObject* globalObject, JSCell* iterable))
+{
+    assumeThreadsEnabledIs<true>();
+    VM& vm = globalObject->vm();
+    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
+    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (JSCell* result = trySpreadShortArray(globalObject, vm, iterable))
+        OPERATION_RETURN(scope, result);
+    OPERATION_RETURN(scope, spreadGenericImpl(globalObject, vm, iterable));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationSpreadSet, JSCell*, (JSGlobalObject* globalObject, JSCell* cell))
@@ -6234,6 +6287,7 @@ JSC_DEFINE_JIT_OPERATION(operationGetDynamicVar, EncodedJSValue, (JSGlobalObject
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     Identifier ident = Identifier::fromUid(vm, impl);
+    SharedCellLocker threadLocker { jsScope };
     OPERATION_RETURN(scope, JSValue::encode(CommonSlowPaths::getPropertySlotForGetFromScope(globalObject, jsScope, ident, [&] (bool found, PropertySlot& slot) -> JSValue {
         if (!found) {
             if (CommonSlowPaths::shouldThrowForMissingVariable(jsScope, GetPutInfo(getPutInfoBits)))
@@ -6261,6 +6315,7 @@ ALWAYS_INLINE static void putDynamicVar(JSGlobalObject* globalObject, VM& vm, JS
 
     const Identifier& ident = Identifier::fromUid(vm, impl);
     GetPutInfo getPutInfo(getPutInfoBits);
+    CellLocker threadLocker { scope };
     bool hasProperty = scope->hasProperty(globalObject, ident);
     RETURN_IF_EXCEPTION(throwScope, void());
     if (hasProperty
@@ -6318,6 +6373,7 @@ JSC_DEFINE_JIT_OPERATION(operationNormalizeMapKeyHeapBigInt, EncodedJSValue, (VM
 
 JSC_DEFINE_JIT_OPERATION(operationMapHash, UCPUStrictInt32, (JSGlobalObject* globalObject, EncodedJSValue input))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -6338,6 +6394,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationMapHashHeapBigInt, UCPUStrictInt32, (
 
 JSC_DEFINE_JIT_OPERATION(operationMapGet, JSValue*, (JSGlobalObject* globalObject, JSCell* cell, EncodedJSValue key, int32_t hash))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -6348,6 +6405,7 @@ JSC_DEFINE_JIT_OPERATION(operationMapGet, JSValue*, (JSGlobalObject* globalObjec
 }
 JSC_DEFINE_JIT_OPERATION(operationSetGet, JSValue*, (JSGlobalObject* globalObject, JSCell* cell, EncodedJSValue key, int32_t hash))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -6446,8 +6504,10 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationSetIteratorNext, UGPRPair, (VM* vmPoi
     return makeUGPRPair(std::bit_cast<UCPURegister>(result.storage), static_cast<UCPURegister>(result.entry + 1));
 }
 
+// These four repeat the assertion of the table ahead of vm(), which then needs no test of its own.
 JSC_DEFINE_JIT_OPERATION(operationSetAdd, void, (JSGlobalObject* globalObject, JSCell* set, EncodedJSValue key, int32_t hash))
 {
+    RELEASE_ASSERT(!threadsEnabled());
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -6457,6 +6517,7 @@ JSC_DEFINE_JIT_OPERATION(operationSetAdd, void, (JSGlobalObject* globalObject, J
 }
 JSC_DEFINE_JIT_OPERATION(operationMapSet, void, (JSGlobalObject* globalObject, JSCell* map, EncodedJSValue key, EncodedJSValue value, int32_t hash))
 {
+    RELEASE_ASSERT(!threadsEnabled());
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -6467,6 +6528,7 @@ JSC_DEFINE_JIT_OPERATION(operationMapSet, void, (JSGlobalObject* globalObject, J
 
 JSC_DEFINE_JIT_OPERATION(operationSetDelete, size_t, (JSGlobalObject* globalObject, JSCell* set, EncodedJSValue key, int32_t hash))
 {
+    RELEASE_ASSERT(!threadsEnabled());
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -6476,6 +6538,7 @@ JSC_DEFINE_JIT_OPERATION(operationSetDelete, size_t, (JSGlobalObject* globalObje
 
 JSC_DEFINE_JIT_OPERATION(operationMapDelete, size_t, (JSGlobalObject* globalObject, JSCell* map, EncodedJSValue key, int32_t hash))
 {
+    RELEASE_ASSERT(!threadsEnabled());
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -6668,10 +6731,12 @@ JSC_DEFINE_JIT_OPERATION(operationLinkDirectCall, void, (DirectCallLinkInfo* cal
         OPERATION_RETURN_IF_EXCEPTION(scope);
 
         unsigned argumentStackSlots = callLinkInfo->maxArgumentCountIncludingThis();
-        if (argumentStackSlots < static_cast<size_t>(codeBlock->numParameters()))
-            codePtr = functionExecutable->entrypointFor(kind, ArityCheckMode::MustCheckArity);
-        else
-            codePtr = functionExecutable->entrypointFor(kind, ArityCheckMode::ArityCheckNotRequired);
+        auto arity = argumentStackSlots < static_cast<size_t>(codeBlock->numParameters()) ? ArityCheckMode::MustCheckArity : ArityCheckMode::ArityCheckNotRequired;
+        if (threadsEnabled()) [[unlikely]] {
+            codeBlock = codeBlock->ensureVersionFor(vm, jsScope);
+            codePtr = codeBlock->jitCode()->addressForCall(arity);
+        } else
+            codePtr = functionExecutable->entrypointFor(kind, arity);
     }
 
     linkDirectCall(*callLinkInfo, codeBlock, codePtr);
@@ -6684,6 +6749,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationTriggerReoptimizationNow, void, (Code
     // really be profitable.
     DeferGCForAWhile deferGC(codeBlock->vm());
 
+    CodeInvalidation::finish(codeBlock->vm());
     sanitizeStackForVM(codeBlock->vm());
 
     dataLogLnIf(Options::verboseOSR(), *codeBlock, ": Entered reoptimize");
@@ -6746,6 +6812,13 @@ static bool shouldTriggerFTLCompile(CodeBlock* codeBlock, JITCode* jitCode)
         dataLogLnIf(Options::verboseOSR(), "Choosing not to FTL-optimize ", *codeBlock, " yet.");
         return false;
     }
+
+    // A frame has gone on for long in code that its VM has left. It can only get further by way of an exit.
+    if (jitCode->common.shared && codeBlock->isJettisoned()) [[unlikely]] {
+        SharedCode::invalidate(*codeBlock, Profiler::JettisonDueToOSRExit, DontCountReoptimization);
+        jitCode->dontOptimizeAnytimeSoon(codeBlock);
+        return false;
+    }
     return true;
 }
 
@@ -6760,7 +6833,7 @@ static void triggerFTLReplacementCompile(VM& vm, CodeBlock* codeBlock, JITCode* 
     }
 
     JITWorklist::State worklistState = JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(
-        vm, JITCompilationKey(codeBlock->baselineVersion(), JITCompilationMode::FTL));
+        vm, JITCompilationKey(vm, codeBlock->baselineVersion(), JITCompilationMode::FTL));
 
     if (worklistState == JITWorklist::Compiling) {
         CODEBLOCK_LOG_EVENT(codeBlock, "delayFTLCompile", ("still compiling"));
@@ -6782,6 +6855,11 @@ static void triggerFTLReplacementCompile(VM& vm, CodeBlock* codeBlock, JITCode* 
         // This means that we finished compiling, but failed somehow; in that case the
         // thresholds will be set appropriately.
         dataLogLnIf(Options::verboseOSR(), "Code block ", *codeBlock, " was compiled but it doesn't have an optimized replacement.");
+        return;
+    }
+
+    if (SharedCode::adviceFor(*codeBlock->alternative(), JITCompilationMode::FTL, { }) == SharedCode::Advice::Wait) [[unlikely]] {
+        jitCode->optimizeAfterWarmUp(codeBlock);
         return;
     }
 
@@ -6812,6 +6890,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationTriggerTierUpNow, void, (VM* vmPointe
     }
     
     JITCode* jitCode = codeBlock->jitCode()->dfg();
+    OSREntryState& entryState = jitCode->entryStateOf(codeBlock);
     
     dataLogLnIf(Options::verboseOSR(), *codeBlock, ": Entered triggerTierUpNow with executeCounter = ", codeBlock->dfgJITData()->tierUpCounter());
 
@@ -6819,14 +6898,14 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationTriggerTierUpNow, void, (VM* vmPointe
         triggerFTLReplacementCompile(vm, codeBlock, jitCode);
 
     if (codeBlock->hasOptimizedReplacement()) {
-        if (jitCode->tierUpEntryTriggers.isEmpty()) {
+        if (entryState.tierUpEntryTriggers.isEmpty()) {
             CODEBLOCK_LOG_EVENT(codeBlock, "delayFTLCompile", ("replacement in place, delaying indefinitely"));
             // There is nothing more we can do, the only way this will be entered
             // is through the function entry point.
             jitCode->dontOptimizeAnytimeSoon(codeBlock);
             return;
         }
-        if (jitCode->osrEntryBlock() && jitCode->tierUpEntryTriggers.size() == 1) {
+        if (entryState.osrEntryBlock.get() && entryState.tierUpEntryTriggers.size() == 1) {
             CODEBLOCK_LOG_EVENT(codeBlock, "delayFTLCompile", ("trigger in place, delaying indefinitely"));
             // There is only one outer loop and its trigger must have been set
             // when the plan completed.
@@ -6844,13 +6923,14 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
 
     // Resolve any pending plan for OSR Enter on this function.
     JITWorklist::State worklistState = JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(
-        vm, JITCompilationKey(codeBlock->baselineVersion(), JITCompilationMode::FTLForOSREntry));
+        vm, JITCompilationKey(vm, codeBlock->baselineVersion(), JITCompilationMode::FTLForOSREntry));
 
     JITCode* jitCode = codeBlock->jitCode()->dfg();
+    OSREntryState& entryState = jitCode->entryStateOf(codeBlock);
     
     bool triggeredSlowPathToStartCompilation = false;
-    auto tierUpEntryTriggers = jitCode->tierUpEntryTriggers.find(originBytecodeIndex);
-    if (tierUpEntryTriggers != jitCode->tierUpEntryTriggers.end()) {
+    auto tierUpEntryTriggers = entryState.tierUpEntryTriggers.find(originBytecodeIndex);
+    if (tierUpEntryTriggers != entryState.tierUpEntryTriggers.end()) {
         switch (tierUpEntryTriggers->value) {
         case JITCode::TriggerReason::DontTrigger:
             // The trigger isn't set, we entered because the counter reached its
@@ -6860,6 +6940,12 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
         case JITCode::TriggerReason::CompilationDone:
             // The trigger was set because compilation completed. Don't unset it
             // so that further DFG executions OSR enter as well.
+            // With threads, a collection may have cancelled the plan since: see Plan::refersWeakly(). By now there can be code for another loop.
+            if (threadsEnabled() && worklistState == JITWorklist::NotKnown) [[unlikely]] {
+                CodeBlock* entryBlock = entryState.osrEntryBlock.get();
+                if (!entryBlock || entryBlock->jitCode()->ftlForOSREntry()->bytecodeIndex() != originBytecodeIndex)
+                    tierUpEntryTriggers->value = JITCode::TriggerReason::DontTrigger;
+            }
             break;
 
         case JITCode::TriggerReason::StartCompilation:
@@ -6879,18 +6965,16 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
     }
 
     auto failedOSREntry = [&] (JITCode* jitCode) {
-        CodeBlock* entryBlock = jitCode->osrEntryBlock();
+        CodeBlock* entryBlock = entryState.osrEntryBlock.get();
         if (!entryBlock) {
             CODEBLOCK_LOG_EVENT(codeBlock, "delayFTLCompile", ("OSR entry code is already invalidated"));
             codeBlock->baselineVersion()->countReoptimization();
             // clearOSREntryBlockAndResetThresholds is already called in FTL::prepareOSREntry and because of that,
-            // jitCode->osrEntryBlock() is nullptr.
+            // entryState.osrEntryBlock.get() is nullptr.
             return nullptr;
         }
 
-        FTL::ForOSREntryJITCode* entryCode = entryBlock->jitCode()->ftlForOSREntry();
-        entryCode->countEntryFailure();
-        if (entryCode->entryFailureCount() <
+        if (++entryState.entryFailureCount <
             Options::ftlOSREntryFailureCountForReoptimization()) {
             CODEBLOCK_LOG_EVENT(codeBlock, "delayFTLCompile", ("OSR entry failed"));
             jitCode->setOptimizationThresholdBasedOnCompilationResult(
@@ -6904,12 +6988,18 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
         return nullptr;
     };
 
+    // A call that enters the FTL in its loop comes by no other place that would ask again, if the request has found another plan under way.
+    if (threadsEnabled() && entryState.osrEntryBlock) [[unlikely]] {
+        if (codeBlock->codeType() == FunctionCode && codeBlock->replacement() == codeBlock && !codeBlock->baselineVersion()->m_didFailFTLCompilation)
+            triggerFTLReplacementCompile(vm, codeBlock, jitCode);
+    }
+
     // If we can OSR Enter, do it right away.
     if (canOSREnterHere) {
         auto iter = jitCode->bytecodeIndexToStreamIndex.find(originBytecodeIndex);
         if (iter != jitCode->bytecodeIndexToStreamIndex.end()) {
             unsigned streamIndex = iter->value;
-            if (CodeBlock* entryBlock = jitCode->osrEntryBlock()) {
+            if (CodeBlock* entryBlock = entryState.osrEntryBlock.get()) {
                 dataLogLnIf(Options::verboseOSR(), "OSR entry: From ", RawPointer(jitCode), " got entry block ", RawPointer(entryBlock));
                 // If FTL::prepareOSREntry returns address, we must perform OSR entry since it already set up environment for FTL.
                 ASSERT(canOSREnterHere);
@@ -6943,18 +7033,18 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
         if (!codeBlock->hasOptimizedReplacement())
             return nullptr;
 
-        if (jitCode->osrEntryRetry < Options::ftlOSREntryRetryThreshold()) {
+        if (entryState.osrEntryRetry < Options::ftlOSREntryRetryThreshold()) {
             CODEBLOCK_LOG_EVENT(codeBlock, "delayFTLCompile", ("avoiding OSR entry compile"));
-            jitCode->osrEntryRetry++;
+            entryState.osrEntryRetry++;
             return nullptr;
         }
     } else
         CODEBLOCK_LOG_EVENT(codeBlock, "delayFTLCompile", ("avoiding replacement compile"));
 
-    if (jitCode->osrEntryBlock()) {
-        if (jitCode->osrEntryRetry < Options::ftlOSREntryRetryThreshold()) {
+    if (entryState.osrEntryBlock.get()) {
+        if (entryState.osrEntryRetry < Options::ftlOSREntryRetryThreshold()) {
             CODEBLOCK_LOG_EVENT(codeBlock, "delayFTLCompile", ("OSR entry failed, OSR entry threshold not met"));
-            jitCode->osrEntryRetry++;
+            entryState.osrEntryRetry++;
             jitCode->setOptimizationThresholdBasedOnCompilationResult(
                 codeBlock, CompilationResult::CompilationDeferred);
             return nullptr;
@@ -6988,7 +7078,7 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
             for (auto iter = tierUpHierarchyEntry->value.rbegin(), end = tierUpHierarchyEntry->value.rend(); iter != end; ++iter) {
                 BytecodeIndex osrEntryCandidate = *iter;
 
-                if (jitCode->tierUpEntryTriggers.get(osrEntryCandidate) == JITCode::TriggerReason::StartCompilation) {
+                if (entryState.tierUpEntryTriggers.get(osrEntryCandidate) == JITCode::TriggerReason::StartCompilation) {
                     // This means that we already asked this loop to compile. If we've reached here, it
                     // means program control has not yet reached that loop. So it's taking too long to compile.
                     // So we move on to asking the inner loop of this loop to compile itself.
@@ -6998,7 +7088,7 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
                 // This is where we ask the outer to loop to immediately compile itself if program
                 // control reaches it.
                 dataLogLnIf(Options::verboseOSR(), "Inner-loop ", originBytecodeIndex, " in ", *codeBlock, " setting parent loop ", osrEntryCandidate, "'s trigger and backing off.");
-                jitCode->tierUpEntryTriggers.set(osrEntryCandidate, JITCode::TriggerReason::StartCompilation);
+                entryState.tierUpEntryTriggers.set(osrEntryCandidate, JITCode::TriggerReason::StartCompilation);
                 return true;
             }
 
@@ -7019,8 +7109,8 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
     // We aren't compiling and haven't compiled anything for OSR entry. So, try to compile
     // something.
 
-    auto triggerIterator = jitCode->tierUpEntryTriggers.find(originBytecodeIndex);
-    if (triggerIterator == jitCode->tierUpEntryTriggers.end()) {
+    auto triggerIterator = entryState.tierUpEntryTriggers.find(originBytecodeIndex);
+    if (triggerIterator == entryState.tierUpEntryTriggers.end() || SharedCode::adviceFor(*codeBlock->alternative(), JITCompilationMode::FTLForOSREntry, originBytecodeIndex) == SharedCode::Advice::Wait) {
         jitCode->setOptimizationThresholdBasedOnCompilationResult(codeBlock, CompilationResult::CompilationDeferred);
         return nullptr;
     }
@@ -7047,15 +7137,15 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
         return nullptr;
     }
     
-    CODEBLOCK_LOG_EVENT(jitCode->osrEntryBlock(), "osrEntry", ("at ", originBytecodeIndex));
+    CODEBLOCK_LOG_EVENT(entryState.osrEntryBlock.get(), "osrEntry", ("at ", originBytecodeIndex));
     // It's possible that the for-entry compile already succeeded. In that case OSR
     // entry will succeed unless we ran out of stack. It's not clear what we should do.
     // We signal to try again after a while if that happens.
-    dataLogLnIf(Options::verboseOSR(), "Immediate OSR entry: From ", RawPointer(jitCode), " got entry block ", RawPointer(jitCode->osrEntryBlock()));
+    dataLogLnIf(Options::verboseOSR(), "Immediate OSR entry: From ", RawPointer(jitCode), " got entry block ", RawPointer(entryState.osrEntryBlock.get()));
 
     // If FTL::prepareOSREntry returns address, we must perform OSR entry since it already set up environment for FTL.
     ASSERT(canOSREnterHere);
-    void* address = FTL::prepareOSREntry(vm, callFrame, codeBlock, jitCode->osrEntryBlock(), originBytecodeIndex, streamIndex);
+    void* address = FTL::prepareOSREntry(vm, callFrame, codeBlock, entryState.osrEntryBlock.get(), originBytecodeIndex, streamIndex);
     if (!address)
         return failedOSREntry(jitCode);
     return tagCodePtrWithStackPointerForJITCall(untagCodePtr<char*, JSEntryPtrTag>(address), callFrame);

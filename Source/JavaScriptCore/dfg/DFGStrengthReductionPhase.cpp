@@ -35,6 +35,7 @@
 #include "DFGInsertionSet.h"
 #include "DFGJITCode.h"
 #include "DFGPhase.h"
+#include "DFGSharedBuiltins.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "FFIDFG.h"
 #endif
@@ -68,6 +69,9 @@ public:
     {
         ASSERT(m_graph.m_fixpointState == FixpointNotConverged);
         
+        auto originOfFold = [this] { return m_node->origin.semantic; };
+        DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
+
         m_changed = false;
         
         for (BlockIndex blockIndex = m_graph.numBlocks(); blockIndex--;) {
@@ -901,7 +905,7 @@ private:
                         break;
                     }
                     m_graph.watchpoints().addLazily(globalObject->regExpRecompiledWatchpointSet());
-                    regExp = regExpObject->regExp();
+                    regExp = regExpObject->storedRegExp();
                     regExpRealm = globalObject;
                     regExpObjectNodeIsConstant = true;
                 } else if (regExpObjectNode->op() == NewRegExp) {
@@ -920,6 +924,10 @@ private:
             } else
                 regExp = m_node->castOperand<RegExp*>();
 
+            regExp = regExp->existingFor(vm());
+            if (!regExp)
+                break;
+
             if (m_node->op() == RegExpMatchFast) {
                 if (regExp->global()) {
                     if (regExp->sticky())
@@ -929,12 +937,14 @@ private:
                     NodeOrigin origin = m_node->origin;
                     m_insertionSet.insertNode(
                         m_nodeIndex, SpecNone, Check, origin, m_node->children.justChecks());
-                    m_insertionSet.insertNode(
-                        m_nodeIndex, SpecNone, SetRegExpObjectLastIndex, origin,
-                        OpInfo(false),
-                        Edge(regExpObjectNode, RegExpObjectUse),
-                        m_insertionSet.insertConstantForUse(
-                            m_nodeIndex, origin, jsNumber(0), UntypedUse));
+                    if (!regExpObjectNode->isRegExpForOneSearch()) {
+                        m_insertionSet.insertNode(
+                            m_nodeIndex, SpecNone, SetRegExpObjectLastIndex, origin,
+                            OpInfo(false),
+                            Edge(regExpObjectNode, RegExpObjectUse),
+                            m_insertionSet.insertConstantForUse(
+                                m_nodeIndex, origin, jsNumber(0), UntypedUse));
+                    }
                     origin = origin.withInvalidExit();
                     m_node->convertToRegExpMatchFastGlobalWithoutChecks(m_graph.freeze(regExp));
                     m_node->origin = origin;
@@ -954,7 +964,7 @@ private:
             auto insertLastIndexTypeCheckIfNecessary = [&](NodeOrigin origin) {
                 if (needLastIndexTypeCheck) {
                     ASSERT(m_node->op() != RegExpExecNonGlobalOrSticky);
-                    Node* lastIndex = m_insertionSet.insertNode(m_nodeIndex, SpecNone, GetRegExpObjectLastIndex, origin, Edge(regExpObjectNode, RegExpObjectUse));
+                    Node* lastIndex = m_insertionSet.insertNode(m_nodeIndex, SpecNone, GetRegExpObjectLastIndex, origin, OpInfo(m_graph.usesThreads()), Edge(regExpObjectNode, RegExpObjectUse));
                     m_insertionSet.insertNode(m_nodeIndex, SpecNone, Check, origin, Edge(lastIndex, Int32Use));
                 }
             };
@@ -970,7 +980,8 @@ private:
                 for (unsigned otherNodeIndex = m_nodeIndex; otherNodeIndex--;) {
                     Node* otherNode = m_block->at(otherNodeIndex);
                     if (otherNode == regExpObjectNode) {
-                        if (regExpObjectNodeIsConstant)
+                        // With threads a new one may have been published since.
+                        if (regExpObjectNodeIsConstant || m_graph.usesThreads())
                             break;
                         // NewRegExp's child1 is the initial lastIndex. Bytecode emits it as 0, but
                         // ObjectAllocationSinking materializes it with the tracked lastIndex value.
@@ -1013,7 +1024,7 @@ private:
                     }
 
                     if (RegExpObject* object = regExpObjectNode->dynamicCastConstant<RegExpObject*>()) {
-                        if (!object->getLastIndex().isInt32()) {
+                        if (!object->storedLastIndex().isInt32()) {
                             dataLogLnIf(verbose, "Giving up because the constant RegExpObject's lastIndex is not Int32 already.");
                             break;
                         }
@@ -1027,6 +1038,10 @@ private:
                 lastIndex = 0;
 
             auto foldToConstant = [&] {
+                // RecordRegExpCachedResult writes to the realm.
+                if (threadsEnabled())
+                    return false;
+
                 Node* stringNode = nullptr;
                 if (m_node->op() == RegExpExecNonGlobalOrSticky)
                     stringNode = m_node->child2().node();
@@ -1351,6 +1366,10 @@ private:
         case StringReplace:
         case StringReplaceAll:
         case StringReplaceRegExp: {
+            // No match is folded with threads.
+            if (threadsEnabled())
+                break;
+
             Node* stringNode = m_node->child1().node();
             String string = stringNode->tryGetString();
             if (!string)
@@ -1374,7 +1393,7 @@ private:
                     break;
                 }
                 m_graph.watchpoints().addLazily(globalObject->regExpRecompiledWatchpointSet());
-                regExp = regExpObject->regExp();
+                regExp = regExpObject->storedRegExp();
             } else if (regExpObjectNode->op() == NewRegExp) {
                 JSGlobalObject* globalObject = m_graph.globalObjectFor(regExpObjectNode->origin.semantic);
                 if (m_graph.m_plan.isUnlinked() && globalObject != m_graph.globalObjectFor(m_node->origin.semantic)) {
@@ -1391,6 +1410,10 @@ private:
                 dataLogLnIf(verbose, "Giving up because the regexp is unknown.");
                 break;
             }
+
+            regExp = regExp->existingFor(vm());
+            if (!regExp)
+                break;
 
             if (regExp->sticky() && !regExp->global()) {
                 dataLogLnIf(verbose, "Giving up because a sticky non-global RegExp depends on and updates lastIndex.");
@@ -1744,7 +1767,7 @@ private:
             Edge& baseEdge = m_graph.child(m_node, 0);
             Edge& keyEdge = m_graph.child(m_node, 1);
             if ((baseEdge.useKind() == ObjectUse || (m_node->op() == GetByValMegamorphic && baseEdge.useKind() == CellUse)) && m_node->arrayMode().type() == Array::Generic) {
-                if (keyEdge->op() == MakeRope) {
+                if (keyEdge->op() == MakeRope && (!threadsEnabled() || isShortlyBeforeInBlock(keyEdge.node()))) {
                     keyEdge->setOp(MakeAtomString);
                     m_changed = true;
                 }
@@ -1761,7 +1784,7 @@ private:
             switch (m_node->arrayMode().modeForPut().type()) {
             case Array::Generic: {
                 if (baseEdge.useKind() == CellUse || baseEdge.useKind() == KnownCellUse) {
-                    if (keyEdge->op() == MakeRope) {
+                    if (keyEdge->op() == MakeRope && (!threadsEnabled() || isShortlyBeforeInBlock(keyEdge.node()))) {
                         keyEdge->setOp(MakeAtomString);
                         m_changed = true;
                     }
@@ -1842,7 +1865,7 @@ private:
             Edge& baseEdge = m_graph.child(m_node, 0);
             Edge& keyEdge = m_graph.child(m_node, 1);
             if (baseEdge.useKind() == CellUse) {
-                if (keyEdge->op() == MakeRope) {
+                if (keyEdge->op() == MakeRope && (!threadsEnabled() || isShortlyBeforeInBlock(keyEdge.node()))) {
                     keyEdge->setOp(MakeAtomString);
                     m_changed = true;
                 }
@@ -1852,7 +1875,7 @@ private:
 
         case HasOwnProperty: {
             Edge& keyEdge = m_graph.child(m_node, 1);
-            if (keyEdge->op() == MakeRope) {
+            if (keyEdge->op() == MakeRope && (!threadsEnabled() || isShortlyBeforeInBlock(keyEdge.node()))) {
                 keyEdge->setOp(MakeAtomString);
                 m_changed = true;
             }
@@ -1982,6 +2005,9 @@ private:
                 break;
 
 #if ENABLE(WEBASSEMBLY)
+            if (SharedBuiltins::prefersCallCache(function))
+                break;
+
             // FIXME: Support wasm IC.
             // DirectCall to wasm function has suboptimal implementation. We avoid using DirectCall if we know that function is a wasm function.
             // https://bugs.webkit.org/show_bug.cgi?id=220339
@@ -2256,6 +2282,17 @@ private:
         return m_insertionSet.insertNode(
             m_nodeIndex, value.speculatedType(), LazyJSConstant, origin,
             OpInfo(m_graph.m_lazyJSValues.add(value)));
+    }
+
+    // Then the current node runs whenever that one does.
+    bool isShortlyBeforeInBlock(Node* node)
+    {
+        constexpr unsigned maxDistance = 100;
+        for (unsigned distance = 1; distance <= std::min(m_nodeIndex, maxDistance); ++distance) {
+            if (m_block->at(m_nodeIndex - distance) == node)
+                return true;
+        }
+        return false;
     }
 
     void convertToLazyJSValue(Node* node, LazyJSValue value)

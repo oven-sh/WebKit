@@ -32,6 +32,8 @@
 #include "DFGJITCode.h"
 #include "InlineCacheCompiler.h"
 #include "Repatch.h"
+#include "RepatchWithThreads.h"
+#include "VMGroup.h"
 
 namespace JSC {
 
@@ -168,6 +170,16 @@ AccessGenerationResult PropertyInlineCache::addAccessCase(const GCSafeConcurrent
     if (!accessCase)
         return AccessGenerationResult::GaveUp;
 
+    if (threadsEnabled()) [[unlikely]] {
+        // This stands in for the watchpoints.
+        if (!std::ranges::all_of(listedAccessCases(locker), &AccessCase::couldStillSucceed))
+            reset(locker, codeBlock);
+        if ((isFullWithThreads && !megamorphicTableWithThreads(vm, accessCase->type())) || accessCaseWithThreads(accessCase->type()) == AccessCaseWithThreads::Generic) {
+            tookSlowPath = true;
+            return AccessGenerationResult::MadeNoChanges;
+        }
+    }
+
     AccessGenerationResult result = ([&](Ref<AccessCase>&& accessCaseMoveIn) -> AccessGenerationResult {
         const Ref accessCase = WTF::move(accessCaseMoveIn);
         dataLogLnIf(PropertyInlineCacheInternal::verbose, "Adding access case: ", accessCase);
@@ -258,6 +270,26 @@ AccessGenerationResult PropertyInlineCache::addAccessCase(const GCSafeConcurrent
         repatchingIC.bufferingCountdown = Options::repatchBufferingCountdown();
         return result;
     })(accessCase.releaseNonNull());
+    if (threadsEnabled()) [[unlikely]] {
+        // If the pool is full, the next case may still find its code there.
+        if (result.gaveUp()) {
+            tookSlowPath = true;
+            constexpr unsigned handlersPerAttempt = 64;
+            vm.groupMember()->handlersNotToCompile = handlersPerAttempt;
+        }
+        if (result.generatedSomeCode())
+            isFullWithThreads = result.generatedFinalCode() || (result.generatedMegamorphicCode() && accessType == AccessType::InstanceOf);
+        if (isMegamorphicWithThreads && result.generatedSomeCode() && !result.generatedMegamorphicCode()) {
+            // The megamorphic handler stays first, and does not count as a case.
+            isFullWithThreads = listedAccessCases(locker).size() >= Options::maxAccessVariantListSize();
+            result.handler()->setNext(m_handler->next());
+            m_handler->setNext(result.handler());
+            result.handler()->addOwner(codeBlock);
+            vm.writeBarrier(codeBlock);
+            return result;
+        }
+        isMegamorphicWithThreads |= result.generatedMegamorphicCode();
+    }
     if (result.generatedSomeCode()) {
         if (is<HandlerPropertyInlineCache>(*this))
             prependHandler(codeBlock, Ref { *result.handler() }, result.generatedMegamorphicCode());
@@ -285,6 +317,14 @@ NEVER_INLINE void PropertyInlineCache::reset(const ConcurrentJSLockerBase& locke
     // This can be called from GC destructor calls, so we don't try to do a full dump
     // of the CodeBlock.
     dataLogLnIf(Options::verboseOSR(), "Clearing structure cache (kind ", static_cast<int>(accessType), ") in ", RawPointer(codeBlock), ".");
+
+    if (threadsEnabled()) [[unlikely]] {
+        isFullWithThreads = false;
+        isMegamorphicWithThreads = false;
+        resetStubAsJumpInAccess(codeBlock);
+        deref();
+        return setCacheType(locker, CacheType::Unset);
+    }
 
     switch (accessType) {
     case AccessType::GetById:
@@ -573,7 +613,7 @@ PropertyInlineCacheSummary PropertyInlineCache::summary(const ConcurrentJSLocker
             break;
         }
     }
-    if (list.size() == 1) {
+    if (list.size() == 1 && !isMegamorphicWithThreads) {
         switch (list.at(0)->type()) {
         case AccessCase::LoadMegamorphic:
         case AccessCase::IndexedMegamorphicLoad:
@@ -624,6 +664,9 @@ ALWAYS_INLINE void PropertyInlineCache::setCacheType(const ConcurrentJSLockerBas
 
 NODELETE static CodePtr<OperationPtrTag> slowOperationFromUnlinkedPropertyInlineCache(const UnlinkedPropertyInlineCache& unlinkedPropertyCache)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return slowOperationWithThreads(unlinkedPropertyCache.accessType).retagged<OperationPtrTag>();
+
     switch (unlinkedPropertyCache.accessType) {
     case AccessType::DeleteByValStrict:
         return operationDeleteByValStrictOptimize;
@@ -693,7 +736,11 @@ PropertyInlineCache::Registers PropertyInlineCache::registers() const
 {
     if (auto* repatching = dynamicDowncast<RepatchingPropertyInlineCache>(*this))
         return repatching->m_registers;
+    return registersOfHandlers(accessType);
+}
 
+PropertyInlineCache::Registers PropertyInlineCache::registersOfHandlers(AccessType accessType)
+{
     Registers registers;
     switch (accessType) {
     case AccessType::DeleteByValStrict:
@@ -864,7 +911,10 @@ void HandlerPropertyInlineCache::setInlinedHandler(CodeBlock* codeBlock, Ref<Inl
     case CacheType::GetByIdPrototype: {
         m_inlineAccessBaseStructureID.set(vm, codeBlock, m_inlinedHandler->structureID().decode());
         m_byIdSelfEncodedOffset = m_inlinedHandler->encodedOffset();
-        m_inlineHolder = m_inlinedHandler->holder();
+        if (threadsEnabled()) [[unlikely]]
+            m_inlinePrototypeWithThreads = &m_inlinedHandler->accessCase()->polyProtoAccessChain()->knownPrototypes().first();
+        else
+            m_inlineHolder = m_inlinedHandler->holder();
         break;
     }
     case CacheType::PutByIdReplace: {
@@ -879,6 +929,7 @@ void HandlerPropertyInlineCache::setInlinedHandler(CodeBlock* codeBlock, Ref<Inl
     }
     case CacheType::ArrayLength:
     case CacheType::StringLength:
+    case CacheType::MegamorphicWithThreads:
     case CacheType::Unset:
     case CacheType::Stub:
         RELEASE_ASSERT_NOT_REACHED();

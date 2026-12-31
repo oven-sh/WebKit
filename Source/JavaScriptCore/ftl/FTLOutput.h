@@ -131,6 +131,8 @@ public:
     LValue constIntPtr(T* value)
     {
         static_assert(!std::derived_from<T, HeapCell>, "To use a GC pointer, the graph must be aware of it. Use gcPointer instead and make sure the graph is aware of this reference.");
+        if (m_emitsSharedCode) [[unlikely]]
+            return pointerInSharedCode(std::bit_cast<void*>(value), std::is_same_v<T, LocalAllocator>);
         if constexpr (sizeof(void*) == 8)
             return constInt64(std::bit_cast<intptr_t>(value));
         else
@@ -145,6 +147,8 @@ public:
             return constInt32(static_cast<intptr_t>(value));
     }
     LValue constInt64(int64_t value);
+    // What constIntPtr() was given for it, even if that is relative to the VM.
+    std::optional<intptr_t> knownPointer(LValue);
     LValue constDouble(double value);
 
     LValue phi(LType);
@@ -501,6 +505,11 @@ public:
     double m_frequency { 1 };
 
 private:
+    LValue pointerInSharedCode(void*, bool isAllocator);
+
+    const bool m_emitsSharedCode { threadsEnabled() && SharedCodeScope::vm() };
+    HashMap<LValue, intptr_t> m_relativePointers;
+
     struct BlockLink {
         LBasicBlock block { nullptr };
         unsigned previous { 0 };

@@ -243,6 +243,11 @@ void ModuleEmitter::generateHasNameInMock(const ValueContext& value)
     defineTest(value, callOperation<Condition>(value, RuntimeOperation::HasNameInMock, { in<Boxed>(value->wordOperand()), identifierNumber(value->key()), word32(value->outsideCycles()) }));
 }
 
+void ModuleEmitter::generateInstantiateModules(const ValueContext& value)
+{
+    callVoidOperation(value, RuntimeOperation::InstantiateModules, { in<Boxed>(value->instantiationOperand()) });
+}
+
 void ModuleEmitter::generateCountExecution(const ValueContext& value)
 {
     Operand arguments[] { moduleIndex(value->module()), numberOf(m_mentions.add(NumberSpace::String, value->description())), word32(static_cast<int32_t>(value->counter())) };
@@ -341,7 +346,8 @@ void ModuleEmitter::generateEnterBodyThatRunsOnce(const ValueContext& value)
 void ModuleEmitter::generateEvaluateRequiredModule(const ValueContext& value)
 {
     ModuleID module = value->module();
-    mentionRequireEdge(value);
+    if (!ModuleEvaluationPlan::hasStartInRunTime(m_program, module))
+        mentionRequireEdge(value);
     auto askRunTime = [&](const CallOptions& options) {
         callOperation<Boxed>(value, RuntimeOperation::RequireModule, { moduleIndex(module), moduleIndex(ModuleID()) }, options);
     };

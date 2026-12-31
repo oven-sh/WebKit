@@ -32,12 +32,15 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 #include "ArithProfile.h"
 #include "ArrayConstructor.h"
+#include "ArrayPrototypeInlines.h"
 #include "BytecodeOperandsForCheckpoint.h"
 #include "CacheableIdentifierInlines.h"
 #include "CodeBlockInlines.h"
+#include "CodeInvalidation.h"
 #include "CommonSlowPathsInlines.h"
 #include "DFGDriver.h"
 #include "DFGOSREntry.h"
+#include "DFGSharedCode.h"
 #include "DFGThunks.h"
 #include "Debugger.h"
 #include "EnsureStillAliveHere.h"
@@ -86,8 +89,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "PropertyNameInlines.h"
 #include "RegExpObjectInlines.h"
 #include "RepatchInlines.h"
+#include "RepatchWithThreads.h"
 #include "ShadowChicken.h"
 #include "SuperSampler.h"
+#include "ThreadCarrier.h"
 #include "ThunkGenerators.h"
 #include "TypeProfilerLog.h"
 #include "VMEntryScopeInlines.h"
@@ -105,6 +110,7 @@ ALWAYS_INLINE ICSlowPathCallFrameTracer::ICSlowPathCallFrameTracer(VM& vm, CallF
     : m_vm(vm)
 #endif
 {
+    assumeThreadsEnabledIs<false>(); // See slowOperationWithThreads().
     UNUSED_PARAM(vm);
     UNUSED_PARAM(callFrame);
     ASSERT(callFrame);
@@ -1359,6 +1365,7 @@ JSC_DEFINE_JIT_OPERATION(operationPutByIdSloppyMegamorphicGeneric, void, (JSGlob
 
 JSC_DEFINE_JIT_OPERATION(operationPutByMegamorphicReallocating, void, (VM* vmPointer, JSObject* baseObject, EncodedJSValue encodedValue, const MegamorphicCache::StoreEntry* entry))
 {
+    assumeThreadsEnabledIs<false>();
     constexpr bool verbose = false;
     VM& vm = *vmPointer;
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
@@ -1801,6 +1808,18 @@ static void directPutByVal(JSGlobalObject* globalObject, JSObject* baseObject, J
     CommonSlowPaths::putDirectWithReify(vm, globalObject, baseObject, property, value, slot);
 }
 
+void putByValWithThreads(JSGlobalObject* globalObject, JSValue base, JSValue key, JSValue value, ArrayProfile* profile, ECMAMode ecmaMode, bool isDirect)
+{
+    assumeThreadsEnabledIs<true>();
+    if (!isDirect)
+        return putByVal(globalObject, base, key, value, profile, ecmaMode);
+
+    RELEASE_ASSERT(base.isObject());
+    // The profile is filled in from the butterfly.
+    CellLocker locker { profile && key.isNumber() ? base.asCell() : nullptr };
+    directPutByVal(globalObject, asObject(base), key, value, profile, ecmaMode);
+}
+
 enum class OptimizationResult {
     NotOptimized,
     SeenOnce,
@@ -2009,7 +2028,7 @@ JSC_DEFINE_JIT_OPERATION(operationPutByValStrictGeneric, void, (JSGlobalObject* 
     JSValue subscript = JSValue::decode(encodedSubscript);
     JSValue value = JSValue::decode(encodedValue);
 
-    putByVal(globalObject, baseValue, subscript, value, nullptr, ECMAMode::strict());
+    JSC_CALL_WITH_COPY_FOR_THREADS(putByVal, globalObject, baseValue, subscript, value, nullptr, ECMAMode::strict());
 
     LOG_IC((ICEvent::OperationPutByValStrictGeneric, baseValue.classInfoOrNull()));
 
@@ -2138,6 +2157,7 @@ JSC_DEFINE_JIT_OPERATION(operationPutByValStrictMegamorphic, void, (EncodedJSVal
 
 JSC_DEFINE_JIT_OPERATION(operationPutByValStrictMegamorphicGeneric, void, (JSGlobalObject* globalObject, EncodedJSValue encodedBaseValue, EncodedJSValue encodedSubscript, EncodedJSValue encodedValue))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -2169,6 +2189,7 @@ JSC_DEFINE_JIT_OPERATION(operationPutByValSloppyMegamorphic, void, (EncodedJSVal
 
 JSC_DEFINE_JIT_OPERATION(operationPutByValSloppyMegamorphicGeneric, void, (JSGlobalObject* globalObject, EncodedJSValue encodedBaseValue, EncodedJSValue encodedSubscript, EncodedJSValue encodedValue))
 {
+    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -2630,6 +2651,43 @@ JSC_DEFINE_JIT_OPERATION(operationUnlinkedCall, UCPURegister, (CallFrame* callee
     OPERATION_RETURN(scope, std::bit_cast<UCPURegister>(std::bit_cast<uintptr_t>(callTarget)));
 }
 
+enum class SwapsOperands : bool { No, Yes };
+
+// jsLess() and jsLessEq() in one, because each copy of those takes some kilobytes.
+static NEVER_INLINE bool compareWithThreads(JSGlobalObject* globalObject, JSValue left, JSValue right, JSBigInt::ComparisonMode mode, SwapsOperands swapsOperands)
+{
+    assumeThreadsEnabledIs<true>();
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    left = toPrimitivePreferNumber(globalObject, left);
+    RETURN_IF_EXCEPTION(scope, false);
+    right = toPrimitivePreferNumber(globalObject, right);
+    RETURN_IF_EXCEPTION(scope, false);
+    if (swapsOperands == SwapsOperands::Yes)
+        std::swap(left, right);
+
+    bool orEqual = mode == JSBigInt::ComparisonMode::LessThanOrEqual;
+    if (left.isString() && right.isString()) {
+        if (left == right)
+            return orEqual;
+        auto leftView = asString(left)->view(globalObject);
+        RETURN_IF_EXCEPTION(scope, false);
+        auto rightView = asString(right)->view(globalObject);
+        RETURN_IF_EXCEPTION(scope, false);
+        return orEqual ? !codePointCompareLessThan(rightView, leftView) : codePointCompareLessThan(leftView, rightView);
+    }
+
+    if (left.isBigInt() || right.isBigInt())
+        RELEASE_AND_RETURN(scope, bigIntCompare(globalObject, left, right, mode));
+
+    double leftNumber = left.toNumber(globalObject);
+    RETURN_IF_EXCEPTION(scope, false);
+    double rightNumber = right.toNumber(globalObject);
+    RETURN_IF_EXCEPTION(scope, false);
+    return orEqual ? leftNumber <= rightNumber : leftNumber < rightNumber;
+}
+
 JSC_DEFINE_JIT_OPERATION(operationCompareLess, size_t, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2))
 {
     VM& vm = globalObject->vm();
@@ -2637,6 +2695,8 @@ JSC_DEFINE_JIT_OPERATION(operationCompareLess, size_t, (JSGlobalObject* globalOb
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     
+    if (threadsEnabled()) [[unlikely]]
+        OPERATION_RETURN(scope, compareWithThreads(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2), JSBigInt::ComparisonMode::LessThan, SwapsOperands::No));
     OPERATION_RETURN(scope, jsLess<true>(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2)));
 }
 
@@ -2647,6 +2707,8 @@ JSC_DEFINE_JIT_OPERATION(operationCompareLessEq, size_t, (JSGlobalObject* global
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (threadsEnabled()) [[unlikely]]
+        OPERATION_RETURN(scope, compareWithThreads(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2), JSBigInt::ComparisonMode::LessThanOrEqual, SwapsOperands::No));
     OPERATION_RETURN(scope, jsLessEq<true>(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2)));
 }
 
@@ -2657,6 +2719,8 @@ JSC_DEFINE_JIT_OPERATION(operationCompareGreater, size_t, (JSGlobalObject* globa
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (threadsEnabled()) [[unlikely]]
+        OPERATION_RETURN(scope, compareWithThreads(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2), JSBigInt::ComparisonMode::LessThan, SwapsOperands::Yes));
     OPERATION_RETURN(scope, jsLess<false>(globalObject, JSValue::decode(encodedOp2), JSValue::decode(encodedOp1)));
 }
 
@@ -2667,6 +2731,8 @@ JSC_DEFINE_JIT_OPERATION(operationCompareGreaterEq, size_t, (JSGlobalObject* glo
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (threadsEnabled()) [[unlikely]]
+        OPERATION_RETURN(scope, compareWithThreads(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2), JSBigInt::ComparisonMode::LessThanOrEqual, SwapsOperands::Yes));
     OPERATION_RETURN(scope, jsLessEq<false>(globalObject, JSValue::decode(encodedOp2), JSValue::decode(encodedOp1)));
 }
 
@@ -2701,7 +2767,7 @@ JSC_DEFINE_JIT_OPERATION(operationCompareStrictEq, size_t, (JSGlobalObject* glob
     JSValue src1 = JSValue::decode(encodedOp1);
     JSValue src2 = JSValue::decode(encodedOp2);
 
-    OPERATION_RETURN(scope, JSValue::strictEqual(globalObject, src1, src2));
+    OPERATION_RETURN(scope, JSC_CALL_WITH_COPY_FOR_THREADS(JSValue::strictEqual, globalObject, src1, src2));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationNewArrayWithProfile, EncodedJSValue, (JSGlobalObject* globalObject, ArrayAllocationProfile* profile, const JSValue* values, int size))
@@ -3025,7 +3091,7 @@ JSC_DEFINE_JIT_OPERATION(operationNewRegExp, JSCell*, (JSGlobalObject* globalObj
 
     RegExp* regexp = static_cast<RegExp*>(regexpPtr);
     static constexpr bool areLegacyFeaturesEnabled = true;
-    OPERATION_RETURN(scope, RegExpObject::create(vm, globalObject->regExpStructure(), regexp, areLegacyFeaturesEnabled));
+    OPERATION_RETURN(scope, RegExpObject::create(vm, globalObject->regExpStructure(), regexp, areLegacyFeaturesEnabled)->markAsSharedByThreads());
 }
 
 JSC_DEFINE_JIT_OPERATION(operationNewRegExpShared, JSCell*, (JSGlobalObject* globalObject, JSCell* regexpPtr, WriteBarrier<JSCell>* cachedObject, int32_t forTest))
@@ -3049,8 +3115,37 @@ JSC_DEFINE_JIT_OPERATION(operationHandleTraps, UnusedPtr, (JSGlobalObject* globa
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     ASSERT(vm.traps().needHandling(VMTraps::AsyncEvents));
+    ThreadCarrier::preemptIfRequested(vm);
     vm.traps().handleTraps(VMTraps::AsyncEvents);
     OPERATION_RETURN(scope, nullptr);
+}
+
+// Returns where to begin the call again, or null to throw.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationPollInPrologue, UGPRPair, (CodeBlock* codeBlock))
+{
+    VM& vm = codeBlock->vm();
+    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
+    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+
+    CodeBlock* baseline = codeBlock->baselineAlternative();
+    callFrame->setCodeBlock(baseline);
+    ThreadCarrier::preemptIfRequested(vm);
+    vm.traps().handleTrapsIfNeeded(VMTraps::AsyncEvents);
+    if (scope.exception()) {
+        callFrame->convertToZombieFrame(vm, baseline);
+        return encodeResult(nullptr, nullptr);
+    }
+
+    CodeInvalidation::finish(vm);
+    CodeBlock* replacement = baseline->replacement();
+    callFrame->setCodeBlock(replacement);
+#if ENABLE(DFG_JIT)
+    // A trap that is deferred would stop the same code again.
+    if (replacement == codeBlock)
+        return encodeResult(codeBlock->jitCode()->dfgCommon()->behindPollInPrologue.taggedPtr(), callFrame);
+#endif
+    return encodeResult(replacement->jitCode()->addressForCall(ArityCheckMode::ArityCheckNotRequired).taggedPtr(), nullptr);
 }
 
 JSC_DEFINE_JIT_OPERATION(operationDebug, void, (VM* vmPointer, int32_t debugHookType, EncodedJSValue encodedData))
@@ -3160,7 +3255,7 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
     // possible in order to minimize the chances of us executing baseline code after
     // optimized code is already available.
     JITWorklist::State worklistState = JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(
-        vm, JITCompilationKey(codeBlock, Options::forceUnlinkedDFG() ? JITCompilationMode::UnlinkedDFG : JITCompilationMode::DFG));
+        vm, JITCompilationKey(vm, codeBlock, Options::forceUnlinkedDFG() ? JITCompilationMode::UnlinkedDFG : JITCompilationMode::DFG));
 
     if (worklistState == JITWorklist::Compiling) {
         CODEBLOCK_LOG_EVENT(codeBlock, "delayOptimizeToDFG", ("compiling"));
@@ -3170,6 +3265,9 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
         codeBlock->setOptimizationThresholdBasedOnCompilationResult(CompilationResult::CompilationDeferred);
         OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
     }
+
+    // Another Thread can install code during the poll at the entry. That says nothing against the code.
+    bool mayComeFromPoll = threadsEnabled() && !bytecodeIndex.offset();
 
     if (worklistState == JITWorklist::Compiled) {
         // If we don't have an optimized replacement but we did just get compiled, then
@@ -3199,7 +3297,7 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
         // attempt OSR entry. Hence it might even be correct for
         // shouldReoptimizeFromLoopNow() to always return true. But we make it do some
         // additional checking anyway, to reduce the amount of recompilation thrashing.
-        if (replacement->shouldReoptimizeFromLoopNow()) {
+        if (replacement->shouldReoptimizeFromLoopNow() && !mayComeFromPoll) {
             CODEBLOCK_LOG_EVENT(codeBlock, "delayOptimizeToDFG", ("should reoptimize from loop now"));
             dataLogLnIf(Options::verboseOSR(),
                 "Triggering reoptimization of ", codeBlock,
@@ -3216,7 +3314,13 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
             OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
         }
 
-        if (!codeBlock->shouldOptimizeNowFromBaseline(bytecodeIndex)) {
+        auto advice = DFG::SharedCode::adviceFor(*codeBlock, JITCompilationMode::DFG, bytecodeIndex);
+        if (advice == DFG::SharedCode::Advice::Wait) [[unlikely]] {
+            codeBlock->optimizeAfterWarmUp();
+            OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
+        }
+
+        if (advice != DFG::SharedCode::Advice::Take && !codeBlock->shouldOptimizeNowFromBaseline(bytecodeIndex)) {
             dataLogLnIf(Options::verboseOSR(),
                 "Delaying optimization for ", *codeBlock,
                 " because of insufficient profiling.");
@@ -3255,6 +3359,11 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
     CodeBlock* optimizedCodeBlock = codeBlock->replacement();
     ASSERT(optimizedCodeBlock && JSC::JITCode::isOptimizingJIT(optimizedCodeBlock->jitType()));
     
+    if (mayComeFromPoll && optimizedCodeBlock->jitType() == JITType::FTLJIT) [[unlikely]] {
+        codeBlock->optimizeAfterWarmUpIgnoreQuickTierUp();
+        OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
+    }
+
     if (void* dataBuffer = DFG::prepareOSREntry(vm, callFrame, optimizedCodeBlock, bytecodeIndex)) {
         CODEBLOCK_LOG_EVENT(optimizedCodeBlock, "osrEntry", ("at bc#", bytecodeIndex));
         dataLogLnIf(Options::verboseOSR(), "Performing OSR ", codeBlock, " -> ", optimizedCodeBlock);
@@ -3311,6 +3420,7 @@ JSC_DEFINE_JIT_OPERATION(operationTryOSREnterAtCatchAndValueProfile, UGPRPair, (
     auto scope = DECLARE_THROW_SCOPE(vm);
     BytecodeIndex bytecodeIndex = BytecodeIndex::fromBits(bytecodeIndexBits);
 
+    CodeInvalidation::finish(vm);
     CodeBlock* codeBlock = callFrame->codeBlock();
     CodeBlock* optimizedReplacement = codeBlock->replacement();
     if (!optimizedReplacement) [[unlikely]]
@@ -3455,7 +3565,7 @@ JSC_DEFINE_JIT_OPERATION(operationIteratorNextTryFast, UGPRPair, (JSGlobalObject
 
     if (auto* arrayIterator = dynamicDowncast<JSArrayIterator>(iterator)) {
         auto* array = downcast<JSArray>(arrayIterator->iteratedObject());
-        ASSERT(isJSArray(array));
+        ASSERT(wasJSArray(array));
         IterationKind kind = arrayIterator->kind();
         IterationMode mode = IterationMode::FastArrayValues;
         switch (kind) {
@@ -3561,7 +3671,7 @@ JSC_DEFINE_JIT_OPERATION(operationIteratorNextFastArray, UGPRPair, (JSGlobalObje
 
     auto& metadata = *std::bit_cast<OpIteratorNext::Metadata*>(metadataPointer);
     JSValue iterable = JSValue::decode(encodedIterable);
-    RELEASE_ASSERT(isJSArray(iterable));
+    RELEASE_ASSERT(wasJSArray(iterable));
     auto* array = asArray(iterable);
     metadata.m_iterableProfile.observeStructureID(array->structureID());
     metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastArray;
@@ -3594,6 +3704,13 @@ JSC_DEFINE_JIT_OPERATION(operationIteratorNextFastString, UGPRPair, (JSGlobalObj
 
 #endif
 
+ALWAYS_INLINE static bool isBelowLengthOfContiguousArray(JSObject* array, uint32_t index)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return index < array->getArrayLength() && !array->elementsMayMove();
+    return index < array->butterfly()->publicLength();
+}
+
 ALWAYS_INLINE static JSValue getByVal(JSGlobalObject* globalObject, CallFrame* callFrame, ArrayProfile* arrayProfile, JSValue baseValue, JSValue subscript)
 {
     UNUSED_PARAM(callFrame);
@@ -3622,7 +3739,7 @@ ALWAYS_INLINE static JSValue getByVal(JSGlobalObject* globalObject, CallFrame* c
                 return result;
 
             if (object->indexingType() == ArrayWithContiguous
-                && static_cast<uint32_t>(i) < object->butterfly()->publicLength()) {
+                && isBelowLengthOfContiguousArray(object, i)) {
                 // FIXME: expand this to ArrayStorage, Int32, and maybe Double:
                 // https://bugs.webkit.org/show_bug.cgi?id=182940
                 auto* globalObject = object->realm();
@@ -3766,7 +3883,7 @@ ALWAYS_INLINE static JSValue getByValWithThis(JSGlobalObject* globalObject, Call
             bool skipMarkingOutOfBounds = false;
 
             if (object->indexingType() == ArrayWithContiguous
-                && static_cast<uint32_t>(i) < object->butterfly()->publicLength()) {
+                && isBelowLengthOfContiguousArray(object, i)) {
                 // FIXME: expand this to ArrayStorage, Int32, and maybe Double:
                 // https://bugs.webkit.org/show_bug.cgi?id=182940
                 auto* globalObject = object->realm();
@@ -3920,6 +4037,15 @@ JSC_DEFINE_JIT_OPERATION(operationGetByValMegamorphicGeneric, EncodedJSValue, (J
     OPERATION_RETURN(scope, JSValue::encode(getByValMegamorphic(globalObject, vm, callFrame, nullptr, nullptr, baseValue, baseValue, JSValue::decode(encodedSubscript), GetByKind::ByVal)));
 }
 
+NEVER_INLINE JSValue getByValWithThreads(JSGlobalObject* globalObject, JSValue base, JSValue receiver, JSValue key, ArrayProfile* profile)
+{
+    assumeThreadsEnabledIs<true>();
+    CallFrame* callFrame = globalObject->vm().topCallFrame;
+    if (receiver == base)
+        return getByVal(globalObject, callFrame, profile, base, key);
+    return getByValWithThis(globalObject, callFrame, profile, base, key, receiver);
+}
+
 JSC_DEFINE_JIT_OPERATION(operationGetByValGeneric, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue encodedBase, EncodedJSValue encodedSubscript))
 {
     VM& vm = globalObject->vm();
@@ -3929,6 +4055,9 @@ JSC_DEFINE_JIT_OPERATION(operationGetByValGeneric, EncodedJSValue, (JSGlobalObje
 
     JSValue baseValue = JSValue::decode(encodedBase);
     JSValue subscript = JSValue::decode(encodedSubscript);
+
+    if (threadsEnabled()) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(getByValWithThreads(globalObject, baseValue, baseValue, subscript, nullptr)));
 
     JSValue result = getByVal(globalObject, callFrame, nullptr, baseValue, subscript);
 
@@ -4415,8 +4544,10 @@ JSC_DEFINE_JIT_OPERATION(operationDeleteByIdStrictGeneric, size_t, (JSGlobalObje
     OPERATION_RETURN(scope, deleteById(globalObject, vm, slot, JSValue::decode(encodedBase), identifier, ECMAMode::strict()));
 }
 
+template<bool withThreads = false>
 static bool deleteByVal(JSGlobalObject* globalObject, VM& vm, DeletePropertySlot& slot, JSValue base, JSValue key, ECMAMode ecmaMode)
 {
+    assumeThreadsEnabledIs<withThreads>();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     JSObject* baseObj = base.toObject(globalObject);
@@ -4437,6 +4568,12 @@ static bool deleteByVal(JSGlobalObject* globalObject, VM& vm, DeletePropertySlot
     if (!couldDelete && ecmaMode.isStrict())
         throwTypeError(globalObject, scope, UnableToDeletePropertyError);
     return couldDelete;
+}
+
+NEVER_INLINE bool deleteByValWithThreads(JSGlobalObject* globalObject, JSValue base, JSValue key, ECMAMode ecmaMode)
+{
+    DeletePropertySlot slot;
+    return deleteByVal<true>(globalObject, globalObject->vm(), slot, base, key, ecmaMode);
 }
 
 static ALWAYS_INLINE size_t deleteByValOptimize(JSGlobalObject* globalObject, VM& vm, CallFrame* callFrame, JSValue baseValue, JSValue subscript, PropertyInlineCache* propertyCache, ECMAMode ecmaMode)
@@ -4532,6 +4669,8 @@ JSC_DEFINE_JIT_OPERATION(operationDeleteByValSloppyGeneric, size_t, (JSGlobalObj
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (threadsEnabled()) [[unlikely]]
+        OPERATION_RETURN(scope, deleteByValWithThreads(globalObject, JSValue::decode(encodedBase), JSValue::decode(encodedSubscript), ECMAMode::sloppy()));
     DeletePropertySlot slot;
     OPERATION_RETURN(scope, deleteByVal(globalObject, vm, slot, JSValue::decode(encodedBase), JSValue::decode(encodedSubscript), ECMAMode::sloppy()));
 }
@@ -4542,6 +4681,8 @@ JSC_DEFINE_JIT_OPERATION(operationDeleteByValStrictGeneric, size_t, (JSGlobalObj
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (threadsEnabled()) [[unlikely]]
+        OPERATION_RETURN(scope, deleteByValWithThreads(globalObject, JSValue::decode(encodedBase), JSValue::decode(encodedSubscript), ECMAMode::strict()));
     DeletePropertySlot slot;
     OPERATION_RETURN(scope, deleteByVal(globalObject, vm, slot, JSValue::decode(encodedBase), JSValue::decode(encodedSubscript), ECMAMode::strict()));
 }
@@ -4842,6 +4983,7 @@ JSC_DEFINE_JIT_OPERATION(operationGetFromScope, EncodedJSValue, (JSGlobalObject*
     auto bytecode = pc->as<OpGetFromScope>();
     const Identifier& ident = codeBlock->identifier(bytecode.m_var);
     JSObject* environment = uncheckedDowncast<JSObject>(callFrame->uncheckedR(bytecode.m_scope).jsValue());
+    SharedCellLocker threadLocker { environment };
     GetPutInfo& getPutInfo = bytecode.metadata(codeBlock).m_getPutInfo;
 
     // ModuleVar is always converted to ClosureVar for get_from_scope.
@@ -4889,6 +5031,7 @@ JSC_DEFINE_JIT_OPERATION(operationPutToScope, void, (JSGlobalObject* globalObjec
 
     const Identifier& ident = codeBlock->identifier(bytecode.m_var);
     JSObject* jsScope = uncheckedDowncast<JSObject>(callFrame->uncheckedR(bytecode.m_scope).jsValue());
+    CellLocker threadLocker { jsScope };
     JSValue value = callFrame->r(bytecode.m_value).jsValue();
     GetPutInfo& getPutInfo = metadata.m_getPutInfo;
 
@@ -4897,8 +5040,13 @@ JSC_DEFINE_JIT_OPERATION(operationPutToScope, void, (JSGlobalObject* globalObjec
 
     if (getPutInfo.resolveType() == ResolvedClosureVar) {
         JSLexicalEnvironment* environment = uncheckedDowncast<JSLexicalEnvironment>(jsScope);
+        InlineWatchpointSet* set = metadata.m_watchpointSet;
+        if (threadsEnabled() && set) [[unlikely]] {
+            set->storeAndTouch(vm, StringFireDetail("Executed op_put_scope<ResolvedClosureVar>"), [&] { environment->variableAt(ScopeOffset(metadata.m_operand)).set(vm, environment, value); });
+            OPERATION_RETURN(scope);
+        }
         environment->variableAt(ScopeOffset(metadata.m_operand)).set(vm, environment, value);
-        if (InlineWatchpointSet* set = metadata.m_watchpointSet)
+        if (set)
             set->touch(vm, "Executed op_put_scope<ResolvedClosureVar>");
         OPERATION_RETURN(scope);
     }
@@ -5088,7 +5236,7 @@ JSC_DEFINE_JIT_OPERATION(operationValueAdd, EncodedJSValue, (JSGlobalObject* glo
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
-    OPERATION_RETURN(scope, JSValue::encode(jsAdd(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2))));
+    OPERATION_RETURN(scope, JSValue::encode(JSC_CALL_WITH_COPY_FOR_THREADS(jsAdd, globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2))));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationValueAddProfiled, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2, BinaryArithProfile* arithProfile))

@@ -124,7 +124,7 @@ ALWAYS_INLINE JSValue Interpreter::executeCachedCall(CachedCall& cachedCall)
 
     // Execute the code:
     throwScope.release();
-    return JSValue::decode(vmEntryToJavaScript(entry, &vm, &cachedCall.m_protoCallFrame));
+    return JSValue::decode(enterVM<vmEntryToJavaScript>(entry, &vm, &cachedCall.m_protoCallFrame));
 }
 
 #if (CPU(ARM64) || CPU(X86_64)) && CPU(ADDRESS64) && !ENABLE(C_LOOP)
@@ -155,19 +155,19 @@ ALWAYS_INLINE JSValue Interpreter::tryCallWithArguments(CachedCall& cachedCall, 
     auto* callee = cachedCall.m_protoCallFrame.callee();
 
     if constexpr (!sizeof...(args))
-        return JSValue::decode(vmEntryToJavaScriptWith0Arguments(entry, &vm, codeBlock, callee, thisValue, nullptr, args...));
+        return JSValue::decode(enterVM<vmEntryToJavaScriptWith0Arguments>(entry, &vm, codeBlock, callee, thisValue, nullptr, args...));
     else if constexpr (sizeof...(args) == 1)
-        return JSValue::decode(vmEntryToJavaScriptWith1Arguments(entry, &vm, codeBlock, callee, thisValue, nullptr, args...));
+        return JSValue::decode(enterVM<vmEntryToJavaScriptWith1Arguments>(entry, &vm, codeBlock, callee, thisValue, nullptr, args...));
     else if constexpr (sizeof...(args) == 2)
-        return JSValue::decode(vmEntryToJavaScriptWith2Arguments(entry, &vm, codeBlock, callee, thisValue, nullptr, args...));
+        return JSValue::decode(enterVM<vmEntryToJavaScriptWith2Arguments>(entry, &vm, codeBlock, callee, thisValue, nullptr, args...));
     else if constexpr (sizeof...(args) == 3)
-        return JSValue::decode(vmEntryToJavaScriptWith3Arguments(entry, &vm, codeBlock, callee, thisValue, nullptr, args...));
+        return JSValue::decode(enterVM<vmEntryToJavaScriptWith3Arguments>(entry, &vm, codeBlock, callee, thisValue, nullptr, args...));
     else if constexpr (sizeof...(args) == 4)
-        return JSValue::decode(vmEntryToJavaScriptWith4Arguments(entry, &vm, codeBlock, callee, thisValue, nullptr, args...));
+        return JSValue::decode(enterVM<vmEntryToJavaScriptWith4Arguments>(entry, &vm, codeBlock, callee, thisValue, nullptr, args...));
     else if constexpr (sizeof...(args) == 5)
-        return JSValue::decode(vmEntryToJavaScriptWith5Arguments(entry, &vm, codeBlock, callee, thisValue, nullptr, args...));
+        return JSValue::decode(enterVM<vmEntryToJavaScriptWith5Arguments>(entry, &vm, codeBlock, callee, thisValue, nullptr, args...));
     else if constexpr (sizeof...(args) == 6)
-        return JSValue::decode(vmEntryToJavaScriptWith6Arguments(entry, &vm, codeBlock, callee, thisValue, nullptr, args...));
+        return JSValue::decode(enterVM<vmEntryToJavaScriptWith6Arguments>(entry, &vm, codeBlock, callee, thisValue, nullptr, args...));
     else
         return { };
 }

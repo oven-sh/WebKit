@@ -103,6 +103,9 @@ static void enterGetterAndReturn(StubAssembler& jit, GPRReg receiver, GPRReg get
     };
     JumpList isNotCommonCase;
     JumpList isNotSlim;
+    const bool mayBeReifiedMeanwhile = jit.options().usesThreads && jit.options().hasOneInstance;
+    if (mayBeReifiedMeanwhile)
+        jit.load32(Address(getter, offsetOfSlimClosureWord), scratch);
     if (jit.options().hasOneInstance)
         isNotSlim.append(branchIfTopByteRefusesCall(offsetOfSlimClosureWord));
     else {
@@ -110,7 +113,8 @@ static void enterGetterAndReturn(StubAssembler& jit, GPRReg receiver, GPRReg get
         isNotSlim.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(slimClosureHeaders[0]))));
         isNotCommonCase.append(branchIfTopByteRefusesCall(offsetOfSlimClosureWord));
     }
-    jit.load32(Address(getter, offsetOfSlimClosureWord), scratch);
+    if (!mayBeReifiedMeanwhile)
+        jit.load32(Address(getter, offsetOfSlimClosureWord), scratch);
 
     Label hasOffsetOfCode = jit.label();
     isNotCommonCase.append(jit.branchPtr(CCallHelpers::Below, sp, StubAssembler::trapAwareSoftStackLimitWord()));
@@ -243,9 +247,15 @@ void generateReturnCapture(StubAssembler& jit)
     }
     returnUnlessNotMade(ReturnedCaptureData::undefinedIsNotMade, jsUndefined());
     returnUnlessNotMade(ReturnedCaptureData::nullIsNotMade, jsNull());
-    jit.breakpoint();
+    // Since the caller looked, another thread may have found that the getter returns no capture.
+    if (jit.options().usesThreads)
+        callsGetter.append(jit.jump());
+    else
+        jit.breakpoint();
 
     isElement.link(&jit);
+    if (jit.options().sharesObjects)
+        callsGetter.append(jit.jump());
     jit.load64(Address(capture), result);
     jit.load64(Address(capture, sizeof(EncodedJSValue)), key);
     returnValueOfKeyByPlace(jit, result, key, { secondScratch, scratch, capture, getter }, number, numberScratch, isNoElement);
@@ -366,14 +376,14 @@ static void loadCustomAccessorRecord(StubAssembler& jit, GPRReg accessorIndexAnd
 static void callRecordedAccessorAndReturn(StubAssembler& jit, GPRReg receiver, GPRReg record, GPRReg uid, std::optional<GPRReg> storedValue, std::optional<GPRReg> keyCell)
 {
     jit.callAndReturnPreservingRegisters({ .callee = StubCallee::HostFunction, .returnsValue = !storedValue, .checksException = true, .cellsToKeep = { receiver, storedValue, keyCell } }, [&] {
-        const GPRReg A0 = jit.reuseScratch(StubRegister::A0);
-        const GPRReg A1 = jit.reuseScratch(StubRegister::A1);
-        const GPRReg A2 = jit.reuseScratch(StubRegister::A2);
+        const GPRReg A0 = jit.clobberRegister(gprOf(StubRegister::A0));
+        const GPRReg A1 = jit.clobberRegister(gprOf(StubRegister::A1));
+        const GPRReg A2 = jit.clobberRegister(gprOf(StubRegister::A2));
         const GPRReg function = jit.reuseScratch(StubRegister::T11);
         RELEASE_ASSERT(noOverlap(record, A0, A1, A2, function) && noOverlap(receiver, record, A1, A2, function));
 
         if (storedValue) {
-            const GPRReg A3 = jit.reuseScratch(StubRegister::A3);
+            const GPRReg A3 = jit.clobberRegister(gprOf(StubRegister::A3));
             RELEASE_ASSERT(noOverlap(A3, record, receiver));
             jit.shuffleRegisters<GPRReg, 2>({ *storedValue, uid }, { A2, A3 });
         } else

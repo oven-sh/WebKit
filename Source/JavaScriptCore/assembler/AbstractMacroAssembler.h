@@ -104,6 +104,7 @@ public:
     }
 
     const AssemblerPolicy& policy() const { return m_policy; }
+    bool emitsSharedCode() const { return m_vmOfSharedCode; }
 
     [[nodiscard]] static bool addToDistance32(std::span<uint8_t> word, int64_t distance)
     {
@@ -145,6 +146,7 @@ protected:
     }
 
     AssemblerPolicy m_policy { AssemblerPolicy::forJIT() };
+    VM* m_vmOfSharedCode { nullptr };
 
 private:
     friend class LinkBuffer;
@@ -1241,6 +1243,18 @@ protected:
 
     void recordImmediate(TrustedImmPtr imm) { recordImmediate(TrustedImm64(imm)); }
     void recordPointer(const void* pointer) { recordImmediate(TrustedImmPtr(pointer)); }
+
+    // If so, only move() can emit it. A number is never taken for an address.
+    ALWAYS_INLINE bool isRelativeToVM(TrustedImm64 imm)
+    {
+        // This finds an address that has been cast to an integer.
+        ASSERT(imm.m_provenance == ImmediateProvenance::Pointer || !m_vmOfSharedCode || !VMRelativeAddress::exists(*m_vmOfSharedCode, std::bit_cast<const void*>(imm.m_value)));
+        if (imm.m_provenance != ImmediateProvenance::Pointer || !m_vmOfSharedCode) [[likely]]
+            return false;
+        return VMRelativeAddress::exists(*m_vmOfSharedCode, std::bit_cast<const void*>(imm.m_value));
+    }
+    ALWAYS_INLINE bool isRelativeToVM(TrustedImmPtr imm) { return isRelativeToVM(TrustedImm64(imm)); }
+    ALWAYS_INLINE bool isRelativeToVM(const void* pointer) { return isRelativeToVM(TrustedImmPtr(pointer)); }
 
 #if ENABLE(DFG_REGISTER_ALLOCATION_VALIDATION)
     bool m_suppressRegisterValidation { false };

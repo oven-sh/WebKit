@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBarrierEmitter.h"
 #include "AOTBuildContext.h"
 #include "AOTClosureWord.h"
 #include "AOTEntryEmitter.h"
@@ -63,6 +64,15 @@ Word32 ClosureTestEmitter::numberOfChangedClosure(CellPointer cell)
     return Word32(m_out.castToInt32(emitter<RuntimeCallEmitter>().callStubWithoutSite(AOT::numberOfChangedClosure(), singleElementSpan(operand)).first));
 }
 
+// Asked where the word has named no function, so with threads the type must not be older than the word.
+Condition ClosureTestEmitter::isReifiedSlimClosure(CellPointer cell)
+{
+    if (m_program.usesThreads)
+        m_out.forgetLoadsFrom(m_heaps.JSCell_usefulBytes);
+    cell = emitter<BarrierEmitter>().dependentOn([&] { return upperHalfOfWordAtSlimClosureWord(cell); }, cell);
+    return hasMutableCellType(cell, SlimClosureWithPropertiesType);
+}
+
 Word32 ClosureTestEmitter::upperHalfOfWordAtSlimClosureWord(CellPointer cell)
 {
     return Word32(m_out.load32(m_out.address(cell.value(), m_heaps.AOTSlimClosure_word, sizeof(uint32_t))));
@@ -95,7 +105,7 @@ void ClosureTestEmitter::branchOnClosureTest(CellPointer cell, FunctionID functi
         m_out.branch(equal(upperHalf, upperHalfOfClosureWordOf(function)).value(), targets.taken, normalEdge(hasOtherWord));
 
         m_out.appendToContinuation(hasOtherWord);
-        m_out.branch(hasMutableCellType(cell, SlimClosureWithPropertiesType).value(), rareEdge(hasOtherStructure), targets.notTaken);
+        m_out.branch(isReifiedSlimClosure(cell).value(), rareEdge(hasOtherStructure), targets.notTaken);
 
         m_out.appendToContinuation(hasOtherStructure);
     } else if (cellTypeTellsFullClosures(function)) {
@@ -120,7 +130,7 @@ void ClosureTestEmitter::branchOnClosureTest(CellPointer cell, FunctionID functi
 void ClosureTestEmitter::branchOnChangedClosure(CellPointer cell, std::span<const ClosureCase> cases, BlockEdge otherwise)
 {
     LBasicBlock isChanged = newBlock();
-    m_out.branch(hasMutableCellType(cell, SlimClosureWithPropertiesType).value(), rareEdge(isChanged), otherwise);
+    m_out.branch(isReifiedSlimClosure(cell).value(), rareEdge(isChanged), otherwise);
 
     m_out.appendTo(isChanged);
     Word32 number = numberOfChangedClosure(cell);
@@ -283,7 +293,7 @@ void ClosureTestEmitter::branchOnIsClosureOfAny(CellPointer cell, std::span<cons
             m_out.appendToContinuation(isNoFunctionObject);
         }
         if (hasSlimMember)
-            m_out.branch(hasMutableCellType(cell, SlimClosureWithPropertiesType).value(), rareEdge(isChangedClosure), targets.notTaken);
+            m_out.branch(isReifiedSlimClosure(cell).value(), rareEdge(isChangedClosure), targets.notTaken);
         else
             m_out.jump(targets.notTaken);
 

@@ -58,6 +58,13 @@ void JSMapIterator::finishCreation(VM& vm)
         Base::internalField(index).set(vm, this, values[index]);
 }
 
+NEVER_INLINE auto JSMapIterator::nextWithAdvanceWithThreads(VM& vm) -> NextResult
+{
+    CellLocker threadLocker { this };
+    SharedCellLocker collectionLocker { iteratedObject() };
+    return nextWithAdvanceWithoutLocking(vm);
+}
+
 template<typename Visitor>
 void JSMapIterator::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {

@@ -57,6 +57,45 @@ static ALWAYS_INLINE AtomStringTable& atomStringTable()
 // one of two slots that its hash names. Only the atoms that the table has answered with get here, and any may be dropped.
 static constinit std::array<std::atomic<AtomStringImpl*>, 8192> immortalAtomCache { };
 
+static constinit std::atomic<bool> atomsAreUsedInParallel { false };
+
+bool AtomStringImpl::isUsedInParallel()
+{
+    return atomsAreUsedInParallel.load(std::memory_order_relaxed);
+}
+
+void AtomStringImpl::willBeUsedInParallel()
+{
+    static constinit std::atomic<int> budget { 256 * 1024 };
+    atomsAreUsedInParallel.store(true, std::memory_order_relaxed);
+    atomStringTable().anyLockedTable([](const AtomStringTable::StringTableImpl& table) {
+        for (auto& atom : table)
+            atom->tryMakeImmortal(budget);
+        return false;
+    });
+}
+
+// Threads that go through many names take the lines of their counts and of the shards from each other all the time, but
+// are seldom at one count at the same moment. Returns whether the atom is to be put into the cache, which is a write too.
+static NEVER_INLINE bool didGetFromTableInParallel(AtomStringImpl& atom, unsigned hash)
+{
+    static constinit std::atomic<int> budgetForNewAtoms { 32 * 1024 };
+    static constinit std::atomic<int> budgetForFrequentAtoms { 32 * 1024 };
+    bool isImmortal = atom.tryMakeImmortal(budgetForNewAtoms);
+
+    constexpr uint8_t samplingPeriod = 13;
+    static constinit thread_local uint8_t answersSinceSample { 0 };
+    if (++answersSinceSample < samplingPeriod)
+        return false;
+    answersSinceSample = 0;
+    if (isImmortal)
+        return true;
+
+    // By the hash, because a name that nothing keeps is a new atom each time.
+    alignas(64) static constinit std::array<std::atomic<unsigned>, 256> sampledHashes { };
+    return sampledHashes[hash % sampledHashes.size()].exchange(hash, std::memory_order_relaxed) == hash && atom.tryMakeImmortal(budgetForFrequentAtoms);
+}
+
 static ALWAYS_INLINE RefPtr<AtomStringImpl> findInImmortalAtomCacheOrTable(unsigned hash, NOESCAPE const auto& isEqual, NOESCAPE const auto& askTable)
 {
     size_t index = hash % immortalAtomCache.size();
@@ -67,7 +106,7 @@ static ALWAYS_INLINE RefPtr<AtomStringImpl> findInImmortalAtomCacheOrTable(unsig
     }
 
     RefPtr<AtomStringImpl> atom = askTable();
-    if (atom && atom->isStatic()) {
+    if (atom && (AtomStringImpl::isUsedInParallel() ? didGetFromTableInParallel(*atom, hash) : atom->isStatic())) {
         SUPPRESS_UNCOUNTED_LOCAL auto* displaced = immortalAtomCache[index].exchange(atom.get(), std::memory_order_acq_rel);
         // An atom that was in its second slot is dropped. One that nobody asks for would go back and forth for good.
         if (displaced && displaced != atom.get() && displaced->existingHash() % immortalAtomCache.size() == index)
@@ -488,6 +527,24 @@ static Ref<AtomStringImpl> addCopyOfCharacters(StringImpl& string)
 {
     return addToStringTable<const StringImpl*, CopyOfStringTranslator>(&string);
 }
+
+static constinit std::atomic<bool> atomsAreShared { false };
+
+void AtomStringImpl::willBeShared()
+{
+    atomsAreShared.store(true, std::memory_order_relaxed);
+}
+
+static ALWAYS_INLINE bool canBecomeAtom(const StringImpl& string)
+{
+    if (atomsAreShared.load(std::memory_order_relaxed) && string.bufferOwnership() == StringImpl::BufferInternal) [[unlikely]] {
+        size_t headerSize = string.is8Bit() ? StringImpl::headerSize<Latin1Character>() : StringImpl::headerSize<char16_t>();
+        auto characters = string.is8Bit() ? std::bit_cast<uintptr_t>(string.span8().data()) : std::bit_cast<uintptr_t>(string.span16().data());
+        if (characters != std::bit_cast<uintptr_t>(&string) + headerSize)
+            return false;
+    }
+    return mayBecomeAtom(string);
+}
 #endif
 
 Ref<AtomStringImpl> AtomStringImpl::addSlowCase(StringImpl& string)
@@ -504,7 +561,7 @@ Ref<AtomStringImpl> AtomStringImpl::addSlowCase(StringImpl& string)
         return addSymbol(string);
 
 #if USE(BUN_JSC_ADDITIONS)
-    if (!mayBecomeAtom(string)) [[unlikely]]
+    if (!canBecomeAtom(string)) [[unlikely]]
         return addCopyOfCharacters(string);
     if (haveSeveralThreadsCreatedVM()) [[unlikely]]
         return findExistingAmongThreads(string, IfAbsent::Add).releaseNonNull();
@@ -529,7 +586,7 @@ Ref<AtomStringImpl> AtomStringImpl::addSlowCase(Ref<StringImpl>&& string)
         return addSymbol(WTF::move(string));
 
 #if USE(BUN_JSC_ADDITIONS)
-    if (!mayBecomeAtom(string.get())) [[unlikely]]
+    if (!canBecomeAtom(string.get())) [[unlikely]]
         return addCopyOfCharacters(string.get());
     if (haveSeveralThreadsCreatedVM()) [[unlikely]]
         return findExistingAmongThreads(string.get(), IfAbsent::Add).releaseNonNull();

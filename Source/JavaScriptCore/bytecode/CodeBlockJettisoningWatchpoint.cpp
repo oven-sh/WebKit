@@ -27,6 +27,7 @@
 #include "CodeBlockJettisoningWatchpoint.h"
 
 #include "CodeBlockInlines.h"
+#include "CodeInvalidation.h"
 #include "DFGCommon.h"
 
 namespace JSC {
@@ -44,10 +45,10 @@ void CodeBlockJettisoningWatchpoint::fireInternal(VM&, const FireDetail& detail)
         dataLog("Firing watchpoint ", RawPointer(this), " on ", *m_owner, "\n");
 
     if (detail.isSingletonInvalidation()) {
-        m_owner->jettison(Profiler::JettisonDueToSingletonInvalidation, DontCountReoptimization, &detail);
+        CodeInvalidation::invalidate(*m_owner, Profiler::JettisonDueToSingletonInvalidation, DontCountReoptimization, detail);
         return;
     }
-    m_owner->jettison(Profiler::JettisonDueToUnprofiledWatchpoint, CountReoptimization, &detail);
+    CodeInvalidation::invalidate(*m_owner, Profiler::JettisonDueToUnprofiledWatchpoint, CountReoptimization, detail);
 }
 
 } // namespace JSC

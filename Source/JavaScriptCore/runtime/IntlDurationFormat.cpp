@@ -299,7 +299,7 @@ void IntlDurationFormat::initializeDurationFormat(JSGlobalObject* globalObject, 
 const String& IntlDurationFormat::numberingSystem() const
 {
     if (m_numberingSystem.isNull())
-        m_numberingSystem = defaultNumberingSystemForLocale(m_dataLocale);
+        setLazyIntlMember(m_numberingSystem, defaultNumberingSystemForLocale(m_dataLocale));
     return m_numberingSystem;
 }
 
@@ -335,7 +335,7 @@ static String retrieveSeparator(const ASCIICString& locale, const String& number
 const String& IntlDurationFormat::timeSeparator() const
 {
     if (m_timeSeparator.isNull())
-        m_timeSeparator = retrieveSeparator(m_dataLocaleWithExtensions, numberingSystem());
+        setLazyIntlMember(m_timeSeparator, retrieveSeparator(m_dataLocaleWithExtensions, numberingSystem()));
     return m_timeSeparator;
 }
 
@@ -589,7 +589,7 @@ UNumberFormatter* IntlDurationFormat::createNumberFormatterIfNecessary(JSGlobalO
     if (!m_formatterCache) {
         auto cache = makeUnique<FormatterCache>();
         WTF::storeStoreFence(); // Expose valid struct for concurrent threads including the concurrent GC marker.
-        m_formatterCache = WTF::move(cache);
+        setLazyIntlMember(m_formatterCache, WTF::move(cache));
     }
 
     auto& formatter = m_formatterCache->m_formatters[static_cast<unsigned>(unit)];
@@ -650,12 +650,12 @@ UNumberFormatter* IntlDurationFormat::createNumberFormatterIfNecessary(JSGlobalO
     dataLogLnIf(IntlDurationFormatInternal::verbose, skeletonView);
     auto upconverted = skeletonView.upconvertedCharacters();
     UErrorCode status = U_ZERO_ERROR;
-    formatter = std::unique_ptr<UNumberFormatter, UNumberFormatterDeleter>(unumf_openForSkeletonAndLocale(upconverted.get(), skeletonView.length(), m_dataLocaleWithExtensions.data(), &status));
+    auto newFormatter = std::unique_ptr<UNumberFormatter, UNumberFormatterDeleter>(unumf_openForSkeletonAndLocale(upconverted.get(), skeletonView.length(), m_dataLocaleWithExtensions.data(), &status));
     if (U_FAILURE(status)) [[unlikely]] {
-        formatter = nullptr;
         throwTypeError(globalObject, scope, "Failed to initialize NumberFormat"_s);
         return nullptr;
     }
+    setLazyIntlMember(formatter, WTF::move(newFormatter));
     vm.heap.reportExtraMemoryAllocated(this, estimatedUNumberFormatterSize);
     return formatter.get();
 }

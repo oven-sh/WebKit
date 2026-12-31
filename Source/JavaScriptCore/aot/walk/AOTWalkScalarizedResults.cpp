@@ -129,6 +129,7 @@ void Walker::returnScalars(Reference returned, Origin origin)
     }
     Vector<Reference, 8> values;
     for (FieldIndex field : result.fields) {
+        SetForScope readsScalarizedResult(m_sharing.readsScalarizedResult, true);
         values.append(readScalar(returned, { result.layout, field }, m_positions->scalarOfResult(typing().level, unit().function, values.size()), ProofSource::ResultOfCall, origin));
         if (!values.last())
             return;

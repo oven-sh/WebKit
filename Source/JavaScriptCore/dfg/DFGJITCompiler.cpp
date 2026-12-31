@@ -41,6 +41,7 @@
 #include "LinkBuffer.h"
 #include "Options.h"
 #include "ProbeContext.h"
+#include "ThreadsAccessAssembler.h"
 #include "ThunkGenerators.h"
 #include "VM.h"
 #include <wtf/TZoneMallocInlines.h>
@@ -61,7 +62,7 @@ JITCompiler::JITCompiler(Graph& dfg)
 #if ENABLE(FTL_JIT)
     m_jitCode->tierUpInLoopHierarchy = WTF::move(m_graph.m_plan.tierUpInLoopHierarchy());
     for (BytecodeIndex tierUpBytecode : m_graph.m_plan.tierUpAndOSREnterBytecodes())
-        m_jitCode->tierUpEntryTriggers.add(tierUpBytecode, JITCode::TriggerReason::DontTrigger);
+        m_jitCode->m_entryState.tierUpEntryTriggers.add(tierUpBytecode, JITCode::TriggerReason::DontTrigger);
 #endif
 }
 
@@ -89,6 +90,15 @@ void JITCompiler::linkOSRExits()
         }
     }
     
+    for (unsigned i = 0; m_graph.usesThreads() && i < m_osrExit.size(); ++i) {
+        JumpList& failureJumps = m_exitCompilationInfo[i].m_failureJumps;
+        if (failureJumps.empty() || !m_nodesInWrites.get(m_osrExit[i].m_dfgNodeIndex))
+            continue;
+        failureJumps.link(this);
+        ThreadsAccess::endWriteOnRarePath(*this);
+        failureJumps = jump();
+    }
+
     JumpList dispatchCases;
     JumpList dispatchCasesWithoutLinkedFailures;
     CodeLocationLabel<JITThunkPtrTag> osrExitThunk { vm().getCTIStub(osrExitGenerationThunkGenerator).code() };
@@ -552,7 +562,7 @@ JITCompiler::LinkableConstant::LinkableConstant(JITCompiler& jit, GlobalObjectTa
     m_pointer = jit.m_graph.globalObjectFor(codeOrigin);
 }
 
-void JITCompiler::LinkableConstant::materialize(CCallHelpers& jit, GPRReg resultGPR)
+NEVER_INLINE void JITCompiler::LinkableConstant::materialize(CCallHelpers& jit, GPRReg resultGPR)
 {
     if (isUnlinked()) {
         jit.loadPtr(unlinkedAddress(), resultGPR);
@@ -595,7 +605,7 @@ std::tuple<CompileTimeCallLinkInfo, JITCompiler::LinkableConstant> JITCompiler::
         LinkerIR::Constant callLinkInfoIndex = addToConstantPool(LinkerIR::Type::CallLinkInfo, unlinkedCallLinkInfoIndex);
         return std::tuple { callLinkInfo, LinkableConstant(callLinkInfoIndex) };
     }
-    auto* callLinkInfo = m_jitCode->common.m_callLinkInfos.add(codeOrigin, m_graph.m_codeBlock);
+    auto* callLinkInfo = m_jitCode->common.addCallLinkInfo(codeOrigin, m_graph.m_codeBlock);
     return std::tuple { callLinkInfo, LinkableConstant::nonCellPointer(*this, callLinkInfo) };
 }
 

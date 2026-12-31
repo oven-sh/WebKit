@@ -43,6 +43,8 @@ public:
     void doWorkUntil(VM&, ApproximateTime deadline);
     void doWork(VM&) final;
     void stopSweeping();
+    // False if there is none.
+    bool sweepAndFreeNextBlock(VM& vm) { return sweepNextBlock(vm, SweepTrigger::Timer); }
 
 private:
     enum class SweepTrigger : bool { Timer, OpportunisticTask };

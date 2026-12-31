@@ -23,6 +23,7 @@
 #include "ArrayConventions.h"
 #include "PrivateName.h"
 #include "SmallStrings.h"
+#include "ThreadsEnabled.h"
 #include <wtf/text/CString.h>
 #include <wtf/text/ParsingUtilities.h>
 #include <wtf/text/UniquedStringImpl.h>
@@ -241,6 +242,20 @@ JSValue identifierToJSValue(VM&, const Identifier&);
 // This will stringify private symbols. When leaking JSValues to
 // non-internal code, make sure to use this function and not the above one.
 JSValue identifierToSafePublicJSValue(VM&, const Identifier&);
+
+// Takes a reference and returns one.
+JS_EXPORT_PRIVATE JSC_THREADS_CALL StringImpl* exchangeSymbolForCopy(StringImpl*);
+
+// For a name that may be a symbol's and may end up in a JSString. With threads, none has a SymbolImpl as its value.
+ALWAYS_INLINE String withoutSymbol(String&& name)
+{
+    StringImpl* impl = name.releaseImpl().leakRef();
+    if (threadsEnabled()) [[unlikely]]
+        impl = exchangeSymbolForCopy(impl);
+    return adoptRef(impl);
+}
+
+JS_EXPORT_PRIVATE JSValue jsStringOfPrivateName(VM&, const Identifier&);
 
 // FIXME: It may be better for this to just be a typedef for PtrHash, since PtrHash may be cheaper to
 // compute than loading the StringImpl's hash from memory. That change would also reduce the likelihood of

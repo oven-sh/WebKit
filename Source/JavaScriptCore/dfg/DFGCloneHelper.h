@@ -126,6 +126,7 @@ BasicBlock* CloneHelper::cloneBlock(BasicBlock* const block, NOESCAPE const Cust
 
 #define FOR_EACH_NODE_CLONE_STATUS(CLONE_STATUS) \
     CLONE_STATUS(AllocatePropertyStorage, Common) \
+    CLONE_STATUS(AccessSharedElements, Common) \
     CLONE_STATUS(ArithAbs, Common) \
     CLONE_STATUS(ArithAdd, Common) \
     CLONE_STATUS(ArithBitAnd, Common) \
@@ -231,6 +232,8 @@ BasicBlock* CloneHelper::cloneBlock(BasicBlock* const block, NOESCAPE const Cust
     CLONE_STATUS(FilterGetByStatus, Common) \
     CLONE_STATUS(FilterInByStatus, Common) \
     CLONE_STATUS(FilterPutByStatus, Common) \
+    CLONE_STATUS(RetestStructure, Common) \
+    CLONE_STATUS(ExpectAccess, Common) \
     CLONE_STATUS(Flush, Common) \
     CLONE_STATUS(GetArrayLength, Common) \
     CLONE_STATUS(GetButterfly, Common) \
@@ -240,6 +243,7 @@ BasicBlock* CloneHelper::cloneBlock(BasicBlock* const block, NOESCAPE const Cust
     CLONE_STATUS(GetByIdWithThis, Common) \
     CLONE_STATUS(GetByIdWithThisMegamorphic, Common) \
     CLONE_STATUS(GetByOffset, Common) \
+    CLONE_STATUS(GetValidatedButterfly, Common) \
     CLONE_STATUS(GetByVal, Common) \
     CLONE_STATUS(GetByValMegamorphic, Common) \
     CLONE_STATUS(GetByValWithThis, Common) \
@@ -289,6 +293,7 @@ BasicBlock* CloneHelper::cloneBlock(BasicBlock* const block, NOESCAPE const Cust
     CLONE_STATUS(MapHash, Common) \
     CLONE_STATUS(MapIteratorKey, Common) \
     CLONE_STATUS(MapIteratorNext, Common) \
+    CLONE_STATUS(MapIteratorStep, Common) \
     CLONE_STATUS(MapIteratorValue, Common) \
     CLONE_STATUS(MapSet, Common) \
     CLONE_STATUS(MatchStructure, Common) \

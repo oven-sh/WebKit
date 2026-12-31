@@ -32,6 +32,7 @@
 #include "DFGAbstractInterpreterInlines.h"
 #include "DFGArgumentsUtilities.h"
 #include "DFGBasicBlockInlines.h"
+#include "DFGClobberize.h"
 #include "DFGGraph.h"
 #include "DFGInPlaceAbstractState.h"
 #include "DFGInsertionSet.h"
@@ -141,6 +142,56 @@ public:
     }
 
 private:
+    // The abstract interpreter concludes nothing from what another thread can change. A fold can, for the nodes that it emits.
+    NEVER_INLINE bool foldNodeWithThreads(BasicBlock* block, unsigned indexInBlock)
+    {
+        Node* node = block->at(indexInBlock);
+        NodeType originalOp = node->op();
+        NodeFlags keptFlags = node->flags() & NodeIsTestOfCondition;
+        auto originOfFold = [node] { return node->origin.semantic; };
+        DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
+
+        // Only an object's header can change.
+        if (ASSERT_ENABLED && node->op() == ExpectAccess && !!std::bit_cast<AbstractHeap>(node->expectedHeaps().first) && !(m_state.forNode(node->child1()).m_type & SpecObject))
+            node->removeWithoutChecks();
+
+        // What cannot be a cell has no structure to leave a retest for.
+        if (node->op() == CheckStructure && m_state.forNode(node->child1()).m_structure.isClear()) {
+            m_interpreter.execute(indexInBlock);
+            return false;
+        }
+
+        Vector<Node*, 2> retests;
+        m_graph.doToChildren(node, [&](Edge edge) {
+            if (edge->isTuple())
+                return;
+            AbstractValue& value = m_state.forNode(edge);
+            if (!(value.m_type & SpecObject) || !value.m_structure.isFinite() || value.m_structure.isClear() || !SharedHeap::needsRetest(m_graph, node, edge))
+                return;
+            SpeculatedType type = value.m_type & typeFilterFor(edge.useKind());
+            if (node->op() == CheckStructure)
+                type &= ~SpecEmpty;
+            // A test would exit as well if it stayed, and no other thread has a descriptor that is folded.
+            bool hasFailedBefore = !node->hasStructureSet() && node->op() != ObjectDefineProperty && m_graph.hasExitSite(node, UnstableStructure)
+                && m_graph.hasExitSite(CodeOrigin(indexOfCopyInExitProfile(node->origin.semantic)), UnstableStructure);
+            if (node->origin.exitOK && !(type & ~(SpecCell | SpecOther)) && !hasFailedBefore)
+                retests.append(m_insertionSet.insert(indexInBlock, SharedHeap::createRetest(m_graph, node->origin, edge.node(), value.m_structure.set(), type & SpecOther ? CellOrOtherUse : CellUse)));
+            else
+                value.m_structure.makeTop();
+        });
+
+        bool changed = SharedHeap::tryFoldLoad(m_graph, m_state, m_insertionSet, indexInBlock, node);
+        changed |= foldNodes(block, indexInBlock, indexInBlock + 1);
+
+        for (Node* retest : retests) {
+            retest->mergeFlags(keptFlags);
+            bool isOwnRead = node->op() == GetByOffset && node->child2().node() == retest->child1().node();
+            if ((Options::keepProofsOfOwnReadsWithThreads() && isOwnRead) || (node->op() == originalOp && SharedHeap::needsRetest(m_graph, node, retest->child1())))
+                retest->removeWithoutChecks();
+        }
+        return changed;
+    }
+
     bool foldConstants(BasicBlock* block)
     {
         // CFAUnreachable, skip
@@ -149,7 +200,23 @@ private:
 
         bool changed = false;
         m_state.beginBasicBlock(block);
-        for (unsigned indexInBlock = 0; indexInBlock < block->size(); ++indexInBlock) {
+        if (m_graph.usesThreads()) [[unlikely]] {
+            findDefinitionsByLiterals(block);
+            for (unsigned indexInBlock = 0; indexInBlock < block->size() && m_state.isValid(); ++indexInBlock)
+                changed |= foldNodeWithThreads(block, indexInBlock);
+        } else
+            changed = foldNodes(block, 0, block->size());
+        if (m_graph.m_form == SSA || m_graph.m_form == ThreadedCPS)
+            m_state.endBasicBlock();
+        m_state.reset();
+        m_insertionSet.execute(block);
+        return changed;
+    }
+
+    bool foldNodes(BasicBlock* block, unsigned begin, unsigned end)
+    {
+        bool changed = false;
+        for (unsigned indexInBlock = begin; indexInBlock < end; ++indexInBlock) {
             if (!m_state.isValid())
                 break;
             
@@ -157,7 +224,7 @@ private:
 
             bool alreadyHandled = false;
             bool eliminated = false;
-                    
+
             switch (node->op()) {
             case BooleanToNumber: {
                 if (node->child1().useKind() == UntypedUse
@@ -869,6 +936,7 @@ private:
                             GetByOffsetMethod::load(variant.offset())));
                 }
                 data->identifierNumber = identifierNumber;
+                data->exitKind = m_graph.usesThreads() ? UnstableStructure : BadCache;
                 node->convertToMultiGetByOffset(data);
                 changed = true;
                 break;
@@ -1185,7 +1253,7 @@ private:
             case ReflectOwnKeys: {
                 if (node->child1().useKind() == ObjectUse) {
                     auto& structureSet = m_state.forNode(node->child1()).m_structure;
-                    if (structureSet.isFinite() && structureSet.size() == 1) {
+                    if (structureSet.isFinite() && structureSet.size() == 1 && !m_graph.usesThreads()) {
                         RegisteredStructure structure = structureSet.onlyStructure();
                         if (auto* rareData = structure->rareDataConcurrently()) {
                             if (auto* immutableButterfly = rareData->cachedPropertyNamesConcurrently(node->cachedPropertyNamesKind())) {
@@ -1404,6 +1472,10 @@ private:
             }
 
             case ObjectDefineProperty: {
+                // The operation reads a descriptor in one step.
+                if (m_graph.usesThreads() && !m_definitionsByLiterals.contains(node))
+                    break;
+
                 Edge keyEdge = node->child2();
                 bool canFoldKey = false;
                 switch (keyEdge.useKind()) {
@@ -1514,7 +1586,9 @@ private:
                 Node* butterfly = nullptr;
                 Node* emptyConstant = nullptr;
                 for (unsigned i = 0; i < Node::numberOfDescriptorSlots; ++i) {
-                    if (offsets[i] != invalidOffset) {
+                    if (Node* stored = m_graph.usesThreads() ? valueStoredInLiteral(block, indexInBlock, descriptorEdge.node(), offsets[i]) : nullptr)
+                        slotEdges[i] = Edge(stored, UntypedUse);
+                    else if (offsets[i] != invalidOffset) {
                         unsigned identifierNumber = m_graph.identifiers().ensure(descriptorKeyImpls[i]);
                         Edge storageEdge;
                         if (isInlineOffset(offsets[i]))
@@ -2407,10 +2481,6 @@ private:
             
             changed = true;
         }
-        if (m_graph.m_form == SSA || m_graph.m_form == ThreadedCPS)
-            m_state.endBasicBlock();
-        m_state.reset();
-        m_insertionSet.execute(block);
         
         return changed;
     }
@@ -2546,6 +2616,7 @@ private:
         data.offset = variant.offset();
         data.identifierNumber = identifierNumber;
         
+        SharedHeap::describeStore(m_graph, data, variant);
         node->convertToPutByOffset(data, propertyStorage, childEdge);
         node->origin.exitOK = canExit;
 
@@ -2667,7 +2738,7 @@ private:
     void addStructureTransitionCheck(NodeOrigin origin, unsigned indexInBlock, JSCell* cell, Structure* structure)
     {
         {
-            if (m_graph.tryWatch(cell->structure()))
+            if (!m_graph.usesThreads() && m_graph.tryWatch(cell->structure()))
                 return;
         }
         
@@ -2721,9 +2792,70 @@ private:
         return CacheableIdentifier::createFromIdentifierOwnedByCodeBlock(&m_graph.identifiers(), atom.get());
     }
 
+    // Before anything in the block is folded, since that can move a use of the literal into m_insertionSet.
+    NEVER_INLINE void findDefinitionsByLiterals(BasicBlock* block)
+    {
+        m_definitionsByLiterals.clear();
+        for (unsigned indexInBlock = 0; indexInBlock < block->size(); ++indexInBlock) {
+            Node* node = block->at(indexInBlock);
+            if (node->op() == ObjectDefineProperty && isUnescapedLiteral(block, indexInBlock, node->child3().node()))
+                m_definitionsByLiterals.add(node);
+        }
+    }
+
+    bool isUnescapedLiteral(BasicBlock* block, unsigned indexInBlock, Node* object)
+    {
+        constexpr unsigned maxDistance = 300;
+        for (unsigned distance = 1; object->op() == NewObject && distance <= std::min(indexInBlock, maxDistance); ++distance) {
+            Node* node = block->at(indexInBlock - distance);
+            if (node == object)
+                return true;
+            bool escapes = false;
+            switch (node->op()) {
+            case Check:
+            case CheckStructure:
+            case ExpectAccess:
+            case FilterPutByStatus:
+            case MovHint:
+            case PutStructure:
+            case RetestStructure:
+                break;
+            case PutStack:
+            case SetLocal:
+                // It could come back from there as another node.
+                for (unsigned later = 1; node->child1().node() == object && later < distance; ++later)
+                    escapes |= accessesOverlap(m_graph, block->at(indexInBlock - later), AbstractHeap(Stack, node->op() == SetLocal ? node->operand() : node->stackAccessData()->operand));
+                break;
+            case PutByOffset:
+                escapes = node->child3().node() == object;
+                break;
+            default:
+                m_graph.doToChildren(node, [&](Edge edge) {
+                    escapes |= edge.node() == object;
+                });
+            }
+            if (escapes)
+                break;
+        }
+        return false;
+    }
+
+    // For an isUnescapedLiteral(). With threads CSE would only find the last store.
+    NEVER_INLINE Node* valueStoredInLiteral(BasicBlock* block, unsigned indexInBlock, Node* object, PropertyOffset offset)
+    {
+        for (Node* node; (node = block->at(--indexInBlock)) != object;) {
+            if (node->op() == PutByOffset && node->child2().node() == object && node->storageAccessData().offset == offset)
+                return node->child3()->hasDoubleResult() ? nullptr : node->child3().node();
+        }
+        return nullptr;
+    }
+
     bool tryFoldDefineDataPropertyToPutByIdDirect(Node* node, unsigned indexInBlock)
     {
         ASSERT(node->op() == DefineDataProperty);
+        // The PutByIdDirect could be folded in turn, behind the retest that has failed.
+        if (m_graph.usesThreads() && m_graph.hasExitSite(node, BadCache))
+            return false;
 
         Edge baseEdge = m_graph.varArgChild(node, 0);
         Edge propertyEdge = m_graph.varArgChild(node, 1);
@@ -2746,7 +2878,8 @@ private:
             return false;
 
         AbstractValue& baseValue = m_state.forNode(baseEdge);
-        if (!baseValue.m_structure.isFinite() || !baseValue.m_structure.size())
+        // With threads no proof of a structure lasts. None is needed, since PutByIdDirect also redefines or throws, as for a class field.
+        if (m_graph.usesThreads() ? !baseValue.isType(SpecFinalObject) : !baseValue.m_structure.isFinite() || !baseValue.m_structure.size())
             return false;
 
         RefPtr<UniquedStringImpl> existingUid;
@@ -2771,7 +2904,7 @@ private:
         }
 
         bool ok = true;
-        SUPPRESS_UNCOUNTED_LAMBDA_CAPTURE baseValue.m_structure.forEach([&, uid = existingUid.get()](RegisteredStructure registered) {
+        SUPPRESS_UNCOUNTED_LAMBDA_CAPTURE auto checkStructure = [&, uid = existingUid.get()](RegisteredStructure registered) {
             Structure* structure = registered.get();
             if (structure->typeInfo().type() != FinalObjectType) {
                 ok = false;
@@ -2793,7 +2926,9 @@ private:
                 ok = false;
                 return;
             }
-        });
+        };
+        if (!m_graph.usesThreads())
+            baseValue.m_structure.forEach(checkStructure);
         if (!ok)
             return false;
 
@@ -2875,8 +3010,15 @@ private:
         for (const PutByVariant& variant : status.variants()) {
             if (variant.kind() == PutByVariant::Transition) {
                 for (const ObjectPropertyCondition& condition : variant.conditionSet()) {
-                    if (m_graph.watchCondition(condition))
+                    m_graph.setReplacesFoldedLoads(true);
+                    bool isWatched = m_graph.watchCondition(condition);
+                    m_graph.setReplacesFoldedLoads(false);
+                    if (isWatched)
                         continue;
+
+                    // The prototype would be tested before the structure that selects it.
+                    if (m_graph.usesThreads() && status.numVariants() > 1)
+                        return;
 
                     Structure* structure = condition.object()->structure();
                     if (!condition.structureEnsuresValidity(Concurrency::ConcurrentThread, structure))
@@ -2886,7 +3028,7 @@ private:
                         indexInBlock, SpecNone, CheckStructure, node->origin,
                         OpInfo(m_graph.addStructureSet(structure)),
                         m_insertionSet.insertConstantForUse(
-                            indexInBlock, node->origin, condition.object(), KnownCellUse));
+                            indexInBlock, node->origin, condition.object(), KnownCellUse))->mergeFlags(NodeIsTestOfCondition);
                 }
 
                 ASSERT(privateFieldPutKind.isNone() || privateFieldPutKind.isDefine());
@@ -2933,12 +3075,14 @@ private:
         MultiPutByOffsetData* data = m_graph.m_multiPutByOffsetData.add();
         data->variants = status.variants();
         data->identifierNumber = identifierNumber;
+        data->exitKind = m_graph.usesThreads() ? UnstableStructure : BadCache;
         node->convertToMultiPutByOffset(data);
     }
 
     InPlaceAbstractState m_state;
     AbstractInterpreter<InPlaceAbstractState> m_interpreter;
     InsertionSet m_insertionSet;
+    HashSet<Node*> m_definitionsByLiterals;
 };
 
 bool performConstantFolding(Graph& graph)

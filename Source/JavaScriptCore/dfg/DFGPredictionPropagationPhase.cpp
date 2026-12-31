@@ -1033,6 +1033,7 @@ private:
         case NewArrayWithSpecies:
         case EnumeratorGetByVal:
         case GetByValMegamorphic:
+        case AccessSharedElements:
         case ArrayPop:
         case ArrayPush:
         case ArrayShift:
@@ -1100,6 +1101,7 @@ private:
         case CallDOMGetter:
         case GetDynamicVar:
         case GetPrototypeOf:
+        case SelectValue:
         case ExtractValueFromWeakMapGet: 
         case DataViewGetInt:
         case DataViewGetFloat:
@@ -1187,6 +1189,28 @@ private:
         case MapOrSetSize:
             setPrediction(SpecInt32Only);
             break;
+
+        case ClaimGenerator:
+            setPrediction(SpecInt32Only);
+            break;
+
+        case ReleaseGenerator:
+            setPrediction(SpecBoolean);
+            break;
+
+        case GetThreadLocal:
+            setPrediction(m_currentNode->getHeapPrediction());
+            break;
+
+        case AsyncIteratorNext:
+            setPrediction(SpecPromiseObject);
+            break;
+
+        case MapIteratorStep: {
+            SpeculatedType prediction = m_currentNode->getHeapPrediction() | speculationFromValue(m_currentNode->child3()->asJSValue());
+            setTuplePredictions(prediction, prediction, SpecBoolean);
+            break;
+        }
 
         case MapIteratorNext: {
             setTuplePredictions(SpecCellOther, SpecInt32Only);
@@ -1407,6 +1431,10 @@ private:
             setPrediction(SpecCellOther);
             break;
         }
+
+        case GetAsyncContextOfThread:
+            setPrediction(SpecCellOther);
+            break;
 
         case GetGlobalThis:
             setPrediction(SpecGlobalProxy);
@@ -1736,6 +1764,8 @@ private:
         case CheckTierUpAtReturn:
         case CheckTierUpAndOSREnter:
         case AssertInBounds:
+        case CheckButterfly:
+        case GetValidatedButterfly:
         case CheckInBounds:
         case CheckInBoundsInt52:
         case ValueToInt32:
@@ -1847,6 +1877,9 @@ private:
         case SetArgumentDefinitely:
         case SetArgumentMaybe:
         case SetFunctionName:
+        case BeginHold:
+        case EndHold:
+        case PutThreadLocal:
         case EnqueueAsyncGeneratorDriver:
         case CheckStructure:
         case CheckIsConstant:
@@ -1888,6 +1921,9 @@ private:
         case FilterPutByStatus:
         case FilterInByStatus:
         case FilterDeleteByStatus:
+        case RetestStructure:
+        case ExpectAccess:
+        case CheckReload:
         case FilterCheckPrivateBrandStatus:
         case FilterSetPrivateBrandStatus:
         case ClearCatchLocals:
@@ -1916,6 +1952,12 @@ private:
             
         // These gets ignored because it doesn't do anything.
         case CountExecution:
+        case BeginWrite:
+        case EndWrite:
+        case PublicationFence:
+        case ReleaseHolds:
+        case BeginStrip:
+        case StripGoesOn:
         case SuperSamplerBegin:
         case SuperSamplerEnd:
         case PhantomLocal:

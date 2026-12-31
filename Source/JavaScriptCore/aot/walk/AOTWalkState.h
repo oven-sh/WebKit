@@ -387,8 +387,12 @@ public:
             for (uint32_t number = begin; number < end; ++number) {
                 if (!isFreshHolder(m_held->m_holders[number]))
                     continue;
-                Reference object = m_held->m_holders[number].object;
-                if (!arriving.isFresh(object) || (shapeOf(object) && shapeOf(object) != arriving.shapeOf(object)) || !arriving.cellFacts(object).containsAll(cellFacts(object)) || (cellFacts(object).contains(CellFact::OrderWordIsKnown) && orderWordOf(object) != arriving.orderWordOf(object)))
+                const Holder& holder = m_held->m_holders[number];
+                Reference object = holder.object;
+                TypeID shape = mayHold(Kinds::shapes) ? holder.shape : TypeID();
+                OptionSet<CellFact> facts = mayHold(Kinds::cellFacts) ? holder.cellFacts : OptionSet<CellFact>();
+                ASSERT(shape == shapeOf(object) && facts == cellFacts(object));
+                if (!arriving.isFresh(object) || (shape && shape != arriving.shapeOf(object)) || (facts && !arriving.cellFacts(object).containsAll(facts)) || (facts.contains(CellFact::OrderWordIsKnown) && orderWordOf(object) != arriving.orderWordOf(object)))
                     functor(object, std::nullopt, Reference());
             }
         };
@@ -436,6 +440,25 @@ public:
             const Place& place = m_held->m_places[position];
             if (place.value && place.value != m_held->m_holders[place.holder].object)
                 functor(place.value);
+        }
+    }
+    // With neither a field nor a variable, it is an element.
+    void forEachValueInNewestPlaces(uint32_t count, NOESCAPE const Invocable<void(Reference value, Reference holder, std::optional<FieldReference>, VariableID)> auto& functor) const
+    {
+        if (!mayHold(Kinds::places))
+            return;
+        uint32_t end = m_held->m_places.size();
+        for (uint32_t position = end - std::min(end, count); position < end; ++position) {
+            const Place& place = m_held->m_places[position];
+            if (!place.value || m_held->m_holders[place.holder].hasEnded)
+                continue;
+            Reference holder = m_held->m_holders[place.holder].object;
+            if (place.kind == PlaceKind::Slot || place.kind == PlaceKind::EnvironmentField)
+                functor(place.value, holder, FieldReference { LayoutID(place.first), place.second }, VariableID());
+            else if (place.kind == PlaceKind::Variable)
+                functor(place.value, holder, std::nullopt, VariableID(place.first));
+            else if (place.kind == PlaceKind::Element && Reference::fromBits(place.first).isRecord())
+                functor(place.value, holder, std::nullopt, VariableID());
         }
     }
     void markEscaped(Reference object)

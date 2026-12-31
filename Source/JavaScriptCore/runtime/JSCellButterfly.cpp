@@ -262,6 +262,7 @@ static NEVER_INLINE void copyKeysFromCompactStorage(VM& vm, JSCell& storage, JSC
 
 JSCellButterfly* JSCellButterfly::createFromSet(JSGlobalObject* globalObject, JSSet* set)
 {
+    SharedCellLocker threadLocker { set };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 

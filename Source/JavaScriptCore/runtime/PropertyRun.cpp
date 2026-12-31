@@ -137,7 +137,7 @@ unsigned PropertyAdditionCache::computeUnorderedHash(unsigned propertyHash, unsi
 bool PropertyAdditionCache::matches(Structure* structure, Structure* base, const PropertyAdditionList& additions)
 {
     PropertyTable* table = structure->materializedPropertyTable();
-    if (!table || table->hasDeletedOffset())
+    if (!table || table->propertyStorageSize() != table->size())
         return false;
     unsigned inlineCapacity = base->inlineCapacity();
     unsigned firstPropertyNumber = numberOfSlotsForMaxOffset(base->maxOffset(), inlineCapacity);

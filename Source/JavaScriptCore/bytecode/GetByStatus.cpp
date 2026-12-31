@@ -38,6 +38,7 @@
 #include "ModuleNamespaceAccessCase.h"
 #include "PropertyInlineCache.h"
 #include "PropertyNameInlines.h"
+#include "StringPrototype.h"
 #include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
 
@@ -183,6 +184,10 @@ GetByStatus GetByStatus::computeFromLLInt(CodeBlock* profiledBlock, BytecodeInde
     if (structure->takesSlowPathInDFGForImpureProperty())
         return GetByStatus(NoInformation, false);
 
+    // With threads the default mode also has inherited properties, which are not found below. For a string it has the prototype in place of the base.
+    if (threadsEnabled() && structure->classInfoForCells() == StringPrototype::info()) [[unlikely]]
+        return GetByStatus(NoInformation, false);
+
     unsigned attributes;
     PropertyOffset offset = structure->getConcurrently(identifier->impl(), attributes);
     if (!isValidOffset(offset))
@@ -255,8 +260,11 @@ GetByStatus::GetByStatus(const ModuleNamespaceAccessCase& accessCase)
 GetByStatus GetByStatus::computeForPropertyInlineCacheWithoutExitSiteFeedback(const ConcurrentJSLocker& locker, CodeBlock* profiledBlock, PropertyInlineCache* propertyCache, CallLinkStatus::ExitSiteData callExitSiteData, CodeOrigin)
 {
     PropertyInlineCacheSummary summary = PropertyInlineCache::summary(locker, profiledBlock->vm(), propertyCache);
-    if (!isInlineable(summary))
+    if (!isInlineable(summary)) {
+        if (threadsEnabled() && propertyCache && propertyCache->canBeMegamorphic && !propertyCache->hasMegamorphicGetterWithThreads)
+            return GetByStatus(Megamorphic, /* wasSeenInJIT */ true);
         return GetByStatus(summary, propertyCache);
+    }
     
     // Finally figure out if we can derive an access strategy.
     GetByStatus result;
@@ -671,8 +679,10 @@ bool GetByStatus::makesCalls() const
     case ProxyObject:
     case MakesCalls:
     case ObservedSlowPathAndMakesCalls:
-    case Megamorphic:
         return true;
+    // With threads, a site that has called a getter does not get this state.
+    case Megamorphic:
+        return !threadsEnabled();
     }
     RELEASE_ASSERT_NOT_REACHED();
 

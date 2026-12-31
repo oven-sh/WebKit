@@ -12,15 +12,17 @@
 
 namespace JSC { namespace AOT {
 
-constexpr StubKey callWithArray(CallPosition position = CallPosition::Ordinary) { return StubKey(StubFamily::CallWithArray).withForm(static_cast<uint8_t>(position)); }
+// An operation copies a list that another thread may change.
+constexpr uint8_t formBitOfSharedList = 2;
+constexpr StubKey callWithArray(CallPosition position = CallPosition::Ordinary, bool isShared = false) { return StubKey(StubFamily::CallWithArray).withForm(static_cast<uint8_t>(position) | isShared * formBitOfSharedList); }
 constexpr StubKey callWithList() { return StubKey(StubFamily::CallWithList); }
-constexpr StubKey callWithWordsAndArray(unsigned numberOfWords, CallPosition position = CallPosition::Ordinary)
+constexpr StubKey callWithWordsAndArray(unsigned numberOfWords, CallPosition position = CallPosition::Ordinary, bool isShared = false)
 {
     RELEASE_ASSERT_UNDER_CONSTEXPR_CONTEXT(numberOfWords && numberOfWords < numberOfArgumentGPRs);
-    return StubKey(StubFamily::CallWithWordsAndArray).withForm(static_cast<uint8_t>(position)).withCount(numberOfWords);
+    return StubKey(StubFamily::CallWithWordsAndArray).withForm(static_cast<uint8_t>(position) | isShared * formBitOfSharedList).withCount(numberOfWords);
 }
 constexpr StubKey tailCallWithList() { return StubKey(StubFamily::TailCallWithList); }
-constexpr StubKey constructWithArray(ConstructSyntax syntax) { return StubKey(StubFamily::ConstructWithArray).withForm(static_cast<uint8_t>(syntax)); }
+constexpr StubKey constructWithArray(ConstructSyntax syntax, bool isShared = false) { return StubKey(StubFamily::ConstructWithArray).withForm(static_cast<uint8_t>(syntax) | isShared * formBitOfSharedList); }
 constexpr StubKey superConstructWithArray() { return constructWithArray(ConstructSyntax::SuperCall); }
 constexpr StubKey callFromArgumentListFrame() { return StubKey(StubFamily::CallFromArgumentListFrame); }
 constexpr StubKey returnFromArgumentListFrame() { return StubKey(StubFamily::ReturnFromArgumentListFrame); }

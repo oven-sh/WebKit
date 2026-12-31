@@ -75,6 +75,9 @@ public:
     DECLARE_INFO;
     DECLARE_VISIT_CHILDREN;
 
+    uint64_t ownerThread() const { return m_ownerThread; }
+    void setOwnerThread(uint64_t owner) { m_ownerThread = owner; }
+
 private:
     PinballCompletion(VM&, Structure*, Vector<std::unique_ptr<EvacuatedStackSlice>>&& slices, CPURegister* calleeSaves, JSPromise* resultPromise);
     ~PinballCompletion() = default;
@@ -82,6 +85,7 @@ private:
     Vector<std::unique_ptr<EvacuatedStackSlice>> m_slices;
     CPURegister m_calleeSaves[NUMBER_OF_CALLEE_SAVES_REGISTERS];
     WriteBarrier<JSPromise> m_resultPromise;
+    uint64_t m_ownerThread;
 };
 
 JSFunctionWithFields* createPinballCompletionFulfillHandler(VM&, JSGlobalObject*, PinballCompletion*);

@@ -43,6 +43,7 @@
 #include "DFGFlowMap.h"
 #include "DFGMayExit.h"
 #include "DFGNaturalLoops.h"
+#include "DFGSharedElements.h"
 #include "DFGVariableAccessDataDump.h"
 #include "FullBytecodeLiveness.h"
 #include "FunctionExecutableDump.h"
@@ -59,6 +60,7 @@
 #include "Snippet.h"
 #include "StackAlignment.h"
 #include "StructureInlines.h"
+#include "VMGroup.h"
 #include <array>
 #include <wtf/CommaPrinter.h>
 #include <wtf/GraphOrdering.h>
@@ -251,6 +253,8 @@ void Graph::dump(PrintStream& out, const char* prefixStr, Node* node, DumpContex
         out.print(comma, "numberOfArgumentsToSkip = "_s, node->numberOfArgumentsToSkip());
     if (node->hasNumberOfBoundArguments())
         out.print(comma, "numberOfBoundArguments = "_s, node->numberOfBoundArguments());
+    if (node->op() == AccessSharedElements)
+        out.print(comma, SharedElementAccess::of(node));
     if (node->hasArrayMode())
         out.print(comma, node->arrayMode());
     if (node->hasArrayModes())
@@ -708,6 +712,8 @@ void Graph::deleteNode(Node* node)
         }
     }
 
+    if (usesThreads()) [[unlikely]]
+        m_sharedHeap.replacedLoads.remove(node);
     m_nodes.remove(node);
 }
 
@@ -1098,6 +1104,10 @@ bool Graph::watchCondition(const ObjectPropertyCondition& key)
     if (m_plan.isUnlinked())
         return false;
 
+    // A slot can be loaded for good once it has been present.
+    if (key.kind() != PropertyCondition::Presence && !mayFoldLoads())
+        return false;
+
     if (!key.isWatchable(PropertyCondition::MakeNoChanges))
         return false;
 
@@ -1315,7 +1325,7 @@ unsigned Graph::requiredRegisterCountForExecutionAndExit()
 JSValue Graph::tryGetConstantProperty(
     JSValue base, const RegisteredStructureSet& structureSet, PropertyOffset offset)
 {
-    if (m_plan.isUnlinked())
+    if (m_plan.isUnlinked() || !mayFoldLoads())
         return JSValue();
 
     if (!base || !base.isObject())
@@ -1442,7 +1452,7 @@ JSValue Graph::tryGetConstantClosureVar(JSValue base, ScopeOffset offset)
 {
     // This has an awesome concurrency story. See comment for GetGlobalVar in ByteCodeParser.
 
-    if (m_plan.isUnlinked())
+    if (m_plan.isUnlinked() || !mayFoldLoads())
         return JSValue();
     
     if (!base)
@@ -1464,6 +1474,7 @@ JSValue Graph::tryGetConstantClosureVar(JSValue base, ScopeOffset offset)
 
     JSValue value;
     InlineWatchpointSet* set;
+    bool isReadOnly;
     {
         ConcurrentJSLocker locker(symbolTable->m_lock);
         
@@ -1483,9 +1494,18 @@ JSValue Graph::tryGetConstantClosureVar(JSValue base, ScopeOffset offset)
         value = activation->variableAt(offset).get();
         if (!value)
             return JSValue();
+
+        isReadOnly = entry->isReadOnly();
     }
     
-    watchpoints().addLazily(*set);
+    if (usesThreads() && isReadOnly && activation->type() == ModuleEnvironmentType) [[unlikely]] {
+        auto& noneIsReplaced = m_vm.group()->constantExportsWatchpointSet();
+        isReadOnly = noneIsReplaced.isStillValid();
+        if (isReadOnly)
+            watchpoints().addLazily(noneIsReplaced, NeedsPoint::No);
+    }
+
+    watchpoints().addLazily(*set, isReadOnly ? NeedsPoint::No : NeedsPoint::Yes);
     
     return value;
 }
@@ -1518,6 +1538,11 @@ JSArrayBufferView* Graph::tryGetFoldableView(JSValue value)
         return nullptr;
     WTF::loadLoadFence();
     freeze(view);
+    if (threadsEnabled()) [[unlikely]] {
+        // The set of a view without a buffer belongs to one VM, and making a buffer takes the view's lock.
+        auto& noneIsDetached = view->realm()->arrayBufferDetachWatchpointSet();
+        return isWatchingGlobalObjectWatchpoint(view->realm(), noneIsDetached, LinkerIR::Type::ArrayBufferDetachWatchpointSet) ? view : nullptr;
+    }
     watchpoints().addLazily(view);
     return view;
 }
@@ -1603,11 +1628,11 @@ static RegExp* constantRegExpFor(Graph& graph, Node* node, JSGlobalObject*& glob
 {
     if (RegExpObject* regExpObject = node->dynamicCastConstant<RegExpObject*>()) {
         globalObject = regExpObject->realm();
-        return regExpObject->regExp();
+        return regExpObject->storedRegExp()->existingFor(graph.m_vm);
     }
     if (node->op() == NewRegExp) {
         globalObject = graph.globalObjectFor(node->origin.semantic);
-        return node->castOperand<RegExp*>();
+        return node->castOperand<RegExp*>()->existingFor(graph.m_vm);
     }
     return nullptr;
 }
@@ -1616,7 +1641,7 @@ const WTF::BitSet<256>* Graph::tryGetConstantRegExpFirstCharacterBitmap(Node* no
 {
     JSGlobalObject* globalObject = nullptr;
     RegExp* regExp = constantRegExpFor(*this, node, globalObject);
-    if (!regExp)
+    if (!regExp || watchpoints().isTooLateToFold(nullptr))
         return nullptr;
 
     // The filter reads one fixed position, so the flags must guarantee a match can only begin there.
@@ -1650,7 +1675,7 @@ std::optional<unsigned> Graph::tryGetConstantRegExpTestMinimumSize(Node* node)
 {
     JSGlobalObject* globalObject = nullptr;
     RegExp* regExp = constantRegExpFor(*this, node, globalObject);
-    if (!regExp || globalObject->isRegExpRecompiled())
+    if (!regExp || globalObject->isRegExpRecompiled() || watchpoints().isTooLateToFold(nullptr))
         return std::nullopt;
 
     unsigned minimumSize = 0;
@@ -1829,7 +1854,8 @@ void Graph::watch(Structure* structure)
     }
     m_plan.weakReferences().addLazily(structure);
     m_plan.watchpoints().takeRegisteredNotWatched(structure);
-    m_plan.watchpoints().addLazily(structure->transitionWatchpointSet());
+    // Later it is for a proof, whose use leaves a RetestStructure.
+    m_plan.watchpoints().addLazily(structure->transitionWatchpointSet(), m_planStage == PlanStage::Initial ? NeedsPoint::Yes : NeedsPoint::No);
 }
 
 bool Graph::isWatched(Structure* structure)
@@ -1963,6 +1989,11 @@ MethodOfGettingAValueProfile Graph::methodOfGettingAValueProfileFor(Node* curren
 {
     // This represents IR like `CurrentNode(@operandNode)`. For example: `GetByVal(..., Int32:@GetLocal)`.
 
+    if (operandNode && usesThreads()) [[unlikely]] {
+        if (CodeOrigin origin = SharedHeap::originOfReplacedLoad(*this, currentNode, operandNode))
+            return MethodOfGettingAValueProfile::bytecodeValueProfile(origin);
+    }
+
     for (Node* node = operandNode; node;) {
         if (node->accessesStack(*this)) {
             if (m_form != SSA && node->operand().isArgument()) {
@@ -2037,6 +2068,7 @@ MethodOfGettingAValueProfile Graph::methodOfGettingAValueProfileFor(Node* curren
         }
 
         switch (node->op()) {
+        case ExtractFromTuple:
         case BooleanToNumber:
         case Identity:
         case ValueRep:
@@ -2321,7 +2353,8 @@ const BoyerMooreHorspoolTable<uint8_t>* Graph::tryAddStringSearchTable8(const St
 
 const ConcatKeyAtomStringCache* Graph::tryAddConcatKeyAtomStringCache(const String& s0, const String& s1, ConcatKeyAtomStringCache::Mode mode)
 {
-    if ((s0.length() + s1.length()) > ConcatKeyAtomStringCache::maxStringLengthForCache)
+    // Threads would share it with the code.
+    if (threadsEnabled() || (s0.length() + s1.length()) > ConcatKeyAtomStringCache::maxStringLengthForCache)
         return nullptr;
     m_concatKeyAtomStringCaches.append(makeUnique<ConcatKeyAtomStringCache>(m_codeBlock, mode));
     return m_concatKeyAtomStringCaches.last().get();

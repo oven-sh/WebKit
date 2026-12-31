@@ -81,9 +81,10 @@ static void emitDoubledStorageInitialization(StubAssembler& jit, const StorageGr
     jit.addPtr(TrustedImm32(sizeof(IndexingHeader)), copiedValues, growth.storage);
 }
 
-static void installStorage(StubAssembler& jit, GPRReg object, GPRReg storage, GPRReg newStructureID)
+static void installStorage(StubAssembler& jit, GPRReg object, GPRReg storage, GPRReg newStructureID, bool objectIsLocked = false)
 {
-    jit.or32(TrustedImm32(StructureID::nukedStructureIDBit), Address(object, JSCell::structureIDOffset()));
+    if (!objectIsLocked)
+        jit.or32(TrustedImm32(StructureID::nukedStructureIDBit), Address(object, JSCell::structureIDOffset()));
     jit.storeFence();
     jit.storePtr(storage, Address(object, JSObject::butterflyOffset()));
     jit.storeFence();
@@ -115,7 +116,7 @@ void growOutOfLineStorage(StubAssembler& jit, const StorageGrowth& growth, JumpL
     emitDoubledStorageInitialization(jit, growth);
 
     hasNewStorage.link(&jit);
-    installStorage(jit, object, storage, growth.newStructureID);
+    installStorage(jit, object, storage, growth.newStructureID, growth.objectIsLocked);
 }
 
 AssemblyHelpers::FreeListRefill createOutOfLineStorage(StubAssembler& jit, const StorageGrowth& growth, JumpList& slowPath)
@@ -340,6 +341,8 @@ static void growVector(StubAssembler& jit, const VectorGrowth& growth, std::opti
     jit.urshift32(TrustedImm32(3), vectorLength);
     jit.addPtr(TrustedImm32(sizeof(IndexingHeader)), storage);
     fillAndCopyByPairs(jit, growth, vectorLength);
+    if (jit.options().sharesArrays)
+        jit.storeFence();
     jit.storePtr(storage, Address(array, JSObject::butterflyOffset()));
 }
 
@@ -389,7 +392,7 @@ void growStorageWithElements(StubAssembler& jit, const StorageGrowthWithElements
         jit.transfer64(BaseIndex(butterfly, index, CCallHelpers::TimesEight, offset), BaseIndex(storage, index, CCallHelpers::TimesEight, offset));
 #endif
     jit.branch64(CCallHelpers::NotEqual, index, indexOfLastProperty).linkTo(copyPrevious, &jit);
-    installStorage(jit, growth.object, storage, growth.newStructureID);
+    installStorage(jit, growth.object, storage, growth.newStructureID, growth.objectIsLocked);
     Jump done = jit.jump();
 
     isDoubled.link(&jit);

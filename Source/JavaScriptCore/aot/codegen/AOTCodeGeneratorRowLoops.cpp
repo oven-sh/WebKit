@@ -10,12 +10,14 @@
 
 #include "AOTArrayStorageForms.h"
 #include "AOTBarrierEmitter.h"
+#include "AOTBurstEmitter.h"
 #include "AOTCellAllocationEmitter.h"
 #include "AOTCompileUnit.h"
 #include "AOTElementAccessEmitter.h"
 #include "AOTElementEmitterAllocation.h"
 #include "AOTOperationContext.h"
 #include "AOTRepresentationRules.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTStubsArrays.h"
 #include "AOTThrowEmitter.h"
 #include "AOTTypeTestEmitter.h"
@@ -104,6 +106,8 @@ struct RowLoop {
     bool hasOneBound { false };
     bool isTiled { false };
     Vector<Step, 24> stepsOfStoredRow;
+    // Of a ColumnSum whose inner loop is a burst. It takes all steps again for each group of columns, and holds nothing while it stores.
+    unsigned numberOfSlotsHeld { 0 };
 };
 
 static constexpr int32_t longestInnerLoop = 1 << 20;
@@ -208,6 +212,7 @@ private:
     bool isTerm(const Body&, ValueID, unsigned depth = 0) const;
     bool dependsOnCounter(ValueID, unsigned depth = 0) const;
     bool dependsOnSum(ValueID, unsigned depth = 0) const;
+    bool readsAheadOfTest() const;
     bool findOrderOfSteps();
     bool isUntouchedByStores(const Step&) const;
     bool finish(const Edge& back);
@@ -263,7 +268,7 @@ bool RowLoopFinder::isCongruent(ValueID first, ValueID second) const
         return true;
     const Operation& a = at(first);
     const Operation& b = at(second);
-    if (a.opcode != b.opcode || a.representation != b.representation || a.flags != b.flags || a.opcode == Opcode::Parameter || !std::ranges::equal(a.payload(), b.payload()) || a.operands().size() != b.operands().size())
+    if (a.hasSharedMark() || b.hasSharedMark() || a.opcode != b.opcode || a.representation != b.representation || a.flags != b.flags || a.opcode == Opcode::Parameter || !std::ranges::equal(a.payload(), b.payload()) || a.operands().size() != b.operands().size())
         return false;
     for (size_t index = 0; index < a.operands().size(); ++index) {
         if (representative(a.operands()[index]) != representative(b.operands()[index]))
@@ -434,7 +439,7 @@ void RowLoopFinder::dropUnusedSteps()
         Vector<Step, 24> kept;
         for (size_t place = steps.size(); place--;) {
             const Step& step = steps[place];
-            bool isNeeded = (step.kind != Step::Kind::Value && step.kind != Step::Kind::Name) || step.value == m_found.store || used.contains(step.value);
+            bool isNeeded = (step.kind != Step::Kind::Value && step.kind != Step::Kind::Name) || step.value == m_found.store || used.contains(step.value) || opcodeOf(step.value) == Opcode::EndBurst;
             if (!isNeeded)
                 continue;
             if (step.kind == Step::Kind::Name)
@@ -456,7 +461,7 @@ static bool onlyReads(const Operation& operation)
 {
     static constexpr OpcodeSet reads {
         Opcode::HasStructureOfClass, Opcode::ShapeTest, Opcode::HasLayoutPrototype, Opcode::AreMembersUnchanged, Opcode::IsSlotFilled, Opcode::IsPristine, Opcode::IsElementPresent, Opcode::HasArrayStorage, Opcode::TypeTest,
-        Opcode::GetSlot, Opcode::GetPropertyOfHeir, Opcode::GetCapture, Opcode::GetArrayStorage, Opcode::GetArrayLength, Opcode::GetArrayElement, Opcode::Narrowed, Opcode::Unbox, Opcode::Box,
+        Opcode::GetSlot, Opcode::GetPropertyOfHeir, Opcode::GetCapture, Opcode::GetArrayStorage, Opcode::GetArrayLength, Opcode::GetArrayElement, Opcode::Narrowed, Opcode::Unbox, Opcode::Box, Opcode::HoldListForBurst,
     };
     return operation.traits().isPure() || (reads.contains(operation.opcode) && operation.traits().isUnobservable() && !operation.traits().mayCollect());
 }
@@ -470,6 +475,16 @@ bool RowLoopFinder::addOperation(BlockID block, ValueID value)
         m_found.poll = value;
         return true;
     }
+    if (operation.opcode == Opcode::BeginBurst) {
+        const Bursts::Part* part = BurstEmitter::partOf(m_code, value);
+        return !m_found.innerHead && (!part || part->usesOfLazyCells.isEmpty());
+    }
+    if (operation.opcode == Opcode::EndBurst) {
+        m_found.numberOfSlotsHeld = std::max<unsigned>(m_found.numberOfSlotsHeld, BurstEmitter::partOf(m_code, value)->numberOfSlots);
+        if (!m_found.innerHead)
+            steps().append({ Step::Kind::Value, block, value, { }, true, 0 });
+        return true;
+    }
     if (operation.opcode == Opcode::PutDoubleIndex) {
         if (!m_found.innerHead || hasStored() || !operation.isInBounds())
             return false;
@@ -478,7 +493,7 @@ bool RowLoopFinder::addOperation(BlockID block, ValueID value)
         return true;
     }
     if (operation.opcode == Opcode::PutArrayElement) {
-        if (!m_found.innerHead || !m_found.sum || hasStored() || isBehindNested() || !operation.keyIsIntegral() || !isPointer(operation.arrayOperand()) || !isPosition(operation.positionOperand()) || at(operation.valueOperand()).representation != Representation::Double)
+        if (!m_found.innerHead || !m_found.sum || hasStored() || isBehindNested() || (!operation.keyIsIntegral() && !operation.isShared()) || !isPointer(operation.arrayOperand()) || !isPosition(operation.positionOperand()) || at(operation.valueOperand()).representation != Representation::Double)
             return false;
         m_found.store = value;
         m_found.stepsAfter.append({ Step::Kind::Value, block, value, { }, true, 0 });
@@ -500,7 +515,8 @@ bool RowLoopFinder::addOperation(BlockID block, ValueID value)
     }
     if (operation.opcode == Opcode::GetArrayElement && !onlyReads(operation) && !m_found.store) {
         bool mayHoldRows = operation.arrayStorage() == ArrayStorage::Contiguous || operation.arrayStorage() == ArrayStorage::Other;
-        if (isBehindNested() || m_isNest || !mayHoldRows || !operation.keyIsIntegral() || operation.representation != Representation::JSValue || !isPointer(operation.arrayOperand()) || !isPosition(operation.positionOperand()))
+        bool takesKey = operation.isShared() || (operation.keyIsIntegral() && isPosition(operation.positionOperand()));
+        if (isBehindNested() || m_isNest || !mayHoldRows || !takesKey || operation.representation != Representation::JSValue || !isPointer(operation.arrayOperand()))
             return false;
         steps().append({ Step::Kind::Element, block, value, { }, true, 0 });
         return true;
@@ -800,6 +816,10 @@ bool RowLoopFinder::followInnerLoop(const Edge& entry)
             edge = &m_code.at(m_code.at(guard->checkBlocks.last()).terminator.taken());
             continue;
         }
+        if (condition && opcodeOf(condition) == Opcode::BurstGoesOn) {
+            edge = &m_code.at(next.terminator.taken());
+            continue;
+        }
         if (next.terminator.kind != TerminatorKind::Jump)
             return false;
         edge = &m_code.at(next.terminator.next());
@@ -995,6 +1015,7 @@ bool RowLoopFinder::isUntouchedByStores(const Step& step) const
     static constexpr OpcodeSet readsNoElement {
         Opcode::HasStructureOfClass, Opcode::ShapeTest, Opcode::HasLayoutPrototype, Opcode::AreMembersUnchanged, Opcode::IsSlotFilled, Opcode::IsPristine, Opcode::HasArrayStorage, Opcode::TypeTest,
         Opcode::GetSlot, Opcode::GetPropertyOfHeir, Opcode::GetCapture, Opcode::GetArrayStorage, Opcode::GetArrayLength, Opcode::RequireObjectCoercible, Opcode::Narrowed, Opcode::Unbox, Opcode::Box,
+        Opcode::HoldListForBurst, Opcode::EndBurst,
     };
     if (step.kind == Step::Kind::Row || step.kind == Step::Kind::Name || isConstant(step.value) || !isInLoop(step.value))
         return true;
@@ -1002,6 +1023,27 @@ bool RowLoopFinder::isUntouchedByStores(const Step& step) const
     if (operation.opcode == Opcode::GetArrayElement || operation.opcode == Opcode::IsElementPresent)
         return operation.arrayStorage() == ArrayStorage::Contiguous;
     return operation.traits().isPure() || readsNoElement.contains(operation.opcode);
+}
+
+// The sharing analysis follows a call only into the callees that can be met there. So a test may be all that keeps this thread from a list that another one changes without a lock.
+bool RowLoopFinder::readsAheadOfTest() const
+{
+    auto isTest = [](const Step& step) { return step.kind != Step::Kind::Value && step.kind != Step::Kind::Name; };
+    // The invariant steps, the holders of rows and the lists of the inner loop are all read in front.
+    if (std::ranges::any_of(m_found.stepsBefore, [&](const Step& step) { return isTest(step) && dependsOnCounter(step.value); }))
+        return true;
+    if (std::ranges::any_of(m_found.bodies, [&](const Body& body) { return std::ranges::any_of(body.decisions, isTest); }))
+        return true;
+    bool hasTestedSum = false;
+    for (const Step& step : m_found.stepsAfter) {
+        if (step.kind == Step::Kind::Row)
+            return true;
+        if (step.value == m_found.store || dependsOnSum(step.value))
+            hasTestedSum |= isTest(step);
+        else if (hasTestedSum && step.kind != Step::Kind::Name && !at(step.value).traits().isPure())
+            return true;
+    }
+    return false;
 }
 
 bool RowLoopFinder::findOrderOfSteps()
@@ -1018,6 +1060,8 @@ bool RowLoopFinder::findOrderOfSteps()
     dropImpliedTests();
     findBound();
     dropUnusedSteps();
+    if (m_generator.m_usesThreads && readsAheadOfTest())
+        return false;
     Vector<Step, 24> independent;
     Vector<Step, 24> dependent;
     bool hasRow = false;
@@ -1235,6 +1279,9 @@ std::optional<RowLoop> RowLoopFinder::findNest(std::span<const std::pair<BlockID
     const Block& block = m_code.at(m_found.head);
     if (!isPlainBlock(m_found.head) || block.parameters().size() != 1)
         return std::nullopt;
+    // The lists of the sums are read ahead of all tests of the gather. See readsAheadOfTest().
+    if (m_generator.m_usesThreads)
+        return std::nullopt;
     m_isNest = true;
     m_headsTaken = headsTaken;
     m_found.form = RowLoop::Form::Nest;
@@ -1278,6 +1325,8 @@ std::optional<RowLoop> RowLoopFinder::findGather()
     if (!exploreBody(m_code.at(block.terminator.taken()), body) || !m_found.innerGuard)
         return std::nullopt;
     m_found.bodies.removeLast();
+    if (m_generator.m_usesThreads && readsAheadOfTest())
+        return std::nullopt;
     for (const Body& found : m_found.bodies) {
         bool readsColumn = std::ranges::contains(found.reads, true, &ElementRead::isColumn);
         bool areListsKnown = std::ranges::all_of(found.reads, [&](const ElementRead& read) { return read.isColumn || isAvailableBefore(read.list); }) && std::ranges::all_of(found.stores, [&](const ElementStore& store) { return isAvailableBefore(store.list); });
@@ -1336,6 +1385,11 @@ private:
     bool isNamedInRows(ValueID list) const;
     void emitHoistedBases();
     void emitHolders(std::span<const Step>);
+    void leaveIfStoredRowIsRead(const Exit&);
+    void leaveIfPlaceIsReadTwice(const Exit&);
+    LValue copyColumnsOfOwnRow(size_t read, LValue first, LValue lengthNeeded, const Exit&);
+    LValue compareTermWithCopy(LValue term, LValue index, LValue first, LBasicBlock ended, const Exit&);
+    TypedPointer inOwnRow(size_t offset) { return m_out.address(m_generator.heaps().frameSlots, m_out.slotBase(m_ownRow), offset); }
     void emitColumnHolder();
     void emitSums();
     void emitBodies();
@@ -1417,8 +1471,17 @@ private:
     Vector<std::pair<ValueID, LValue>, 4> m_splats;
     LValue m_column { nullptr };
     Machine::StackSlot* m_sums { nullptr };
+    // In the square of a shared matrix, the row that gives a term to all columns is also one of the rows that the columns run through.
+    // Both have to see one value of each element. So a group takes its columns of that row from a copy, and compares the terms with it.
+    struct OwnRow {
+        std::array<double, widestBlock> copy;
+        int64_t isCopied;
+        int64_t position; // Among the rows, if this group has found it there.
+    };
+    Machine::StackSlot* m_ownRow { nullptr };
     Machine::StackSlot* m_keptNumbers { nullptr };
     bool m_isNested { false };
+    LBasicBlock m_startOfGroup { nullptr };
     LBasicBlock m_columnEnd { nullptr };
 };
 
@@ -1467,6 +1530,7 @@ void RowLoopEmitter::emitExits()
 {
     for (const auto& [block, exit] : std::exchange(m_exits, { })) {
         m_out.appendTo(block);
+        BurstEmitter(m_generator).release(m_loop.numberOfSlotsHeld);
         leave(exit);
     }
 }
@@ -1477,7 +1541,7 @@ LValue RowLoopEmitter::emitRowCell(const RowGuard& guard, LValue storage, LValue
     SetForScope<const OperationContext*> whileReading(m_generator.m_operation, &context);
     m_generator.declareAccessesOf(context);
     LValue row = m_out.load64(m_elements.elementOfStorage(ArrayStorage::Contiguous, storage, position));
-    if (m_elements.checksBounds()) [[unlikely]]
+    if (m_elements.checksBounds() && !guard.slotHeld) [[unlikely]]
         m_elements.stopUnlessInside(context, m_elements.isPristineArray(CellPointer(row), { PristineAspects::Storage, PristineAspects::Names }));
     m_out.clearDeclaredAccesses();
     return row;
@@ -1509,6 +1573,14 @@ void RowLoopEmitter::emitRowElement(const Step& step, const Exit& exit)
         name(step.value, object);
         return;
     }
+    if (operation.hasSharedMark()) [[unlikely]] {
+        ValueContext context = m_generator.contextOf(step.block, step.value);
+        SetForScope<const OperationContext*> whileReading(m_generator.m_operation, &context);
+        LValue element = SharedElementEmitter(m_generator).findElementInLine(context, operation.arrayOperand()).value();
+        leaveUnless(m_out.notZero64(element), exit);
+        name(step.value, element);
+        return;
+    }
     LValue cell = valueOf(operation.arrayOperand(), step.block);
     LValue position = counterIn64Bits(valueOf(operation.positionOperand(), step.block));
     leaveUnless(m_elements.hasArrayStorage(CellPointer(cell), ArrayStorage::Contiguous).value(), exit);
@@ -1525,7 +1597,17 @@ void RowLoopEmitter::emitElementStore(const Step& step, const Exit& exit)
     LValue cell = valueOf(operation.arrayOperand(), step.block);
     LValue position = counterIn64Bits(valueOf(operation.positionOperand(), step.block));
     LValue number = valueOf(operation.valueOperand(), step.block);
+    if (m_loop.numberOfSlotsHeld) [[unlikely]]
+        leaveIfPlaceIsReadTwice(exit);
     leaveUnless(m_elements.hasArrayStorage(CellPointer(cell), ArrayStorage::Double, true).value(), exit);
+    if (operation.hasSharedMark()) [[unlikely]] {
+        ValueContext context = m_generator.contextOf(step.block, step.value);
+        SetForScope<const OperationContext*> whileStoring(m_generator.m_operation, &context);
+        SharedElementEmitter shared(m_generator);
+        leaveUnless(m_out.below(position, shared.lengthOf(context, CellPointer(cell)).value()), exit);
+        leaveUnless(shared.tryStoreElement(context, CellPointer(cell)).value(), exit);
+        return;
+    }
     ArrayElements elements = m_elements.elementsOf(CellPointer(cell));
     leaveUnless(m_out.below(position, m_elements.publicLength(elements).value()), exit);
     leaveUnless(m_out.doubleEqual(number, number), exit);
@@ -1597,7 +1679,7 @@ void RowLoopEmitter::emitPoll()
 
 bool RowLoopEmitter::admitsInt32s() const
 {
-    if (m_loop.form == RowLoop::Form::Map)
+    if (m_loop.form == RowLoop::Form::Map || m_loop.numberOfSlotsHeld)
         return false;
     bool someIsRow = false;
     for (size_t place = 0; place < m_body->reads.size(); ++place) {
@@ -2171,6 +2253,40 @@ void RowLoopEmitter::emitRows(ArrayStorage kind, LBasicBlock entry, LValue count
     emitNextIteration(entry, counter, m_out.add(counter, m_out.constantOfType(counter->type(), 1)));
 }
 
+// Gives the number of terms up to the first that has to be compared with the copy, or of all.
+LValue RowLoopEmitter::copyColumnsOfOwnRow(size_t read, LValue first, LValue lengthNeeded, const Exit& exit)
+{
+    LBasicBlock copies = m_out.newBlock();
+    LBasicBlock done = m_out.newBlock();
+    LValue stop = m_out.phiIn(done, Machine::Int64);
+    m_out.upsilon(m_length, stop);
+    m_out.branch(m_out.notZero64(m_out.load64(inOwnRow(offsetof(OwnRow, isCopied)))), unlikelyEdge(copies), normalEdge(done));
+    m_out.appendTo(copies);
+    Base row = requireKindAndLength(m_body->reads[read], m_bases[read].cell, ArrayStorage::Double, lengthNeeded, exit, exit);
+    for (int32_t column = 0; column < widestBlock; column += lanes)
+        m_out.store(emitElement(m_body->reads[read], ArrayStorage::Double, row, first, column, exit, true), inOwnRow(column * sizeof(double)));
+    m_out.upsilon(m_out.select(m_out.lessThan(first, m_length), m_out.add(first, m_out.constInt64(1)), m_length), stop);
+    m_out.jump(normalEdge(done));
+    m_out.appendTo(done);
+    return stop;
+}
+
+// Gives the next such number.
+LValue RowLoopEmitter::compareTermWithCopy(LValue term, LValue index, LValue first, LBasicBlock ended, const Exit& exit)
+{
+    auto endUnless = [&](LValue condition) {
+        LBasicBlock holds = m_out.newBlock();
+        m_out.branch(condition, unlikelyEdge(holds), normalEdge(ended));
+        m_out.appendTo(holds);
+    };
+    endUnless(m_out.notZero64(m_out.load64(inOwnRow(offsetof(OwnRow, isCopied)))));
+    LValue column = m_out.sub(index, first);
+    endUnless(m_out.below(column, m_out.constInt64(widestBlock)));
+    leaveUnless(m_out.equal(m_out.bitCast(VectorOutput(m_out).lane(term, 0), Machine::Int64), m_out.load64(frameNumber(m_out.slotBase(m_ownRow), column))), exit);
+    endUnless(m_out.lessThan(m_out.add(index, m_out.constInt64(1)), m_length));
+    return m_out.select(m_out.below(column, m_out.constInt64(widestBlock - 1)), m_out.add(index, m_out.constInt64(2)), m_length);
+}
+
 void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue counter, const Exit& otherKind)
 {
     const RowGuard& guard = m_generator.m_rows->guards[*m_loop.innerGuard];
@@ -2184,7 +2300,8 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
     LType type = counter->type();
     m_out.appendTo(entry);
     m_out.setOrigin(Machine::Origin());
-    emitPoll();
+    if (!guard.slotHeld)
+        emitPoll();
     LBasicBlock stores = m_out.newBlock();
     LValue stored = m_out.phiIn(stores, type);
     LValue place = m_out.phiIn(stores, Machine::Int64);
@@ -2212,17 +2329,38 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
         LBasicBlock terms = m_out.newBlock();
         LValue index = m_out.phiIn(terms, Machine::Int64);
         Vector<LValue, 4> sums;
+        auto isOwnRow = [](const ElementRead& read) { return !read.isColumn; };
+        const size_t ownRow = m_body->reads.findIf(isOwnRow);
+        const bool mayCopyOwnRow = guard.slotHeld && width == widestBlock && std::ranges::count_if(m_body->reads, isOwnRow) == 1 && isHoistedBase(ownRow);
+        LValue stop = m_length;
+        if (mayCopyOwnRow) [[unlikely]] {
+            stop = m_out.phiIn(terms, Machine::Int64);
+            m_out.upsilon(copyColumnsOfOwnRow(ownRow, first, m_out.add(counter, m_out.constantOfType(type, width)), written), stop);
+        }
         LValue firstSum = inVectors ? vectors.splat(m_firstSum) : m_firstSum;
         for (unsigned sum = 0; sum < numberOfSums; ++sum) {
             sums.append(m_out.phiIn(terms, typeOfSums));
             m_out.upsilon(firstSum, sums.last());
         }
         LValue endOfColumns = m_out.add(counter, m_out.constantOfType(type, width));
+        // Another thread may be appending to the lists whose lengths have been tested.
+        if (guard.slotHeld) [[unlikely]]
+            m_generator.emitter<BarrierEmitter>().fenceLoads();
         m_out.upsilon(m_out.constInt64(0), index);
         m_out.jump(normalEdge(terms));
 
         m_out.appendTo(terms);
         LValue cell = emitRowCell(guard, holder->second, index);
+        if (guard.slotHeld) [[unlikely]] {
+            leaveUnless(m_out.notZero64(cell), written);
+            m_exits.append({ m_out.newBlock(), written });
+            BurstEmitter(m_generator).holdRow(cell, *guard.slotHeld, guard.asked.mask, guard.asked.header, rareEdge(m_exits.last().first));
+            // See leaveIfPlaceIsReadTwice().
+            for (const ElementRead& read : m_body->reads) {
+                if (!read.isColumn && !mayCopyOwnRow)
+                    leaveUnless(m_out.notEqual(valueOf(read.list, m_loop.innerHead), cell), written);
+            }
+        }
         Vector<Base, 6> bases = m_bases;
         size_t firstOfColumn = m_body->reads.findIf([](const ElementRead& read) { return read.isColumn; });
         Base row = requireKindAndLength(m_body->reads[firstOfColumn], cell, kind, endOfColumns, exitTo(otherKind, counter), written);
@@ -2241,6 +2379,30 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
             }
             shared.append(number);
         }
+        LBasicBlock hasAdded = nullptr;
+        Vector<LValue, 4> added;
+        if (mayCopyOwnRow) [[unlikely]] {
+            LBasicBlock isOwn = m_out.newBlock();
+            LBasicBlock isOther = m_out.newBlock();
+            hasAdded = m_out.newBlock();
+            m_out.branch(m_out.equal(cell, m_bases[ownRow].cell), unlikelyEdge(isOwn), normalEdge(isOther));
+            m_out.appendTo(isOwn);
+            LValue wasCopied = m_out.load64(inOwnRow(offsetof(OwnRow, isCopied)));
+            m_out.store64(m_out.constInt64(1), inOwnRow(offsetof(OwnRow, isCopied)));
+            leaveUnless(m_out.notZero64(wasCopied), Exit { m_startOfGroup, m_first, counter });
+            m_out.store64(index, inOwnRow(offsetof(OwnRow, position)));
+            Vector<LValue, 4> fromCopy;
+            for (unsigned sum = 0; sum < numberOfSums; ++sum) {
+                LValue copied = m_out.load(inOwnRow(sum * lanes * sizeof(double)), Machine::Vector128);
+                fromCopy.append(emitTerm(m_loop.nextSum, sums[sum], shared.map([&](LValue term) { return term ? term : copied; }).span(), true));
+            }
+            for (LValue sum : fromCopy) {
+                added.append(m_out.phiIn(hasAdded, typeOfSums));
+                m_out.upsilon(sum, added.last());
+            }
+            m_out.jump(normalEdge(hasAdded));
+            m_out.appendTo(isOther);
+        }
         for (unsigned sum = 0; sum < numberOfSums; ++sum) {
             Vector<LValue, 6> elements;
             for (size_t read = 0; read < m_body->reads.size(); ++read)
@@ -2248,18 +2410,34 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
             next.append(emitTerm(m_loop.nextSum, sums[sum], elements.span(), inVectors));
         }
         m_out.setOrigin(Machine::Origin());
+        if (mayCopyOwnRow) [[unlikely]] {
+            for (unsigned sum = 0; sum < numberOfSums; ++sum)
+                m_out.upsilon(std::exchange(next[sum], added[sum]), added[sum]);
+            m_out.jump(normalEdge(hasAdded));
+            m_out.appendTo(hasAdded);
+        }
         LValue indexBehind = m_out.add(index, m_out.constInt64(1));
         LBasicBlock again = m_out.newBlock();
         LBasicBlock ended = m_out.newBlock();
-        m_out.branch(m_out.lessThan(indexBehind, m_length), normalEdge(again), normalEdge(ended));
+        m_out.branch(m_out.lessThan(indexBehind, stop), normalEdge(again), normalEdge(ended));
+        auto goOnUpTo = [&](LValue nextStop) {
+            for (unsigned sum = 0; sum < numberOfSums; ++sum)
+                m_out.upsilon(next[sum], sums[sum]);
+            m_out.upsilon(indexBehind, index);
+            if (mayCopyOwnRow)
+                m_out.upsilon(nextStop, stop);
+            m_out.jump(normalEdge(terms));
+        };
         m_out.appendTo(again);
-        for (unsigned sum = 0; sum < numberOfSums; ++sum)
-            m_out.upsilon(next[sum], sums[sum]);
-        m_out.upsilon(indexBehind, index);
-        m_out.jump(normalEdge(terms));
+        goOnUpTo(stop);
+        if (mayCopyOwnRow) [[unlikely]] {
+            m_out.appendTo(std::exchange(ended, m_out.newBlock()));
+            goOnUpTo(compareTermWithCopy(shared[ownRow], index, first, ended, written));
+        }
         m_out.appendTo(ended);
         for (unsigned sum = 0; sum < numberOfSums; ++sum)
             m_out.store(next[sum], m_out.address(m_generator.heaps().frameSlots, m_out.slotBase(m_sums), sum * (inVectors ? lanes : 1) * sizeof(double)));
+        BurstEmitter(m_generator).release(m_loop.numberOfSlotsHeld);
         m_out.upsilon(counter, stored);
         m_out.upsilon(m_out.constInt64(0), place);
         m_out.upsilon(endOfColumns, end);
@@ -2275,6 +2453,8 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
     emitSteps(m_loop.stepsWithSum.span(), writtenAtStore);
     if (m_generator.m_hasFailed)
         return;
+    if (guard.slotHeld) [[unlikely]]
+        leaveIfStoredRowIsRead(writtenAtStore);
     name(m_loop.sum, m_out.loadDouble(m_out.baseIndex(m_generator.heaps().frameSlots, m_out.slotBase(m_sums), place, ScaleEight)));
     emitSteps(m_loop.stepsAfter.span(), writtenAtStore);
     if (m_generator.m_hasFailed)
@@ -2290,7 +2470,7 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
     m_out.upsilon(end, end);
     m_out.jump(normalEdge(stores));
     m_out.appendTo(hasStored);
-    emitNextIteration(entry, counter, next);
+    emitNextIteration(m_startOfGroup ? m_startOfGroup : entry, m_startOfGroup ? m_first : counter, next);
 }
 
 bool RowLoopEmitter::isNamedInRows(ValueID list) const
@@ -2351,10 +2531,87 @@ void RowLoopEmitter::emitCountedArray(const RowGuard& guard, LValue array)
     m_out.appendTo(isSameArray);
 }
 
+void RowLoopEmitter::leaveIfStoredRowIsRead(const Exit& exit)
+{
+    LValue stored = valueOf(m_code.at(m_loop.store).arrayOperand(), m_loop.innerHead);
+    for (const ElementRead& read : m_body->reads) {
+        if (!read.isColumn)
+            leaveUnless(m_out.notEqual(valueOf(read.list, m_loop.innerHead), stored), exit);
+    }
+}
+
+// One load stands for the reads of a whole group of columns. Another load of its place may find another value, and the columns would
+// go back and forth between the two. Nothing of this column has been stored yet.
+void RowLoopEmitter::leaveIfPlaceIsReadTwice(const Exit& exit)
+{
+    auto wordOf = [&](ValueID id) {
+        LValue value = valueOf(id, m_loop.innerHead);
+        return value->type() == Machine::Double ? m_out.bitCast(value, Machine::Int64) : value;
+    };
+    auto positionOf = [&](const Operation& load) {
+        Representation form = m_code.at(load.positionOperand()).representation;
+        return form == Representation::Int32 || form == Representation::Int64 ? counterIn64Bits(wordOf(load.positionOperand())) : nullptr;
+    };
+    Vector<LValue, 4> listsOfTerms { wordOf(m_generator.m_rows->guards[*m_loop.innerGuard].array) };
+    for (const ElementRead& read : m_body->reads) {
+        if (read.isColumn)
+            continue;
+        for (LValue other : listsOfTerms.subspan(1))
+            leaveUnless(m_out.notEqual(wordOf(read.list), other), exit);
+        listsOfTerms.append(wordOf(read.list));
+    }
+    Vector<ValueID, 8> loads;
+    for (const auto* steps : { &m_loop.stepsInFront, &m_loop.stepsBefore, &m_loop.stepsWithSum, &m_loop.stepsAfter }) {
+        for (const Step& step : *steps) {
+            if (step.kind != Step::Kind::Value && step.kind != Step::Kind::Element && step.kind != Step::Kind::OwnTest)
+                continue;
+            const Operation& load = m_code.at(step.value);
+            if (!load.hasSharedMark() || (!Bursts::loadsOfPlaces.contains(load.opcode) && load.opcode != Opcode::GetArrayLength))
+                continue;
+            if (step.kind == Step::Kind::OwnTest)
+                return leaveUnless(m_out.opaque(m_out.booleanFalse), exit);
+            LValue holder = wordOf(load.operand(0));
+            LValue value = wordOf(step.value);
+            bool isElement = load.opcode == Opcode::GetArrayElement;
+            for (LValue list : isElement ? listsOfTerms.subspan(1) : std::span<const LValue>())
+                leaveUnless(m_out.notEqual(holder, list), exit);
+            if (isElement) {
+                LValue isHarmless = m_out.notEqual(holder, listsOfTerms[0]);
+                if (listsOfTerms.size() == 2 && value->type() == Machine::Int64 && positionOf(load)) {
+                    LValue isWhereOwnRowWas = m_out.equal(positionOf(load), m_out.load64(inOwnRow(offsetof(OwnRow, position))));
+                    isHarmless = m_out.bitOr(isHarmless, m_out.bitAnd(isWhereOwnRowWas, m_out.equal(value, listsOfTerms[1])));
+                }
+                leaveUnless(isHarmless, exit);
+            }
+            // A number may be of a row that the sums have read.
+            if (isElement && load.representation != Representation::Cell && m_code.valueBehindNames<valuePreservingOpcodes>(load.positionOperand()) != m_loop.counter)
+                leaveUnless(load.representation == Representation::JSValue ? m_out.testIsZero64(value, m_generator.pinned().notCellMask) : m_out.opaque(m_out.booleanFalse), exit);
+            for (ValueID id : loads) {
+                const Operation& earlier = m_code.at(id);
+                if (earlier.opcode != load.opcode || (load.opcode == Opcode::GetSlot && earlier.key() != load.key()))
+                    continue;
+                LValue agree = wordOf(id)->type() == value->type() ? m_out.equal(wordOf(id), value) : m_out.booleanFalse;
+                if (isElement && positionOf(load) && positionOf(earlier))
+                    agree = m_out.bitOr(agree, m_out.notEqual(positionOf(load), positionOf(earlier)));
+                leaveUnless(m_out.bitOr(m_out.notEqual(wordOf(earlier.operand(0)), holder), agree), exit);
+            }
+            loads.append(step.value);
+        }
+    }
+}
+
 void RowLoopEmitter::emitColumnHolder()
 {
     const RowGuard& guard = m_generator.m_rows->guards[*m_loop.innerGuard];
     LValue array = valueOf(guard.array, m_loop.innerHead);
+    if (guard.slotHeld) [[unlikely]] {
+        ArrayElements rows = m_elements.elementsOf(CellPointer(array));
+        leaveUnless(m_out.belowOrEqual(m_lengthAsWord, m_out.constInt32(BurstEmitter::turnsOfVectorsBetweenPauses)), m_front);
+        leaveUnless(m_out.belowOrEqual(m_lengthAsWord, m_elements.publicLengthAsWord(rows).value()), m_front);
+        m_storagesOfHolders.append({ *m_loop.innerGuard, rows.butterfly.value() });
+        m_sums = m_generator.m_proc.addStackSlot(8 * sizeof(double));
+        return;
+    }
     emitCountedArray(guard, array);
     leaveUnless(m_out.lessThanOrEqual(m_lengthAsWord, emitCountedRows(guard, m_lengthAsWord, array)), m_front);
     m_storagesOfHolders.append({ *m_loop.innerGuard, m_elements.elementsOf(CellPointer(array)).butterfly.value() });
@@ -2366,13 +2623,9 @@ void RowLoopEmitter::emitColumnHolder()
     if (m_generator.m_hasFailed)
         return;
     m_out.setOrigin(Machine::Origin());
-    if (m_loop.storesAtCounter) {
-        LValue stored = valueOf(store.arrayOperand(), m_loop.innerHead);
-        for (const ElementRead& read : m_body->reads) {
-            if (!read.isColumn)
-                leaveUnless(m_out.notEqual(valueOf(read.list, m_loop.innerHead), stored), m_front);
-        }
-    } else {
+    if (m_loop.storesAtCounter)
+        leaveIfStoredRowIsRead(m_front);
+    else {
         LValue column = valueOf(store.positionOperand(), m_loop.head);
         m_column = column->type() == type ? column : type == Machine::Int32 ? m_out.castToInt32(column) : m_out.signExt32To64(column);
     }
@@ -3305,14 +3558,37 @@ void RowLoopEmitter::emit(LValue first, const Exit& front, const Exit& written)
         emitBodies();
         return;
     }
+    if (m_loop.numberOfSlotsHeld) [[unlikely]] {
+        m_ownRow = m_generator.m_proc.addStackSlot(sizeof(OwnRow));
+        m_out.store64(m_out.constInt64(0), inOwnRow(offsetof(OwnRow, isCopied)));
+        m_startOfGroup = m_out.newBlock();
+        m_first = m_out.phiIn(m_startOfGroup, first->type());
+        m_out.upsilon(std::exchange(first, m_first), m_first);
+        m_out.jump(normalEdge(m_startOfGroup));
+        m_out.appendTo(m_startOfGroup);
+        m_out.store64(m_out.constInt64(std::numeric_limits<int64_t>::min()), inOwnRow(offsetof(OwnRow, position)));
+        m_front = exitTo(m_written, first);
+        emitPoll();
+    }
+    // The pauses of the written loop watch its own loads.
+    SetForScope watchedLoads(m_generator.m_loadsInFrontOfBursts, m_generator.m_loadsInFrontOfBursts);
     name(m_loop.counter, first);
-    emitSteps(m_loop.stepsInFront.span(), m_front);
+    size_t stepsAheadOfBound = m_loop.stepsInFront.size();
+    if (m_generator.m_usesThreads && m_loop.bound) {
+        size_t place = m_loop.stepsInFront.findIf([&](const Step& step) { return step.value == m_loop.bound; });
+        stepsAheadOfBound = place == notFound ? 0 : place + 1;
+    }
+    emitSteps(m_loop.stepsInFront.span().first(stepsAheadOfBound), m_front);
     if (m_generator.m_hasFailed)
         return;
     m_out.setOrigin(Machine::Origin());
     if (m_loop.bound) {
         m_limit = valueOf(m_loop.bound, m_loop.innerHead);
         leaveUnless(m_out.lessThan(first, m_limit), m_front);
+        emitSteps(m_loop.stepsInFront.span().subspan(stepsAheadOfBound), m_front);
+        if (m_generator.m_hasFailed)
+            return;
+        m_out.setOrigin(Machine::Origin());
     }
     emitHolders(m_loop.stepsBefore.span());
     emitHolders(m_loop.stepsWithSum.span());
@@ -3357,7 +3633,12 @@ void CodeGenerator::tryEmitRowLoop(BlockID head)
     Vector<RowLoop, 2> loops;
     Vector<BlockID, mostLoops> innerHeads;
     Vector<std::pair<BlockID, BlockID>, mostLoops> nestedHeads;
-    while (loops.size() < mostLoops) {
+    const bool meetsThreads = loopHoldsSharedOperation(head);
+    if (std::optional<RowLoop> loop = meetsThreads ? RowLoopFinder(*this, head, RowLoopFinder::UsesCounts::No, { }).find() : std::nullopt) [[unlikely]] {
+        if (loop->form == RowLoop::Form::ColumnSum && loop->storesAtCounter && loop->numberOfSlotsHeld && m_rows->guards[*loop->innerGuard].slotHeld && opcodeOf(loop->store) == Opcode::PutArrayElement)
+            loops.append(WTF::move(*loop));
+    }
+    while (!meetsThreads && loops.size() < mostLoops) {
         std::optional<RowLoop> loop = m_rows ? RowLoopFinder(*this, head, RowLoopFinder::UsesCounts::Yes, innerHeads.span()).find() : std::nullopt;
         if (!loop)
             loop = RowLoopFinder(*this, head, RowLoopFinder::UsesCounts::No, innerHeads.span()).find();

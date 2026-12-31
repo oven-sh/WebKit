@@ -415,7 +415,7 @@ bool Modules::isHostRequestStale() const
                 const CompiledFrame& frame = visitor->compiledFrame();
                 if (frame.visibility != TraceVisibility::Visible)
                     return IterationStatus::Continue;
-                isCodeEnteredSince = m_currentHostRequest.wasMadeBeforeEntering(frame.callFrame);
+                isCodeEnteredSince = ofThread().currentHostRequest.wasMadeBeforeEntering(frame.callFrame);
                 return IterationStatus::Done;
             }
         }
@@ -427,7 +427,7 @@ bool Modules::isHostRequestStale() const
         case StackVisitor::Frame::CodeType::Eval:
         case StackVisitor::Frame::CodeType::Module:
         case StackVisitor::Frame::CodeType::Global:
-            isCodeEnteredSince = m_currentHostRequest.wasMadeBeforeEntering(visitor->callFrame());
+            isCodeEnteredSince = ofThread().currentHostRequest.wasMadeBeforeEntering(visitor->callFrame());
             return IterationStatus::Done;
         case StackVisitor::Frame::CodeType::Native:
         case StackVisitor::Frame::CodeType::Wasm:

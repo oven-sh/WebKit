@@ -32,9 +32,11 @@
 #include "JITStubRoutine.h"
 #include "MacroAssembler.h"
 #include "Options.h"
+#include "PolyProtoAccessChain.h"
 #include "PropertyInlineCacheSummary.h"
 #include "RegisterSet.h"
 #include "Structure.h"
+#include "ThreadsEnabled.h"
 #include <wtf/Lock.h>
 #include <wtf/TZoneMalloc.h>
 
@@ -246,7 +248,12 @@ public:
 
     InlineCacheHandler* firstHandler() const { return m_handler.get(); }
 
-    JSGlobalObject* globalObject() const { return m_globalObject; }
+    JSGlobalObject* globalObject() const
+    {
+        // Each ordinary slow path begins here. Those of slowOperationWithThreads() must use m_globalObject.
+        assumeThreadsEnabledIs<false>();
+        return m_globalObject;
+    }
 
     inline ScalarRegisterSet usedRegisters() const;
 
@@ -260,6 +267,7 @@ public:
     };
 
     Registers registers() const;
+    static Registers registersOfHandlers(AccessType);
 
     GPRReg baseGPR() const { return registers().baseGPR; }
     GPRReg valueGPR() const { return registers().valueGPR; }
@@ -291,7 +299,10 @@ public:
     // Signed slot index relative to the object (non-negative, inline) or butterfly (negative, out-of-line); 0 means unset.
     int32_t m_byIdSelfEncodedOffset { 0 };
     WriteBarrierStructureID m_inlineAccessBaseStructureID;
-    JSCell* m_inlineHolder { nullptr };
+    union {
+        JSCell* m_inlineHolder { nullptr };
+        const PolyProtoAccessChain::Prototype* m_inlinePrototypeWithThreads;
+    };
     CacheableIdentifier m_identifier;
 
     JSGlobalObject* m_globalObject { nullptr };
@@ -324,6 +335,10 @@ public:
     bool propertyIsSymbol : 1 { false };
     bool canBeMegamorphic : 1 { false };
     bool throwsIfAbsent : 1 { false };
+    // Without threads, the slow operation says these.
+    bool isFullWithThreads : 1 { false };
+    bool isMegamorphicWithThreads : 1 { false };
+    bool hasMegamorphicGetterWithThreads : 1 { false };
     const PropertyInlineCacheType m_icType : 1;
 };
 

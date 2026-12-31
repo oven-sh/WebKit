@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTChainReliance.h"
 #include "AOTClassPrototype.h"
 #include "AOTHeapCacheRegistry.h"
 #include "AOTLimits.h"
@@ -263,7 +264,7 @@ static bool isWrittenAsItIsInJSON(std::span<const Latin1Character> name)
     });
 }
 
-struct KeyOrderTable::StorageOfOrders : public RefCounted<KeyOrderTable::StorageOfOrders> {
+struct KeyOrderTable::StorageOfOrders : public ThreadSafeRefCounted<KeyOrderTable::StorageOfOrders> {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(StorageOfOrders);
     WTF_MAKE_NONCOPYABLE(StorageOfOrders);
 
@@ -274,10 +275,13 @@ struct KeyOrderTable::StorageOfOrders : public RefCounted<KeyOrderTable::Storage
 
     StorageOfOrders(PagesOfVM& pagesOfVM, const ProgramTables& tables)
         : tables(tables)
-        , pages(pagesOfVM)
+        , pagesOfAllThreads(threadsEnabled() ? makeUnique<PagesOfVM>(64 * KB) : nullptr)
+        , pages(pagesOfAllThreads ? *pagesOfAllThreads : pagesOfVM)
         , layouts(pages)
         , continuations(pages)
     {
+        if (threadsEnabled())
+            addedOrdersByShape = static_cast<AddedOrder***>(pages.allocate((tables.numberOfShapes + 1) * sizeof(AddedOrder**)));
     }
 
     std::span<const uint16_t> entriesOf(const LayoutData& layout, const OrdersOfLayout& orders, uint32_t order) const
@@ -352,6 +356,7 @@ struct KeyOrderTable::StorageOfOrders : public RefCounted<KeyOrderTable::Storage
         order->capacity = static_cast<uint16_t>(capacity);
         order->largestEntry = entries.empty() ? 0 : std::ranges::max(entries);
         memcpySpan(std::span { order->data(), entries.size() }, entries);
+        publicationFence();
         return order;
     }
 
@@ -367,6 +372,12 @@ struct KeyOrderTable::StorageOfOrders : public RefCounted<KeyOrderTable::Storage
         }
         orders.addedOrders[index] = createOrder(entries, entries.size());
         ++orders.numberOfAddedOrders;
+        if (threadsEnabled()) [[unlikely]] {
+            RELEASE_ASSERT(orders.shape <= tables.numberOfShapes);
+            WTF::atomicStore<MemoryOrder::Release>(addedOrdersByShape + orders.shape, orders.addedOrders);
+            // An order word that names it is a plain store, and its readers take no lock.
+            publicationFence();
+        }
     }
 
     void append(AddedOrder*& order, std::span<const uint16_t> entries)
@@ -380,18 +391,33 @@ struct KeyOrderTable::StorageOfOrders : public RefCounted<KeyOrderTable::Storage
                 order = createOrder(order->entries(), std::max<size_t>(length, std::min<size_t>(order->length * 2, maxFieldsInOrder)));
         }
         memcpySpan(std::span { order->data() + order->length, entries.size() }, entries);
+        publicationFence();
         order->length = static_cast<uint16_t>(length);
+        publicationFence();
         for (uint16_t entry : entries)
             order->largestEntry = std::max(order->largestEntry, entry);
     }
 
+    OrdersOfLayout& ordersToRead(const LayoutData& layout)
+    {
+        if (OrdersOfLayout* known = threadsEnabled() ? layouts.find(layout.shape) : nullptr)
+            return *known;
+        SharedStateLocker locker { lock };
+        return ordersOf(layout);
+    }
+
+    // Each thread has a KeyOrderTable, and they all have this storage. Entries are never changed or freed, so spans of them outlive the lock.
+    SharedStateLock lock;
     const ProgramTables& tables;
+    const std::unique_ptr<PagesOfVM> pagesOfAllThreads;
     ZeroedPages pages;
     KeyOrderArena orderArena;
     KeyOrderArena listArena;
     FlatTable<OrdersOfLayout> layouts;
     OrdersOfLayout* ordersAskedForLast { nullptr };
     FlatTable<ContinuationInOtherOrder> continuations;
+    // With threads. Read without the lock, by a thread that has got the number of an order from an order word.
+    AddedOrder*** addedOrdersByShape { nullptr };
 };
 
 struct KeyOrderTable::Storage {
@@ -463,6 +489,8 @@ struct KeyOrderTable::Storage {
 
 Ref<KeyOrderTable::StorageOfOrders> KeyOrderTable::storageOfOrdersFor(State& state)
 {
+    if (state.isView())
+        return state.home.objects->keyOrders.m_orders;
     VMState& stateOfVM = state.instance.vm->aotState();
     for (Instance* other : stateOfVM.instances) {
         if (other != &state.instance && other->state && other->state->objects && &other->state->tables == &state.tables)
@@ -509,7 +537,13 @@ std::span<const uint16_t> KeyOrderTable::entriesInOrder(const LayoutData& layout
     ASSERT(order != orderStoredOutOfLine);
     if (order < layout.numberOfOrders)
         return m_tables.keyOrder(layout, order).entries();
-    return m_orders->entriesOf(layout, m_orders->ordersOf(layout), order);
+    if (threadsEnabled()) [[unlikely]] {
+        subscriptionFence();
+        if (AddedOrder** added = WTF::atomicLoad<MemoryOrder::Acquire>(m_orders->addedOrdersByShape + layout.shape)) [[likely]]
+            return WTF::atomicLoad<MemoryOrder::Acquire>(added + (order - layout.numberOfOrders))->entries();
+    }
+    SharedStateReadLocker locker { m_orders->lock };
+    return m_orders->entriesOf(layout, m_orders->ordersToRead(layout), order);
 }
 
 std::span<const uint16_t> KeyOrderTable::entriesListedBy(const LayoutData& layout, uint32_t orderWord)
@@ -603,7 +637,8 @@ bool KeyOrderTable::positionsExtraKeys(const LayoutData& layout, uint32_t orderW
     uint32_t order = orderOf(orderWord);
     if (order < layout.numberOfOrders)
         return !numberOfExtraKeys;
-    const AddedOrder& added = *m_orders->addedOrder(layout, m_orders->ordersOf(layout), order);
+    SharedStateReadLocker locker { m_orders->lock };
+    const AddedOrder& added = *m_orders->addedOrder(layout, m_orders->ordersToRead(layout), order);
     RELEASE_ASSERT(countOf(orderWord) <= added.length);
     ExtraKeyCounter positioned(layout.numberOfFields);
     if (countOf(orderWord) == added.length && added.largestEntry < maxKeyOrderEntry) {
@@ -616,6 +651,7 @@ bool KeyOrderTable::positionsExtraKeys(const LayoutData& layout, uint32_t orderW
 
 std::optional<uint32_t> KeyOrderTable::orderStartingWith(const LayoutData& layout, std::span<const uint16_t> entries)
 {
+    SharedStateLocker locker { m_orders->lock };
     if (entries.size() > maxFieldsInOrder)
         return std::nullopt;
     StorageOfOrders& storage = m_orders;
@@ -699,6 +735,7 @@ std::optional<uint32_t> KeyOrderTable::stepInsideOrderOfImage(const LayoutData& 
 
 std::optional<uint32_t> KeyOrderTable::orderAfterCreating(const LayoutData& layout, uint32_t orderWord, uint16_t entry, Step step)
 {
+    SharedStateLocker locker { m_orders->lock };
     ASSERT(!isOrderStoredOutOfLine(orderWord));
     RELEASE_ASSERT(entry <= maxKeyOrderEntry);
     uint32_t order = orderOf(orderWord);
@@ -733,6 +770,7 @@ std::optional<uint32_t> KeyOrderTable::orderAfterCreating(const LayoutData& layo
 
 void KeyOrderTable::didFindHeldOrder(const LayoutData& layout)
 {
+    SharedStateLocker locker { m_orders->lock };
     constexpr uint16_t numberRemembered = 1 << 12;
     OrdersOfLayout& orders = m_orders->ordersOf(layout);
     if (++orders.heldOrdersFound < numberRemembered)
@@ -743,6 +781,7 @@ void KeyOrderTable::didFindHeldOrder(const LayoutData& layout)
 
 void KeyOrderTable::didMakeHeldOrderAfterFindingOne(const LayoutData& layout)
 {
+    SharedStateLocker locker { m_orders->lock };
     OrdersOfLayout& orders = m_orders->ordersOf(layout);
     if (orders.heldOrdersMadeAfterFindingOne < orders.heldOrdersFound)
         ++orders.heldOrdersMadeAfterFindingOne;
@@ -750,6 +789,7 @@ void KeyOrderTable::didMakeHeldOrderAfterFindingOne(const LayoutData& layout)
 
 bool KeyOrderTable::shouldSearchForHeldOrder(const LayoutData& layout)
 {
+    SharedStateLocker locker { m_orders->lock };
     constexpr uint32_t numberFoundBeforeJudging = 64;
     constexpr uint32_t ordersMadeBetweenSearches = 16;
     OrdersOfLayout& orders = m_orders->ordersOf(layout);
@@ -764,6 +804,7 @@ std::optional<uint32_t> KeyOrderTable::tryAppendToAddedOrder(const LayoutData& l
     uint32_t order = orderOf(orderAndCount);
     if (order < layout.numberOfOrders)
         return std::nullopt;
+    SharedStateLocker locker { m_orders->lock };
     StorageOfOrders& storage = m_orders;
     AddedOrder*& added = storage.addedOrder(layout, storage.ordersOf(layout), order);
     uint32_t count = countOf(orderAndCount);
@@ -806,6 +847,8 @@ static bool reportsEveryChangeOfKeys(JSObject* prototype)
 
 void KeyOrderTable::publishEnumerator(const Object& object, JSPropertyNameEnumerator* enumerator)
 {
+    if (threadsEnabled() && m_state.instance.vm->aotState().chainReliance->somePrototypeHasGotElements() && object.getPrototypeDirect() != JSValue(m_state.instance.globalObject->objectPrototype()))
+        return;
     bool listsNothing = enumerator == m_state.instance.vm->emptyPropertyNameEnumerator();
     if (!listsNothing && enumerator->cachedStructureIDForNames() != object.structureID())
         return;
@@ -835,6 +878,8 @@ void KeyOrderTable::dropChainDependent(VM&, uint32_t, UniquedStringImpl*)
 
 void RuntimeHooks::willAddElementsToPrototype(VM& vm)
 {
+    if (ChainReliance* reliance = vm.aotState().chainReliance.get()) [[unlikely]]
+        reliance->willAddElementsToPrototype();
     for (Instance* instance : vm.aotState().instances) {
         if (State* state = instance->state; state && state->objects)
             state->objects->keyOrders.forgetPublishedEnumerators();

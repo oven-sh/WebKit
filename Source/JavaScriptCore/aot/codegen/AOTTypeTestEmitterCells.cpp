@@ -309,8 +309,16 @@ Condition TypeTestEmitter::inheritsClassInfo(CellPointer cell, BuiltinClassID cl
 Condition TypeTestEmitter::isPristine(CellPointer cell, BuiltinClassID classID, OptionSet<PristineAspects> aspects)
 {
     bool asksCellAlone = aspects.contains(PristineAspects::CellAlone);
-    aspects.remove(PristineAspects::CellAlone);
+    bool asksLengthAlone = aspects.contains(PristineAspects::LengthAlone);
+    aspects.remove({ PristineAspects::CellAlone, PristineAspects::LengthAlone });
     Condition isAsMade = isAsItsClassMadeIt(cell, classID, aspects);
+    if (asksLengthAlone) {
+        isAsMade = either<Condition>(isAsMade, [&] {
+            return boolean(true);
+        }, [&] {
+            return callLeaf<Condition>(RuntimeOperation::ViewFindsBuiltinLength, { cell });
+        });
+    }
     if (asksCellAlone || !m_program.admitsReplacedBuiltins || !aspects.containsAny({ PristineAspects::Names, PristineAspects::InheritedNamesKept }))
         return isAsMade;
     return logicalAnd(isAsMade, nothingWasWrittenAbove(classID));

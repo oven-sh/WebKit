@@ -53,6 +53,11 @@ inline const char* boolForPrinting(const std::optional<bool>& value)
     return value ? boolForPrinting(value.value()) : "<nullopt>";
 }
 
+// Bun: how the functions that are compiled once for a list of types take a value. Literals of all lengths share one of them.
+template<typename T> struct PrintParameterOf { using Type = std::conditional_t<std::is_scalar_v<T> && !std::is_volatile_v<T>, T, const T&>; };
+template<size_t size> struct PrintParameterOf<char[size]> { using Type = const char*; };
+template<typename T> using PrintParameter = typename PrintParameterOf<T>::Type;
+
 class PrintStream {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(PrintStream); WTF_MAKE_NONCOPYABLE(PrintStream);
 public:
@@ -76,23 +81,29 @@ public:
         end();
     }
     
-    // Bun: compiled once for a list of types and called. Printing is never hot, and inlined it is some 260 bytes at each of 1,900 places.
     template<typename... Types>
-    NEVER_INLINE void print(const Types&... values)
+    ALWAYS_INLINE void print(const Types&... values)
+    {
+        printOutOfLine<PrintParameter<Types>...>(values...);
+    }
+    
+    template<typename... Types>
+    ALWAYS_INLINE void println(const Types&... values)
+    {
+        print(values..., "\n");
+    }
+
+protected:
+    // Bun: compiled once for a list of types and called. Printing is never hot, and inlined it is some 260 bytes at each of 1,900 places.
+    template<typename... Parameters>
+    NEVER_INLINE void printOutOfLine(Parameters... values)
     {
         atomically(
             [&] (PrintStream& out) {
                 out.printImpl(values...);
             });
     }
-    
-    template<typename... Types>
-    void println(const Types&... values)
-    {
-        print(values..., "\n");
-    }
 
-protected:
     void printImpl() { }
 
     template<typename T, typename... Types>

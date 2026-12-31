@@ -147,6 +147,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Size, maximumCachedAssemblerDataCapacity, 4 * MB, Normal, "When useCachedAssemblerDataCapacityLimit is true, a thread does not keep an AssemblerData buffer larger than this cached for reuse. (In bytes.)"_s) \
     \
     v(Bool, forceCodeBlockLiveness, false, Normal, nullptr) \
+    v(Unsigned, maxCodeBlocksToAgeOutWithThreads, 20000, Normal, "Roughly, in one collection, unless all threads are idle. They are destroyed in its pause."_s) \
     v(Bool, forceICFailure, false, Normal, nullptr) \
     v(Bool, forceUnlinkedDFG, false, Normal, nullptr) \
     \
@@ -271,6 +272,12 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, verboseExitProfile, false, Normal, nullptr) \
     v(Bool, verboseCFA, false, Normal, nullptr) \
     v(Bool, verboseDFGFailure, false, Normal, nullptr) \
+    v(Bool, logDFGRefusalsForThreads, false, Normal, "With useJSThreads, print each node that keeps a function out of the DFG or the FTL."_s) \
+    v(Bool, validateSharedAccesses, false, Normal, "With useJSThreads and assertions, check that optimized code keeps its shared accesses in order."_s) \
+    v(Unsigned, takeEveryNthExitOfThreads, 0, Restricted, "For testing. Take about every nth of the exits that optimized code only has with threads."_s) \
+    v(Bool, keepProofsOfOwnReadsWithThreads, false, Restricted, "For testing. A read of an own data property does not test the structure again behind a load."_s) \
+    v(Bool, keepProofsOfElementsWithThreads, false, Restricted, "For testing. Neither does an access to elements, or a test that was hoisted to a variable."_s) \
+    v(Bool, ignoreDFGRefusalsForThreads, false, Restricted, "With useJSThreads, compile such nodes as if there were no threads, which is unsafe."_s) \
     v(Bool, verboseFTLToJSThunk, false, Normal, nullptr) \
     v(Bool, verboseFTLFailure, false, Normal, nullptr) \
     v(Bool, testTheFTL, false, Normal, nullptr) \
@@ -524,7 +531,40 @@ bool hasCapacityToUseLargeGigacage();
     \
     v(GCLogLevel, logGC, GCLogging::None, Normal, "debugging option to log GC activity (0 = None, 1 = Basic, 2 = Verbose)"_s) \
     v(Bool, useGC, true, Normal, nullptr) \
+    v(Unsigned, contendedWritesToStripeMap, 32, Normal, "In a compiled program, a Map or a Set is striped when this many writes have met another thread. 0 for never."_s) \
+    v(Unsigned, pauseFactorAfterSettlingMap, 20, Normal, "A Map or a Set is not striped again for this many times as long as it took to put its entries back in order."_s) \
+    v(Bool, useClockToOrderMapEntries, true, Normal, "If false, threads that add to a striped Map or Set take numbers from one counter, as they do where the clock is coarse."_s) \
+    v(Unsigned, sleepAroundThreadLocks, 0, Normal, "With useJSThreads and assertions, a thread sleeps before one in this many locks and after as many unlocks, which makes races likely."_s) \
+    v(Unsigned, validateCellLocks, 0, Normal, "With useJSThreads and assertions, 1 logs and 2 crashes on a use of an object's storage without its lock."_s) \
     v(Bool, useGlobalGC, false, Normal, nullptr) \
+    v(Bool, useJSThreads, false, Normal, "Expose Thread, Lock, Condition and ThreadLocal. Turns off the JIT tiers for JavaScript."_s) \
+    v(Bool, useJSThreadsJIT, false, Normal, "Unfinished. With useJSThreads, leaves the JIT tiers on, except in a compiled program. See docs/ThreadsJIT.md."_s) \
+    v(Bool, fireNoThreadsWatchpointAtStart, true, Normal, "Optimized code has its forms for threads even before the first Thread."_s) \
+    v(Bool, useSharedOptimizedCode, true, Normal, "With useJSThreadsJIT, a function that several VMs run is optimized once for all."_s) \
+    v(Bool, forceSharedOptimizedCode, false, Normal, "Also make that kind of code for a function that only one VM has run."_s) \
+    v(Bool, useSoloMarking, true, Normal, "With threads, mark in batches, and without atomic instructions and fences where no other thread marks or mutates"_s) \
+    v(Bool, verifySoloMarking, false, Normal, "verifyGC checks the result of solo marking, in place of each visit of the usual marker"_s) \
+    v(Bool, useCollectionPacer, false, Normal, "In a compiled program, size eden by what it costs to collect, and run cheap full collections early"_s) \
+    v(Unsigned, maxEdenSizePerJSThread, 32 * MB, Normal, "most bytes that each allocating thread adds to what is allocated between two collections"_s) \
+    v(Unsigned, maxJSThreads, 4096, Normal, "most native threads that carry the Threads of one VMGroup"_s) \
+    v(Unsigned, jsThreadCarriers, 0, Normal, "Threads that wait share a VM once there are this many. 0 is one for each core."_s) \
+    v(Bool, jsThreadsAnswerRequests, true, Normal, "Whether somebody outside of the process may be waiting for a Thread, unless the embedder knows."_s) \
+    v(Unsigned, jsThreadsKeptApart, UINT_MAX, Normal, "While there are at most this many Threads, none waits for the VM of another. The default is 512, or 0 if jsThreadCarriers is set."_s) \
+    v(Unsigned, jsThreadSpareCarriers, UINT_MAX, Normal, "further VMs for Threads that have waited long for their start, at most jsThreadCarriers"_s) \
+    v(Unsigned, jsThreadStacksPerCarrier, 0, Normal, "stacks that the Threads of one VM take turns on, which is faster but can deadlock. With 0 each has its own addresses."_s) \
+    v(Unsigned, jsThreadStacksUnderLimit, 0, Normal, "For tests: the process is known to have a limit on memory, which leaves room for this many stacks."_s) \
+    v(Unsigned, jsThreadStacksBeforeFailure, 0, Normal, "For tests: without warning, a carrier that has memory for this many stacks gets no more."_s) \
+    v(Unsigned, jsThreadCollectionsBeforeInstalling, 0, Normal, "For tests: a sleeping Thread installs no finished code before there have been this many collections."_s) \
+    v(Unsigned, jsThreadErrorDeadline, 1000, Normal, "milliseconds for which the report of an error may be put off for the reactions of other threads. A fatal one gets ten times as long."_s) \
+    v(Unsigned, jsThreadTimeSlice, 2000, Normal, "microseconds for which a Thread may keep another of its VM waiting"_s) \
+    v(Unsigned, jsThreadStealDelay, 5, Normal, "microseconds for which new Threads are left to the carrier that made them"_s) \
+    v(Bool, useJSThreadInlineJoin, true, Normal, "join() runs a Thread that has not started."_s) \
+    v(Bool, useJSThreadCoreChanges, true, Normal, "On Linux, the native thread of a VM leaves a core that another is using."_s) \
+    v(Bool, useJSThreadMigration, false, Normal, "A Thread that waits in compiled code may go on with another VM, and on another stack."_s) \
+    v(Bool, jsThreadsMoveAtEveryWait, false, Normal, "For tests of useJSThreadMigration."_s) \
+    v(Bool, jsThreadsWaitInNativeFrames, false, Normal, "For tests, with assertions or ASAN. Threads wait as they do in a build in which they cannot move."_s) \
+    v(Unsigned, jsThreadsPreemptAtPolls, 0, Normal, "For tests. After a wait or a time slice, the Threads of a VM take turns at every poll, up to so many times."_s) \
+    v(Bool, logJSThreadScheduler, false, Normal, "Print what the scheduler has done whenever no Thread is left."_s) \
     v(Bool, gcAtEnd, false, Normal, "If true, the jsc CLI will do a GC before exiting"_s) \
     v(Bool, forceGCSlowPaths, false, Normal, "If true, we will force all JIT fast allocations down their slow paths."_s) \
     v(Bool, forceDidDeferGCWork, false, Normal, "If true, we will force all DeferGC destructions to perform a GC."_s) \

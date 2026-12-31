@@ -90,6 +90,7 @@ public:
 
     bool allocationWillFail() const { return m_intervalStart >= m_intervalEnd && isSentinel(nextInterval()); }
     bool allocationWillSucceed() const { return !allocationWillFail(); }
+    bool hasCellInInterval() const { return m_intervalStart < m_intervalEnd; }
 
     HeapCell* allocateWithCellSize(NOESCAPE const Invocable<void()> auto& slowPath, size_t cellSize);
 

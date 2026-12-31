@@ -137,6 +137,9 @@ void ScriptExecutable::installCode(CodeBlock* codeBlock)
 
 void ScriptExecutable::installCode(VM& vm, CodeBlock* genericCodeBlock, CodeType codeType, CodeSpecializationKind kind, Profiler::JettisonReason reason)
 {
+    if (threadsUseJIT() && genericCodeBlock && (genericCodeBlock->jitType() != JITType::InterpreterThunk || reason != Profiler::JettisonReason::NotJettisoned)) [[unlikely]]
+        return genericCodeBlock->installForThread();
+
     if (genericCodeBlock) {
         CODEBLOCK_LOG_EVENT(genericCodeBlock, "installCode", ());
         switch (reason) {
@@ -193,6 +196,7 @@ void ScriptExecutable::installCode(VM& vm, CodeBlock* genericCodeBlock, CodeType
     }
     }
 
+    publicationFence();
     switch (kind) {
     case CodeSpecializationKind::CodeForCall:
         m_jitCodeForCall = genericCodeBlock ? genericCodeBlock->jitCode() : nullptr;
@@ -342,11 +346,14 @@ CodeBlock* ScriptExecutable::newReplacementCodeBlockFor(
     CodeSpecializationKind kind)
 {
     VM& vm = this->vm();
+    auto baselineOf = [&](CodeBlock* codeBlock) {
+        return (threadsEnabled() ? codeBlock->versionFor(vm) : codeBlock)->baselineVersion();
+    };
     if (classInfo() == EvalExecutable::info()) {
         RELEASE_ASSERT(kind == CodeSpecializationKind::CodeForCall);
         EvalExecutable* executable = uncheckedDowncast<EvalExecutable>(this);
         EvalCodeBlock* baseline = static_cast<EvalCodeBlock*>(
-            executable->codeBlock()->baselineVersion());
+            baselineOf(executable->codeBlock()));
         EvalCodeBlock* result = EvalCodeBlock::create(vm,
             CodeBlock::CopyParsedBlock, *baseline);
         result->setAlternative(vm, baseline);
@@ -357,7 +364,7 @@ CodeBlock* ScriptExecutable::newReplacementCodeBlockFor(
         RELEASE_ASSERT(kind == CodeSpecializationKind::CodeForCall);
         ProgramExecutable* executable = uncheckedDowncast<ProgramExecutable>(this);
         ProgramCodeBlock* baseline = static_cast<ProgramCodeBlock*>(
-            executable->codeBlock()->baselineVersion());
+            baselineOf(executable->codeBlock()));
         ProgramCodeBlock* result = ProgramCodeBlock::create(vm,
             CodeBlock::CopyParsedBlock, *baseline);
         result->setAlternative(vm, baseline);
@@ -368,7 +375,7 @@ CodeBlock* ScriptExecutable::newReplacementCodeBlockFor(
         RELEASE_ASSERT(kind == CodeSpecializationKind::CodeForCall);
         ModuleProgramExecutable* executable = uncheckedDowncast<ModuleProgramExecutable>(this);
         ModuleProgramCodeBlock* baseline = static_cast<ModuleProgramCodeBlock*>(
-            executable->codeBlock()->baselineVersion());
+            baselineOf(executable->codeBlock()));
         ModuleProgramCodeBlock* result = ModuleProgramCodeBlock::create(vm,
             CodeBlock::CopyParsedBlock, *baseline);
         result->setAlternative(vm, baseline);
@@ -378,7 +385,7 @@ CodeBlock* ScriptExecutable::newReplacementCodeBlockFor(
     RELEASE_ASSERT(classInfo() == FunctionExecutable::info());
     FunctionExecutable* executable = uncheckedDowncast<FunctionExecutable>(this);
     FunctionCodeBlock* baseline = static_cast<FunctionCodeBlock*>(
-        executable->codeBlockFor(kind)->baselineVersion());
+        baselineOf(executable->codeBlockFor(kind)));
     FunctionCodeBlock* result = FunctionCodeBlock::create(vm,
         CodeBlock::CopyParsedBlock, *baseline);
     result->setAlternative(vm, baseline);
@@ -436,8 +443,31 @@ void ScriptExecutable::createCodeBlock(VM& vm, JSFunction* function, JSScope* sc
 {
     JSC_BEGIN_REMOVABLE_ENTRY_POINT(Interpreter, Abort, void)
     auto throwScope = DECLARE_THROW_SCOPE(vm);
+
+    // Most of the work does not need the lock. If it fails, newCodeBlockFor() tries again and throws.
+    if (threadsEnabled() && function && scope->realm()->defaultCodeGenerationMode().isEmpty()) [[unlikely]] {
+        auto* executable = uncheckedDowncast<FunctionExecutable>(this);
+        ParserError error;
+        executable->unlinkedExecutable()->unlinkedCodeBlockFor(vm, source(), kind, { }, error, executable->parseMode());
+    }
+
+    EngineLocker locker { EngineLock::Code };
+    auto useCodeOfAnotherThread = [&] {
+        if (!threadsEnabled() || !hasJITCodeFor(kind)) [[likely]]
+            return false;
+        auto* functionExecutable = dynamicDowncast<FunctionExecutable>(this);
+        resultCodeBlock = functionExecutable ? functionExecutable->codeBlockFor(kind) : uncheckedDowncast<GlobalExecutable>(this)->codeBlock();
+        return true;
+    };
+    if (useCodeOfAnotherThread())
+        return;
+
     CodeBlock* codeBlock = newCodeBlockFor(kind, function, scope);
     RETURN_IF_EXCEPTION(throwScope, void());
+
+    // Linking locks the global object, for which it may have lent the lock. Installed code is never replaced.
+    if (useCodeOfAnotherThread())
+        return;
 
     ASSERT(codeBlock);
     resultCodeBlock = codeBlock;
@@ -447,7 +477,8 @@ void ScriptExecutable::createCodeBlock(VM& vm, JSFunction* function, JSScope* sc
 
     bool installedUnlinkedBaselineCode = false;
 #if ENABLE(JIT)
-    if (RefPtr<BaselineJITCode> baselineRef = codeBlock->sharedBaselineCode()) {
+    // With threads the executable has to get the entry points of the interpreter.
+    if (RefPtr<BaselineJITCode> baselineRef = threadsEnabled() ? nullptr : codeBlock->sharedBaselineCode()) {
         codeBlock->setupWithUnlinkedBaselineCode(baselineRef.releaseNonNull());
         installedUnlinkedBaselineCode = true;
     }
@@ -475,6 +506,7 @@ ScriptExecutable* ScriptExecutable::topLevelExecutable()
 
 JSArray* ScriptExecutable::createTemplateObject(JSGlobalObject* globalObject, JSTemplateObjectDescriptor* descriptor)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -586,6 +618,12 @@ template<typename Visitor>
 void ScriptExecutable::visitCodeBlockEdge(Visitor& visitor, CodeBlock* codeBlock)
 {
     ASSERT(codeBlock);
+
+    // The verifier goes by what the collector has decided.
+    if constexpr (std::is_same_v<Visitor, SlotVisitor>) {
+        if (threadsEnabled()) [[unlikely]]
+            codeBlock->noteWhetherAllCopiesAreOld(visitor);
+    }
 
     ConcurrentJSLocker locker(codeBlock->m_lock);
 

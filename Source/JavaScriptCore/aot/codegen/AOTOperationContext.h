@@ -25,6 +25,8 @@ public:
     ValueID valueID() const { return m_valueID; }
     const Instruction& instruction() const LIFETIME_BOUND { return m_instruction; }
     Origin origin() const { return m_instruction.origin(); }
+    bool hasSharedMark() const { return m_valueID ? static_cast<const Operation&>(m_instruction).hasSharedMark() : static_cast<const Terminator&>(m_instruction).isShared(); }
+    bool isShared() const { return m_valueID ? static_cast<const Operation&>(m_instruction).isShared() : static_cast<const Terminator&>(m_instruction).isShared(); }
 
 protected:
     OperationContext(BlockID block, ValueID valueID, const Instruction& instruction, const Edge* handler)
@@ -90,6 +92,8 @@ public:
     const TerminatorContext* returnCall() const { return m_returnCall; }
     bool isAwaitedAtOnce() const { return m_isAwaitedAtOnce; }
     std::span<const ValueID> operationsBehind() const { return m_operationsBehind; }
+    // For an operation of the same block that has been left to this one, and cannot throw.
+    ValueContext contextOf(ValueID id, const Operation& value) const { return ValueContext(block(), id, value, nullptr); }
 
 private:
     friend class CodeGenerator;

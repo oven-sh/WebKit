@@ -31,6 +31,7 @@
 
 #elif OS(UNIX) || OS(HAIKU)
 
+#include <errno.h>
 #include <pthread.h>
 #if HAVE(PTHREAD_NP_H)
 #include <pthread_np.h>
@@ -129,15 +130,18 @@ StackBounds StackBounds::newThreadStackBounds(PlatformThreadHandle thread)
     pthread_attr_init(&sattr);
 #if HAVE(PTHREAD_NP_H) || OS(NETBSD)
     // e.g. on FreeBSD 5.4, neundorf@kde.org
-    pthread_attr_get_np(thread, &sattr);
+    int error = pthread_attr_get_np(thread, &sattr);
 #else
     // FIXME: this function is non-portable; other POSIX systems may have different np alternatives
-    pthread_getattr_np(thread, &sattr);
+    int error = pthread_getattr_np(thread, &sattr);
 #endif
     int rc = pthread_attr_getstack(&sattr, &bound, &stackSize);
     UNUSED_PARAM(rc);
     ASSERT(bound);
-    pthread_attr_destroy(&sattr);
+    // glibc fills in the bounds before it allocates. If that fails, it has destroyed the attributes, and doing it again would read freed memory.
+    RELEASE_ASSERT(bound || error != ENOMEM);
+    if (!error)
+        pthread_attr_destroy(&sattr);
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
     void* origin = static_cast<char*>(bound) + stackSize;
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

@@ -26,6 +26,7 @@
 #include "JSGlobalObject.h"
 #include "MachineStackMarker.h"
 #include "SamplingProfiler.h"
+#include "VMGroup.h"
 #include "VMTrapsInlines.h"
 #include <wtf/SpinBackoff.h>
 #include <wtf/StackPointer.h>
@@ -122,7 +123,13 @@ void JSLock::didAcquireLock()
     auto& thread = Thread::currentSingleton();
     m_vm->setLastStackTop(thread);
 
-    if (m_vm->heap.hasAccess())
+    if (threadsEnabled()) [[unlikely]] {
+        ASSERT(!m_entryVM);
+        m_entryVM = VMGroup::exchangeCurrentVM(m_vm);
+        m_vm->didMoveToCurrentThread();
+    }
+
+    if (m_vm->group() ? m_vm->group()->isRunning(*m_vm) && m_vm->heap.hasAccess() : m_vm->heap.hasAccess())
         m_shouldReleaseHeapAccess = false;
     else {
         m_vm->heap.acquireAccess();
@@ -315,6 +322,9 @@ void JSLock::willReleaseLock()
                 protectedVM->heap.releaseAccess();
         }
     }
+
+    if (m_entryVM) [[unlikely]]
+        VMGroup::exchangeCurrentVM(*std::exchange(m_entryVM, std::nullopt));
 }
 
 void JSLock::lock(JSGlobalObject* globalObject)

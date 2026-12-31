@@ -31,6 +31,7 @@
 #include "JSBoundFunction.h"
 #include "JSCInlines.h"
 #include "NullGetterFunction.h"
+#include "VMGroup.h"
 #include <cmath>
 #include <wtf/text/MakeString.h>
 
@@ -155,6 +156,9 @@ static std::optional<bool> inquireWithoutMakingAnything(JSGlobalObject* globalOb
 
 static std::optional<FreshAnswer> askAgain(Instance& instance, JSValue receiver, UniquedStringImpl* name, bool asksObjectItself = false)
 {
+    // Another thread may have changed the answer since it was given.
+    if (threadsEnabled() && instance.vm->group()->hasThreads())
+        return std::nullopt;
     if (!receiver || receiver.isUndefinedOrNull() || !name || (asksObjectItself && !receiver.isObject()))
         return std::nullopt;
     if (receiver.isCell() && receiver.asCell()->type() == SlimClosureType)

@@ -210,6 +210,8 @@ void writeFactSections(const Typed::Program& program, const Typed::Facts& facts,
 {
     writeEntryModuleIDSection(program, output);
     writeUnseenCodeSection(facts, output);
+    if (auto remarks = facts.sharing().remarks(); !remarks.empty())
+        output.setRecords(Wire::ResultSection::SharingRemarks, remarks);
     output.setRecords<Wire::BuiltinUseRecord>(Wire::ResultSection::BuiltinsUsed, facts.builtinUses());
     writeLocaleUseSection(program, facts, output);
     writeWorkerSections(program, facts, output);
@@ -240,6 +242,8 @@ void writeFeatureSection(const Typed::Facts& facts, const BuiltImage* image, Com
             add(RemovableFeature::RegExpUnicodeProperties);
         if (contents.numberOfWebAssemblyModules)
             add(RemovableFeature::WebAssembly);
+        if (facts.program().usesThreads)
+            add(RemovableFeature::Threads);
 
         FeatureSet featuresNamedByFacts;
         for (const Wire::FeatureUseRecord& record : records) {

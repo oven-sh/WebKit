@@ -50,6 +50,7 @@ enum class CacheType : int8_t {
     Stub,
     ArrayLength,
     StringLength,
+    MegamorphicWithThreads, // Only preconfigured. The site looks at the MegamorphicCacheWithThreads itself.
 };
 
 class JSC_CACHE_LINE_ALIGNED InlineCacheHandler : public RefCounted<InlineCacheHandler> {
@@ -117,6 +118,8 @@ public:
     static constexpr ptrdiff_t offsetOfHolder() { return OBJECT_OFFSETOF(InlineCacheHandler, u.s1.m_holder); }
     static constexpr ptrdiff_t offsetOfGlobalObject() { return OBJECT_OFFSETOF(InlineCacheHandler, u.s1.m_globalObject); }
     static constexpr ptrdiff_t offsetOfCustomAccessor() { return OBJECT_OFFSETOF(InlineCacheHandler, u.s1.m_customAccessor); }
+    static constexpr ptrdiff_t offsetOfPrototypes() { return OBJECT_OFFSETOF(InlineCacheHandler, u.s4.m_prototypes); }
+    static constexpr ptrdiff_t offsetOfMegamorphicTable() { return OBJECT_OFFSETOF(InlineCacheHandler, u.s4.m_megamorphicTable); }
     static constexpr ptrdiff_t offsetOfModuleNamespaceObject() { return OBJECT_OFFSETOF(InlineCacheHandler, u.s3.m_moduleNamespaceObject); }
     static constexpr ptrdiff_t offsetOfModuleVariableSlot() { return OBJECT_OFFSETOF(InlineCacheHandler, u.s3.m_moduleVariableSlot); }
 
@@ -168,6 +171,14 @@ protected:
             JSObject* m_moduleNamespaceObject;
             WriteBarrierBase<Unknown>* m_moduleVariableSlot;
         } s3;
+        // With threads. It leaves room for s2, and for the holder of s1.
+        struct {
+            void* m_padding[2];
+            union {
+                const PolyProtoAccessChain::Prototype* m_prototypes;
+                void* m_megamorphicTable;
+            };
+        } s4;
     } u;
     const RefPtr<PolymorphicAccessJITStubRoutine> m_stubRoutine;
     RefPtr<AccessCase> m_accessCase;

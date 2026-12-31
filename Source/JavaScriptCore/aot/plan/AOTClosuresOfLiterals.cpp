@@ -103,7 +103,7 @@ void leaveClosuresOfLiteralsUnmade(const Program& program, const Facts& facts, c
     for (uint32_t index = 0; index < slots.layouts.size(); ++index) {
         LayoutID id(index);
         PlannedLayout& planned = slots.layouts[index];
-        if (!planned.numberOfFields() || planned.environmentOfDeferredClosures || !isMadeByOperationsAloneForClosuresOfLiterals(program, facts, slots, id))
+        if (!planned.numberOfFields() || planned.environmentOfDeferredClosures || facts.sharing().ofLayout(id) != Sharing::Confined || !isMadeByOperationsAloneForClosuresOfLiterals(program, facts, slots, id))
             continue;
         const Layout& layout = program.at(id);
         if (planned.numberOfFields() + 1 > maxFieldsInOrder)

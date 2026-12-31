@@ -26,14 +26,17 @@
 
 #pragma once
 
+#include "ArityCheckMode.h"
 #include "MacroAssemblerCodeRef.h"
 #include "OpcodeSize.h"
 #include "VM.h"
 #include <JavaScriptCore/GPRInfo.h>
+#include <JavaScriptCore/ThreadLocks.h>
 #include <wtf/Scope.h>
 
 namespace JSC {
 
+class CCallHelpers;
 struct ProtoCallFrame;
 typedef int64_t EncodedJSValue;
 
@@ -105,16 +108,34 @@ extern "C" {
 }
 #endif
 
+template<auto entry, typename... Arguments>
+NEVER_INLINE EncodedJSValue enterVMWithoutLocks(Arguments... arguments)
+{
+    SuspendLocksScope suspendLocks;
+    return entry(arguments...);
+}
+
+template<auto entry, typename... Arguments>
+ALWAYS_INLINE EncodedJSValue enterVM(Arguments... arguments)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return enterVMWithoutLocks<entry>(arguments...);
+    return entry(arguments...);
+}
+
 inline EncodedJSValue vmEntryToWasm(void* code, VM* vm, ProtoCallFrame* frame)
 {
     auto clobberizeValidator = makeScopeExit([&] {
         vm->didEnterVM = true;
     });
     code = retagCodePtr<WasmEntryPtrTag, JSEntryPtrTag>(code);
-    return vmEntryToJavaScript(code, vm, frame);
+    return enterVM<vmEntryToJavaScript>(code, vm, frame);
 }
 
 namespace LLInt {
+
+// CodeBlock::versionFor() of what is in the new frame and in regT0. Changes regT0, regT1 and regT3, and falls through unless this VM has machine code.
+void emitJumpToCodeOfThread(CCallHelpers&, ArityCheckMode);
 
 MacroAssemblerCodeRef<JSEntryPtrTag> functionForCallEntryThunk();
 MacroAssemblerCodeRef<JSEntryPtrTag> functionForConstructEntryThunk();

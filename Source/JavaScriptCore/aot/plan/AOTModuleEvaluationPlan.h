@@ -118,6 +118,7 @@ public:
     bool startsItself(ModuleID module) const { return m_parts.modulesThatStartThemselves.get(module.index()); }
     bool canSkipRecordRequire(ModuleID module) const { return m_parts.modulesSkippingRecordRequire.get(module.index()); }
     static bool beginAsksRunTime(const Program&, ModuleID);
+    static bool hasStartInRunTime(const Program&, ModuleID);
     bool finishLeavesStatusInRecord(const Program&, ModuleID) const;
     ModuleID moduleThatBeginsIn(FunctionID body) const
     {

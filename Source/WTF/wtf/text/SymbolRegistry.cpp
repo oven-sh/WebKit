@@ -27,6 +27,7 @@
 #include "config.h"
 #include <wtf/text/SymbolRegistry.h>
 
+#include <atomic>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/text/SymbolImpl.h>
 #include <wtf/text/UniquedStringTable.h>
@@ -38,9 +39,41 @@ using SymbolRegistryTable = UniquedStringTable<RegisteredSymbolImpl>;
 
 static ALWAYS_INLINE SymbolRegistryTable& symbolTable(SymbolRegistry::Type type)
 {
+    if (type == SymbolRegistry::Type::Private) {
+        static NeverDestroyed<SymbolRegistryTable> privateTable;
+        return privateTable;
+    }
     static NeverDestroyed<SymbolRegistryTable> publicTable;
-    static NeverDestroyed<SymbolRegistryTable> privateTable;
-    return type == SymbolRegistry::Type::Private ? privateTable.get() : publicTable.get();
+    return publicTable;
+}
+
+#if USE(BUN_JSC_ADDITIONS)
+// Threads that call Symbol.for() would wait for each other at the lock of one table, so they have 16. A program without
+// threads has one, so that the address of its lock does not wait for the hash of the key.
+using StripedSymbolRegistryTable = StripedUniquedStringTable<RegisteredSymbolImpl, 4>;
+static constinit std::atomic<StripedSymbolRegistryTable*> stripedPublicTable { nullptr };
+
+void SymbolRegistry::willBeUsedByThreads()
+{
+    ASSERT(symbolTable(Type::Public).isEmpty());
+    static NeverDestroyed<StripedSymbolRegistryTable> table;
+    stripedPublicTable.store(&table.get(), std::memory_order_relaxed);
+}
+
+// Out of line, so that symbolForKey() stays small enough to be inlined for a program without threads.
+static NEVER_INLINE decltype(auto) withStripedTable(StripedSymbolRegistryTable& table, auto functor)
+{
+    return functor(table);
+}
+#endif
+
+static ALWAYS_INLINE decltype(auto) withPublicTable(NOESCAPE const auto& functor)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    if (auto* table = stripedPublicTable.load(std::memory_order_relaxed)) [[unlikely]]
+        return withStripedTable(*table, functor);
+#endif
+    return functor(symbolTable(SymbolRegistry::Type::Public));
 }
 
 Ref<RegisteredSymbolImpl> SymbolRegistry::createSymbol(StringImpl& key, unsigned hash, SymbolImpl::Flags flags)
@@ -64,7 +97,9 @@ struct RegisteredSymbolTranslator {
 
 Ref<RegisteredSymbolImpl> SymbolRegistry::symbolForKey(StringImpl& rep)
 {
-    return symbolTable(Type::Public).add<const StringImpl*, RegisteredSymbolTranslator<Type::Public>>(&rep);
+    return withPublicTable([&](auto& table) {
+        return table.template add<const StringImpl*, RegisteredSymbolTranslator<Type::Public>>(&rep);
+    });
 }
 
 Ref<RegisteredSymbolImpl> SymbolRegistry::privateSymbolForKey(StringImpl& rep)
@@ -74,7 +109,9 @@ Ref<RegisteredSymbolImpl> SymbolRegistry::privateSymbolForKey(StringImpl& rep)
 
 RefPtr<RegisteredSymbolImpl> SymbolRegistry::lookUp(StringImpl& rep)
 {
-    return symbolTable(Type::Public).lookUp(rep);
+    return withPublicTable([&](auto& table) {
+        return table.lookUp(rep);
+    });
 }
 
 RefPtr<RegisteredSymbolImpl> SymbolRegistry::lookUpPrivate(StringImpl& rep)
@@ -85,7 +122,13 @@ RefPtr<RegisteredSymbolImpl> SymbolRegistry::lookUpPrivate(StringImpl& rep)
 void SymbolRegistry::remove(RegisteredSymbolImpl& uid)
 {
     ASSERT(uid.isRegistered());
-    symbolTable(uid.isPrivate() ? Type::Private : Type::Public).remove(&uid);
+    if (uid.isPrivate()) {
+        symbolTable(Type::Private).remove(&uid);
+        return;
+    }
+    withPublicTable([&](auto& table) {
+        table.remove(&uid);
+    });
 }
 
 } // namespace WTF

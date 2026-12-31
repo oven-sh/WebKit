@@ -21,6 +21,7 @@
 #include "AOTStubsPropertyAccessors.h"
 #include "AOTStubsPropertyExtraProperties.h"
 #include "JSObject.h"
+#include "OrderingAssembler.h"
 #include "PropertyTable.h"
 #include <bit>
 #include <type_traits>
@@ -194,6 +195,12 @@ static void answerByPropertyTableAndReturn(StubAssembler& jit, ObjectLookupQuest
     static_assert(accessorOrCustom <= UINT8_MAX);
     const GPRReg entry = r.structure;
 
+    if (jit.options().usesThreads) {
+        // The table of a dictionary changes in place, also when another thread only reads a property that is made on demand.
+        Jump isNoDictionary = jit.branchTest32(CCallHelpers::Zero, Address(r.structure, Structure::bitFieldOffset()), TrustedImm32(Structure::s_dictionaryKindBits));
+        isUnknown.append(jit.branchIfNotType(r.object, FinalObjectType));
+        isNoDictionary.link(&jit);
+    }
     findInPropertyTable(jit, r, isAbsentHere, isUnknown);
     if (question != ObjectLookupQuestion::Read) {
         returnAnswerOfObjects(jit, question, true);
@@ -456,6 +463,15 @@ void answerFromObjectsAndReturn(StubAssembler& jit, ObjectLookupQuestion questio
             jit.load64(nameSetAside, r.name);
     };
 
+    // Its table is changed in place, even by another thread that only reads a lazy property.
+    auto branchIfDictionaryAboveReceiver = [&](GPRReg owner, JumpList& isDictionary) {
+        if (!jit.options().usesThreads)
+            return;
+        Jump isReceiver = jit.branchPtr(CCallHelpers::Equal, owner, r.receiver);
+        isDictionary.append(jit.branchTest32(CCallHelpers::NonZero, Address(r.structure, Structure::bitFieldOffset()), TrustedImm32(Structure::s_dictionaryKindMask << Structure::s_dictionaryKindShift)));
+        Ordering::fenceLoads(jit);
+        isReceiver.link(&jit);
+    };
     auto branchIfNameBeginsWithDigit = [&] {
         jit.loadPtr(Address(r.uid, StringImpl::dataOffset()), r.index);
         jit.load8(Address(r.index), r.index);
@@ -474,6 +490,7 @@ void answerFromObjectsAndReturn(StubAssembler& jit, ObjectLookupQuestion questio
     Jump hasElements = jit.branchTest8(CCallHelpers::NonZero, Address(r.object, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(IndexingShapeMask));
     Label askPropertyTableForNameThatSpellsNoIndex = jit.label();
     loadStructure(jit, r.object, r.structure);
+    branchIfDictionaryAboveReceiver(r.object, isUnknown);
     answerByPropertyTableAndReturn(jit, question, r, isAbsentHere, isUnknown, isUnknown, [] { }, willReturnValue);
 
     isAbsentHere.link(&jit);
@@ -506,6 +523,7 @@ void answerFromObjectsAndReturn(StubAssembler& jit, ObjectLookupQuestion questio
     extraPropertiesDoNotSay.append(branchIfNameBeginsWithDigit());
     extraPropertiesHaveNoElements.link(&jit);
     loadStructure(jit, r.object, r.structure);
+    branchIfDictionaryAboveReceiver(objectWithExtraProperties, extraPropertiesDoNotSay);
     answerByPropertyTableAndReturn(jit, question, r, isAbsentFromExtraProperties, extraPropertiesDoNotSay, isUnknown, restoreName);
 
     isAbsentFromExtraProperties.link(&jit);
@@ -579,11 +597,21 @@ static void refName(StubAssembler& jit, GPRReg uid, GPRReg scratch, GPRReg other
     UNUSED_PARAM(otherScratch);
     jit.atomicAdd32(TrustedImm32(increment), count);
 #else
-    Label again = jit.label();
-    jit.loadLink32(count, scratch);
-    jit.add32(TrustedImm32(increment), scratch);
-    jit.storeCond32(scratch, count, otherScratch);
-    jit.branchTest32(CCallHelpers::NonZero, otherScratch).linkTo(again, &jit);
+    auto emitLoop = [&] {
+        Label again = jit.label();
+        jit.loadLink32(count, scratch);
+        jit.add32(TrustedImm32(increment), scratch);
+        jit.storeCond32(scratch, count, otherScratch);
+        jit.branchTest32(CCallHelpers::NonZero, otherScratch).linkTo(again, &jit);
+    };
+    if (jit.options().usesThreads) {
+        Ordering::withLSEOrElse(jit, scratch, [&] {
+            jit.move(TrustedImm32(increment), scratch);
+            jit.addPtr(TrustedImm32(count.offset), count.base, otherScratch);
+            jit.m_assembler.ldadd<32>(scratch, scratch, otherScratch);
+        }, emitLoop);
+    } else
+        emitLoop();
 #endif
     isStatic.link(&jit);
 }
@@ -660,6 +688,9 @@ static void addToDictionary(StubAssembler& jit, const ObjectLookupRegisters& r, 
     jit.loadPtr(Address(table, PropertyTable::offsetOfDeletedOffsets()), deletedOffsets);
     Jump hasNoDeletedOffsets = jit.branchTestPtr(CCallHelpers::Zero, deletedOffsets);
     cannot.append(jit.branchTest32(CCallHelpers::NonZero, Address(deletedOffsets, Vector<PropertyOffset>::sizeMemoryOffset())));
+    // See PropertyTable::DeletedOffsets.
+    if (jit.options().usesThreads)
+        cannot.append(jit.branchTestPtr(CCallHelpers::Zero, Address(deletedOffsets, Vector<PropertyOffset>::bufferMemoryOffset())));
     hasNoDeletedOffsets.link(&jit);
     jit.load32(Address(table, PropertyTable::offsetOfKeyCount()), offset);
     jit.load8(Address(structure, Structure::inlineCapacityOffset()), scratch);

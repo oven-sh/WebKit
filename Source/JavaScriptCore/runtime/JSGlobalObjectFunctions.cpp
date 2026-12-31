@@ -41,6 +41,7 @@
 #include "LiteralParser.h"
 #include "ObjectConstructorInlines.h"
 #include "ParseInt.h"
+#include "ProxyObject.h"
 #include "SourceCharacters.h"
 #include "SourceProfiler.h"
 #include <stdio.h>
@@ -1018,6 +1019,8 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncCopyDataProperties, (JSGlobalObject* globalOb
         RETURN_IF_EXCEPTION(scope, { });
     }
 
+    CellLocker targetLocker { target };
+    AllPropertiesLocker sourceLocker { targetToLock(source) };
     auto sourceStructure = source->structure();
     if (canPerformFastPropertyEnumerationForCopyDataProperties(vm, source)) [[likely]] {
         auto* finalTarget = dynamicDowncast<JSFinalObject>(target);
@@ -1102,8 +1105,11 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncCopyDataProperties, (JSGlobalObject* globalOb
     return JSValue::encode(target);
 }
 
-JSC_DEFINE_HOST_FUNCTION(globalFuncCloneObject, (JSGlobalObject* globalObject, CallFrame* callFrame))
+// A template, so that each copy has lambdas of its own. Those with two callers are not inlined.
+template<bool withThreads>
+static ALWAYS_INLINE EncodedJSValue cloneObjectImpl(JSGlobalObject* globalObject, CallFrame* callFrame)
 {
+    assumeThreadsEnabledIs<withThreads>();
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1119,6 +1125,7 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncCloneObject, (JSGlobalObject* globalObject, C
         RETURN_IF_EXCEPTION(scope, { });
     }
 
+    AllPropertiesLocker threadLocker { targetToLock(source) };
     Structure* sourceStructure = source->structure();
     if (sourceStructure->canPerformFastPropertyEnumerationCommon()) [[likely]] {
         if (auto* cloned = tryCreateObjectViaCloning(vm, globalObject, source))
@@ -1176,6 +1183,18 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncCloneObject, (JSGlobalObject* globalObject, C
     });
     RETURN_IF_EXCEPTION(scope, { });
     return JSValue::encode(target);
+}
+
+static NEVER_INLINE EncodedJSValue globalFuncCloneObjectForThreads(JSGlobalObject* globalObject, CallFrame* callFrame)
+{
+    return cloneObjectImpl<true>(globalObject, callFrame);
+}
+
+JSC_DEFINE_HOST_FUNCTION(globalFuncCloneObject, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    if (threadsEnabled()) [[unlikely]]
+        return globalFuncCloneObjectForThreads(globalObject, callFrame);
+    return cloneObjectImpl<false>(globalObject, callFrame);
 }
 
 JSC_DEFINE_HOST_FUNCTION(globalFuncHandleNegativeProxyHasTrapResult, (JSGlobalObject* globalObject, CallFrame* callFrame))

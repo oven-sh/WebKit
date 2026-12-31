@@ -9,6 +9,7 @@
 
 #include "AOTObject.h"
 #include "AOTObjectModel.h"
+#include "AOTRuntimeHooks.h"
 #include "AOTState.h"
 #include "StructureInlines.h"
 #include "VM.h"
@@ -105,6 +106,23 @@ bool livesInExtraProperties(VM&, const Object&, const FieldData&);
 bool tryCreateField(VM&, State&, Object&, const FieldData&, JSValue);
 void putProperty(VM&, JSObject* holder, PropertyName, Object::LeavingProperty);
 void removeFieldFromKeyOrder(VM&, State&, Object&, const FieldData&);
+ALWAYS_INLINE void willReplaceOwnProperty(VM& vm, Object& object, PropertyName name)
+{
+    if (threadsEnabled() && object.structure()->mayBePrototype()) [[unlikely]]
+        RuntimeHooks::willReplaceMemberOfPrototypeWithThreads(vm, &object, name.uid());
+}
+
+ALWAYS_INLINE bool emptyingSlotStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
+{
+    return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldLeavesSlotWithoutStop) || object.mayBePrototype()) && &object != vm.aotState().literalBeingDefined;
+}
+
+ALWAYS_INLINE bool storeOfOtherTypeStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
+{
+    // Caches read the slots of a prototype in place.
+    return emptyingSlotStopsOtherThreads(vm, object, field) && (!field.mayLeaveSlotUnderLock() || !object.instance().ownership.fieldsLeaveSlotsUnderLock[static_cast<uint8_t>(object.shapeWord())] || object.mayBePrototype());
+}
+
 void didChangeOwnProperties(VM&, Object&, VM::StructureChainIntegrityEvent, UniquedStringImpl* nameOrNull);
 bool interceptsIndexedAccesses(const Object&);
 void didChangeIndexedProperties(VM&, Object&, bool interceptedIndexedAccessesBefore);

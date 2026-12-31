@@ -42,6 +42,7 @@ ALWAYS_INLINE bool setIteratorProtocolIsFastAndNonObservable(VM& vm, JSSetIterat
         return false;
 
     if (setIterator->hasCustomProperties()) {
+        SharedCellLocker threadLocker { setIterator };
         if (setIterator->getDirectOffset(vm, Identifiers::nextAtom()) != invalidOffset)
             return false;
         if (setIterator->getDirectOffset(vm, Identifiers::returnAtom()) != invalidOffset)

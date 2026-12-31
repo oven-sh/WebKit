@@ -642,9 +642,15 @@ void BuilderOfEntries::takeParametersOfTableCall()
 {
     const MethodFamily& family = m_conventions.familyOf(m_conventions.methodSelector(m_unit.placeOfSelector()));
     Vector<LayoutID, 8> receivers;
-    for (const MethodTableRow& row : family.rows) {
-        if (m_unit.role == CodeRole::TableLookup || row.method == m_unit.function)
+    if (m_unit.role == CodeRole::TableLookup) {
+        for (const MethodTableRow& row : family.rows)
             receivers.append(row.layout);
+    } else {
+        const FunctionID method = m_unit.function;
+        for (const MethodTableRow& row : family.rows) {
+            if (row.method == method) [[unlikely]]
+                receivers.append(row.layout);
+        }
     }
     TypeID receiver = m_types.forLayouts(receivers.span());
     TypeID anything = m_types.anything(UnknownSeed::LostByWalk);

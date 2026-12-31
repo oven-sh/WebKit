@@ -27,6 +27,8 @@
 #include "JSPropertyNameEnumerator.h"
 
 #include "JSObjectInlines.h"
+#include "JSPropertyNameEnumeratorInlines.h"
+#include "VMGroup.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -112,10 +114,41 @@ void JSPropertyNameEnumerator::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
 DEFINE_VISIT_CHILDREN(JSPropertyNameEnumerator);
 
+StructureChain* prototypeChainThatDeterminesPropertyNames(VM& vm, JSGlobalObject* globalObject, JSObject* base)
+{
+    Structure* structure = base->structure();
+    if (!structure->canCacheOwnPropertyNames())
+        return nullptr;
+    StructureChain* chain = structure->prototypeChain(vm, globalObject, base);
+    for (StructureID* current = chain->head(); *current; ++current) {
+        if (!current->decode()->canCacheOwnPropertyNames())
+            return nullptr;
+    }
+    return chain;
+}
+
+uintptr_t versionOfPolyProtosAbove(JSObject* base)
+{
+    WTF::loadLoadFence();
+    uintptr_t version = 0;
+    for (JSObject* object = base; (object = object->getPrototypeDirect().getObject());) {
+        if (object->structure()->hasPolyProto())
+            version = (version + std::bit_cast<uintptr_t>(object)) * 0x9e3779b97f4a7c15 + VMGroup::polyProtoChanges(object);
+    }
+    return version;
+}
+
+void waitForAttributeChangesAbove(JSObject* base)
+{
+    for (JSObject* object = base; (object = object->getPrototypeDirect().getObject());)
+        SharedCellLocker threadLocker { targetToLock(object) };
+}
+
 // FIXME: Assert that properties returned by getOwnPropertyNames() are reported enumerable by getOwnPropertySlot().
 // https://bugs.webkit.org/show_bug.cgi?id=219926
 void getEnumerablePropertyNames(JSGlobalObject* globalObject, JSObject* base, PropertyNameArrayBuilder& propertyNames, uint32_t& indexedLength, uint32_t& structurePropertyCount, uint32_t* ownPropertyCount)
 {
+    SharedCellLocker threadLocker { base };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -130,7 +163,8 @@ void getEnumerablePropertyNames(JSGlobalObject* globalObject, JSObject* base, Pr
     };
 
     Structure* structure = base->structure();
-    if (structure->canAccessPropertiesQuicklyForEnumeration() && indexedLength == base->getArrayLength()) {
+    // Creating the lazy properties of a function lets go of the shared lock.
+    if (structure->canAccessPropertiesQuicklyForEnumeration() && indexedLength == base->getArrayLength() && !(threadsEnabled() && isJSFunctionType(base->type()))) {
         // Inlined JSObject::getOwnNonIndexPropertyNames()
         base->methodTable()->getOwnSpecialPropertyNames(base, globalObject, propertyNames, DontEnumPropertiesMode::Exclude);
         RETURN_IF_EXCEPTION(scope, void());
@@ -218,8 +252,14 @@ JSString* JSPropertyNameEnumerator::computeNext(JSGlobalObject* globalObject, JS
             name = propertyNameAtIndex(index);
             if (!name)
                 break;
-            if (index < endStructurePropertyIndex() && isCurrentFor(base))
-                break;
+            if (index < endStructurePropertyIndex()) {
+#if ENABLE(AOT)
+                // A deletion from a compiled object empties the slot before it changes the order word.
+                SharedCellLocker threadLocker { threadsEnabled() && !describesOrdinaryObject() ? AOT::cellToLock(base) : nullptr };
+#endif
+                if (isCurrentFor(base))
+                    break;
+            }
             auto id = name->toAtomString(globalObject);
             RETURN_IF_EXCEPTION(scope, nullptr);
             if (base->hasEnumerableProperty(globalObject, id.data))

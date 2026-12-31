@@ -209,7 +209,10 @@ void linkPolymorphicCall(VM& vm, JSCell* owner, CallFrame* callFrame, CallLinkIn
         CodeBlock* codeBlock = nullptr;
         if (variant.executable() && !variant.executable()->isHostFunction()) {
             ExecutableBase* executable = variant.executable();
-            codeBlock = uncheckedDowncast<FunctionExecutable>(executable)->codeBlockForCall();
+            codeBlock = uncheckedDowncast<FunctionExecutable>(executable)->installedCodeBlockFor(CodeSpecializationKind::CodeForCall);
+            // This VM is about to run it for the first time.
+            if (threadsUseJIT() && !codeBlock && executable == newVariant.executable() && executable->hasJITCodeForCall()) [[unlikely]]
+                codeBlock = uncheckedDowncast<FunctionExecutable>(executable)->codeBlockForCall()->ensureVersionFor(vm, newVariant.function()->scope());
             // If we cannot handle a callee, because we don't have a CodeBlock,
             // assume that it's better for this whole thing to be a virtual call.
             if (!codeBlock) {
@@ -247,7 +250,10 @@ void linkPolymorphicCall(VM& vm, JSCell* owner, CallFrame* callFrame, CallLinkIn
                         arityCheck = ArityCheckMode::MustCheckArity;
 
                 }
-                codePtr = variant.executable()->generatedJITCodeForCall()->addressForCall(arityCheck);
+                if (threadsUseJIT() && codeBlock) [[unlikely]]
+                    codePtr = codeBlock->jitCode()->addressForCall(arityCheck);
+                else
+                    codePtr = variant.executable()->generatedJITCodeForCall()->addressForCall(arityCheck);
                 slot.m_arityCheckMode = arityCheck;
             }
         } else {
@@ -273,7 +279,7 @@ void linkPolymorphicCall(VM& vm, JSCell* owner, CallFrame* callFrame, CallLinkIn
 
     MacroAssemblerCodeRef<JITStubRoutinePtrTag> code;
 #if ENABLE(JIT)
-    if (Options::useJIT()) {
+    if (mayCompileJavaScript()) {
         CommonJITThunkID jitThunk = CommonJITThunkID::PolymorphicThunkForClosure;
         if (notUsingCounting)
             jitThunk = isClosureCall ? CommonJITThunkID::PolymorphicTopTierThunkForClosure : CommonJITThunkID::PolymorphicTopTierThunk;
@@ -327,11 +333,13 @@ void ftlThunkAwareRepatchCall(CodeBlock* codeBlock, CodeLocationCall<JSInternalP
 #if ENABLE(FTL_JIT)
     if (codeBlock->jitType() == JITType::FTLJIT) {
         VM& vm = codeBlock->vm();
-        FTL::Thunks& thunks = *vm.ftlThunks;
+        FTL::Thunks& thunks = *vm.rootVM().ftlThunks;
         CodePtr<JITThunkPtrTag> slowPathThunk = MacroAssembler::readCallTarget<JITThunkPtrTag>(call);
         FTL::SlowPathCallKey key = thunks.keyForSlowPathCallThunk(slowPathThunk);
         key = key.withCallTarget(newCalleeFunction);
         MacroAssembler::repatchCall(call, thunks.getSlowPathCallThunk(vm, key).code());
+        if (threadsEnabled()) [[unlikely]]
+            SharedCodeScope::willRunSharedCode();
         return;
     }
 #else // ENABLE(FTL_JIT)
@@ -342,6 +350,12 @@ void ftlThunkAwareRepatchCall(CodeBlock* codeBlock, CodeLocationCall<JSInternalP
 
 static void repatchSlowPathCall(CodeBlock* codeBlock, PropertyInlineCache& propertyCache, CodePtr<CFunctionPtrTag> newCalleeFunction)
 {
+    // See slowOperationWithThreads(). The caller gives up.
+    if (threadsEnabled()) [[unlikely]] {
+        propertyCache.tookSlowPath = true;
+        return;
+    }
+
     if (auto* handlerIC = dynamicDowncast<HandlerPropertyInlineCache>(propertyCache)) {
         handlerIC->m_slowOperation = newCalleeFunction.retagged<OperationPtrTag>();
         return;
@@ -909,7 +923,8 @@ static InlineCacheAction tryCacheArrayGetByVal(JSGlobalObject* globalObject, Cod
                 accessType = AccessCase::IndexedArrayStorageLoad;
                 break;
             case NoIndexingShape: {
-                if (!base->isObject())
+                // With threads the caller makes that case.
+                if (!base->isObject() || threadsEnabled())
                     return GiveUpOnCache;
 
                 if (base->structure()->mayInterceptIndexedAccesses() || base->structure()->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero())
@@ -2207,7 +2222,8 @@ static InlineCacheAction tryCacheArrayInByVal(JSGlobalObject* globalObject, Code
                 accessType = AccessCase::IndexedArrayStorageInHit;
                 break;
             case NoIndexingShape: {
-                if (!base->isObject())
+                // With threads the caller makes that case.
+                if (!base->isObject() || threadsEnabled())
                     return GiveUpOnCache;
 
                 if (base->structure()->mayInterceptIndexedAccesses() || base->structure()->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero())

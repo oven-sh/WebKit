@@ -29,6 +29,7 @@
 #include "DateConstructor.h"
 #include "ISOArithmetic.h"
 #include "IntlObject.h"
+#include "ThreadsEnabled.h"
 #include <unicode/ucal.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/DateMath.h>
@@ -37,6 +38,7 @@
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/ThreadSafeRefCounted.h>
+#include <wtf/ThreadSpecific.h>
 #include <wtf/TinyLRUCache.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/icu/UnicodeExtras.h>
@@ -156,8 +158,14 @@ struct CalendarLRUCachePolicy {
 
 static RefPtr<CalendarCacheEntry> calendarCacheEntry(CalendarID calendarId)
 {
+    using Cache = TinyLRUCache<CalendarID, RefPtr<CalendarCacheEntry>, 8, CalendarLRUCachePolicy>;
+    // An entry is used under its lock, so threads that share one take turns.
+    if (threadsEnabled()) [[unlikely]] {
+        static NeverDestroyed<ThreadSpecific<Cache>> cacheOfThread;
+        return cacheOfThread.get()->get(calendarId);
+    }
     static Lock cacheLock;
-    static NeverDestroyed<TinyLRUCache<CalendarID, RefPtr<CalendarCacheEntry>, 8, CalendarLRUCachePolicy>> cache;
+    static NeverDestroyed<Cache> cache;
     Locker locker { cacheLock };
     return cache.get().get(calendarId);
 }

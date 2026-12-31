@@ -68,6 +68,7 @@ DEFINE_VISIT_CHILDREN(IntlSegmentIterator);
 
 JSObject* IntlSegmentIterator::next(JSGlobalObject* globalObject)
 {
+    CellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 

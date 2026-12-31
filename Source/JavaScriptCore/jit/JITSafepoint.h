@@ -67,6 +67,7 @@ public:
     template<typename Visitor> bool isKnownToBeLiveDuringGC(Visitor&);
     bool isKnownToBeLiveAfterGC();
     NODELETE void cancel();
+    JITPlan& plan() const { return m_plan; }
     NODELETE bool keepDependenciesLive() const;
     
     NODELETE VM* vm() const; // May return null if we've been cancelled.

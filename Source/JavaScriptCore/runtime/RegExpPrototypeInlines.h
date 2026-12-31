@@ -51,4 +51,7 @@ inline Structure* RegExpPrototype::createStructure(VM& vm, JSGlobalObject* globa
     return Structure::create(vm, globalObject, prototype, TypeInfo(ObjectType, StructureFlags), info());
 }
 
+// Runs no JavaScript. Unlike regExpExecWatchpointIsValid(), it holds for subclasses and after other changes to RegExp.prototype.
+bool isRegExpWithBuiltinExec(VM&, JSGlobalObject*, JSObject*);
+
 } // namespace JSC

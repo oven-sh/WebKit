@@ -74,7 +74,7 @@ void IntlSegmenterConstructor::finishCreation(VM& vm, IntlSegmenterPrototype* se
 {
     Base::finishCreation(vm, 0, "Segmenter"_s, PropertyAdditionMode::WithoutStructureTransition);
     putDirectWithoutTransition(vm, Identifiers::prototypeAtom(), segmenterPrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
-    segmenterPrototype->putDirectWithoutTransition(vm, Identifiers::constructorAtom(), this, static_cast<unsigned>(PropertyAttribute::DontEnum));
+    setConstructorOfIntlPrototype(vm, segmenterPrototype, this);
 }
 
 // https://tc39.es/ecma402/#sec-Intl.Segmenter

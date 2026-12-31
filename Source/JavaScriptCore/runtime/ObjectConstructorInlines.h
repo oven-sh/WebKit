@@ -61,6 +61,28 @@ ALWAYS_INLINE bool canPerformFastPropertyNameEnumerationForJSONStringifyWithSide
     return true;
 }
 
+// Under the caller's SharedCellLocker other threads fill holes, but make none. So if a second pass finds no more elements than the first,
+// there was an instant at which the object had exactly those. This gives `count` back, with no pass, if it can tell that no other thread fills a hole.
+unsigned recountElementsWithThreads(JSObject*, unsigned count);
+
+// After a pass that has found that many, and has allocated no cell.
+ALWAYS_INLINE bool mayHaveMissedElements(JSObject* object, unsigned count)
+{
+    return threadsEnabled() && count != object->butterfly()->publicLength() && count != recountElementsWithThreads(object, count);
+}
+
+// In front of a pass that stores what it finds, and so cannot be made again.
+ALWAYS_INLINE bool mayMissElements(JSObject* object)
+{
+    if (!threadsEnabled()) [[likely]]
+        return false;
+    unsigned length = object->butterfly()->publicLength();
+    return length != recountElementsWithThreads(object, length);
+}
+
+// For a source that mayMissElements(). Stores nothing if one of its holes is filled meanwhile.
+bool tryAssignElementsWithThreads(JSGlobalObject*, JSObject* target, JSObject* source);
+
 ALWAYS_INLINE void forEachEnumerableOwnProperty(JSGlobalObject* globalObject, JSObject* object, PropertyNameMode propertyNameMode, NOESCAPE const Invocable<void(VM&, JSGlobalObject*, const Identifier&, JSValue)> auto& callback)
 {
     VM& vm = globalObject->vm();
@@ -248,6 +270,9 @@ ALWAYS_INLINE bool objectCloneFast(VM& vm, JSFinalObject* target, JSObject* sour
 
     dataLogLnIf(verbose, "Use fast cloning!");
 
+    // Another thread may still be firing the watchpoints.
+    target->willTransition(vm, sourceStructure);
+
     bool canCopyInlineStorage = source->hasInlineStorage();
 
     unsigned propertyCapacity = sourceStructure->outOfLineCapacity();
@@ -260,6 +285,7 @@ ALWAYS_INLINE bool objectCloneFast(VM& vm, JSFinalObject* target, JSObject* sour
         target->nukeStructureAndSetButterfly(vm, targetStructure->id(), newButterfly);
     } else if (canCopyInlineStorage)
         gcSafeMemcpy(target->inlineStorage(), source->inlineStorage(), sourceStructure->inlineCapacity() * sizeof(EncodedJSValue));
+    publicationFence();
     target->setStructure(vm, sourceStructure);
 
     vm.writeBarrier(target);
@@ -386,8 +412,9 @@ ALWAYS_INLINE bool objectAssignFast(JSGlobalObject* globalObject, JSFinalObject*
     if (source->canHaveExistingOwnIndexedGetterSetterProperties())
         return false;
 
+    bool hasElements = source->canHaveExistingOwnIndexedProperties();
     // putDirectIndex() defines an element: in sparse indexing mode that would replace the attributes of an existing one.
-    if (source->canHaveExistingOwnIndexedProperties() && (target->structure()->holesMustForwardToPrototype(target) || target->inSparseIndexingMode())) [[unlikely]]
+    if (hasElements && (target->structure()->holesMustForwardToPrototype(target) || target->inSparseIndexingMode())) [[unlikely]]
         return false;
 
     EnsureStillAliveScope sourceStructureScope(sourceStructure);
@@ -405,8 +432,11 @@ ALWAYS_INLINE bool objectAssignFast(JSGlobalObject* globalObject, JSFinalObject*
         return true;
     });
 
-    if (source->canHaveExistingOwnIndexedProperties() && source != target) {
-        objectAssignIndexedPropertiesFast(globalObject, target, source);
+    if (hasElements && source != target) {
+        if (!mayMissElements(source)) [[likely]]
+            objectAssignIndexedPropertiesFast(globalObject, target, source);
+        else if (!tryAssignElementsWithThreads(globalObject, target, source))
+            RELEASE_AND_RETURN(scope, false);
         RETURN_IF_EXCEPTION(scope, { });
     }
 

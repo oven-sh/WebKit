@@ -49,6 +49,9 @@ public:
     // This function will register the new wrapper with the vm's TypedArrayController.
     JS_EXPORT_PRIVATE static JSArrayBuffer* create(VM&, Structure*, RefPtr<ArrayBuffer>&&, size_t bytesAlreadyReported = 0);
 
+    // For TypedArrayController::toJS() with useJSThreads. Threads that race get the same wrapper.
+    JS_EXPORT_PRIVATE static JSArrayBuffer* ensureWrapperWithThreads(JSGlobalObject*, ArrayBuffer&);
+
     ArrayBuffer* impl() const { return m_impl; }
     static constexpr ptrdiff_t offsetOfImpl() { return OBJECT_OFFSETOF(JSArrayBuffer, m_impl); }
     

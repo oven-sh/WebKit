@@ -86,6 +86,12 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
     case GetEvalScope:
     case PhantomLocal:
     case CountExecution:
+    case BeginWrite:
+    case EndWrite:
+    case PublicationFence:
+    case ReleaseHolds:
+    case BeginStrip:
+    case StripGoesOn:
     case SuperSamplerBegin:
     case SuperSamplerEnd:
     case Jump:
@@ -117,12 +123,15 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
     case FilterPutByStatus:
     case FilterInByStatus:
     case FilterDeleteByStatus:
+    case ExpectAccess:
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
     case ExtractFromTuple:
+    case SelectValue:
     case CompareBelow:
     case CompareBelowEq:
     case CompareEqPtr:
+    case MapIteratorStep:
     case MapIteratorNext:
     case MapIteratorKey:
     case MapIteratorValue:

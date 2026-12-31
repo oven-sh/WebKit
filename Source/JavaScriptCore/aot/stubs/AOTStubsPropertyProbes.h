@@ -171,11 +171,14 @@ struct FieldTableProbe {
     JumpList* hasFormAndOperand { nullptr };
     bool receiverIsCompiledObject { false };
     bool waysOnwardAreCalls { false };
+    bool loadsSlotOnce { false };
 };
 
 void readFieldByTable(StubAssembler&, const FieldTableProbe&, GPRReg result, JumpList& otherwise, const ScopedLambda<void()>& finish, const ScopedLambda<void()>* finishWhereAbsent = nullptr);
 void returnFieldByTable(StubAssembler&, const FieldTableProbe&, JumpList& otherwise);
 void answerMissingField(StubAssembler&, CallerFrame, GPRReg object, GPRReg name, GPRReg T10, GPRReg T11, GPRReg T12, GPRReg T13, JumpList& otherwise);
+// Falls through unless this thread owns the receiver, and a filled slot in its cell takes the value with no test of its type.
+void storeFieldByTableAsOwner(StubAssembler&, const FieldTableProbe&, GPRReg value, GPRReg scratch, SlotOperation);
 void storeFieldByTable(StubAssembler&, const FieldTableProbe&, GPRReg value, GPRReg scratch, SlotOperation, JumpList& otherwise);
 void loadIndexInFieldTable(StubAssembler&, GPRReg object, GPRReg name, GPRReg index, GPRReg table, JumpList& hasNone);
 void findHashedSlot(StubAssembler&, SlotAccess, const HashedProbeRegisters&, JumpList& miss);

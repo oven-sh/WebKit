@@ -11,6 +11,7 @@
 #include "AOTMachineCallsOnWays.h"
 #include <algorithm>
 #include <bit>
+#include <wtf/Scope.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -920,8 +921,32 @@ static NEVER_INLINE bool childrenKeptAliveArePlacedAsConstrained(const PatchOper
     return true;
 }
 
+bool isAddressInInstance(const Operation* value)
+{
+    return value->opcode() == InstanceAddressOf || value->isArgumentReg(instanceGPR) || std::ranges::any_of(value->children(), isAddressInInstance);
+}
+
+const Operation* baseOfAddressInFrame(const Operation* value)
+{
+    if (value->opcode() == FramePointer || value->opcode() == SlotBase)
+        return value;
+    for (const Operation* child : value->children()) {
+        if (const Operation* base = baseOfAddressInFrame(child))
+            return base;
+    }
+    return nullptr;
+}
+
 void Allocator::allocatePatch(PatchOperation* patch)
 {
+    auto forgetAddressesThatMayChange = makeScopeExit([&] {
+        if (!m_proc.traits().mayMoveAtCalls || !patch->mayWait()) [[likely]]
+            return;
+        forEachRegister(m_bound & m_file.allocatableIn(Bank::GP), [&](Reg reg) {
+            if (const Operation* value = m_valueIn[reg.index()]; value && value->hasNoPosition() && (isAddressInInstance(value) || baseOfAddressInFrame(value)))
+                unbind(reg);
+        });
+    });
     if (m_isOutsideFramedPart && isInRareRegion() && patch->effects.mayCollect) [[unlikely]]
         keepPointersThatWait(endOfWhatWaysLeadToFromSafepointsOfRareRegion());
 

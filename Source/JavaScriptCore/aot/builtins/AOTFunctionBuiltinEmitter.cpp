@@ -149,7 +149,7 @@ void FunctionBuiltinEmitter::generateReflectConstruct(const InlineCall& call)
     m_out.appendTo(isOtherTargetBlock);
     arrays.add(callOperation<CellPointer>(call.context(), RuntimeOperation::NewArgumentList, { boxCell(list) }, { .origin = origin }));
     const std::array operands { target.value(), newTarget.value(), arrays.finish().value() };
-    join.add(Boxed(callStub(call.context(), constructWithArray(ConstructSyntax::NewExpression), operands, { .origin = origin, .constructs = true }).first));
+    join.add(Boxed(callStub(call.context(), constructWithArray(ConstructSyntax::NewExpression, call.context().isShared()), operands, { .origin = origin, .constructs = true }).first));
     finish(call, join.finish());
 }
 

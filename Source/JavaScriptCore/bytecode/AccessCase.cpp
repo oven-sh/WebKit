@@ -363,7 +363,7 @@ bool AccessCase::guardedByStructureCheckSkippingConstantIdentifierCheck() const
     if (viaGlobalProxy())
         return false;
 
-    if (m_polyProtoAccessChain)
+    if (usesPolyProto())
         return false;
 
     switch (m_type) {
@@ -1161,6 +1161,12 @@ bool AccessCase::doesCalls(VM&) const
 
 bool AccessCase::couldStillSucceed() const
 {
+    if (threadsEnabled()) [[unlikely]] {
+        return !m_polyProtoAccessChain || std::ranges::all_of(m_polyProtoAccessChain->knownPrototypes(), [](auto& prototype) {
+            return !prototype.object || prototype.object->structureID() == prototype.structureID;
+        });
+    }
+
     for (const ObjectPropertyCondition& condition : m_conditionSet) {
         if (condition.condition().kind() == PropertyCondition::Equivalence) {
             if (!condition.isWatchableAssumingImpurePropertyWatchpoint(PropertyCondition::WatchabilityEffort::EnsureWatchability, Concurrency::MainThread))
@@ -1188,7 +1194,7 @@ bool AccessCase::canReplace(const AccessCase& other) const
         return false;
 
     auto checkPolyProtoAndStructure = [&] {
-        if (m_polyProtoAccessChain) {
+        if (usesPolyProto()) {
             if (!other.m_polyProtoAccessChain)
                 return false;
             // This is the only check we need since PolyProtoAccessChain contains the base structure.

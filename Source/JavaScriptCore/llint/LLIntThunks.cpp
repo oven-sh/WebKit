@@ -27,6 +27,7 @@
 #include "config.h"
 #include "LLIntThunks.h"
 
+#include "CompileForSize.h"
 #include "Gate.h"
 #include "InPlaceInterpreter.h"
 #include "JITOperations.h"
@@ -40,6 +41,7 @@
 #include "MaxFrameExtentForSlowPathCall.h"
 #include "ThunkGenerators.h"
 #include "VMEntryRecord.h"
+#include "VMGroup.h"
 #include "WasmCallingConvention.h"
 #include "WasmContext.h"
 #include <wtf/NeverDestroyed.h>
@@ -110,10 +112,70 @@ static MacroAssemblerCodeRef<tag> generateThunkWithJumpTo(OpcodeID opcodeID, ASC
     return generateThunkWithJumpTo<tag>(LLInt::getCodeFunctionPtr<OperationPtrTag>(opcodeID), thunkKind);
 }
 
+COMPILE_FOR_SIZE void emitJumpToCodeOfThread(CCallHelpers& jit, ArityCheckMode arity)
+{
+    using Address = CCallHelpers::Address;
+    constexpr GPRReg codeBlockGPR = GPRInfo::regT0;
+    constexpr GPRReg scratchGPR = GPRInfo::regT1;
+    CCallHelpers::JumpList interpret;
+
+    using Entry = RecentVersions::Entry;
+    constexpr GPRReg recentGPR = GPRInfo::regT3;
+    auto loadRecentVersions = [&](GPRReg dest) {
+        jit.loadCurrentVM(dest);
+        jit.loadPtr(Address(dest, VM::offsetOfGroupMember()), dest);
+        jit.loadPtr(Address(dest, OBJECT_OFFSETOF(VMGroupMember, recentVersions)), dest);
+    };
+
+    // The long way misses the cache several times in a row, before a jump that is hard to predict.
+    loadRecentVersions(recentGPR);
+    interpret.append(jit.branchTestPtr(CCallHelpers::Zero, recentGPR));
+    static_assert(!OBJECT_OFFSETOF(RecentVersions, entries) && sizeof(Entry) == 1 << 5);
+    jit.urshift32(codeBlockGPR, CCallHelpers::TrustedImm32(RecentVersions::shift - 5), scratchGPR);
+    jit.and32(CCallHelpers::TrustedImm32((RecentVersions::size - 1) << 5), scratchGPR);
+    jit.addPtr(scratchGPR, recentGPR);
+    auto isNotRecent = jit.branchPtr(CCallHelpers::NotEqual, Address(recentGPR, OBJECT_OFFSETOF(Entry, key)), codeBlockGPR);
+    auto enter = jit.label();
+    jit.transferPtr(Address(recentGPR, OBJECT_OFFSETOF(Entry, version)), CCallHelpers::calleeFrameCodeBlockBeforeTailCall());
+    jit.farJump(Address(recentGPR, arity == ArityCheckMode::MustCheckArity ? OBJECT_OFFSETOF(Entry, entryWithArityCheck) : OBJECT_OFFSETOF(Entry, entry)), JSEntryPtrTag);
+
+    isNotRecent.link(&jit);
+    jit.loadCurrentVM(scratchGPR);
+    auto isOwn = jit.branchPtr(CCallHelpers::Equal, Address(codeBlockGPR, CodeBlock::offsetOfVM()), scratchGPR);
+    jit.loadPtr(Address(scratchGPR, VM::offsetOfGroupMember()), scratchGPR);
+    jit.load32(Address(scratchGPR, VMGroupMember::offsetOfIndex()), scratchGPR);
+    jit.loadPtr(Address(codeBlockGPR, CodeBlock::offsetOfRareData()), codeBlockGPR);
+    jit.loadPtr(Address(codeBlockGPR, OBJECT_OFFSETOF(CodeBlock::RareData, m_copiesOfThreads)), codeBlockGPR);
+    interpret.append(jit.branchTestPtr(CCallHelpers::Zero, codeBlockGPR));
+    interpret.append(jit.branch32(CCallHelpers::AboveOrEqual, scratchGPR, Address(codeBlockGPR, JSCellButterfly::offsetOfPublicLength())));
+    jit.loadPtr(CCallHelpers::BaseIndex(codeBlockGPR, scratchGPR, CCallHelpers::TimesEight, JSCellButterfly::offsetOfData()), codeBlockGPR);
+    interpret.append(jit.branchTestPtr(CCallHelpers::Zero, codeBlockGPR));
+
+    isOwn.link(&jit);
+    jit.loadPtr(Address(codeBlockGPR, CodeBlock::offsetOfRareData()), scratchGPR);
+    jit.loadPtr(Address(scratchGPR, OBJECT_OFFSETOF(CodeBlock::RareData, m_compiledVersion)), codeBlockGPR);
+    interpret.append(jit.branchTestPtr(CCallHelpers::Zero, codeBlockGPR));
+    jit.transferPtr(CCallHelpers::calleeFrameCodeBlockBeforeTailCall(), Address(recentGPR, OBJECT_OFFSETOF(Entry, key)));
+    jit.storePtr(codeBlockGPR, Address(recentGPR, OBJECT_OFFSETOF(Entry, version)));
+    jit.transferPtr(Address(scratchGPR, OBJECT_OFFSETOF(CodeBlock::RareData, m_entry)), Address(recentGPR, OBJECT_OFFSETOF(Entry, entry)));
+    jit.transferPtr(Address(scratchGPR, OBJECT_OFFSETOF(CodeBlock::RareData, m_entryWithArityCheck)), Address(recentGPR, OBJECT_OFFSETOF(Entry, entryWithArityCheck)));
+    loadRecentVersions(scratchGPR);
+    jit.store8(CCallHelpers::TrustedImm32(1), Address(scratchGPR, OBJECT_OFFSETOF(RecentVersions, isUsed)));
+    jit.jump().linkTo(enter, &jit);
+
+    interpret.link(&jit);
+}
+
 template<PtrTag tag>
 static MacroAssemblerCodeRef<tag> generateThunkWithJumpToPrologue(OpcodeID opcodeID, ASCIILiteral thunkKind)
 {
     JSInterfaceJIT jit;
+
+    if (tag == JSEntryPtrTag && threadsUseJIT()) {
+        bool checksArity = opcodeID == llint_function_for_call_arity_check || opcodeID == llint_function_for_construct_arity_check;
+        jit.loadPtr(CCallHelpers::calleeFrameCodeBlockBeforeTailCall(), GPRInfo::regT0);
+        emitJumpToCodeOfThread(jit, checksArity ? ArityCheckMode::MustCheckArity : ArityCheckMode::ArityCheckNotRequired);
+    }
 
     LLIntCode target = LLInt::getCodeFunctionPtr<OperationPtrTag>(opcodeID);
     assertIsTaggedWith<OperationPtrTag>(target);

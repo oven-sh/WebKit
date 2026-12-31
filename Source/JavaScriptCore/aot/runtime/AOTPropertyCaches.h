@@ -245,6 +245,7 @@ public:
     void fillAboveFieldLeftOut(uint32_t place, StructureID, WhatStandsAbove, UniquedStringImpl*, std::span<JSObject* const> changeableObjects);
 
     void dropChainDependent(VM&, uint32_t place, UniquedStringImpl* uidOrNull) final;
+    void mayHaveLostHolder(VM& vm, uint32_t place) final { dropChainDependent(vm, place, nullptr); }
     bool hasChainDependent(VM&, uint32_t place, UniquedStringImpl* uidOrNull) const final;
 
     size_t removeDeadEntries(VM&, CollectionScope);
@@ -384,6 +385,8 @@ public:
     bool hasChainDependentEntry(StructureID, UniquedStringImpl*) const;
     size_t removeChainDependentEntries(StructureID, UniquedStringImpl*);
     void clear();
+    // A large table is emptied and starts small again.
+    void releaseMemoryOfIdleThread();
 
     size_t removeDeadEntries(VM&, CollectionScope);
 
@@ -465,6 +468,7 @@ public:
     bool mayObjectPrototypeStopStore(uint32_t identifierNumber) const { return m_objectPrototypeStoreStoppers[identifierNumber / 64] >> identifierNumber % 64 & 1; }
     const AbsenceFilter& absenceFilterFor(StructureID id) const { return m_absenceFilters[AbsenceFilter::indexFor(id.bits())]; }
     void rememberNameOfText(UniquedStringImpl*);
+    void tryResolveToRememberedName(const JSRopeString& substring);
     void rememberNameOfWideText(UniquedStringImpl*);
     template<typename CharacterType> UniquedStringImpl* findNameOfLongText(std::span<const CharacterType>);
 
@@ -566,6 +570,7 @@ public:
     VMPropertyCaches& tables() { return m_tables; }
     SiteCaches& siteCaches() { return m_siteCaches; }
     AnswersAtSites& answersAtSites() { return m_answersAtSites; }
+    std::span<uint8_t> missCounters() { return m_missCounters; }
     uint32_t& stateOfPeriodsOfSamples() { return m_stateOfPeriodsOfSamples; }
 
     CachedName nameOf(uint32_t identifierNumber) const;
@@ -658,13 +663,20 @@ public:
     bool structureSaysFieldIsAbsent(Structure&, const CachedName&);
     JSCell* keyForTraps(UniquedStringImpl*);
     void prepareHoldersBeforeLookupsUnder(Symbol*, JSObject* function);
-    JSObject* preparationBeforeLookupsUnder(UniquedStringImpl* uid) const { return m_preparationsBeforeLookups.isEmpty() ? nullptr : m_preparationsBeforeLookups.get(uid).function; }
-    bool hasPreparationsBeforeLookups() const { return !m_preparationsBeforeLookups.isEmpty(); }
+    JSObject* preparationBeforeLookupsUnder(UniquedStringImpl* uid) const
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return preparationOfAllThreadsUnder(uid);
+        return m_preparationsBeforeLookups.isEmpty() ? nullptr : m_preparationsBeforeLookups.get(uid).function;
+    }
+    bool hasPreparationsBeforeLookups() const { return !m_preparationsBeforeLookups.isEmpty() || threadsEnabled(); }
     bool isPreparingHolder() const { return m_isPreparingHolder; }
     void setIsPreparingHolder(bool isPreparing) { m_isPreparingHolder = isPreparing; }
     bool isLookedAtByName(const JSCell* holder, const UniquedStringImpl* symbol) const { return m_holderLookedAtByName == holder && m_symbolLookedAtByName == symbol; }
     JSCell* exchangeHolderLookedAtByName(JSCell* holder) { return std::exchange(m_holderLookedAtByName, holder); }
     UniquedStringImpl* exchangeSymbolLookedAtByName(UniquedStringImpl* symbol) { return std::exchange(m_symbolLookedAtByName, symbol); }
+    // These describe calls on the stack, so they are set aside with a Thread that shares its VM.
+    std::tuple<bool&, JSCell*&, UniquedStringImpl*&> fieldsOfRunningLookups() { return { m_isPreparingHolder, m_holderLookedAtByName, m_symbolLookedAtByName }; }
 
     template<typename Visitor> void visitRoots(Visitor&);
     void didFinishCollection(VM&, CollectionScope);
@@ -695,6 +707,7 @@ private:
     uint32_t m_stateOfPeriodsOfSamples { 0 };
     Vector<Addition> m_additionsSinceCollection;
     HashMap<UniquedStringImpl*, JSCell*> m_keysForTraps;
+    JSObject* preparationOfAllThreadsUnder(UniquedStringImpl*) const;
     struct PreparationBeforeLookups {
         Symbol* symbol { nullptr };
         JSObject* function { nullptr };

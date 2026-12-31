@@ -51,7 +51,7 @@ std::optional<ModuleID> BuiltinModuleTable::find(uint32_t registryID) const
 
 JSValue BuiltinModuleTable::evaluate(ModuleID module)
 {
-    return m_state.modules->require(module);
+    return modulesOf(m_state.instance).require(module);
 }
 
 bool hasBuiltinModule(JSGlobalObject* globalObject, uint32_t id)
@@ -120,6 +120,7 @@ JSValue evaluateEveryBuiltinModuleForTesting(JSGlobalObject* globalObject)
     }
     if (!instance || !instance->state)
         return asked;
+    ModuleLocker moduleLocker;
     Modules& modules = *instance->state->modules;
     for (unsigned index = 0; index < modules.table().size(); ++index) {
         ModuleID module(index);
@@ -163,7 +164,7 @@ void fillWordsOfCompiledMethodsOfArray(Instance& instance)
     }
 }
 
-bool hasBuiltinFunction(VM&, uint32_t id)
+NEVER_INLINE bool hasBuiltinFunction(VM&, uint32_t id)
 {
     const Image* image = Image::current();
     return image && ModuleTable(image->programTables()).findRuntimeFunction(id);
@@ -354,7 +355,18 @@ bool isClosedWorld(const Image& image)
     return image.isBuiltWithLibrary() && !image.admitsUnknownJavaScript() && !image.loadsCodeOutsideImage() && !hasFlag(image.header().options.admitted(), AdmittedCode::Inspector);
 }
 
-static thread_local bool t_eventMayExposeGlobalObject;
+struct UnseenWaysToBuiltins {
+    std::atomic<bool> eventMayExposeGlobalObject { false };
+    std::atomic<bool> hasLoadedByName { false };
+};
+
+static UnseenWaysToBuiltins& unseenWaysToBuiltins()
+{
+    // What one Thread has found, any other may use.
+    static constinit UnseenWaysToBuiltins ofAllThreads;
+    static constinit thread_local UnseenWaysToBuiltins ofThread;
+    return threadsEnabled() ? ofAllThreads : ofThread;
+}
 
 void noteGlobalObjectStoodInForReceiverOfEvents(JSGlobalObject* realm)
 {
@@ -362,7 +374,7 @@ void noteGlobalObjectStoodInForReceiverOfEvents(JSGlobalObject* realm)
         return;
     const Image& image = *Image::current();
     if (!image.letsGlobalObjectGo() && isClosedWorld(image))
-        t_eventMayExposeGlobalObject = true;
+        unseenWaysToBuiltins().eventMayExposeGlobalObject.store(true, std::memory_order_relaxed);
 }
 
 [[noreturn]] static void crashOnReachabilityBug(const String& leftOut)
@@ -373,23 +385,21 @@ void noteGlobalObjectStoodInForReceiverOfEvents(JSGlobalObject* realm)
     CRASH();
 }
 
-static thread_local bool t_hasLoadedByName;
-
 void noteLoadByName()
 {
-    t_hasLoadedByName = true;
+    unseenWaysToBuiltins().hasLoadedByName.store(true, std::memory_order_relaxed);
 }
 
 static bool isReachabilityBugIfNotCompiled()
 {
     const Image& image = *Image::current();
     // A load by a name that the build did not know may have given process, Bun or any other native module, whose members the program never spells.
-    return isClosedWorld(image) && !(t_hasLoadedByName && image.loadsModulesByName()) && !isReifyingForPresenceCheck();
+    return isClosedWorld(image) && !(unseenWaysToBuiltins().hasLoadedByName && image.loadsModulesByName()) && !isReifyingForPresenceCheck();
 }
 
 static bool runsTextNewerThanBuild(JSGlobalObject* realm)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->runsTextNewerThanBuild();
 }
 
@@ -399,7 +409,7 @@ void throwBuiltinNotCompiled(JSGlobalObject* realm, const String& builtin)
     bool isUnexpected = isReachabilityBugIfNotCompiled();
     bool mayBeUsedByNewerText = isUnexpected && runsTextNewerThanBuild(realm);
     bool isReachabilityBug = isUnexpected && !mayBeUsedByNewerText;
-    if (isReachabilityBug && !t_eventMayExposeGlobalObject)
+    if (isReachabilityBug && !unseenWaysToBuiltins().eventMayExposeGlobalObject)
         crashOnReachabilityBug(builtin);
     JSObject* error = mayBeUsedByNewerText ? createBuiltinNotCompiledIntoTestRunError(realm, builtin) : isReachabilityBug ? createBuiltinBehindTargetOfEventNotCompiledError(realm, builtin) : createBuiltinNotCompiledError(realm, builtin);
     noteOmittedCodeError(realm, error);
@@ -419,7 +429,7 @@ void throwLibraryFunctionNotCompiled(JSGlobalObject* realm, ScriptExecutable& ex
     bool mayBeUsedByNewerText = isUnexpected && runsTextNewerThanBuild(realm);
     bool isReachabilityBug = isUnexpected && !mayBeUsedByNewerText;
     String leftOut = !isUnexpected ? String() : names.isEmpty() ? makeString("The built-in function '"_s, function.name().string(), '\'') : makeStringByJoining(names.span(), " or "_s);
-    if (isReachabilityBug && !t_eventMayExposeGlobalObject)
+    if (isReachabilityBug && !unseenWaysToBuiltins().eventMayExposeGlobalObject)
         crashOnReachabilityBug(leftOut);
     JSObject* error = mayBeUsedByNewerText ? createBuiltinNotCompiledIntoTestRunError(realm, leftOut) : isReachabilityBug ? createBuiltinBehindTargetOfEventNotCompiledError(realm, leftOut) : names.size() == 1 ? createBuiltinNotCompiledError(realm, names[0]) : names.isEmpty() ? createBuiltinFunctionNotCompiledError(realm, function.name().string()) : createBuiltinsNotCompiledError(realm, names.span());
     bool isGetterOfAccessor = id && table.contains(RuntimeFunctionID(*id)) && std::ranges::any_of(table.at(RuntimeFunctionID(*id)).implements, [&](BuiltinID builtin) {

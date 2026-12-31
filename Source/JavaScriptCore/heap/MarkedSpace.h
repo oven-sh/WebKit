@@ -117,12 +117,25 @@ public:
 
     MarkedBlockSet& blocks() LIFETIME_BOUND { return m_blocks; }
 
+    // In a VMGroup, the root VM's space has the blocks and precise allocations of all for the conservative scan.
+    MarkedSpace& spaceForConservativeScan();
+    const MarkedBlockSet& blocksForConservativeScan() const LIFETIME_BOUND { return m_group ? m_group->blocks : m_blocks; }
+    void adoptStateOf(const MarkedSpace&);
+
     void willStartIterating();
     bool isIterating() const { return m_isIterating; }
     void didFinishIterating();
 
     void stopAllocating();
     void resumeAllocating(); // If we just stopped allocation but we didn't do a collection, we need to resume allocation.
+    // In place of resumeAllocating() if the VM does not run: it stays stopped, through any number of pauses, until vmWillRun().
+    void resumeAllocatingWhenVMRuns();
+    bool resumesWhenVMRuns() const { return m_resumesWhenVMRuns; }
+    ALWAYS_INLINE void vmWillRun()
+    {
+        if (std::exchange(m_resumesWhenVMRuns, false))
+            resumeAllocating();
+    }
     
     
     void prepareForConservativeScan() WTF_REQUIRES_SHARED_CAPABILITY(markerWithWorldStoppedRole);
@@ -141,7 +154,8 @@ public:
 #if BUSE(HARDENED_MALLOC)
     // From here on an address that held cells of one kind may hold cells of another. For the end of the heap, and for tests.
     JS_EXPORT_PRIVATE void releaseRetiredMemory();
-    RetiredPages& retiredPages() LIFETIME_BOUND { return m_retiredPages; }
+    // Those of the group, if the heap shares its cage.
+    RetiredPages& retiredPages() LIFETIME_BOUND;
 #endif
     void didConsumeFreeList(MarkedBlock::Handle*);
     NODELETE void didAllocateInBlock(MarkedBlock::Handle*);
@@ -156,6 +170,7 @@ public:
     void clearNewlyAllocated();
     void sweepBlocks();
     void sweepPreciseAllocations();
+    void postponeSweepOfPreciseAllocations();
     void assertNoUnswept();
     size_t objectCount();
     size_t size();
@@ -197,6 +212,9 @@ public:
     JS_EXPORT_PRIVATE static std::array<unsigned, numSizeClasses> s_sizeClassForSizeStep;
     
 private:
+    void didAddBlockImpl(MarkedBlock::Handle*);
+    void didAllocateInBlockImpl(MarkedBlock::Handle*);
+
     friend class CompleteSubspace;
     friend class LLIntOffsetsExtractor;
     friend class JIT;
@@ -223,6 +241,7 @@ private:
     unsigned m_preciseAllocationsNurseryOffset { 0 };
     unsigned m_preciseAllocationsOffsetForThisCollection { 0 };
     unsigned m_preciseAllocationsNurseryOffsetForSweep { 0 };
+    unsigned m_preciseAllocationsOffsetOfPostponedSweep { UINT_MAX };
     unsigned m_preciseAllocationsForThisCollectionSize { 0 };
     PreciseAllocation** m_preciseAllocationsForThisCollectionBegin { nullptr };
     PreciseAllocation** m_preciseAllocationsForThisCollectionEnd { nullptr };
@@ -234,11 +253,21 @@ private:
     bool m_isIterating { false };
     bool m_isMarking { false };
     bool m_conservativeScanIsPrepared { false };
+    bool m_resumesWhenVMRuns { false };
     Lock m_directoryLock;
     MarkedBlockSet m_blocks;
 #if BUSE(HARDENED_MALLOC)
     RetiredPages m_retiredPages;
 #endif
+
+    struct Group {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Group);
+        Lock lock;
+        MarkedBlockSet blocks;
+        Vector<PreciseAllocation*> preciseAllocations;
+    };
+    std::unique_ptr<Group> m_group;
+    void prepareForConservativeScanOfGroup();
     
     SentinelLinkedList<WeakSet, BasicRawSentinelNode<WeakSet>> m_activeWeakSets;
     SentinelLinkedList<WeakSet, BasicRawSentinelNode<WeakSet>> m_newActiveWeakSets;

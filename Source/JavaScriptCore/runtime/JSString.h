@@ -178,6 +178,8 @@ private:
     JSString(VM& vm, Ref<StringImpl>&& value)
         : JSCell(CreatingWellDefinedBuiltinCell, vm.stringStructure.get()->id(), typeInfoBlobForAtomness(value->isAtom()))
     {
+        // Caches tell keys apart by this pointer alone. See withoutSymbol().
+        ASSERT(!threadsEnabled() || !value->isSymbol());
         new (&uninitializedValueInternal()) RefPtr<StringImpl>(WTF::move(value));
     }
 
@@ -212,11 +214,17 @@ private:
 
     static JSString* createEmptyString(VM&);
 
+    static ALWAYS_INLINE size_t costToReport(const StringImpl& impl)
+    {
+        // The cost of a substring is that of its base.
+        return Heap::shouldReportExtraMemory(impl.length() * sizeof(char16_t)) || impl.isSubString() ? impl.costForHolder() : 0;
+    }
+
     static JSString* create(VM& vm, Ref<StringImpl>&& value)
     {
         unsigned length = value->length();
         ASSERT(length > 0);
-        size_t cost = value->cost();
+        size_t cost = costToReport(value.get());
         JSString* newString = new (NotNull, allocateCell<JSString>(vm)) JSString(vm, WTF::move(value));
         newString->finishCreation(vm, length, cost);
         return newString;
@@ -226,7 +234,7 @@ private:
     {
         unsigned length = value->length();
         ASSERT(length > 0);
-        size_t cost = value->cost();
+        size_t cost = costToReport(value.get());
         JSString* newString = new (NotNull, allocateCell<JSString>(vm, deferralContext)) JSString(vm, WTF::move(value));
         newString->finishCreation(vm, deferralContext, length, cost);
         return newString;
@@ -246,6 +254,8 @@ public:
     Identifier toIdentifier(JSGlobalObject*) const;
     GCOwnedDataScope<AtomStringImpl*> toAtomString(JSGlobalObject*) const;
     GCOwnedDataScope<AtomStringImpl*> toExistingAtomString(JSGlobalObject*) const;
+    // Without useJSThreads it is always this one.
+    inline JSString* toStringThatHoldsAtom(JSGlobalObject*);
 
     GCOwnedDataScope<StringView> view(JSGlobalObject*) const;
     GCOwnedDataScope<StringView> tryGetView() const;
@@ -273,6 +283,7 @@ public:
 
     bool canGetIndex(unsigned i) { return i < length(); }
     JSString* getIndex(JSGlobalObject*, unsigned);
+    JSString* getIndex(VM&, JSGlobalObject*, unsigned);
 
     static Structure* createStructure(VM&, JSGlobalObject*, JSValue);
 
@@ -285,13 +296,18 @@ public:
     DECLARE_VISIT_CHILDREN;
     template<typename Visitor> ALWAYS_INLINE static void visitFields(JSString*, Visitor&);
 
+    // With useJSThreads, another thread can resolve a rope at any time, and can replace the StringImpl of a flat string by an
+    // atom of the same width. So this and isSubstring() can turn false between two calls. The fibers and the base of a
+    // substring can still be read then, up to the next point at which there can be a collection.
     ALWAYS_INLINE bool isRope() const
     {
-        return m_fiber & isRopeInPointer;
+        return fiberConcurrently() & isRopeInPointer;
     }
+    // For asserting that the caller has seen isRope().
+    bool wasRope() const { return isRope() || threadsEnabled(); }
     ALWAYS_INLINE JSRopeString* asRope()
     {
-        ASSERT(isRope());
+        ASSERT(wasRope());
         return uncheckedDowncast<JSRopeString>(this);
     }
 
@@ -311,7 +327,13 @@ public:
     // conclude from it that a string is not an atom. A concurrent reader (a compiler thread) that sees
     // the bit set must not go on to load the StringImpl: it has no ordering against the impl store,
     // which is the whole reason value profiling consults the bit. The mutator may load it.
-    ALWAYS_INLINE bool isDefinitelyAtom() const { return perCellBit(); }
+    ALWAYS_INLINE bool isDefinitelyAtom() const
+    {
+        bool result = perCellBit();
+        if constexpr (!isX86())
+            subscriptionFence();
+        return result;
+    }
 
     void markAsAtom() const
     {
@@ -347,7 +369,16 @@ protected:
 
     inline JSString* tryReplaceOneCharImpl(JSGlobalObject*, char16_t search, JSString* replacement, uint8_t* stackLimit, bool& found);
 
+#if TSAN_ENABLED
+    uintptr_t fiberConcurrently() const { return WTF::atomicLoad<MemoryOrder::Acquire>(&m_fiber); }
+#else
     uintptr_t fiberConcurrently() const { return m_fiber; }
+#endif
+
+    // For a flat string. The atom lives as long as the string, but becomes its StringImpl only if it has the same width.
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL AtomStringImpl* atomizeWithThreads(VM&, bool onlyIfExisting) const;
+    JS_EXPORT_PRIVATE AtomStringImpl& atomizeForIdentifier(JSGlobalObject*) const;
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL void adoptAtomWithThreads(VM&, AtomStringImpl&) const;
 
     mutable uintptr_t m_fiber;
 
@@ -592,6 +623,7 @@ private:
     friend class LLIntOffsetsExtractor;
 
     void convertToNonRope(RefPtr<StringImpl>&&) const;
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL void convertToNonRopeWithThreads(StringImpl* adoptedImpl) const;
 
     void initializeIs8Bit(bool flag) const
     {
@@ -687,13 +719,57 @@ public:
     JS_EXPORT_PRIVATE const RefPtr<StringImpl>& resolveRope(JSGlobalObject* nullOrGlobalObjectForOOM) const;
     JS_EXPORT_PRIVATE const RefPtr<StringImpl>& resolveRopeWithoutGC() const;
 
+    // For what has been seen to be a rope, and then to be no substring. The last ones can be null. If another thread has
+    // resolved the rope since, its only fiber is the rope itself.
+    using Fibers = std::array<JSString*, s_maxInternalRopeLength>;
+    ALWAYS_INLINE Fibers fibers() const
+    {
+        uintptr_t word = fiberConcurrently();
+        if (!(word & isRopeInPointer)) [[unlikely]]
+            return { const_cast<JSRopeString*>(this), nullptr, nullptr };
+        ASSERT(!(word & isSubstringInPointer));
+        return { std::bit_cast<JSString*>(word & stringMask), fiber1(), fiber2() };
+    }
+
+    // For a caller that has allocated nothing since it saw the rope: a collection can resolve one too. Then only another thread can have.
+    template<bool withThreads>
+    ALWAYS_INLINE Fibers fibersWithoutAllocationSinceTest() const
+    {
+        if constexpr (withThreads)
+            return fibers();
+        ASSERT(isRope() && !isSubstring());
+        return { fiber0(), fiber1(), fiber2() };
+    }
+
     JSString* substringBase() const { return fiber1(); }
 
 #if CPU(ADDRESS64)
     // A substring has no first fiber. This word caches the hash of its characters. It is zero until the hash is computed.
     static constexpr unsigned substringHashShift = 32;
-    unsigned hashOfSubstring() const { return static_cast<unsigned>(m_fiber >> substringHashShift); }
-    void setHashOfSubstring(unsigned hash) const { m_fiber |= static_cast<uintptr_t>(hash) << substringHashShift; }
+    unsigned hashOfSubstring() const
+    {
+        uintptr_t word = fiberConcurrently();
+        if (threadsEnabled() && !(word & isRopeInPointer)) [[unlikely]]
+            return 0;
+        return static_cast<unsigned>(word >> substringHashShift);
+    }
+    // Both answers come from one load, so another thread cannot resolve the string in between.
+    static std::optional<unsigned> hashIfSubstring(const JSString& string)
+    {
+        uintptr_t word = string.fiberConcurrently();
+        if (!(word & isSubstringInPointer))
+            return std::nullopt;
+        return static_cast<unsigned>(word >> substringHashShift);
+    }
+    void setHashOfSubstring(unsigned hash) const
+    {
+        uintptr_t word = fiberConcurrently();
+        uintptr_t wordWithHash = word | static_cast<uintptr_t>(hash) << substringHashShift;
+        if (!threadsEnabled()) [[likely]]
+            m_fiber = wordWithHash;
+        else if (word & isRopeInPointer)
+            WTF::atomicCompareExchangeStrong(&m_fiber, word, wordWithHash);
+    }
 #endif
 
     unsigned substringOffset() const
@@ -722,6 +798,9 @@ public:
     static void resolveToBuffer(JSString*, JSString*, JSString*, std::span<CharacterType> buffer, uint8_t* stackLimit);
 
 private:
+    template<typename CharacterType, bool withThreads>
+    static void resolveToBufferImpl(JSString*, JSString*, JSString*, std::span<CharacterType> buffer, uint8_t* stackLimit);
+
     template<typename CharacterType>
     static void resolveToBufferSlow(JSString*, JSString*, JSString*, std::span<CharacterType> buffer, uint8_t* stackLimit);
 
@@ -760,6 +839,7 @@ private:
 
     template<bool reportAllocation, typename Function> const RefPtr<StringImpl>& resolveRopeWithFunction(JSGlobalObject* nullOrGlobalObjectForOOM, NOESCAPE const Function&) const;
     JS_EXPORT_PRIVATE GCOwnedDataScope<AtomStringImpl*> resolveRopeToAtomString(JSGlobalObject*) const;
+    GCOwnedDataScope<AtomStringImpl*> resolveRopeToAtomStringImpl(JSGlobalObject*) const;
     JS_EXPORT_PRIVATE GCOwnedDataScope<AtomStringImpl*> resolveRopeToExistingAtomString(JSGlobalObject*) const;
     template<typename CharacterType> void resolveRopeInternalNoSubstring(std::span<CharacterType>, uint8_t* stackLimit) const;
     Identifier toIdentifier(JSGlobalObject*) const;
@@ -768,6 +848,7 @@ private:
 
     JSString* fiber0() const
     {
+        ASSERT(!threadsEnabled());
         return std::bit_cast<JSString*>(m_fiber & stringMask);
     }
 
@@ -779,22 +860,6 @@ private:
     JSString* fiber2() const
     {
         return m_compactFibers.fiber2();
-    }
-
-    JSString* fiber(unsigned i) const
-    {
-        ASSERT(!isSubstring());
-        ASSERT(i < s_maxInternalRopeLength);
-        switch (i) {
-        case 0:
-            return fiber0();
-        case 1:
-            return fiber1();
-        case 2:
-            return fiber2();
-        }
-        ASSERT_NOT_REACHED();
-        return nullptr;
     }
 
     void initializeFiber0(JSString* fiber)
@@ -972,6 +1037,8 @@ ALWAYS_INLINE void JSString::swapToAtomString(VM& vm, RefPtr<AtomStringImpl>&& a
     // live JSString* across calls, and relies on the old StringImpl staying alive as described above.
     ASSERT(!isCompilationThread() && !Thread::mayBeGCThread());
     ASSERT(atom && atom->isAtom());
+    if (threadsEnabled()) [[unlikely]]
+        return adoptAtomWithThreads(vm, *atom);
     RefPtr<StringImpl> target(WTF::move(atom));
     WTF::storeStoreFence(); // Ensure AtomStringImpl's string is fully initialized when it is exposed to concurrent threads.
     valueInternal().swap(target);
@@ -986,18 +1053,10 @@ ALWAYS_INLINE Identifier JSString::toIdentifier(JSGlobalObject* globalObject) co
         getVM(globalObject).verifyCanGC();
     if (isRope())
         return static_cast<const JSRopeString*>(this)->toIdentifier(globalObject);
-    VM& vm = getVM(globalObject);
-    if (SUPPRESS_UNCOUNTED_LOCAL AtomStringImpl* atom = existingAtomOrNull())
-        return Identifier::fromString(vm, Ref { *atom });
-    if (vm.lastAtomizedIdentifierStringImpl.ptr() != valueInternal().get()) {
-        vm.lastAtomizedIdentifierStringImpl = *valueInternal().get();
-        vm.lastAtomizedIdentifierAtomStringImpl = AtomStringImpl::add(protect(valueInternal())).releaseNonNull();
-        // It is possible that AtomStringImpl::add converts existing valueInternal()'s StringImpl to AtomicStringImpl,
-        // thus we need to recheck atomicity status here.
-        if (!existingAtomOrNull())
-            swapToAtomString(vm, RefPtr { vm.lastAtomizedIdentifierAtomStringImpl.ptr() });
-    }
-    return Identifier::fromString(vm, Ref { vm.lastAtomizedIdentifierAtomStringImpl });
+    SUPPRESS_UNCOUNTED_LOCAL AtomStringImpl* atom = existingAtomOrNull();
+    if (!atom)
+        atom = &atomizeForIdentifier(globalObject);
+    return Identifier::fromString(getVM(globalObject), Ref { *atom });
 }
 
 ALWAYS_INLINE GCOwnedDataScope<AtomStringImpl*> JSString::toAtomString(JSGlobalObject* globalObject) const
@@ -1008,6 +1067,8 @@ ALWAYS_INLINE GCOwnedDataScope<AtomStringImpl*> JSString::toAtomString(JSGlobalO
         return { this, static_cast<const JSRopeString*>(this)->resolveRopeToAtomString(globalObject) };
     if (SUPPRESS_UNCOUNTED_LOCAL AtomStringImpl* atom = existingAtomOrNull())
         return { this, atom };
+    if (threadsEnabled()) [[unlikely]]
+        return { this, atomizeWithThreads(getVM(globalObject), false) };
     RefPtr<AtomStringImpl> atom(AtomStringImpl::add(protect(valueInternal())));
     swapToAtomString(getVM(globalObject), WTF::move(atom));
     return { this, static_cast<AtomStringImpl*>(valueInternal().get()) };
@@ -1021,6 +1082,8 @@ ALWAYS_INLINE GCOwnedDataScope<AtomStringImpl*> JSString::toExistingAtomString(J
         return static_cast<const JSRopeString*>(this)->resolveRopeToExistingAtomString(globalObject);
     if (SUPPRESS_UNCOUNTED_LOCAL AtomStringImpl* atom = existingAtomOrNull())
         return { this, atom };
+    if (threadsEnabled()) [[unlikely]]
+        return { this, atomizeWithThreads(getVM(globalObject), true) };
     if (auto atom = AtomStringImpl::lookUp(protect(valueInternal()).get())) {
         swapToAtomString(getVM(globalObject), WTF::move(atom));
         return { this, static_cast<AtomStringImpl*>(valueInternal().get()) };
@@ -1081,7 +1144,11 @@ ALWAYS_INLINE GCOwnedDataScope<StringView> JSString::tryGetView() const
 
 inline JSString* JSString::getIndex(JSGlobalObject* globalObject, unsigned i)
 {
-    VM& vm = getVM(globalObject);
+    return getIndex(getVM(globalObject), globalObject, i);
+}
+
+inline JSString* JSString::getIndex(VM& vm, JSGlobalObject* globalObject, unsigned i)
+{
     auto scope = DECLARE_THROW_SCOPE(vm);
     ASSERT(canGetIndex(i));
     auto view = this->view(globalObject);
@@ -1106,6 +1173,17 @@ inline JSString* jsString(VM& vm, StringImpl& s)
             return vm.smallStrings.singleCharacterString(c);
     }
     return JSString::create(vm, Ref { s });
+}
+
+inline JSString* JSString::toStringThatHoldsAtom(JSGlobalObject* globalObject)
+{
+    VM& vm = getVM(globalObject);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto atom = toAtomString(globalObject);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    if (threadsEnabled() && getValueImpl() != atom.data) [[unlikely]]
+        return jsString(vm, *atom.data);
+    return this;
 }
 
 inline JSString* jsString(VM& vm, StringImpl* s)
@@ -1190,8 +1268,7 @@ inline JSString* tryJSSubstringImpl(VM& vm, JSString* base, unsigned offset, uns
         if (depth >= maxTraversalDepth)
             return nullptr;
 
-        auto* rope = uncheckedDowncast<JSRopeString>(base);
-        auto* fiber0 = rope->fiber0();
+        auto [fiber0, fiber1, fiber2] = uncheckedDowncast<JSRopeString>(base)->fibers();
         ASSERT(fiber0);
         if (offset < fiber0->length()) {
             if ((offset + length) <= fiber0->length()) {
@@ -1202,7 +1279,6 @@ inline JSString* tryJSSubstringImpl(VM& vm, JSString* base, unsigned offset, uns
         }
 
         unsigned adjustedOffset = offset - fiber0->length();
-        auto* fiber1 = rope->fiber1();
         ASSERT(fiber1);
         if (adjustedOffset < fiber1->length()) {
             if ((adjustedOffset + length) <= fiber1->length()) {
@@ -1214,7 +1290,6 @@ inline JSString* tryJSSubstringImpl(VM& vm, JSString* base, unsigned offset, uns
         }
 
         adjustedOffset -= fiber1->length();
-        auto* fiber2 = rope->fiber2();
         ASSERT(fiber2);
         ASSERT(adjustedOffset < fiber2->length());
         ASSERT((adjustedOffset + length) <= fiber2->length());
@@ -1397,7 +1472,7 @@ SPECIALIZE_TYPE_TRAITS_BEGIN(JSC::JSRopeString)
     static bool isType(const JSC::JSCell& cell)
     {
         auto* string = dynamicDowncast<JSC::JSString>(cell);
-        return string && string->isRope();
+        return string && string->wasRope();
     }
 SPECIALIZE_TYPE_TRAITS_END()
 

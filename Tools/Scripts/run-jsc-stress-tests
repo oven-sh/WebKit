@@ -1707,6 +1707,96 @@ def defaultQuickRun
     defaultQuickRunConfig({})
 end
 
+def supportsJSThreads?
+    !$cloop and $aot and ["x86_64", "arm64"].include?($architecture)
+end
+
+# With EAGER_OPTIONS the DFG compiles before the inline caches are filled, so most of its accesses and calls are generic.
+WARM_OPTIONS = ["--thresholdForJITAfterWarmUp=10", "--thresholdForJITSoon=10", "--thresholdForOptimizeSoon=400", "--thresholdForOptimizeAfterWarmUp=400", "--thresholdForFTLOptimizeSoon=400", "--thresholdForFTLOptimizeAfterWarmUp=400", "--repatchBufferingCountdown=0"]
+
+# Each mode has the tier that it has to reach, as $vm.currentTier() numbers it, and its options. See JSTests/threads/resources/tiers.js.
+THREADS_JIT_MODES = {
+    "baseline-eager" => [1, "--useDFGJIT=false", *EAGER_OPTIONS],
+    "baseline-eager-no-cjit" => [1, "--useDFGJIT=false", *NO_CJIT_OPTIONS, *EAGER_OPTIONS],
+    "baseline-eager-small-heap" => [1, "--useDFGJIT=false", "--gcMaxHeapSize=2000000", "--scribbleFreeCells=true", *EAGER_OPTIONS],
+    "dfg-eager" => [2, *EAGER_OPTIONS],
+    "dfg-eager-no-cjit" => [2, "--validateSharedAccesses=true", *NO_CJIT_OPTIONS, *EAGER_OPTIONS],
+    "dfg-warm-no-cjit" => [2, *NO_CJIT_OPTIONS, *WARM_OPTIONS],
+    "ftl-eager" => [3, *FTL_OPTIONS, *EAGER_OPTIONS],
+    "ftl-eager-no-cjit" => [3, "--validateSharedAccesses=true", *FTL_OPTIONS, *NO_CJIT_OPTIONS, *EAGER_OPTIONS],
+    "ftl-warm-no-cjit" => [3, *FTL_OPTIONS, *NO_CJIT_OPTIONS, *WARM_OPTIONS],
+    # With assertions validateDoesGC is on, and its stores between nodes keep B3 from hoisting and fusing loads.
+    "ftl-warm-no-does-gc" => [3, *FTL_OPTIONS, *WARM_OPTIONS, "--validateDoesGC=false"],
+}
+
+def threadsJITModes
+    THREADS_JIT_MODES.select { | _, (tier) | $jitTests and (tier < 3 or $isFTLPlatform) }.map {
+        | kind, (tier, *options) |
+        [kind, tier, ["--useJSThreadsJIT=true", "--fireNoThreadsWatchpointAtStart=true", "--jsThreadsAnswerRequests=false", *options, "-e", "globalThis.requiredTier=#{tier}"]]
+    }
+end
+
+def runThreadsWithJIT
+    return skip unless supportsJSThreads?
+    threadsJITModes.each { | kind, _, options | run(kind, *options) }
+end
+
+LIMITS_TIERS = /^--(use(Baseline|DFG|FTL)?JIT=(0|false)|\w+Allowlist=|useExecutableAllocationFuzz=(1|true))/
+USES_STATE_OF_PROCESS = /\.agent\.|set(Host)?TimeZone|setUserPreferredLanguages|HeapSnapshot/
+
+# For a test that knows nothing of threads. One that chooses its own modes is left out.
+def runInThreads
+    filter, $filter = $filter, /(?!)/
+    hasOwnModes = parseRunCommands
+    $filter = filter
+    return if hasOwnModes
+    return skip unless supportsJSThreads?
+
+    resources = WEBKIT_PATH + "JSTests" + "threads" + "resources"
+    $testsNotForThreads ||= YAML::load(IO::read(resources + "not-for-threads.yaml"))
+    leftOut = $testsNotForThreads.transform_values { | globs | globs.any? { | glob | $benchmark.fnmatch?(glob, File::FNM_EXTGLOB) } }
+    # A watchdog could end the run before the test has been loaded.
+    return skip if leftOut["always"] or $testSpecificRequiredOptions.any?(/^--watchdog/)
+    ownOptions = $testSpecificRequiredOptions
+    ownOptions += ["-e", "globalThis.requiredTier=0"] if ownOptions.any?(LIMITS_TIERS)
+    places = { "one-thread" => 1 }
+    places["three-threads"] = 3 unless leftOut["inSeveralThreads"] or IO::binread($outputDir + $benchmarkDirectory + $benchmark) =~ USES_STATE_OF_PROCESS
+
+    prepareExtraAbsoluteFiles(resources.parent, ["resources/run-in-threads.js", "resources/tiers.js"])
+    modes = [["llint", 0, []]] + threadsJITModes
+    places.each {
+        | place, count |
+        modes.each {
+            | kind, tier, options |
+            next if tier < 2 and leftOut["withoutDFG"]
+            next if $skipModes.any? { | mode | mode.to_s.tr("_", "-") == kind }
+            command = vmCommand + BASE_OPTIONS + ["--useJSThreads=true"] + options + ownOptions
+            addRunCommand("#{place}-#{kind}", command + ["resources/run-in-threads.js", "--", count.to_s, $benchmark.to_s], silentOutputHandler, simpleErrorHandler)
+        }
+    }
+    threadsJITModes.each {
+        | kind, tier, options |
+        next if tier < 2 or $skipModes.any? { | mode | mode.to_s.tr("_", "-") == kind }
+        run("no-thread-#{kind}", "--useJSThreads=true", *options, "--fireNoThreadsWatchpointAtStart=false")
+    }
+end
+
+# Without the JIT, then in every JIT mode. JSTests/threads-jit.yaml has the JIT modes alone.
+def defaultRunThreads
+    unless supportsJSThreads?
+        skip
+        return
+    end
+
+    run("default")
+    return if $mode == :quick
+
+    run("no-jit-destroy-vm", "--useJIT=false", "--destroy-vm")
+    run("small-heap", "--gcMaxHeapSize=2000000", "--scribbleFreeCells=true")
+    run("collect-continuously", *COLLECT_CONTINUOUSLY_OPTIONS) if shouldCollectContinuously?
+    runThreadsWithJIT
+end
+
 def defaultSpotCheckNoMaximalFlush
     defaultQuickRun
 

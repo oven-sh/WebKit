@@ -30,6 +30,7 @@
 #include "HeapCellInlines.h"
 #include "JSCInlines.h"
 #include "StackVisitor.h"
+#include "VMGroup.h"
 #include <bit>
 #include <wtf/DataLog.h>
 
@@ -42,6 +43,8 @@ const ClassInfo Object::s_info = { "Object"_s, &Base::s_info, nullptr, nullptr, 
 CompiledStructure* Object::createStructure(VM& vm, const CompiledStructure::ObjectParameters& parameters)
 {
     unsigned flags = parameters.hasOtherPrototype ? StructureFlags | IsPristine : StructureFlags;
+    if (parameters.isRestricted) [[unlikely]]
+        return CompiledStructure::createForObject(vm, TypeInfo(CompiledObjectType, flags | OverridesGetPrototype), infoOfRestricted(), parameters);
     return CompiledStructure::createForObject(vm, TypeInfo(CompiledObjectType, flags), info(), parameters);
 }
 
@@ -155,12 +158,63 @@ bool Object::store(VM& vm, const FieldData& field, JSValue value)
     if (!slot)
         return false;
     SlotRepresentation representation = field.slot.representation();
+    publicationFence();
     if (!tryWriteSlot(instance(), representation, slot, value))
         return false;
     if (value.isUndefinedOrNull())
         willStoreMarker(field);
     if (traitsOf(representation).holdsCell)
         vm.writeBarrier(this, value);
+    return true;
+}
+
+const FieldData* Object::writableFieldInSlot(PropertyName name) const
+{
+    const FieldData* field = fieldNamed(state(), name);
+    if (!field || field->isAccessor() || !mayBeShared() || attributesOf(*field) & PropertyAttribute::ReadOnly || !isInSlot(*field))
+        return nullptr;
+    return field;
+}
+
+bool Object::tryReplaceAtomically(VM& vm, const FieldData& field, JSValue expected, JSValue value)
+{
+    State& state = this->state();
+    // First: the test for a built-in can load its module, which lets go of the lock.
+    std::optional<AcceptedValue> accepted = state.objects->layouts.accept(field, value);
+    if (!isInSlot(field) || isFrozen())
+        return false;
+    const SlotRepresentation representation = field.slot.representation();
+    void* slot = slotOf(field);
+    uint64_t oldBits = readSlotBits(representation, slot);
+    if (readSlot(representation, &oldBits, state.instance) != expected)
+        return false;
+
+    uint64_t newBits = 0;
+    if (!accepted || !tryWriteSlot(state.instance, representation, &newBits, accepted->value())) [[unlikely]] {
+        bool isReplaced = false;
+        auto replace = [&] {
+            CellLocker locker { this };
+            isReplaced = isInSlot(field) && !isFrozen() && read(field) == expected;
+            if (isReplaced)
+                moveFieldToExtraProperties(vm, field, { value, attributesOf(field) }, SlotExitReason::StoreOfOtherType);
+        };
+        // Every store to an extension takes the lock.
+        if (field.isOutOfLine() && !storeOfOtherTypeStopsOtherThreads(vm, *this, field))
+            replace();
+        else
+            vm.group()->runWithOtherThreadsStopped(vm, replace);
+        return isReplaced;
+    }
+
+    auto exchange = [&]<typename Word>(Word) {
+        return WTF::atomicCompareExchangeStrong(static_cast<Word*>(slot), static_cast<Word>(oldBits), static_cast<Word>(newBits)) == oldBits;
+    };
+    const unsigned width = widthOf(representation);
+    if (!(width == 8 ? exchange(uint64_t()) : width == 4 ? exchange(uint32_t()) : width == 2 ? exchange(uint16_t()) : exchange(uint8_t())))
+        return false;
+    if (value.isUndefinedOrNull())
+        willStoreMarker(field);
+    vm.writeBarrier(this, value);
     return true;
 }
 
@@ -184,11 +238,13 @@ void Object::ensureExtensionGranules(VM& vm, uint64_t granuleBits, bool collecto
     Extension* current = extension();
     uint64_t held = current ? current->granuleBits() : 0;
     uint64_t missing = granuleBits & ~held;
-    if (!missing || (current && current->tryAppend(missing)))
+    // Other threads read an extension without the lock.
+    bool changesInPlace = current && !mayBeShared();
+    if (!missing || (changesInPlace && current->tryAppend(missing)))
         return;
     if (!current)
         missing |= layout().granulesOfFirstExtension();
-    if (current && !collectorMayVisit && current->tryInsert(missing))
+    if (changesInPlace && !collectorMayVisit && current->tryInsert(missing))
         return;
     Extension* replacement = Extension::create(vm, held | missing);
     const uint64_t* from = current ? current->granules() : nullptr;
@@ -197,6 +253,7 @@ void Object::ensureExtensionGranules(VM& vm, uint64_t granuleBits, bool collecto
         if (held & remaining & -remaining)
             *to = *from++;
     }
+    publicationFence();
     setExtension(vm, replacement);
 }
 
@@ -458,7 +515,7 @@ bool tryCreateField(VM& vm, State& state, Object& object, const FieldData& field
 {
     ASSERT(!object.isInSlot(field) && !livesInExtraProperties(vm, object, field));
     std::optional<AcceptedValue> accepted = state.objects->layouts.accept(field, value);
-    if (!accepted || !object.store(vm, field, *accepted))
+    if (!accepted || (object.isRestricted() && !field.isPrivate() && !field.isBrand()) || !object.store(vm, field, *accepted))
         return false;
     object.didCreateField(state, field, false);
     if (field.isFilledAtBirth)
@@ -494,8 +551,10 @@ bool interceptsIndexedAccesses(const Object& object)
 
 void didChangeIndexedProperties(VM& vm, Object& object, bool interceptedIndexedAccessesBefore)
 {
-    if (!interceptedIndexedAccessesBefore && object.mayBePrototype() && interceptsIndexedAccesses(object))
+    if (!interceptedIndexedAccessesBefore && object.mayBePrototype() && interceptsIndexedAccesses(object)) {
+        ASSERT(!object.isOpenToRunningThreads(vm));
         object.structure()->realm()->haveABadTime(vm, &object);
+    }
 }
 
 const ClassInfo Environment::s_info = { "JSLexicalEnvironment"_s, nullptr, nullptr, nullptr, CREATE_METHOD_TABLE(Environment) };
@@ -509,6 +568,7 @@ CompiledStructure* EnvironmentShapes::structureFor(VM& vm, Instance& instance, u
         structuresByPage.append(nullptr);
     if (!structuresByPage[page]) {
         CompiledStructure* created = Environment::createStructure(vm, instance, *this, page);
+        publicationFence();
         structuresByPage[page] = created;
         instance.state->immortalCells->add(created);
     }

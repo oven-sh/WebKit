@@ -110,6 +110,7 @@ private:
     Vector<LValue, 4> captureWordsBySlot(const ValueContext&, const NewClosureRequest&);
     uint32_t closureNumberMentionedBy(const NewClosureRequest&, int32_t addend = 0);
     Integer closureWordOf(const NewClosureRequest&);
+    void checkMayMakeCell(const Machine::PureFunction&);
 
     std::array<std::optional<RegisterSet>, static_cast<size_t>(ConstantAtSite::BuiltinCell) + 1> m_registersLostAtSites;
     std::optional<bool> m_mayCaptureClosuresOfFrames;
@@ -134,6 +135,7 @@ CellPointer ConstantEmitter::numberedPermanentCell(const Machine::PureFunction& 
 {
     if (LValue known = m_out.findPurePatch(function, Machine::Int64, { }))
         return CellPointer(known);
+    checkMayMakeCell(function);
     TypedPointer word = cellWord();
     CellPointer cell = permanentCell(word, isNarrow, [&] {
         return create(word);

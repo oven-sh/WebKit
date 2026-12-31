@@ -86,7 +86,11 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace WebConfig {
 
-#if COMPILER(CLANG)
+#if COMPILER(CLANG) && OS(LINUX) && !defined(__GLIBC__) && !defined(__BIONIC__)
+// The musl builds are for size. A name in .sbss keeps the zeros out of the file, which on ARM64 are 64 KB plus alignment.
+// In .bss there would be padding between this and the opcode config.
+#define WTF_CONFIG_SECTION __attribute__((used, section(".sbss.wtf_config")))
+#elif COMPILER(CLANG)
 // The purpose of applying this attribute is to move the g_config away from other
 // global variables, and allow the linker to pack them in more efficiently. Without this, the
 // linker currently leaves multiple KBs of unused padding before this page though there are many

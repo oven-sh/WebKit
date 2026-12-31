@@ -35,6 +35,7 @@
 #include "CacheableIdentifierInlines.h"
 #include "CallFrameShuffler.h"
 #include "CodeBlock.h"
+#include "ElementAssembler.h"
 #include "JITInlines.h"
 #include "JITThunks.h"
 #include "JSSentinel.h"
@@ -436,7 +437,7 @@ void JIT::emitIteratorOpenGeneric(const JSInstruction* instruction)
     GetByIdModeMetadata modeMetadata = bytecode.metadata(m_profiledCodeBlock).m_modeMetadata;
 
     CacheType cacheType = CacheType::GetByIdSelf;
-    if (modeMetadata.mode == GetByIdMode::ProtoLoad)
+    if (modeMetadata.loadsFromPrototype())
         cacheType = CacheType::GetByIdPrototype;
 
     JITSlowPathCall slowPathCall(this, tryFastFunction);
@@ -570,16 +571,23 @@ void JIT::emit_op_iterator_next(const JSInstruction* instruction)
     slowCases.append(branchIfNotInt32(indexGPR));
     emitGetVirtualRegister(bytecode.m_iterable, arrayGPR);
     slowCases.append(branchIfNotCell(arrayGPR));
-    load8(Address(arrayGPR, JSCell::indexingTypeAndMiscOffset()), scratch1GPR);
-    and32(TrustedImm32(IndexingTypeMask), scratch1GPR);
-    Jump isInt32 = branch32(Equal, scratch1GPR, TrustedImm32(ArrayWithInt32));
-    slowCases.append(branch32(NotEqual, scratch1GPR, TrustedImm32(ArrayWithContiguous)));
-    isInt32.link(this);
-    loadPtr(Address(arrayGPR, JSObject::butterflyOffset()), scratch1GPR);
-    slowCases.append(branch32(AboveOrEqual, indexGPR, Address(scratch1GPR, Butterfly::offsetOfPublicLength())));
-    zeroExtend32ToWord(indexGPR, indexGPR);
-    load64(BaseIndex(scratch1GPR, indexGPR, TimesEight), valueGPR);
-    slowCases.append(branchIfEmpty(valueGPR));
+    if (threadsEnabled()) {
+        slowCases.append(branchTest8(Zero, Address(arrayGPR, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(IsArray)));
+        zeroExtend32ToWord(indexGPR, indexGPR);
+        static_assert(noOverlap(arrayGPR, indexGPR, valueGPR, scratch1GPR, scratch2GPR));
+        slowCases.append(ElementAssembler::loadBoxedElement(*this, arrayGPR, indexGPR, valueGPR, scratch1GPR, scratch2GPR));
+    } else {
+        load8(Address(arrayGPR, JSCell::indexingTypeAndMiscOffset()), scratch1GPR);
+        and32(TrustedImm32(IndexingTypeMask), scratch1GPR);
+        Jump isInt32 = branch32(Equal, scratch1GPR, TrustedImm32(ArrayWithInt32));
+        slowCases.append(branch32(NotEqual, scratch1GPR, TrustedImm32(ArrayWithContiguous)));
+        isInt32.link(this);
+        loadPtr(Address(arrayGPR, JSObject::butterflyOffset()), scratch1GPR);
+        slowCases.append(branch32(AboveOrEqual, indexGPR, Address(scratch1GPR, Butterfly::offsetOfPublicLength())));
+        zeroExtend32ToWord(indexGPR, indexGPR);
+        load64(BaseIndex(scratch1GPR, indexGPR, TimesEight), valueGPR);
+        slowCases.append(branchIfEmpty(valueGPR));
+    }
 
     emitArrayProfilingSiteWithCell(bytecode, OpIteratorNext::Metadata::offsetOfIterableProfile() + ArrayProfile::offsetOfLastSeenStructureID(), arrayGPR, scratch1GPR);
     load16FromMetadata(bytecode, OpIteratorNext::Metadata::offsetOfIterationMetadata() + IterationModeMetadata::offsetOfSeenModes(), scratch1GPR);

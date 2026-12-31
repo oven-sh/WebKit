@@ -32,9 +32,14 @@
 
 #include "AOTInterpreterSlowPaths.h"
 #include "AOTRemovableFeature.h"
+#include "DFGSharedCode.h"
+#include "DeferTermination.h"
 #include "ModuleProgramExecutable.h"
 #include "Printer.h"
 #include "ProgramExecutable.h"
+#include "TopExceptionScope.h"
+#include "VMGroup.h"
+#include "VMTrapsInlines.h"
 
 #include "ArithProfile.h"
 #include "BaselineJITCode.h"
@@ -407,11 +412,18 @@ CodeBlock::CodeBlock(VM& vm, Structure* structure, ScriptExecutable* ownerExecut
 // inside UnlinkedCodeBlock. Also, Baseline JIT code is shared between all CodeBlocks of an UnlinkedCodeBlock,
 // so the bytecode must remain the same between CodeBlocks sharing an UnlinkedCodeBlock.
 bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, UnlinkedCodeBlock* unlinkedCodeBlock,
-    JSScope* scope)
+    JSScope* scope, CodeBlock* model)
 {
     Base::finishCreation(vm);
 
     ASSERT(vm.heap.isDeferred());
+    if (threadsEnabled()) [[unlikely]] {
+        createRareDataIfNecessary();
+        if (threadsUseJIT())
+            llintExecuteCounter().setNewThreshold(unlinkedCodeBlock->thresholdForJIT(Options::thresholdForJITAfterWarmUp()));
+        if (unlinkedCodeBlock->wasCompiledWithDebuggingOpcodes())
+            vm.ensureShadowChicken();
+    }
 
     auto throwScope = DECLARE_THROW_SCOPE(vm);
 
@@ -482,14 +494,14 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
     }
 
 #if ENABLE(AOT)
-    const bool runsCompiledImage = Options::runsCompiledImage();
+    const bool staysInInterpreter = bytecodeStaysInInterpreter();
     Vector<const JSInstruction*, 32> variableResolutions;
 #endif
 
     auto link_objectAllocationProfile = [&](const auto& /*instruction*/, auto bytecode, auto& metadata) {
         metadata.m_objectAllocationProfile.initializeProfile(vm, m_globalObject.get(), this, m_globalObject->objectPrototype(), bytecode.m_inlineCapacity);
 #if ENABLE(AOT)
-        if (runsCompiledImage)
+        if (staysInInterpreter && !threadsEnabled())
             AOT::Interpreter::didLinkNewObject(metadata.m_objectAllocationProfile);
 #endif
     };
@@ -510,6 +522,12 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
         }
         else
             metadata.m_callLinkInfo.ensure(vm, this, callType, CodeOrigin { instruction.index() });
+    };
+
+    auto linkLikeModel = [&](auto bytecode, auto& metadata) {
+        ConcurrentJSLocker locker(model->m_lock);
+        memcpy(static_cast<void*>(&metadata), &bytecode.metadata(model), sizeof(metadata));
+        vm.writeBarrier(this);
     };
 
 #define LINK_FIELD(__field) \
@@ -559,6 +577,10 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
         if (moduleProgramExecutable)
             RELEASE_ASSERT(firstSlot + numberOfSlots <= moduleProgramExecutable->moduleEnvironmentSymbolTable()->scopeSize());
     };
+
+    // Read first: another thread can declare a lexical binding right after its name has been resolved to a property.
+    unsigned globalLexicalBindingEpoch = m_globalObject->globalLexicalBindingEpoch();
+    subscriptionFence();
 
     const auto& instructionStream = instructions();
     unsigned bytecodeCost = 0; // m_bytecodeCost, kept in a register while every instruction is walked
@@ -638,6 +660,10 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
 
         case op_resolve_scope: {
             INITIALIZE_METADATA(OpResolveScope)
+            if (model) [[unlikely]] {
+                linkLikeModel(bytecode, metadata);
+                break;
+            }
 
             const Identifier& ident = identifier(bytecode.m_var);
             RELEASE_ASSERT(bytecode.m_resolveType != ResolvedClosureVar);
@@ -659,7 +685,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
                 metadata.m_localScopeDepth = bytecode.m_localScopeDepth + outerHops;
                 metadata.m_symbolTable.set(vm, this, symbolTableObject->symbolTable());
 #if ENABLE(AOT)
-                if (runsCompiledImage)
+                if (staysInInterpreter)
                     variableResolutions.append(instruction.ptr());
 #endif
                 if (Options::validateBytecodeOptimizerStaticScopes()) [[unlikely]] {
@@ -676,7 +702,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
             metadata.m_resolveType = op.type;
             metadata.m_localScopeDepth = op.depth;
 #if ENABLE(AOT)
-            if (runsCompiledImage && (op.type == ClosureVar || op.type == GlobalVar || op.type == GlobalLexicalVar))
+            if (staysInInterpreter && (op.type == ClosureVar || op.type == GlobalVar || op.type == GlobalLexicalVar))
                 variableResolutions.append(instruction.ptr());
 #endif
             if (op.type == ModuleVar)
@@ -686,7 +712,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
             else if (JSScope* constantScope = JSScope::constantScopeForCodeBlock(op.type, this)) {
                 metadata.m_constantScope.set(vm, this, constantScope);
                 if (op.type == GlobalProperty || op.type == GlobalPropertyWithVarInjectionChecks)
-                    metadata.m_globalLexicalBindingEpoch = m_globalObject->globalLexicalBindingEpoch();
+                    metadata.m_globalLexicalBindingEpoch = globalLexicalBindingEpoch;
             } else
                 metadata.m_globalObject.clear();
             break;
@@ -694,6 +720,10 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
 
         case op_get_from_scope: {
             INITIALIZE_METADATA(OpGetFromScope)
+            if (model) [[unlikely]] {
+                linkLikeModel(bytecode, metadata);
+                break;
+            }
 
             ASSERT(!isInitialization(bytecode.m_getPutInfo.initializationMode()));
             if (bytecode.m_getPutInfo.resolveType() == ResolvedClosureVar) {
@@ -728,10 +758,14 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
 
         case op_put_to_scope: {
             INITIALIZE_METADATA(OpPutToScope)
+            if (model) [[unlikely]] {
+                linkLikeModel(bytecode, metadata);
+                break;
+            }
 
             if (bytecode.m_getPutInfo.resolveType() == ResolvedClosureVar) {
                 // Only do watching if the property we're putting to is not anonymous.
-                if (bytecode.m_var != UINT_MAX) {
+                if (bytecode.m_var != UINT_MAX && (!threadsEnabled() || threadsUseJIT())) {
                     SymbolTable* symbolTable = uncheckedDowncast<SymbolTable>(getConstant(bytecode.m_symbolTableOrScopeDepth.symbolTable()));
                     const Identifier& ident = identifier(bytecode.m_var);
                     {
@@ -968,14 +1002,202 @@ FunctionExecutable* CodeBlock::linkFunctionExpr(unsigned index, UnlinkedFunction
     return linkFunctionExecutable(*this, unlinkedExecutable);
 }
 
+// Called by the prologue, where nothing can be thrown. Whatever linking can fail at was done for the original.
+NEVER_INLINE CodeBlock* CodeBlock::createCopyForThread(VM& vm, JSScope* scope)
+{
+    JSC_REMOVABLE_DEFINITION(Interpreter, &CodeBlock::createCopyForThread);
+    ASSERT(!originalOfCopy());
+    DeferGCForAWhile deferGC(vm);
+    DeferTraps deferTraps(vm);
+    auto exceptionScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+
+    // Threads that start together link the same functions, so they do not take turns at that.
+    std::optional<EngineLocker> linkingLocker;
+    if (codeType() != FunctionCode || !m_unlinkedCode->codeGenerationMode().isEmpty())
+        linkingLocker.emplace(EngineLock::Code);
+
+    CodeBlock* copy = nullptr;
+    switch (codeType()) {
+    case GlobalCode:
+        copy = ProgramCodeBlock::create(vm, uncheckedDowncast<ProgramExecutable>(ownerExecutable()), uncheckedDowncast<UnlinkedProgramCodeBlock>(unlinkedCodeBlock()), scope);
+        break;
+    case EvalCode:
+        copy = EvalCodeBlock::create(vm, uncheckedDowncast<EvalExecutable>(ownerExecutable()), uncheckedDowncast<UnlinkedEvalCodeBlock>(unlinkedCodeBlock()), scope);
+        break;
+    case FunctionCode:
+        copy = FunctionCodeBlock::create(vm, uncheckedDowncast<FunctionExecutable>(ownerExecutable()), uncheckedDowncast<UnlinkedFunctionCodeBlock>(unlinkedCodeBlock()),
+            scope ? scope : globalObject()->globalScope(), scope ? nullptr : this);
+        break;
+    case ModuleCode:
+        copy = ModuleProgramCodeBlock::create(vm, uncheckedDowncast<ModuleProgramExecutable>(ownerExecutable()), uncheckedDowncast<UnlinkedModuleProgramCodeBlock>(unlinkedCodeBlock()), scope);
+        break;
+    }
+    exceptionScope.releaseAssertNoException();
+    LLInt::setEntrypoint(copy);
+    copy->m_rareData->m_originalOfCopy.set(vm, copy, this);
+#if ENABLE(JIT)
+    if (threadsUseJIT()) {
+        if (copy->sharedBaselineCode())
+            copy->jitSoon();
+        vm.groupMember()->numberOfCopies.fetch_add(1, std::memory_order_relaxed);
+    }
+#endif
+    if (Debugger* debugger = globalObject()->debugger()) [[unlikely]]
+        debugger->registerCodeBlock(copy);
+
+    SharedStateLocker locker { m_lock.forThreads() };
+    unsigned index = vm.groupMember()->index();
+    JSCellButterfly* copies = m_rareData->m_copiesOfThreads.get();
+    if (!copies || index >= copies->length()) {
+        auto* larger = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, roundUpToPowerOfTwo(index + 4));
+        for (unsigned i = 0; i < larger->length(); ++i)
+            larger->toButterfly()->contiguous().atUnsafe(i).setWithoutWriteBarrier(copies && i < copies->length() ? copies->get(i) : JSValue());
+        publicationFence();
+        m_rareData->m_copiesOfThreads.set(vm, this, larger);
+        copies = larger;
+    }
+    publicationFence();
+    copies->setIndex(vm, index, copy);
+    // For noteWhetherAllCopiesAreOld().
+    vm.writeBarrier(ownerExecutable());
+    return copy;
+}
+
+CodeBlock* CodeBlock::versionFor(VM& vm)
+{
+    ASSERT(threadsEnabled() && (isRunBy(vm) || !originalOfCopy()));
+    CodeBlock* own = isRunBy(vm) ? baselineAlternative() : copyForThread(vm.groupMember()->index());
+    if (!own)
+        return nullptr;
+    CodeBlock* compiled = own->m_rareData->m_compiledVersion.get();
+    return compiled ? compiled : own;
+}
+
+CodeBlock* CodeBlock::ensureVersionFor(VM& vm, JSScope* scope)
+{
+    CodeBlock* version = versionFor(vm);
+    return version ? version : createCopyForThread(vm, scope);
+}
+
+CodeBlock* CodeBlock::copyOfCurrentVMIfAny()
+{
+    VM& vm = this->vm();
+    CodeBlock* version = isRunBy(vm) ? this : firstCopy()->versionFor(vm);
+    return version ? version->baselineAlternative() : this;
+}
+
+auto CodeBlock::offerOfOptimizedCode(const ConcurrentJSLocker&, unsigned key) -> OfferOfOptimizedCode&
+{
+    ASSERT(!originalOfCopy() && !alternative());
+    auto& offers = m_rareData->m_offersOfOptimizedCode;
+    for (auto& offer : offers) {
+        if (offer.key == key)
+            return offer;
+    }
+    offers.append({ { }, { }, key });
+    return offers.last();
+}
+
+void CodeBlock::withdrawOffersOfOptimizedCode()
+{
+    ConcurrentJSLocker locker(m_lock);
+    for (auto& offer : m_rareData->m_offersOfOptimizedCode)
+        offer.code.clear();
+}
+
+// Code that several VMs run counts once toward the size of the heap.
+bool CodeBlock::isChargedWithThreadsFor([[maybe_unused]] JSC::JITCode& code)
+{
+#if ENABLE(DFG_JIT)
+    if (JSC::JITCode::isOptimizingJIT(code.jitType()))
+        return !code.dfgCommon()->shared || code.dfgCommon()->shared->original() == this;
+#endif
+    return !originalOfCopy();
+}
+
+#if ENABLE(DFG_JIT)
+// Does to it what the compiler has done to the original.
+void CodeBlock::becomeInstanceOf(CodeBlock& original)
+{
+    m_scopeRegister = original.m_scopeRegister;
+    m_rareData->m_exceptionHandlers = original.m_rareData->m_exceptionHandlers;
+    {
+        ConcurrentJSLocker locker(m_lock);
+        m_constantRegisters.clear();
+    }
+    setJITCode(*original.m_jitCode);
+}
+
+DFG::SharedCode* CodeBlock::sharedOptimizedCode()
+{
+    return threadsEnabled() && JSC::JITCode::isOptimizingJIT(jitType()) ? m_jitCode->dfgCommon()->shared.get() : nullptr;
+}
+
+bool CodeBlock::hasTakenItsCode()
+{
+    auto* shared = sharedOptimizedCode();
+    return shared && shared->original() != this;
+}
+
+Bag<DirectCallLinkInfo>& CodeBlock::directCallLinkInfos()
+{
+    auto* data = dfgJITData();
+    return data && data->instanceData() ? data->instanceData()->directCallLinkInfos : m_jitCode->dfgCommon()->m_directCallLinkInfos;
+}
+#endif
+
+void CodeBlock::installForThread()
+{
+    RELEASE_ASSERT(JITCode::isExecutableScript(jitType()));
+    dataLogLnIf(Options::verboseOSR(), "Installing ", *this);
+    CodeBlock* baseline = baselineAlternative();
+    CodeBlock* previous = baseline->replacement();
+    m_isJettisoned = false;
+    auto& recent = m_vm->groupMember()->recentVersions;
+    if (recent) {
+        recent->forget(baseline->firstCopy());
+        recent->forget(baseline);
+    } else if (JITCode::isJIT(jitType()))
+        recent = makeUnique<RecentVersions>();
+
+    RareData& data = *baseline->m_rareData;
+    data.m_entry = m_jitCode->addressForCall(ArityCheckMode::ArityCheckNotRequired);
+    if (codeType() == FunctionCode)
+        data.m_entryWithArityCheck = m_jitCode->addressForCall(ArityCheckMode::MustCheckArity);
+    publicationFence();
+    data.m_compiledVersion.setMayBeNull(vm(), baseline, JITCode::isJIT(jitType()) ? this : nullptr);
+    if (Debugger* debugger = globalObject()->debugger()) [[unlikely]]
+        debugger->registerCodeBlock(this);
+    previous->unlinkOrUpgradeIncomingCalls(*m_vm, this);
+    vm().writeBarrier(ownerExecutable());
+}
+
 FunctionExecutable* CodeBlock::materializeFunctionDeclSlow(unsigned index)
 {
+    EngineLocker locker { EngineLock::Code };
+    if (threadsEnabled()) [[unlikely]] {
+        if (CodeBlock* original = originalOfCopy()) {
+            m_functionDecls[index].set(vm(), this, original->functionDecl(index));
+            m_numberOfUnmaterializedFunctionExecutables--;
+        }
+        if (m_functionDecls[index])
+            return m_functionDecls[index].get();
+    }
     ASSERT(index >= firstLazilyMaterializedFunctionDecl());
     return materializeFunctionExecutable(m_functionDecls[index], m_unlinkedCode->functionDecl(index));
 }
 
 FunctionExecutable* CodeBlock::materializeFunctionExprSlow(unsigned index)
 {
+    EngineLocker locker { EngineLock::Code };
+    if (threadsEnabled()) [[unlikely]] {
+        if (CodeBlock* original = originalOfCopy()) {
+            m_functionExprs[index].set(vm(), this, original->functionExpr(index));
+            m_numberOfUnmaterializedFunctionExecutables--;
+        }
+        if (m_functionExprs[index])
+            return m_functionExprs[index].get();
+    }
     if (codeType() == ModuleCode && Options::useSharedModuleFunctionExpressionExecutables()) {
         ASSERT(!m_functionExprs[index] && m_numberOfUnmaterializedFunctionExecutables);
         RELEASE_ASSERT(!isCompilationThread());
@@ -989,6 +1211,8 @@ FunctionExecutable* CodeBlock::materializeFunctionExprSlow(unsigned index)
 
 void CodeBlock::ensureFunctionExecutablesMaterialized()
 {
+    // The threads that have copies fill in the original's too.
+    EngineLocker locker { EngineLock::Code };
     if (!m_numberOfUnmaterializedFunctionExecutables) [[likely]]
         return;
     for (unsigned i = firstLazilyMaterializedFunctionDecl(); i < m_functionDecls.size(); ++i)
@@ -1065,7 +1289,9 @@ static Vector<BaselineJITCode::LinkedImport, 16> linkedImportsOf(CodeBlock& code
 
 RefPtr<BaselineJITCode> CodeBlock::sharedBaselineCode()
 {
+    ConcurrentJSLocker locker(threadsEnabled() ? &unlinkedCodeBlock()->m_lock : nullptr);
     RefPtr jitCode = unlinkedCodeBlock()->m_unlinkedBaselineCode;
+    locker.unlockEarly();
     if (!jitCode || !std::ranges::equal(jitCode->m_linkedImports, linkedImportsOf(*this)))
         return nullptr;
     return jitCode;
@@ -1074,6 +1300,10 @@ RefPtr<BaselineJITCode> CodeBlock::sharedBaselineCode()
 NEVER_INLINE void CodeBlock::setupWithUnlinkedBaselineCode(Ref<BaselineJITCode> jitCode)
 {
     JSC_REMOVABLE_DEFINITION(JIT, &CodeBlock::setupWithUnlinkedBaselineCode);
+    if (threadsEnabled()) [[unlikely]] {
+        m_vm->prepareForJITWithThreads();
+        SharedCodeScope::willRunSharedCode();
+    }
     prepareLazyStateForConcurrentCompilation(); // shared baseline code can be installed on a block that only ever ran in the LLInt
     setJITCode(jitCode.copyRef());
 
@@ -1122,9 +1352,17 @@ NEVER_INLINE void CodeBlock::setupWithUnlinkedBaselineCode(Ref<BaselineJITCode> 
         optimizeAfterWarmUp();
     }
 
-    if (jitCode->m_isShareable && !unlinkedCodeBlock()->m_unlinkedBaselineCode && Options::useBaselineJITCodeSharing()) {
-        jitCode->m_linkedImports = linkedImportsOf(*this);
-        unlinkedCodeBlock()->m_unlinkedBaselineCode = WTF::move(jitCode);
+    // With threads the compiler has done that.
+    if (!threadsEnabled()) [[likely]]
+        shareBaselineCode(jitCode);
+}
+
+void CodeBlock::shareBaselineCode(BaselineJITCode& jitCode)
+{
+    ConcurrentJSLocker locker(threadsEnabled() ? &unlinkedCodeBlock()->m_lock : nullptr);
+    if (jitCode.m_isShareable && !unlinkedCodeBlock()->m_unlinkedBaselineCode && Options::useBaselineJITCodeSharing()) {
+        jitCode.m_linkedImports = linkedImportsOf(*this);
+        unlinkedCodeBlock()->m_unlinkedBaselineCode = &jitCode;
     }
 }
 
@@ -1192,16 +1430,21 @@ CodeBlock::~CodeBlock()
     // to the CodeBlock. However, its lifecycle is tied directly to the CodeBlock, and
     // will be automatically cleared when the CodeBlock destructs.
 
-    if (JSC::JITCode::isOptimizingJIT(jitType())) {
+    if (JSC::JITCode::isOptimizingJIT(jitType()) && !hasTakenItsCode()) {
         jitCode()->dfgCommon()->clearWatchpoints();
         jitCode()->dfgCommon()->clearDirectCallLinkInfos();
     }
+    if (auto* shared = sharedOptimizedCode()) [[unlikely]]
+        shared->willDestroy(*this);
 #endif
 
     if (vm.m_perBytecodeProfiler) [[unlikely]]
         vm.m_perBytecodeProfiler->notifyDestruction(this);
 
     if (!vm.heap.isShuttingDown()) [[likely]] {
+        if (threadsUseJIT() && m_rareData && m_rareData->m_originalOfCopy && !m_alternative) [[unlikely]]
+            vm.groupMember()->numberOfCopies.fetch_sub(1, std::memory_order_relaxed);
+
         // FIXME: This check should really not be necessary, see https://webkit.org/b/272787
         ASSERT(!m_metadata || m_metadata->unlinkedMetadata());
         if (m_metadata && !m_metadata->isDestroyed()) {
@@ -1399,6 +1642,7 @@ Vector<unsigned> CodeBlock::setConstantRegisters(const FixedVector<WriteBarrier<
                 if (constant.isCell()) {
                     JSCell* cell = constant.asCell();
                     if (SymbolTable* symbolTable = dynamicDowncast<SymbolTable>(cell)) {
+                        EngineLocker codeLocker { EngineLock::Code };
                         if (m_unlinkedCode->wasCompiledWithTypeProfilerOpcodes()) {
                             ConcurrentJSLocker locker(symbolTable->m_lock);
                             symbolTable->prepareForTypeProfiling(locker);
@@ -1494,7 +1738,7 @@ CodeBlock* CodeBlock::specialOSREntryBlockOrNull()
     if (jitType() != JITType::DFGJIT)
         return nullptr;
     auto* jitCode = m_jitCode->dfg();
-    return jitCode->osrEntryBlock();
+    return jitCode->entryStateOf(this).osrEntryBlock.get();
 #else // ENABLE(FTL_JIT)
     return 0;
 #endif // ENABLE(FTL_JIT)
@@ -1507,7 +1751,7 @@ size_t CodeBlock::estimatedSize(JSCell* cell, VM& vm)
     if (thisObject->m_metadata)
         extraMemoryAllocated += thisObject->m_metadata->sizeInBytesForGC() + thisObject->sizeOfOwnCallSiteDatas();
     RefPtr<JSC::JITCode> jitCode = thisObject->m_jitCode;
-    if (jitCode && !jitCode->isShared())
+    if (jitCode && thisObject->isChargedFor(*jitCode))
         extraMemoryAllocated += jitCode->size();
     return Base::estimatedSize(cell, vm) + extraMemoryAllocated;
 }
@@ -1573,12 +1817,22 @@ void CodeBlock::visitChildren(Visitor& visitor)
         size_t extraMemory = 0;
         if (m_metadata)
             extraMemory += m_metadata->sizeInBytesForGC() + sizeOfOwnCallSiteDatas();
-        if (m_jitCode && !m_jitCode->isShared())
+        if (m_jitCode && isChargedFor(*m_jitCode))
             extraMemory += m_jitCode->size();
         visitor.reportExtraMemoryVisited(extraMemory);
 
+        if (m_rareData) {
+            visitor.append(m_rareData->m_copiesOfThreads);
+            visitor.append(m_rareData->m_originalOfCopy);
+        }
+
         stronglyVisitStrongReferences(locker, visitor);
         stronglyVisitWeakReferences(locker, visitor);
+    }
+
+    if (threadsEnabled() && m_rareData && !JSC::JITCode::isOptimizingJIT(jitType())) [[unlikely]] {
+        if (!tryProveOptimizedCodeLive(visitor) && std::is_same_v<Visitor, SlotVisitor>)
+            m_vm->groupMember()->codeToJettison.addUnproven(this);
     }
 
     // Update profiles during concurrent marking so less is left for the end phase, which runs with the world stopped.
@@ -1595,6 +1849,10 @@ bool CodeBlock::shouldVisitStrongly(const ConcurrentJSLocker& locker, Visitor& v
 {
     if (Options::forceCodeBlockLiveness())
         return true;
+
+    // See noteWhetherAllCopiesAreOld().
+    if (threadsEnabled()) [[unlikely]]
+        return !m_visitChildrenSkippedDueToOldAge;
 
     // Under verifyGC the verifier's second visit must give the same answer as the real one.
     if (m_visitChildrenSkippedDueToOldAge && Options::verifyGC()) [[unlikely]]
@@ -1615,6 +1873,116 @@ bool CodeBlock::shouldVisitStrongly(const ConcurrentJSLocker& locker, Visitor& v
 
 template bool CodeBlock::shouldVisitStrongly(const ConcurrentJSLocker&, AbstractSlotVisitor&);
 template bool CodeBlock::shouldVisitStrongly(const ConcurrentJSLocker&, SlotVisitor&);
+
+template<typename Visitor>
+NEVER_INLINE bool CodeBlock::tryProveOptimizedCodeLive(Visitor& visitor)
+{
+    Vector<CodeBlock*, 4> codeBlocks { m_rareData->m_compiledVersion.get() };
+    {
+        ConcurrentJSLocker locker(m_lock);
+        for (auto& offer : m_rareData->m_offersOfOptimizedCode)
+            codeBlocks.append(offer.code.get());
+    }
+    auto offers = codeBlocks.subspan(1);
+    bool hasLiveOffer = std::ranges::any_of(offers, [&](CodeBlock* offer) { return offer && visitor.isMarked(offer); });
+    bool allAreLive = true;
+    for (CodeBlock* codeBlock : codeBlocks) {
+        if (!codeBlock || codeBlock == this || visitor.isMarked(codeBlock))
+            continue;
+        {
+            ConcurrentJSLocker locker(codeBlock->m_lock);
+            // The verifier goes by what the collector has decided.
+            if (std::is_same_v<Visitor, SlotVisitor>)
+                codeBlock->m_visitChildrenSkippedDueToOldAge = codeBlock->shouldJettisonDueToOldAge(locker, visitor) && !(hasLiveOffer && std::ranges::contains(offers, codeBlock));
+            codeBlock->propagateTransitions(locker, visitor);
+            codeBlock->determineLiveness(locker, visitor);
+        }
+        allAreLive &= visitor.isMarked(codeBlock);
+    }
+    return allAreLive;
+}
+
+template bool CodeBlock::tryProveOptimizedCodeLive(AbstractSlotVisitor&);
+template bool CodeBlock::tryProveOptimizedCodeLive(SlotVisitor&);
+
+void CodeBlock::forEachCopy(NOESCAPE const Invocable<void(CodeBlock&)> auto& functor)
+{
+    ASSERT(!originalOfCopy());
+    functor(*this);
+    JSCellButterfly* copies = m_rareData->m_copiesOfThreads.get();
+    for (unsigned index = 0; copies && index < copies->length(); ++index) {
+        if (CodeBlock* copy = copyForThread(index))
+            functor(*copy);
+    }
+}
+
+NEVER_INLINE void CodeBlock::noteWhetherAllCopiesAreOld(SlotVisitor& visitor)
+{
+    // Without the JIT nothing lists the calls of a function. An eden collection may leave out the heap of a copy.
+    if (!threadsUseJIT() || codeType() != FunctionCode || m_vm->heap.collectionScope() != CollectionScope::Full || visitor.isMarked(this))
+        return;
+    bool areOld = true;
+    size_t count = 0;
+    forEachCopy([&](CodeBlock& copy) {
+        ++count;
+        // Each is asked, since that also notes its counter.
+        CodeBlock* version = copy.replacement();
+        ConcurrentJSLocker locker(version->m_lock);
+        areOld &= version->shouldJettisonDueToOldAge(locker, visitor);
+#if ENABLE(JIT) && USE(BUN_JSC_ADDITIONS)
+        // Such code does not count its calls.
+        if (version->jitType() == JITType::BaselineJIT && version->capabilityLevelState() == DFG::CannotCompile)
+            areOld &= m_vm->heap.isIdleCollection() || Options::forceCodeBlockToJettisonDueToOldAge();
+#endif
+    });
+    ConcurrentJSLocker locker(m_lock);
+    if (areOld && !m_visitChildrenSkippedDueToOldAge) {
+        VMGroup& group = *m_vm->group();
+        if (group.numberOfOldCopies >= group.limitOfOldCopies)
+            return;
+        group.numberOfOldCopies += count;
+    }
+    m_visitChildrenSkippedDueToOldAge = areOld && !visitor.isMarked(this);
+}
+
+NEVER_INLINE void CodeBlock::jettisonAllCopiesAtGCEnd()
+{
+    VM& vm = this->vm();
+    forEachCopy([&](CodeBlock& copy) {
+        CodeBlock* version = copy.replacement();
+        RELEASE_ASSERT(!vm.heap.isMarked(&copy) && !vm.heap.isMarked(version));
+        if (auto& number = vm.group()->numberOfOldCopies; number)
+            --number;
+        VMGroup::exchangeCurrentVM(copy.m_vm);
+        version->unlinkOrUpgradeIncomingCalls(*copy.m_vm, nullptr);
+        copy.unlinkOrUpgradeIncomingCalls(*copy.m_vm, nullptr);
+#if ENABLE(JIT)
+        if (m_unlinkedCode->m_unlinkedBaselineCode == copy.m_jitCode)
+            m_unlinkedCode->m_unlinkedBaselineCode = nullptr;
+#endif
+    });
+    VMGroup::exchangeCurrentVM(&vm);
+    ownerExecutable()->installCode(vm, nullptr, codeType(), specializationKind(), Profiler::JettisonDueToOldAge);
+}
+
+// Its optimized code has aged out. That has reset its counter, which must not pass for a call at the next collection.
+void CodeBlock::inheritOldAgeAtGCEnd()
+{
+#if ENABLE(JIT)
+    if (BaselineJITData* data = baselineJITData())
+        snapshotExecutionCounterForAging(data->executeCounter().count());
+#endif
+    m_creationTime = ApproximateTime::now() - timeToLive(jitType());
+}
+
+void CodeBlock::withdrawDeadOffersAtGCEnd(Heap& heap)
+{
+    ConcurrentJSLocker locker(m_lock);
+    for (auto& offer : m_rareData->m_offersOfOptimizedCode) {
+        if (offer.code && !heap.isMarked(offer.code.get()))
+            offer.code.clear();
+    }
+}
 
 bool CodeBlock::shouldJettisonDueToWeakReference(VM& vm)
 {
@@ -1685,7 +2053,7 @@ ALWAYS_INLINE bool CodeBlock::shouldJettisonDueToOldAge(const ConcurrentJSLocker
     JITType type = jitType();
     Seconds ttl = timeToLive(type);
     // One clock read per collection (Heap), not one per block visited.
-    ApproximateTime now = vm().heap.currentGCStartApproximateTime();
+    ApproximateTime now = m_vm->heap.currentGCStartApproximateTime();
 
     // Optimizing tiers: a DFG block ages like a baseline one, using the tier-up counter its code already decrements at
     // returns and loop back-edges as the sign of life. FTL code, and DFG code compiled without tier-up checks, has no
@@ -1698,7 +2066,7 @@ ALWAYS_INLINE bool CodeBlock::shouldJettisonDueToOldAge(const ConcurrentJSLocker
     if (agesByMutatorQuietness()) {
         if (!Options::optimizedCodeAgingQuietAllocationMB())
             return false;
-        Heap& heap = vm().heap;
+        Heap& heap = m_vm->heap;
         if (!heap.isIdleCollection())
             return false;
         Seconds quietFor = Seconds(Options::optimizedCodeAgingQuietSeconds());
@@ -1722,7 +2090,7 @@ ALWAYS_INLINE bool CodeBlock::shouldJettisonDueToOldAge(const ConcurrentJSLocker
         bool hasCounter = false;
         switch (type) {
         case JITType::InterpreterThunk:
-            currentCount = m_unlinkedCode->llintExecuteCounter().count();
+            currentCount = llintExecuteCounter().count();
             hasCounter = true;
             break;
 #if ENABLE(JIT)
@@ -1959,14 +2327,20 @@ NEVER_INLINE void CodeBlock::reconcileLLIntMetadataAtGCEnd()
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=166418
         // We need to add optimizations for op_resolve_scope_for_hoisting_func_decl_in_eval to do link time scope resolution.
 
-        auto clearIfNeeded = [&] (GetByIdModeMetadata& modeMetadata, ASCIILiteral opName) {
+        auto clearIfNeededInline = [&] (GetByIdModeMetadata& modeMetadata, ASCIILiteral opName) ALWAYS_INLINE_LAMBDA {
             if (modeMetadata.mode != GetByIdMode::Default)
                 return;
             StructureID oldStructureID = modeMetadata.defaultMode.structureID;
+            // See LLInt::PropertyCacheOfThread.
+            if (threadsEnabled() && oldStructureID && modeMetadata.defaultMode.padding1 && vm.heap.isMarked(oldStructureID.decode())) [[unlikely]]
+                oldStructureID = std::bit_cast<StructureID>(modeMetadata.defaultMode.padding1);
             if (!oldStructureID || vm.heap.isMarked(oldStructureID.decode()))
                 return;
             dataLogLnIf(Options::verboseOSR(), "Clearing ", opName, " LLInt property access.");
             LLIntPrototypeLoadAdaptiveStructureWatchpoint::clearLLIntGetByIdCache(modeMetadata);
+        };
+        auto clearIfNeeded = [&] (GetByIdModeMetadata& modeMetadata, ASCIILiteral opName) {
+            clearIfNeededInline(modeMetadata, opName);
         };
 
         m_metadata->forEach<OpIteratorOpen>([&] (auto& metadata) {
@@ -1988,7 +2362,7 @@ NEVER_INLINE void CodeBlock::reconcileLLIntMetadataAtGCEnd()
         });
 
         m_metadata->forEach<OpGetById>([&] (auto& metadata) {
-            clearIfNeeded(metadata.m_modeMetadata, "get by id"_s);
+            clearIfNeededInline(metadata.m_modeMetadata, "get by id"_s);
         });
 
         m_metadata->forEach<OpGetLength>([&] (auto& metadata) {
@@ -2026,6 +2400,9 @@ NEVER_INLINE void CodeBlock::reconcileLLIntMetadataAtGCEnd()
                 && (!chain || vm.heap.isMarked(chain)))
                 return;
             dataLogLnIf(Options::verboseOSR(), "Clearing LLInt put transition.");
+            // With threads no structure keeps the chain alive. PutByStatus must not take the site for one that has never run.
+            if (threadsEnabled() && chain) [[unlikely]]
+                metadata.m_sawReplace = true;
             metadata.m_oldStructureID = StructureID();
             metadata.m_offset = 0;
             metadata.m_newStructureID = StructureID();
@@ -2230,7 +2607,7 @@ void CodeBlock::reconcileJITInlineCachesAtGCEnd()
     if (JSC::JITCode::isOptimizingJIT(jitType())) {
         for (auto* callLinkInfo : m_jitCode->dfgCommon()->m_callLinkInfos)
             callLinkInfo->reconcileWeakReferencesAtGCEnd(vm());
-        for (auto* callLinkInfo : m_jitCode->dfgCommon()->m_directCallLinkInfos)
+        for (auto* callLinkInfo : directCallLinkInfos())
             callLinkInfo->reconcileWeakReferencesAtGCEnd(vm());
         if (auto* jitData = dfgJITData()) {
             for (auto& callLinkInfo : jitData->callLinkInfos())
@@ -2255,7 +2632,7 @@ bool CodeBlock::jitInlineCachesHaveDeadWeakReferenceAtGCEnd()
             if (callLinkInfo->hasDeadWeakReferenceAtGCEnd(vm))
                 return true;
         }
-        for (auto* callLinkInfo : m_jitCode->dfgCommon()->m_directCallLinkInfos) {
+        for (auto* callLinkInfo : directCallLinkInfos()) {
             if (callLinkInfo->hasDeadWeakReferenceAtGCEnd(vm))
                 return true;
         }
@@ -2293,7 +2670,7 @@ bool CodeBlock::llintOrBaselineCallLinkInfosHaveDeadWeakReferenceAtGCEnd()
 bool CodeBlock::recordedStatusesHaveStatusToRemoveAtGCEnd()
 {
     auto* statuses = m_jitCode->dfgCommon()->recordedStatuses.get();
-    return statuses && statuses->hasStatusToRemove(vm());
+    return statuses && !hasTakenItsCode() && statuses->hasStatusToRemove(vm());
 }
 #endif
 
@@ -2351,7 +2728,7 @@ NEVER_INLINE void CodeBlock::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionSc
 
 #if ENABLE(DFG_JIT)
     if (JSC::JITCode::isOptimizingJIT(jitType())) {
-        if (m_recordedStatusesNeedReconciliationAtGCEnd)
+        if (m_recordedStatusesNeedReconciliationAtGCEnd && !hasTakenItsCode())
             m_jitCode->dfgCommon()->recordedStatuses->reconcileWeakReferences(vm);
         else
             ASSERT(!recordedStatusesHaveStatusToRemoveAtGCEnd());
@@ -2379,7 +2756,7 @@ NEVER_INLINE void CodeBlock::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionSc
         case JITType::HostCallThunk:
             return;
         case JITType::InterpreterThunk:
-            count = m_unlinkedCode->llintExecuteCounter().count();
+            count = llintExecuteCounter().count();
             break;
         case JITType::BaselineJIT:
 #if ENABLE(JIT)
@@ -2537,6 +2914,11 @@ void CodeBlock::stronglyVisitStrongReferences(const ConcurrentJSLocker& locker, 
     if (JSC::JITCode::isOptimizingJIT(jitType())) {
 #if ENABLE(DFG_JIT)
         DFG::CommonData* dfgCommon = m_jitCode->dfgCommon();
+        if (hasTakenItsCode()) [[unlikely]] {
+            visitor.appendUnbarriered(dfgCommon->shared->original());
+            visitor.append(m_alternative);
+            return;
+        }
         if (auto* statuses = dfgCommon->recordedStatuses.get())
             statuses->visitAggregate(visitor);
         for (auto& cache : dfgCommon->m_concatKeyAtomStringCaches)
@@ -2808,6 +3190,10 @@ void CodeBlock::shrinkToFit(const ConcurrentJSLocker&, ShrinkMode shrinkMode)
 
 void CodeBlock::linkIncomingCall(JSCell* caller, CallLinkInfoBase* incoming)
 {
+    // Without the JIT no code is ever replaced. With it, a call is linked to the code of its own VM.
+    ASSERT(!threadsUseJIT() || !caller || isRunBy(caller->vm()) || vm().heap.currentThreadIsDoingGCWork());
+    if (threadsEnabled() && !threadsUseJIT()) [[unlikely]]
+        return;
     if (caller)
         noticeIncomingCall(caller);
     m_incomingCalls.push(incoming);
@@ -2925,6 +3311,9 @@ void CodeBlock::collectProfiledCallees(Vector<std::pair<JSCell*, CodeSpecializat
 
 CodeBlock* CodeBlock::replacement()
 {
+    if (threadsUseJIT()) [[unlikely]]
+        return versionFor(*m_vm);
+
     const ClassInfo* classInfo = this->classInfo();
 
     if (classInfo == FunctionCodeBlock::info())
@@ -2976,6 +3365,9 @@ NEVER_INLINE void CodeBlock::jettison(Profiler::JettisonReason reason, Reoptimiz
     UNUSED_PARAM(mode);
     UNUSED_PARAM(detail);
 #endif
+
+    if (threadsEnabled() && reason == Profiler::JettisonDueToOldAge && !alternative()) [[unlikely]]
+        return jettisonAllCopiesAtGCEnd();
 
     VM& vm = *m_vm;
 
@@ -3050,9 +3442,16 @@ NEVER_INLINE void CodeBlock::jettison(Profiler::JettisonReason reason, Reoptimiz
     // 2) Make sure that if we call the owner executable, then we shouldn't call this CodeBlock.
 
 #if ENABLE(DFG_JIT)
-    if (JSC::JITCode::isOptimizingJIT(jitType()))
+    DFG::SharedCode* shared = sharedOptimizedCode();
+    if (shared) [[unlikely]]
+        shared->willJettison(*this, reason, mode);
+    else if (JSC::JITCode::isOptimizingJIT(jitType())) {
         jitCode()->dfgCommon()->clearWatchpoints();
-    
+        // There is nothing to replace in its code.
+        if (threadsEnabled())
+            jitCode()->dfgCommon()->tryRequestExit();
+    }
+
     if (reason != Profiler::JettisonDueToOldAge) {
         Profiler::Compilation* compilation = jitCode()->dfgCommon()->compilation.get();
         if (compilation) [[unlikely]]
@@ -3067,7 +3466,7 @@ NEVER_INLINE void CodeBlock::jettison(Profiler::JettisonReason reason, Reoptimiz
             }
             jitData->invalidate();
         }
-        if (!jitCode()->isUnlinked()) {
+        if (!jitCode()->isUnlinked() && !shared) {
             ASSERT(reason != Profiler::JettisonDueToWeakReference || (vm.heap.currentThreadIsDoingGCWork() && !vm.heap.isMarked(this)));
             if (!jitCode()->dfgCommon()->invalidateLinkedCode(reason)) {
                 // We've already been invalidated.
@@ -3327,7 +3726,7 @@ bool CodeBlock::checkIfOptimizationThresholdReached()
 {
 #if ENABLE(DFG_JIT)
     if (JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull()) {
-        if (worklist->isCompiled(*m_vm, JITCompilationKey(this, JITCompilationMode::DFG))) {
+        if (worklist->isCompiled(*m_vm, JITCompilationKey(*m_vm, this, JITCompilationMode::DFG))) {
             optimizeNextInvocation();
             return true;
         }
@@ -3683,7 +4082,7 @@ bool CodeBlock::keepsValueProfileSamplesInBuckets()
         return true;
     if (jitType() != JITType::InterpreterThunk)
         return false;
-    return m_unlinkedCode->llintExecuteCounter().count() < Options::thresholdForValueProfilePredictions();
+    return llintExecuteCounter().count() < Options::thresholdForValueProfilePredictions();
 }
 
 void CodeBlock::updateAllNonLazyValueProfilePredictionsAndCountLiveness(unsigned& numberOfLiveNonArgumentValueProfiles, unsigned& numberOfSamplesInProfiles, ValueProfileSamples samples)
@@ -3897,13 +4296,21 @@ void CodeBlock::tallyFrequentExitSites()
     ASSERT(JITCode::isBaselineCode(alternative()->jitType()));
     
     CodeBlock* profiledBlock = alternative();
+
+    // Another VM has compiled this for its own functions and structures. The sites are shared, so they would make the code of all generic.
+    // That is what is wanted once there is no room for code for each.
+    bool isTaken = sharedOptimizedCode() && sharedOptimizedCode()->original() != this && !ExecutableAllocator::underMemoryPressure();
+    auto tally = [&](auto&& exit) {
+        if (!isTaken || !DFG::SharedCode::mayBeDueToCachesOfOtherVM(exit.m_kind))
+            exit.considerAddingAsFrequentExitSite(profiledBlock);
+    };
     
     switch (jitType()) {
     case JITType::DFGJIT: {
         auto* jitCode = m_jitCode->dfg();
         if (auto* jitData = dfgJITData()) {
             for (auto& stub : jitData->exitStubs())
-                jitCode->m_osrExits.at(stub.exitIndex).considerAddingAsFrequentExitSite(profiledBlock);
+                tally(jitCode->m_osrExits.at(stub.exitIndex));
         }
         break;
     }
@@ -3911,8 +4318,8 @@ void CodeBlock::tallyFrequentExitSites()
 #if ENABLE(FTL_JIT)
     case JITType::FTLJIT: {
         auto* jitCode = m_jitCode->ftl();
-        for (auto& stub : jitCode->m_osrExitStubs)
-            jitCode->osrExit(stub.exitIndex).considerAddingAsFrequentExitSite(profiledBlock);
+        for (auto& stub : jitCode->osrExitStubsOf(this))
+            tally(jitCode->osrExit(stub.exitIndex));
         break;
     }
 #endif
@@ -3950,7 +4357,7 @@ bool CodeBlock::hasOnlyExitedInOwnCode(OnlyCoverageExits onlyCoverageExits)
 #if ENABLE(FTL_JIT)
     case JITType::FTLJIT: {
         auto* jitCode = m_jitCode->ftl();
-        for (auto& stub : jitCode->m_osrExitStubs) {
+        for (auto& stub : jitCode->osrExitStubsOf(this)) {
             if (!considerExit(jitCode->osrExit(stub.exitIndex)))
                 return false;
         }
@@ -4418,21 +4825,21 @@ bool CodeBlock::checkIfJITThresholdReached()
 {
 #if ENABLE(JIT)
     if (JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull()) {
-        if (worklist->isCompiled(*m_vm, JITCompilationKey(m_unlinkedCode.get(), JITCompilationMode::Baseline)))
+        if (worklist->isCompiled(*m_vm, JITCompilationKey(*m_vm, m_unlinkedCode.get(), JITCompilationMode::Baseline)))
             return true;
     }
 #endif
-    return m_unlinkedCode->llintExecuteCounter().checkIfThresholdCrossedAndSet(this, jitType() == JITType::BaselineJIT ? 1 : vm().startupJITDeferralScale());
+    return llintExecuteCounter().checkIfThresholdCrossedAndSet(this, jitType() == JITType::BaselineJIT ? 1 : vm().startupJITDeferralScale());
 }
 
 void CodeBlock::jitSoon()
 {
-    m_unlinkedCode->llintExecuteCounter().setNewThreshold(unlinkedCodeBlock()->thresholdForJIT(Options::thresholdForJITSoon()), this);
+    llintExecuteCounter().setNewThreshold(unlinkedCodeBlock()->thresholdForJIT(Options::thresholdForJITSoon()), this);
 }
 
 void CodeBlock::jitNextInvocation()
 {
-    m_unlinkedCode->llintExecuteCounter().setNewThreshold(0, this);
+    llintExecuteCounter().setNewThreshold(0, this);
 }
 
 CodePtr<JSEntryPtrTag> CodeBlock::addressForCallConcurrently(const ConcurrentJSLocker&, ArityCheckMode arityCheck) const

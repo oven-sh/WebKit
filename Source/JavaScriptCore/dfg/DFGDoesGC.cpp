@@ -31,6 +31,7 @@
 #include "DFGClobberize.h"
 #include "DFGGraph.h"
 #include "DFGNode.h"
+#include "DFGSharedElements.h"
 
 namespace JSC::DFG {
 
@@ -104,6 +105,8 @@ bool doesGC(Graph& graph, Node* node)
     case CheckStructureOrEmpty:
     case CheckStructureImmediate:
     case GetExecutable:
+    case CheckButterfly:
+    case GetValidatedButterfly:
     case GetButterfly:
     case CheckJSCast:
     case CheckNotJSCast:
@@ -115,6 +118,7 @@ bool doesGC(Graph& graph, Node* node)
     case SkipScope:
     case GetGlobalObject:
     case GetGlobalThis:
+    case GetAsyncContextOfThread:
     case UnwrapGlobalProxy:
     case GetClosureVar:
     case PutClosureVar:
@@ -155,12 +159,19 @@ bool doesGC(Graph& graph, Node* node)
     case Branch:
     case EntrySwitch:
     case CountExecution:
+    case BeginWrite:
+    case EndWrite:
+    case PublicationFence:
+    case ReleaseHolds:
+    case BeginStrip:
+    case StripGoesOn:
     case SuperSamplerBegin:
     case SuperSamplerEnd:
     case CPUIntrinsic:
     case NormalizeMapKey:
     case MapGet:
     case LoadMapValue:
+    case MapIteratorStep:
     case MapIteratorNext:
     case MapIteratorKey:
     case MapIteratorValue:
@@ -169,6 +180,7 @@ bool doesGC(Graph& graph, Node* node)
     case MapIterationEntry:
     case MapIterationEntryKey:
     case MapIterationEntryValue:
+    case SelectValue:
     case ExtractValueFromWeakMapGet:
     case Unreachable:
     case ExtractOSREntryLocal:
@@ -257,6 +269,9 @@ bool doesGC(Graph& graph, Node* node)
     case FilterPutByStatus:
     case FilterInByStatus:
     case FilterDeleteByStatus:
+    case RetestStructure:
+    case ExpectAccess:
+    case CheckReload:
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
     case DateGetStorage:
@@ -468,6 +483,13 @@ bool doesGC(Graph& graph, Node* node)
     case MaterializeNewInternalFieldObject:
     case MaterializeCreateActivation:
     case SetFunctionName:
+    case ClaimGenerator:
+    case ReleaseGenerator:
+    case BeginHold:
+    case EndHold:
+    case GetThreadLocal:
+    case PutThreadLocal:
+    case AsyncIteratorNext:
     case EnqueueAsyncGeneratorDriver:
     case StrCat:
     case StringReplace:
@@ -570,7 +592,7 @@ bool doesGC(Graph& graph, Node* node)
 
     case CheckTraps:
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=194323
-        ASSERT(Options::usePollingTraps() || graph.m_plan.isUnlinked());
+        ASSERT(Options::usePollingTraps() || threadsEnabled() || graph.m_plan.isUnlinked());
         return true;
 
     case CompareEq:
@@ -638,6 +660,9 @@ bool doesGC(Graph& graph, Node* node)
 
     case ExtractFromTuple:
         return false;
+
+    case AccessSharedElements:
+        return SharedElementAccess::of(node).doesAnything();
 
     case PutByValDirect:
     case PutByVal:

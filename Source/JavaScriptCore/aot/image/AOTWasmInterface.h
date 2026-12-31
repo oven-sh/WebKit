@@ -86,7 +86,8 @@ struct ModuleInformation;
     macro(operationConvertToBigInt) \
     macro(operationConvertToFuncref) \
     macro(operationConvertToAnyref) \
-    macro(operationIterateResults)
+    macro(operationIterateResults) \
+    macro(operationWasmPoll)
 
 enum class ImageCodeOperation : uint32_t {
 #define DECLARE_OPERATION(operation) operation,
@@ -131,9 +132,10 @@ enum class ImageStub : uint32_t {
     ThrowStackOverflow,
     CatchRunway,
     FaultWithoutFrame,
+    Poll,
 };
-static constexpr uint32_t numberOfImageStubs = 4;
-static_assert(static_cast<uint32_t>(ImageStub::FaultWithoutFrame) + 1 == numberOfImageStubs);
+static constexpr uint32_t numberOfImageStubs = 5;
+static_assert(static_cast<uint32_t>(ImageStub::Poll) + 1 == numberOfImageStubs);
 
 enum class ImageEntry : uint16_t {
     Primary,
@@ -284,6 +286,7 @@ struct CodeForImage {
     AOT::RelocationRecorder& recorder;
     ImageCodeFlavor flavor;
 
+    bool usesThreads { false };
     bool dependsOnFlavor { false };
     ImageCodeFailure failure { ImageCodeFailure::None };
     const B3::Policy* policy { nullptr };

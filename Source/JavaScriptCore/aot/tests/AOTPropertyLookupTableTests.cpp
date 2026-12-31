@@ -81,7 +81,7 @@ bool hasPublishedWords(TableFixture& fixture, const Instance& instance)
     const PropertyCacheWords& words = instance.propertyCaches;
     for (SlotAccess access : allSlotAccesses) {
         const FrontWords& front = words.front[static_cast<unsigned>(access)];
-        if (front.plane != fixture.front().plane(access) || front.rowsForStructureIDZero != StructureRows::singleton().rowsForStructureIDZero())
+        if (front.plane != fixture.front().plane(access) || front.rowsForStructureIDZero != StructureRows::of(fixture.vm()).rowsForStructureIDZero())
             return false;
     }
     return words.hashedSlots == fixture.hashedTable().entries() && words.hashedSlotOffsetMask == fixture.hashedTable().offsetMask()

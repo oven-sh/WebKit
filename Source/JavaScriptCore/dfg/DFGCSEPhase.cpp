@@ -35,6 +35,7 @@
 #include "DFGDominators.h"
 #include "DFGGraph.h"
 #include "DFGPhase.h"
+#include "DFGSharedElements.h"
 #include <wtf/IndexMap.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -208,6 +209,13 @@ public:
 #endif
     }
 
+    // With threads each access clobbers, which takes time for each entry. Those of fields that never change would pile up.
+    void limitHeapEntries()
+    {
+        if (m_heapMap.size() > 32)
+            clobber(Heap, true);
+    }
+
     void clear()
     {
         m_abstractHeapStackMap.clear();
@@ -370,6 +378,8 @@ private:
             m_impureLength = 0;
         }
     
+        void limitHeapEntries() { }
+
         NODELETE void write(AbstractHeap heap)
         {
             if (heap.kind() == SideState)
@@ -438,6 +448,8 @@ private:
             m_impureMap.clear();
         }
     
+        void limitHeapEntries() { m_impureMap.limitHeapEntries(); }
+
         void write(AbstractHeap heap)
         {
             bool clobberConservatively = false;
@@ -483,6 +495,8 @@ private:
             m_pureMap.clear();
             m_impureMap.clear();
         }
+
+        void limitHeapEntries() { }
 
         void write(AbstractHeap heap)
         {
@@ -531,6 +545,7 @@ private:
             m_changed = false;
             m_block = block;
         
+            const bool forgetsOlderValues = m_graph.usesThreads();
             for (unsigned nodeIndex = 0; nodeIndex < block->size(); ++nodeIndex) {
                 m_node = block->at(nodeIndex);
                 m_graph.performSubstitution(m_node);
@@ -593,11 +608,13 @@ private:
                             break;
                         }
 
-                        if (!!heap && m_maps.findReplacement(heap))
+                        if (!!heap && m_maps.findReplacement(heap) && !overwritesElement(m_graph, m_node))
                             m_node->setOp(PutByValDirectResolved);
                     }
 
                     clobberize(m_graph, m_node, *this);
+                    if (forgetsOlderValues) [[unlikely]]
+                        forgetOlderValues();
                 }
             }
 
@@ -629,8 +646,11 @@ private:
         {
             dataLogLnIf(DFGCSEPhaseInternal::verbose, "\tDef to ", location, " of value ", value, " at node ", m_node);
             LazyNode match = m_maps.addImpure(location, value);
-            if (!match)
+            if (!match) {
+                if (m_graph.usesThreads()) [[unlikely]]
+                    m_lastDefinition = { location, value };
                 return;
+            }
         
             if (m_node->op() == GetLocal) {
                 // Usually the CPS rethreading phase does this. But it's OK for us to mess with
@@ -654,12 +674,27 @@ private:
             if (value.isNode() && value.asNode() == m_node) {
                 match.ensureIsNode(m_insertionSet, m_block, 0)->owner = m_block;
                 ASSERT(match.isNode());
+                if (m_graph.usesThreads()) [[unlikely]]
+                    SharedHeap::didReplaceLoad(m_graph, m_node, match.asNode());
                 m_node->replaceWith(m_graph, match.asNode());
                 m_changed = true;
             }
         }
     
     private:
+        NEVER_INLINE void forgetOlderValues()
+        {
+            auto heaps = SharedHeap::heapsObservedBy(m_graph, m_node);
+            if (!heaps.isEmpty())
+                m_maps.limitHeapEntries();
+            for (AbstractHeap heap : heaps)
+                m_maps.write(heap);
+            if (!heaps.isEmpty() && m_lastDefinition.second)
+                m_maps.addImpure(m_lastDefinition.first, m_lastDefinition.second);
+            m_lastDefinition.second = LazyNode();
+        }
+
+        std::pair<HeapLocation, LazyNode> m_lastDefinition;
         Graph& m_graph;
         
         bool m_changed;
@@ -678,10 +713,11 @@ private:
 
 class GlobalCSEPhase : public Phase {
 public:
-    GlobalCSEPhase(Graph& graph)
+    GlobalCSEPhase(Graph& graph, bool leavesReloads)
         : Phase(graph, "global common subexpression elimination"_s)
         , m_impureDataMap(graph.numBlocks())
         , m_insertionSet(graph)
+        , m_leavesReloads(leavesReloads)
     {
     }
     
@@ -704,6 +740,12 @@ public:
             m_impureData = &m_impureDataMap[m_block];
             for (unsigned nodeIndex = m_block->size(); nodeIndex--;)
                 addWrites(m_graph, m_block->at(nodeIndex), m_impureData->writes);
+            if (m_graph.usesThreads() && !m_leavesReloads) [[unlikely]] {
+                for (Node* node : *m_block) {
+                    for (AbstractHeap heap : SharedHeap::heapsObservedBy(m_graph, node))
+                        m_impureData->writes.add(heap);
+                }
+            }
         }
         
         // Based on my experience doing this before, what follows might have to be made iterative.
@@ -734,6 +776,7 @@ public:
             
             dataLogLnIf(DFGCSEPhaseInternal::verbose, "Processing block ", *m_block, ":");
 
+            const bool forgetsOlderValues = m_graph.usesThreads() && !m_leavesReloads;
             for (unsigned nodeIndex = 0; nodeIndex < m_block->size(); ++nodeIndex) {
                 m_nodeIndex = nodeIndex;
                 m_node = m_block->at(nodeIndex);
@@ -744,12 +787,19 @@ public:
                 if (m_node->op() == Identity || m_node->op() == IdentityWithProfile) {
                     m_node->replaceWith(m_graph, m_node->child1().node());
                     m_changed = true;
-                } else
+                } else {
                     clobberize(m_graph, m_node, *this);
+                    if (forgetsOlderValues) [[unlikely]]
+                        forgetOlderValues();
+                }
             }
 
             m_insertionSet.execute(m_block);
             
+            // Without the loads that have been replaced.
+            if (m_graph.usesThreads()) [[unlikely]]
+                m_impureData->writes = m_writesSoFar;
+
             m_impureData->didVisit = true;
         }
         
@@ -926,10 +976,20 @@ public:
             dataLogLnIf(DFGCSEPhaseInternal::verbose, "      Adding at-tail mapping: ", location, " -> ", value);
             auto result = m_impureData->availableAtTail.add(location, value);
             ASSERT_UNUSED(result, !result);
+            if (m_graph.usesThreads()) [[unlikely]]
+                m_lastDefinition = { location, value };
             return;
         }
 
         if (value.isNode() && value.asNode() == m_node) {
+            if (m_leavesReloads && m_node->op() == GetValidatedButterfly) [[unlikely]]
+                m_graph.m_sharedHeap.exitForOtherButterfly = FailedReload;
+            else if (m_leavesReloads) [[unlikely]] {
+                if (!match.isNode() || m_node->hasDoubleResult() || !SharedHeap::mayCompareWithOlderValue(m_graph, m_node))
+                    return;
+                SharedHeap::insertReload(m_graph, m_insertionSet, m_nodeIndex, m_node->origin, m_node, match.asNode());
+            }
+
             if (!match.isNode()) {
                 // We need to properly record the constant in order to use an existing one if applicable.
                 // This ensures that re-running GCSE will not find new optimizations.
@@ -952,11 +1012,25 @@ public:
                     result.iterator->value.append(match.asNode());
             }
             ASSERT(match.asNode());
+            if (m_graph.usesThreads()) [[unlikely]]
+                SharedHeap::didReplaceLoad(m_graph, m_node, match.asNode());
             m_node->replaceWith(m_graph, match.asNode());
             m_changed = true;
         }
     }
     
+    NEVER_INLINE void forgetOlderValues()
+    {
+        auto heaps = SharedHeap::heapsObservedBy(m_graph, m_node);
+        if (!heaps.isEmpty())
+            m_impureData->availableAtTail.limitHeapEntries();
+        for (AbstractHeap heap : heaps)
+            write(heap);
+        if (!heaps.isEmpty() && m_lastDefinition.second)
+            m_impureData->availableAtTail.add(m_lastDefinition.first, m_lastDefinition.second);
+        m_lastDefinition.second = LazyNode();
+    }
+
     struct ImpureBlockData {
         ImpureBlockData()
             : didVisit(false)
@@ -971,6 +1045,7 @@ public:
     Vector<BasicBlock*> m_preOrder;
 
     PureMultiMap m_pureValues;
+    std::pair<HeapLocation, LazyNode> m_lastDefinition;
     IndexMap<BasicBlock*, ImpureBlockData> m_impureDataMap;
     
     BasicBlock* m_block;
@@ -979,6 +1054,7 @@ public:
     ImpureBlockData* m_impureData;
     ClobberSet m_writesSoFar;
     InsertionSet m_insertionSet;
+    const bool m_leavesReloads;
     
     bool m_changed;
 };
@@ -992,7 +1068,12 @@ bool performLocalCSE(Graph& graph)
 
 bool performGlobalCSE(Graph& graph)
 {
-    return runPhase<GlobalCSEPhase>(graph);
+    return runPhase<GlobalCSEPhase>(graph, false);
+}
+
+bool performGlobalCSEWithReloads(Graph& graph)
+{
+    return SharedHeap::usesReloads(graph) && runPhase<GlobalCSEPhase>(graph, true);
 }
 
 } // namespace JSC::DFG

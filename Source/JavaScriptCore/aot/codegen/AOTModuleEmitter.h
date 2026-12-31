@@ -31,6 +31,7 @@ public:
     void generateLinkedMock(const ValueContext&);
     void generateKeepsOriginalNames(const ValueContext&);
     void generateHasNameInMock(const ValueContext&);
+    void generateInstantiateModules(const ValueContext&);
     void generateCountExecution(const ValueContext&);
     void generateResolveModule(const ValueContext&);
     void generateThrowModuleFailure(const ValueContext&);

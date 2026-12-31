@@ -75,7 +75,9 @@ public:
     
     void lock()
     {
-        m_locked = true;
+        // Every call of the function gets here, on every thread.
+        if (!m_locked) [[unlikely]]
+            m_locked = true;
     }
     
     ScopedArgumentsTable* trySet(VM&, uint32_t index, ScopeOffset);

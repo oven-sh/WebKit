@@ -110,4 +110,15 @@ private:
 
 OVERLOAD_RELATIONAL_OPERATORS_FOR_ENUM_CLASS_WITH_INTEGRALS(JSGenerator::Argument);
 
+// With useJSThreads these take the place of the builtins, whose test and change of the state are separate steps.
+JSValue resumeGeneratorWithThreads(JSGlobalObject*, JSGenerator*, JSGenerator::ResumeMode, JSValue);
+bool tryCompleteUnstartedGenerator(VM&, JSGenerator*);
+void installGeneratorMethodsForThreads(VM&, JSGlobalObject*);
+
+// For a caller that has read the body, or null in its place. It has the claim unless this gives Executing or Completed.
+int32_t claimGenerator(VM&, JSGenerator*, JSValue body);
+JSC_DECLARE_HOST_FUNCTION(generatorPrivateFuncClaim);
+// Completes a generator that has not yielded, and says whether it did.
+JSC_DECLARE_HOST_FUNCTION(generatorPrivateFuncRelease);
+
 } // namespace JSC

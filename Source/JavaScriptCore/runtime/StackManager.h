@@ -61,6 +61,7 @@ public:
 
         friend class LLIntOffsetsExtractor;
         friend class StackManager;
+        friend class ThreadCarrier;
     };
 
     void registerMirror(Mirror&);
@@ -87,6 +88,7 @@ public:
     }
 
     void** addressOfSoftStackLimit() { return &m_softStackLimit; }
+    void* addressOfTrapAwareSoftStackLimit() { return &m_trapAwareSoftStackLimit; }
 
 #if ENABLE(C_LOOP)
     void* cloopStackLimit() { return m_cloopStackLimit; }
@@ -128,6 +130,7 @@ private:
     CLoopStack m_cloopStack;
 #endif
     friend class LLIntOffsetsExtractor;
+    friend class ThreadCarrier;
 };
 
 static_assert(sizeof(Atomic<void*>) == sizeof(void*), "m_trapAwareSoftStackLimit relies on this invariant");

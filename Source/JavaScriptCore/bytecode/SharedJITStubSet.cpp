@@ -46,6 +46,19 @@ void SharedJITStubSet::setStatelessCode(StatelessCacheKey key, MacroAssemblerCod
     m_statelessCodes.add(key, WTF::move(code));
 }
 
+MacroAssemblerCodeRef<JITStubRoutinePtrTag> SharedJITStubSet::getCodeWithThreads(uint64_t shape)
+{
+    Locker locker { m_lockOfCodesWithThreads };
+    SharedCodeScope::willRunSharedCode();
+    return m_codesWithThreads.get(shape);
+}
+
+void SharedJITStubSet::addCodeWithThreads(uint64_t shape, MacroAssemblerCodeRef<JITStubRoutinePtrTag> code)
+{
+    Locker locker { m_lockOfCodesWithThreads };
+    m_codesWithThreads.add(shape, WTF::move(code));
+}
+
 MacroAssemblerCodeRef<JITStubRoutinePtrTag> SharedJITStubSet::getDOMJITCode(DOMJITCacheKey key) const
 {
     return m_domJITCodes.get(key);

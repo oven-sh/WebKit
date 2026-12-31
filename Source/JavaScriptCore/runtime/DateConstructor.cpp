@@ -129,7 +129,7 @@ JSObject* constructDate(JSGlobalObject* globalObject, JSValue newTarget, const A
             if (primitive.isString()) {
                 auto primitiveString = asString(primitive)->value(globalObject);
                 RETURN_IF_EXCEPTION(scope, nullptr);
-                value = vm.dateCache.parseDate(globalObject, vm, primitiveString->get());
+                value = vm.dateCache.parseDate(globalObject, vm, *primitiveString->get());
                 RETURN_IF_EXCEPTION(scope, nullptr);
             } else {
                 value = primitive.toNumber(globalObject);
@@ -165,9 +165,11 @@ JSC_DEFINE_HOST_FUNCTION(dateParse, (JSGlobalObject* globalObject, CallFrame* ca
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    String dateStr = callFrame->argument(0).toWTFString(globalObject);
+    JSString* string = callFrame->argument(0).toString(globalObject);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    RELEASE_AND_RETURN(scope, JSValue::encode(jsNumber(timeClip(vm.dateCache.parseDate(globalObject, vm, dateStr)))));
+    auto dateStr = string->value(globalObject);
+    RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    RELEASE_AND_RETURN(scope, JSValue::encode(jsNumber(timeClip(vm.dateCache.parseDate(globalObject, vm, *dateStr->get())))));
 }
 
 JSValue dateNowImpl(JSC::JSGlobalObject* globalObject)

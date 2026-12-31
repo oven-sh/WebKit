@@ -124,7 +124,10 @@ public:
     }
     double gregorianDateTimeToMS(int32_t year, int32_t month, int32_t monthDay, int32_t hour, int32_t minute, int32_t second, double milliseconds, TimeType);
     double localTimeToMS(double milliseconds, TimeType);
-    JS_EXPORT_PRIVATE double parseDate(JSGlobalObject*, VM&, const WTF::String&);
+    double parseDate(JSGlobalObject* globalObject, VM& vm, const WTF::String& date) { return date.isNull() ? std::numeric_limits<double>::quiet_NaN() : parseDate(globalObject, vm, *date.impl()); }
+    // Not a String: to make one, threads that parse a string that they share would write to its reference count. Only a
+    // string that differs from the last one is counted, by the cache.
+    JS_EXPORT_PRIVATE double parseDate(JSGlobalObject*, VM&, StringImpl&);
 
 private:
     class DSTCache {

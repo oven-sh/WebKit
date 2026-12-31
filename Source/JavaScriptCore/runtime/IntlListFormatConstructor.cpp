@@ -74,7 +74,7 @@ void IntlListFormatConstructor::finishCreation(VM& vm, IntlListFormatPrototype* 
 {
     Base::finishCreation(vm, 0, "ListFormat"_s, PropertyAdditionMode::WithoutStructureTransition);
     putDirectWithoutTransition(vm, Identifiers::prototypeAtom(), listFormatPrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
-    listFormatPrototype->putDirectWithoutTransition(vm, Identifiers::constructorAtom(), this, static_cast<unsigned>(PropertyAttribute::DontEnum));
+    setConstructorOfIntlPrototype(vm, listFormatPrototype, this);
 }
 
 // https://tc39.es/proposal-intl-list-format/#sec-Intl.ListFormat

@@ -46,8 +46,20 @@ static void insert(ProgramSymbols& symbols, ProgramSymbol symbol)
     ProgramSymbol* entry = &symbols.entries[symbol.number & symbols.mask];
     while (entry->number)
         ++entry;
-    *entry = symbol;
+    // A reader's load of the uid can be ahead of that of the number.
+    publicationFence();
+    entry->uid = symbol.uid;
+    publicationFence();
+    entry->number = symbol.number;
     ++symbols.count;
+}
+
+static uint32_t numberOfSymbolPlacesAtStart(const Image& image)
+{
+    if (!threadsEnabled()) [[likely]]
+        return minNumberOfSymbolPlaces;
+    // Threads read the table without a lock, so it cannot grow. Most of its pages are never touched.
+    return std::max(minNumberOfSymbolPlaces, WTF::roundUpToPowerOfTwo(image.text().numberOfStrings() * 2 + 2));
 }
 
 ProgramIdentifiers::ProgramIdentifiers(VM& vm, const Image& image, ProgramIdentifiers* ofVM)
@@ -57,7 +69,7 @@ ProgramIdentifiers::ProgramIdentifiers(VM& vm, const Image& image, ProgramIdenti
     , m_text(image.text())
     , m_ofVM(ofVM)
     , m_realmsCreateTheirSymbols(!ofVM && image.programTables().flags & ProgramTables::mayRunInMultipleInstances)
-    , m_symbols(createSymbols(minNumberOfSymbolPlaces))
+    , m_symbols(createSymbols(numberOfSymbolPlacesAtStart(image)))
 {
     RELEASE_ASSERT(&image == Image::current());
 }
@@ -109,6 +121,9 @@ NEVER_INLINE UniquedStringImpl* ProgramIdentifiers::uidSlowCase(uint32_t number)
     }
     if (UniquedStringImpl* uid = m_symbols.find(number))
         return uid;
+    EngineLocker engineLocker { EngineLock::Code };
+    if (UniquedStringImpl* uid = threadsEnabled() ? m_symbols.find(number) : nullptr)
+        return uid;
     bool isOfRealm = isCreatedSymbol(number);
     RELEASE_ASSERT(!isOfRealm || !m_realmsCreateTheirSymbols);
     Identifier created = m_ofVM && !isOfRealm ? m_ofVM->identifier(number) : create(number);
@@ -125,6 +140,7 @@ NEVER_INLINE UniquedStringImpl* ProgramIdentifiers::uidSlowCase(uint32_t number)
 void ProgramIdentifiers::addSymbol(uint32_t number, UniquedStringImpl* uid)
 {
     if ((m_symbols.count + 1) * 2 > m_symbols.mask + 1) {
+        RELEASE_ASSERT(!threadsEnabled());
         ProgramSymbols grown = createSymbols((m_symbols.mask + 1) * 2);
         for (const ProgramSymbol& symbol : std::span { m_symbols.entries, ProgramSymbols::numberOfEntriesFor(m_symbols.mask + 1) }) {
             if (symbol.number)
@@ -264,6 +280,10 @@ AtomStringImpl* ProgramIdentifiers::findAtomOfNativeText(std::span<const Latin1C
 {
     if (characters.empty() || characters.size() > String::MaxLength)
         return nullptr;
+    if (&vmOfCurrentThread(m_vm) != &m_vm) [[unlikely]] {
+        AtomStringImpl* atom = m_text.atomOfText(StringView(characters), StringHasher::computeHashAndMaskTop8Bits(characters));
+        return atom && atom->is8Bit() ? atom : nullptr;
+    }
     static_assert(hasOneBitSet(std::tuple_size_v<decltype(m_recentNativeTexts)>));
     NativeText& recent = m_recentNativeTexts[std::bit_cast<uintptr_t>(characters.data()) * 0x9e3779b97f4a7c15ull >> (64 - std::countr_zero(m_recentNativeTexts.size()))];
     if (recent.characters == characters.data() && recent.length == characters.size()) [[likely]] {

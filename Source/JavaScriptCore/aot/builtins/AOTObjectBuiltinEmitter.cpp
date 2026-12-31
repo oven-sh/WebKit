@@ -15,6 +15,7 @@
 #include "AOTCellFormat.h"
 #include "AOTConversionEmitter.h"
 #include "AOTShapeTestEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTTypeTable.h"
 #include "JSObject.h"
 #include "JSTypeInfo.h"
@@ -106,6 +107,8 @@ void ObjectBuiltinEmitter::generateGetPrototypeOf(const InlineCall& call)
 
 void ObjectBuiltinEmitter::generateSetPrototypeOf(const InlineCall& call)
 {
+    if (call.context().isShared())
+        missUnless(call, boolean(false));
     ValueID argument = call.argument(0);
     CellPointer object = objectOrMiss(call, argument);
     Boxed prototype = boxedOperand(call.context(), call.argument(1));
@@ -237,11 +240,17 @@ void ObjectBuiltinEmitter::generateCallObjectConstructor(const InlineCall& call)
 
 void ObjectBuiltinEmitter::generateObjectAssign(const InlineCall& call)
 {
+    // A miss at a later source would copy the earlier ones again, and other threads can tell.
+    if (call.context().isShared() && call.arguments().size() > 2) {
+        m_out.jump(missBlockOf(call));
+        return;
+    }
     ValueID target = call.argument(0);
     CellPointer object = objectOrMiss(call, target);
+    const bool isUnpublished = m_program.usesThreads && SharedElementEmitter(m_generator).isUnpublishedAt(call.context(), target);
     for (unsigned index = 1; index < call.arguments().size(); ++index) {
         bool isLastSource = index + 1 == call.arguments().size();
-        RuntimeOperation operation = isLastSource ? RuntimeOperation::ObjectAssignWithoutCode : RuntimeOperation::ObjectAssignWithoutGetters;
+        RuntimeOperation operation = isUnpublished ? RuntimeOperation::ObjectAssignToUnpublished : isLastSource ? RuntimeOperation::ObjectAssignWithoutCode : RuntimeOperation::ObjectAssignWithoutGetters;
         missUnless(call, callOperation<Condition>(call.context(), operation, { object, boxedOperand(call.context(), call.argument(index)) }, { .calledBuiltin = functionOf(call.overload()) }));
     }
     finish(call, get(target), typeOf(target));

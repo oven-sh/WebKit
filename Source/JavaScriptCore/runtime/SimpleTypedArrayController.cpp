@@ -44,6 +44,9 @@ SimpleTypedArrayController::~SimpleTypedArrayController() = default;
 JSArrayBuffer* SimpleTypedArrayController::toJS(JSGlobalObject* lexicalGlobalObject, JSGlobalObject* globalObject, ArrayBuffer& native)
 {
     UNUSED_PARAM(lexicalGlobalObject);
+    if (threadsEnabled()) [[unlikely]]
+        return JSArrayBuffer::ensureWrapperWithThreads(globalObject, native);
+
     if (JSArrayBuffer* buffer = native.m_wrapper.get())
         return buffer;
 

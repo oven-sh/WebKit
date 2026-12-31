@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <numbers>
 #include <wtf/MonotonicTime.h>
 #include <wtf/NeverDestroyed.h>
@@ -1055,6 +1056,79 @@ TEST(WTF, AtomStringBecomesImmortalWhileOtherThreadsDropIt)
     EXPECT_EQ(failureCount.load(), 0u);
     EXPECT_GT(number.load(), 0u);
 }
+
+TEST(WTF, NameBecomesImmortalWithinBudget)
+{
+    std::atomic<int> budget { 2 };
+    AtomString tooLong { Vector<Latin1Character>(FillWith { }, 65, Latin1Character('b')).span() };
+    EXPECT_FALSE(tooLong.impl()->tryMakeImmortal(budget));
+
+    AtomString atom { makeString("budget"_s, 1) };
+    EXPECT_TRUE(atom.impl()->tryMakeImmortal(budget));
+    EXPECT_TRUE(atom.impl()->tryMakeImmortal(budget));
+
+    Ref symbol = SymbolImpl::create(*atom.impl());
+    EXPECT_TRUE(symbol->tryMakeImmortal(budget));
+    EXPECT_TRUE(symbol->hasHash());
+    EXPECT_FALSE(symbol->isStaticSymbol());
+
+    EXPECT_FALSE(AtomString { makeString("budget"_s, 2) }.impl()->tryMakeImmortal(budget));
+}
+
+#if GTEST_HAS_DEATH_TEST
+
+// For what changes the atom table for good.
+static void runInOwnProcess(bool (*test)())
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_EXIT(std::_Exit(!test()), ::testing::ExitedWithCode(0), "");
+}
+
+TEST(WTF_AtomStringDeathTest, SharedAtomDoesNotBorrowCharacters)
+{
+    runInOwnProcess([] {
+        AtomStringImpl::willBeShared();
+        TextOfAtom text { makeString("borrowed"_s, 1).span8() };
+        auto becomesAtom = [](const String& string) { return AtomString { string }.impl() == string.impl(); };
+        // The atom of a Latin-1 text is 8-bit.
+        if (becomesAtom(StringImpl::create(text.characters16.span())))
+            return false;
+        text.characters16[0] = 0x3042;
+        if (becomesAtom(StringImpl::createWithoutCopying(text.characters.span())) || becomesAtom(StringImpl::createWithoutCopying(text.characters16.span())))
+            return false;
+        if (!becomesAtom(StringImpl::create(text.characters.span())))
+            return false;
+        return becomesAtom(StringImpl::create(text.characters16.span()));
+    });
+}
+
+TEST(WTF_AtomStringDeathTest, DyingAtomDoesNotBecomeImmortal)
+{
+    runInOwnProcess([] {
+        std::atomic<unsigned> runningCount { 4 };
+        std::atomic<unsigned> failureCount { 0 };
+        Vector<Ref<Thread>> threads;
+        for (unsigned i = 0; i < 4; ++i) {
+            threads.append(Thread::create("DropAtom"_s, [&] {
+                for (unsigned j = 0; j < 20000; ++j) {
+                    String text = makeString("dying"_s, j);
+                    for (unsigned k = 0; k < 4; ++k) {
+                        AtomString atom { text.span8() };
+                        failureCount += AtomStringImpl::lookUp(text.span8()) != atom.impl();
+                    }
+                }
+                --runningCount;
+            }));
+        }
+        while (runningCount)
+            AtomStringImpl::willBeUsedInParallel();
+        for (auto& thread : threads)
+            thread->waitForCompletion();
+        return !failureCount;
+    });
+}
+
+#endif // GTEST_HAS_DEATH_TEST
 
 #endif // USE(BUN_JSC_ADDITIONS)
 

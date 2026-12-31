@@ -193,6 +193,8 @@ private:
             case FilterCallLinkStatus:
             case FilterInByStatus:
             case FilterDeleteByStatus:
+            case RetestStructure:
+            case ExpectAccess:
             case FilterCheckPrivateBrandStatus:
             case FilterSetPrivateBrandStatus:
                 break;
@@ -412,6 +414,8 @@ private:
             case FilterCallLinkStatus:
             case FilterInByStatus:
             case FilterDeleteByStatus:
+            case RetestStructure:
+            case ExpectAccess:
             case FilterCheckPrivateBrandStatus:
             case FilterSetPrivateBrandStatus:
                 if (node->child1().node() == candidate)

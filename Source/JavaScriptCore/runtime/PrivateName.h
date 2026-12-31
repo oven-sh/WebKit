@@ -43,6 +43,11 @@ public:
     {
     }
 
+    explicit PrivateName(DescriptionTag, StringImpl& description)
+        : m_uid(SymbolImpl::create(description))
+    {
+    }
+
     enum PrivateSymbolTag { PrivateSymbol };
     explicit PrivateName(PrivateSymbolTag, const String& description)
         : m_uid(PrivateSymbolImpl::create(*description.impl()))

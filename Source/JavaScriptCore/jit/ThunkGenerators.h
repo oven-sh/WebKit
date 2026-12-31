@@ -50,6 +50,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> popThunkStackPreservesAndHandleExceptionGe
 MacroAssemblerCodeRef<JITThunkPtrTag> throwExceptionFromCallGenerator(VM&);
 MacroAssemblerCodeRef<JITThunkPtrTag> throwExceptionFromCallSlowPathGenerator(VM&);
 MacroAssemblerCodeRef<JITThunkPtrTag> throwStackOverflowAtPrologueGenerator(VM&);
+MacroAssemblerCodeRef<JITThunkPtrTag> pollInPrologueGenerator(VM&);
 MacroAssemblerCodeRef<JITThunkPtrTag> throwOutOfMemoryErrorGenerator(VM&);
 
 MacroAssemblerCodeRef<JITThunkPtrTag> checkExceptionGenerator(VM&);
@@ -118,6 +119,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> minThunkGenerator(VM&);
 MacroAssemblerCodeRef<JITThunkPtrTag> objectIsThunkGenerator(VM&);
 MacroAssemblerCodeRef<JITThunkPtrTag> arrayPushThunkGenerator(VM&);
 MacroAssemblerCodeRef<JITThunkPtrTag> arrayPopThunkGenerator(VM&);
+MacroAssemblerCodeRef<JITThunkPtrTag> arrayPushThunkGeneratorWithThreads(VM&);
+MacroAssemblerCodeRef<JITThunkPtrTag> arrayPopThunkGeneratorWithThreads(VM&);
 
 } // namespace JSC
 #endif // ENABLE(JIT)

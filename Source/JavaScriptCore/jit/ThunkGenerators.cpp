@@ -26,6 +26,8 @@
 #include "config.h"
 #include "ThunkGenerators.h"
 
+#include "CompileForSize.h"
+#include "ElementAssembler.h"
 #include "JITOperations.h"
 #include "JITThunks.h"
 #include "JSBoundFunction.h"
@@ -240,6 +242,39 @@ MacroAssemblerCodeRef<JITThunkPtrTag> throwStackOverflowAtPrologueGenerator(VM& 
     return FINALIZE_THUNK(patchBuffer, JITThunkPtrTag, "throwStackOverflow"_s, "throwStackOverflow");
 }
 
+// See AssemblyHelpers::emitStackCheckAndPoll().
+COMPILE_FOR_SIZE MacroAssemblerCodeRef<JITThunkPtrTag> pollInPrologueGenerator(VM& vm)
+{
+    CCallHelpers jit;
+
+    jit.branchPtr(CCallHelpers::GreaterThan, CCallHelpers::AbsoluteAddress(vm.addressOfSoftStackLimit()), GPRInfo::regT1)
+        .linkThunk(CodeLocationLabel(vm.getCTIStub(CommonJITThunkID::ThrowStackOverflowAtPrologue).retaggedCode<NoPtrTag>()), &jit);
+
+    if (maxFrameExtentForSlowPathCall)
+        jit.addPtr(CCallHelpers::TrustedImm32(-static_cast<int32_t>(maxFrameExtentForSlowPathCall)), CCallHelpers::stackPointerRegister);
+    jit.store32(CCallHelpers::TrustedImm32(0), CCallHelpers::highWordFor(CallFrameSlot::argumentCountIncludingThis));
+    jit.emitGetFromCallFrameHeaderPtr(CallFrameSlot::codeBlock, GPRInfo::argumentGPR0);
+    jit.prepareCallOperation(vm);
+    jit.callOperation<OperationPtrTag>(operationPollInPrologue);
+    auto throws = jit.branchTestPtr(CCallHelpers::Zero, GPRInfo::returnValueGPR);
+    jit.move(GPRInfo::callFrameRegister, CCallHelpers::stackPointerRegister);
+    auto keepsFrame = jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::returnValueGPR2);
+    jit.emitFunctionEpilogue();
+    jit.untagReturnAddress();
+    keepsFrame.link(&jit);
+    jit.farJump(GPRInfo::returnValueGPR, JSEntryPtrTag);
+
+    throws.link(&jit);
+    jit.copyCalleeSavesToEntryFrameCalleeSavesBuffer(vm.topEntryFrame, GPRInfo::argumentGPR0);
+    jit.move(CCallHelpers::TrustedImmPtr(&vm), GPRInfo::argumentGPR0);
+    jit.prepareCallOperation(vm);
+    jit.callOperation<OperationPtrTag>(operationLookupExceptionHandlerFromCallerFrame);
+    jit.jumpToExceptionHandler(vm);
+
+    LinkBuffer patchBuffer(jit, GLOBAL_THUNK_ID, LinkBuffer::Profile::Thunk);
+    return FINALIZE_THUNK(patchBuffer, JITThunkPtrTag, "pollInPrologue"_s, "pollInPrologue");
+}
+
 MacroAssemblerCodeRef<JITThunkPtrTag> throwOutOfMemoryErrorGenerator(VM& vm)
 {
     CCallHelpers jit;
@@ -300,10 +335,19 @@ static MacroAssemblerCodeRef<JITThunkPtrTag> virtualThunkFor(VM& vm, CallMode mo
     // Now we know that we have a CodeBlock, and we're committed to making a fast call.
 
     auto isNative = jit.branchIfNotType(GPRInfo::regT0, FunctionExecutableType);
+    if (threadsEnabled())
+        jit.loadFence();
     jit.loadPtr(
         CCallHelpers::Address(GPRInfo::regT0, FunctionExecutable::offsetOfCodeBlockFor(kind)),
         GPRInfo::regT5);
     jit.storePtr(GPRInfo::regT5, CCallHelpers::calleeFrameCodeBlockBeforeTailCall());
+    // The executable's entry would do the same, behind one more indirect jump.
+    if (threadsUseJIT()) {
+        auto hasNoCodeBlock = jit.branchTestPtr(CCallHelpers::Zero, GPRInfo::regT5);
+        jit.move(GPRInfo::regT5, GPRInfo::regT0);
+        LLInt::emitJumpToCodeOfThread(jit, ArityCheckMode::MustCheckArity);
+        hasNoCodeBlock.link(&jit);
+    }
 
     // Make a tail call. This will return back to JIT code.
     auto dispatchLabel = jit.label();
@@ -1441,6 +1485,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> boundFunctionCallGenerator(VM& vm)
             GPRInfo::regT1, ExecutableBase::offsetOfJITCodeWithArityCheckFor(CodeSpecializationKind::CodeForCall)),
         GPRInfo::regT2);
     auto codeNotExists = jit.branchTestPtr(CCallHelpers::Zero, GPRInfo::regT2);
+    if (threadsEnabled())
+        jit.loadFence();
 
     auto isNative = jit.branchIfNotType(GPRInfo::regT1, FunctionExecutableType);
     jit.loadPtr(
@@ -1848,12 +1894,12 @@ MacroAssemblerCodeRef<JITThunkPtrTag> objectIsThunkGenerator(VM& vm)
     return jit.finalize(vm.jitStubs->ctiNativeTailCall(vm), "is");
 }
 
+static constexpr unsigned maxArgumentCountOfPushThunk = 8;
+
 // Covers the in-capacity case of JSArray::pushInline for a few arguments. Everything else, including a
 // store that needs a write barrier, falls back to arrayProtoFuncPush before anything is written.
 MacroAssemblerCodeRef<JITThunkPtrTag> arrayPushThunkGenerator(VM& vm)
 {
-    static constexpr unsigned maxArgumentCount = 8;
-
     SpecializedThunkJIT jit(vm);
     GPRReg arrayGPR = GPRInfo::regT0;
     GPRReg countGPR = GPRInfo::regT1;
@@ -1868,7 +1914,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> arrayPushThunkGenerator(VM& vm)
     jit.load32(CCallHelpers::lowWordFor(CallFrameSlot::argumentCountIncludingThis), countGPR);
     jit.sub32(CCallHelpers::TrustedImm32(1), countGPR);
     jit.appendFailure(jit.branchTest32(CCallHelpers::Zero, countGPR));
-    jit.appendFailure(jit.branch32(CCallHelpers::Above, countGPR, CCallHelpers::TrustedImm32(maxArgumentCount)));
+    jit.appendFailure(jit.branch32(CCallHelpers::Above, countGPR, CCallHelpers::TrustedImm32(maxArgumentCountOfPushThunk)));
 
     jit.loadCellArgument(SpecializedThunkJIT::ThisArgument, arrayGPR);
     jit.appendFailure(jit.branchIfNotType(arrayGPR, ArrayType));
@@ -1946,6 +1992,97 @@ MacroAssemblerCodeRef<JITThunkPtrTag> arrayPopThunkGenerator(VM& vm)
 
     return jit.finalize(vm.jitStubs->ctiNativeTailCall(vm), "pop");
 }
+
+BEGIN_COMPILE_FOR_SIZE
+
+// `emit` returns from the thunk, or gives the jumps by which it fails.
+static void switchOnShapeOfThisArray(SpecializedThunkJIT& jit, GPRReg arrayGPR, GPRReg scratchGPR, const ScopedLambda<CCallHelpers::JumpList(IndexingType)>& emit)
+{
+    jit.loadCellArgument(SpecializedThunkJIT::ThisArgument, arrayGPR);
+    CCallHelpers::JumpList failed = jit.branchIfNotType(arrayGPR, ArrayType);
+    jit.load8(CCallHelpers::Address(arrayGPR, JSCell::indexingTypeAndMiscOffset()), scratchGPR);
+    jit.and32(CCallHelpers::TrustedImm32(IndexingModeMask), scratchGPR);
+    for (IndexingType shape : { ContiguousShape, Int32Shape, DoubleShape }) {
+        auto hasOtherShape = jit.branch32(CCallHelpers::NotEqual, scratchGPR, CCallHelpers::TrustedImm32(IsArray | shape));
+        failed.append(emit(shape));
+        hasOtherShape.link(&jit);
+    }
+    failed.link(&jit);
+    jit.appendFailure(jit.jump());
+}
+
+MacroAssemblerCodeRef<JITThunkPtrTag> arrayPushThunkGeneratorWithThreads(VM& vm)
+{
+    SpecializedThunkJIT jit(vm);
+    GPRReg lengthGPR = GPRInfo::regT0;
+    GPRReg arrayGPR = GPRInfo::regT1;
+    GPRReg countGPR = GPRInfo::regT2;
+    GPRReg indexGPR = GPRInfo::regT3;
+    GPRReg valueGPR = GPRInfo::regT4;
+    GPRReg scratchGPR = GPRInfo::regT5;
+    FPRReg numberFPR = FPRInfo::fpRegT0;
+    CCallHelpers::BaseIndex argumentAt(GPRInfo::callFrameRegister, indexGPR, CCallHelpers::TimesEight, virtualRegisterForArgumentIncludingThis(1).offset() * static_cast<int>(sizeof(Register)));
+    auto unboxNumber = [&] {
+        jit.convertInt32ToDouble(valueGPR, numberFPR);
+        auto isInt32 = jit.branchIfInt32(valueGPR);
+        jit.unboxDoubleWithoutAssertions(valueGPR, valueGPR, numberFPR);
+        isInt32.link(&jit);
+    };
+
+    jit.load32(CCallHelpers::lowWordFor(CallFrameSlot::argumentCountIncludingThis), countGPR);
+    jit.appendFailure(jit.branchSub32(CCallHelpers::Zero, CCallHelpers::TrustedImm32(1), countGPR));
+    jit.appendFailure(jit.branch32(CCallHelpers::Above, countGPR, CCallHelpers::TrustedImm32(maxArgumentCountOfPushThunk)));
+    switchOnShapeOfThisArray(jit, arrayGPR, scratchGPR, [&](IndexingType shape) {
+        CCallHelpers::JumpList failed;
+        auto push = [&](ThreadsAccess::RunsBarrier runsBarrier) {
+            failed.append(ElementAssembler::pushSeveral(jit, shape, arrayGPR, countGPR, lengthGPR, indexGPR, valueGPR, scratchGPR, runsBarrier, [&] {
+                jit.loadValue(argumentAt, valueGPR);
+                if (shape == DoubleShape) {
+                    unboxNumber();
+                    jit.moveDoubleTo64(numberFPR, valueGPR);
+                }
+            }));
+            jit.returnInt32(lengthGPR);
+        };
+
+        CCallHelpers::Jump hasCell;
+        jit.move(CCallHelpers::TrustedImm32(0), indexGPR);
+        auto loop = jit.label();
+        jit.loadValue(argumentAt, valueGPR);
+        if (shape == ContiguousShape)
+            hasCell = jit.branchIfCell(valueGPR);
+        else
+            failed.append(shape == Int32Shape ? jit.branchIfNotInt32(valueGPR) : jit.branchIfNotNumber(valueGPR));
+        if (shape == DoubleShape) {
+            unboxNumber();
+            failed.append(jit.branchIfNaN(numberFPR));
+        }
+        jit.add32(CCallHelpers::TrustedImm32(1), indexGPR);
+        jit.branch32(CCallHelpers::Below, indexGPR, countGPR).linkTo(loop, &jit);
+        push(ThreadsAccess::RunsBarrier::No);
+        if (hasCell.isSet()) {
+            hasCell.link(&jit);
+            push(ThreadsAccess::RunsBarrier::Yes);
+        }
+        return failed;
+    });
+    return jit.finalize(vm.jitStubs->ctiNativeTailCall(vm), "push");
+}
+
+MacroAssemblerCodeRef<JITThunkPtrTag> arrayPopThunkGeneratorWithThreads(VM& vm)
+{
+    SpecializedThunkJIT jit(vm);
+    GPRReg valueGPR = GPRInfo::regT0;
+    GPRReg arrayGPR = GPRInfo::regT1;
+    switchOnShapeOfThisArray(jit, arrayGPR, valueGPR, [&](IndexingType shape) {
+        auto failed = ElementAssembler::pop(jit, shape, arrayGPR, valueGPR, GPRInfo::regT2, GPRInfo::regT3);
+        jit.returnJSValue(valueGPR);
+        return failed;
+    });
+    return jit.finalize(vm.jitStubs->ctiNativeTailCall(vm), "pop");
+}
+
+END_COMPILE_FOR_SIZE
 
 } // namespace JSC
 

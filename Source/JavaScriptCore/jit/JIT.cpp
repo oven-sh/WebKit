@@ -37,6 +37,7 @@
 #include "JITInlines.h"
 #include "JITOperations.h"
 #include "JITSizeStatistics.h"
+#include "JITThreads.h"
 #include "JITThunks.h"
 #include "JumpTable.h"
 #include "LLIntEntrypoint.h"
@@ -829,6 +830,13 @@ void JIT::emitConsistencyCheck()
 
 RefPtr<BaselineJITCode> JIT::compileAndLinkWithoutFinalizing(JITCompilationEffort effort)
 {
+    if (threadsEnabled()) [[unlikely]] {
+        for (const auto& instruction : m_unlinkedCodeBlock->instructions()) {
+            if (opcodeWithThreads(instruction->opcodeID()) == OpcodeWithThreads::Refused)
+                return nullptr;
+        }
+    }
+
     DFG::CapabilityLevel level = m_profiledCodeBlock->capabilityLevel();
     switch (level) {
     case DFG::CannotCompile:
@@ -1130,6 +1138,9 @@ RefPtr<BaselineJITCode> JIT::link(LinkBuffer& patchBuffer)
     jitCode->adoptMathICs(m_mathICs);
     jitCode->m_constantPool = WTF::move(m_constantPool);
     jitCode->m_isShareable = m_isShareable;
+    // These have counters and probes of the VM that compiles.
+    if (emitsSharedCode() && (m_compilation || Options::traceBaselineJITExecution() || Options::returnEarlyFromInfiniteLoopsForFuzzing())) [[unlikely]]
+        jitCode->m_isShareable = false;
     jitCode->m_pcToCodeOriginMap = WTF::move(pcToCodeOriginMap);
 
     if (JITInternal::verbose)

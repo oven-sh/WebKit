@@ -161,7 +161,7 @@ ALWAYS_INLINE std::optional<uint32_t> numberOfResultsOf(const Program& program, 
 TypeID naturalTypeFrom(TypeArena&, const NaturalType&);
 TypeID widestPrimitiveResultOf(Opcode);
 TypeID widestPrimitiveResultOf(TypeArena&, Opcode producer, uint32_t resultIndex);
-inline constexpr OpcodeSet recordsTypedByWhatIsProvenOfContents { Opcode::ResultAt, Opcode::CallInline, Opcode::CallBuiltin, Opcode::GetValueAtPlaceInMap, Opcode::GetMapValueByTag, Opcode::GetMapValueByStringTag };
+inline constexpr OpcodeSet recordsTypedByWhatIsProvenOfContents { Opcode::ResultAt, Opcode::CallInline, Opcode::CallBuiltin, Opcode::GetValueAtPlaceInMap, Opcode::GetMapValueByTag, Opcode::GetMapValueByStringTag, Opcode::GetSharedMapValueByStringRange };
 inline constexpr OpcodeSet readsTypedByWhatIsProvenOfInput { Opcode::ElemGet, Opcode::GetArrayElement, Opcode::GetContiguousIndex, Opcode::GetOwnContiguousIndex };
 
 constexpr UnknownSeed seedOfUnknownResultByRowOf(Opcode opcode)

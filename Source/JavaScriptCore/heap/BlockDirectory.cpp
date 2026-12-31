@@ -66,6 +66,11 @@ void BlockDirectory::setSubspace(Subspace* subspace)
 {
     m_attributes = subspace->attributes();
     m_subspace = subspace;
+#if BUSE(HARDENED_MALLOC)
+    JSC::Heap& heap = subspace->space().heap();
+    if (auto* shared = subspace->alignedMemoryAllocator() == heap.cagedAllocator.get() ? heap.cage().retiredMemoryOfGroup() : nullptr)
+        m_retiredBlocksOfKind = &shared->blocksOf(subspace->name(), m_cellSize);
+#endif
 }
 
 void BlockDirectory::releaseAndNoteIfStealable(unsigned index)
@@ -146,7 +151,7 @@ MarkedBlock::Handle* BlockDirectory::findBlockForAllocation(LocalAllocator& allo
 RetiredMemory& BlockDirectory::retiredBlocks()
 {
     markedSpace().heap().assertIsAccessHolder();
-    return m_retiredBlocks;
+    return *m_retiredBlocksOfKind;
 }
 
 void BlockDirectory::retire(void* blockSpace)
@@ -173,6 +178,8 @@ MarkedBlock::Handle* BlockDirectory::tryAllocateBlock(JSC::Heap& heap)
 #if BUSE(HARDENED_MALLOC)
         if (subspace()->alignedMemoryAllocator() == heap.cagedAllocator.get())
             blockSpace = retiredBlocks().tryTake(markedSpace());
+        if (blockSpace)
+            heap.cage().didTakeRetiredMemory(MarkedBlock::blockSize);
 #endif
         handle = MarkedBlock::tryCreate(heap, subspace()->alignedMemoryAllocator(), hasBlocks ? MarkedBlock::IsFirstInDirectory::No : MarkedBlock::IsFirstInDirectory::Yes, blockSpace);
 #if BUSE(HARDENED_MALLOC)
@@ -470,7 +477,8 @@ void BlockDirectory::shrink()
 {
     Locker locker { m_bitvectorLock.mutate() };
     for (size_t index = 0; index < m_blocks.size(); ++index) {
-        index = (stealableBits() & ~inUseBitsView()).findBit(index, true);
+        // What is dead in a block that has not been swept may have finalizers that have not run.
+        index = (stealableBits() & ~unsweptBitsView() & ~inUseBitsView()).findBit(index, true);
         if (index >= m_blocks.size())
             break;
 
@@ -478,7 +486,7 @@ void BlockDirectory::shrink()
             continue;
         assertInUse(index);
         // Recheck under the claim; see claimInUse().
-        if (!isStealable(index)) [[unlikely]] {
+        if (!isStealable(index) || isUnswept(index)) [[unlikely]] {
             releaseInUse(index);
             continue;
         }

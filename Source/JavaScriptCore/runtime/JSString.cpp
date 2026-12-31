@@ -30,6 +30,7 @@
 #include "JSGlobalObjectInlines.h"
 #include "JSObjectInlines.h"
 #include "JSStringVisitInlines.h"
+#include "RetainedStrings.h"
 #include "StringObject.h"
 #include "StrongInlines.h"
 #include "StructureCreateInlines.h"
@@ -136,8 +137,9 @@ StringView JSRopeString::LeafIterator::next()
         auto* rope = static_cast<const JSRopeString*>(string);
         if (rope->isSubstring())
             return StringView { rope->substringBase()->valueInternal().get() }.substring(rope->substringOffset(), rope->length());
+        auto fibers = rope->fibers();
         for (unsigned i = JSRopeString::s_maxInternalRopeLength; i--;) {
-            if (const JSString* fiber = rope->fiber(i))
+            if (const JSString* fiber = fibers[i])
                 m_pending.append(fiber);
         }
     }
@@ -171,8 +173,9 @@ bool JSString::equalWithoutResolvingRopes(JSString* other) const
             } else {
                 if (count + JSRopeString::s_maxInternalRopeLength > room)
                     return std::nullopt;
+                auto fibers = part->fibers();
                 for (unsigned i = JSRopeString::s_maxInternalRopeLength; i--;) {
-                    if (const JSString* fiber = part->fiber(i))
+                    if (const JSString* fiber = fibers[i])
                         pending[count++] = fiber;
                 }
                 continue;
@@ -250,7 +253,69 @@ DEFINE_VISIT_CHILDREN(JSString);
 template<typename CharacterType>
 void JSRopeString::resolveRopeInternalNoSubstring(std::span<CharacterType> buffer, uint8_t* stackLimit) const
 {
-    resolveToBuffer(fiber0(), fiber1(), fiber2(), buffer, stackLimit);
+    auto [fiber0, fiber1, fiber2] = fibers();
+    resolveToBuffer(fiber0, fiber1, fiber2, buffer, stackLimit);
+}
+
+// Threads that resolve one rope each do all of the work, and the first to be done wins.
+void JSRopeString::convertToNonRopeWithThreads(StringImpl* adoptedImpl) const
+{
+    // Another thread can be between is8Bit() and span8() of value().
+    if (adoptedImpl->isAtom() && !adoptedImpl->is8Bit() && is8Bit())
+        tryGetValueWithoutGC();
+
+    for (uintptr_t word = fiberConcurrently(); word & isRopeInPointer;) {
+        uintptr_t found = WTF::atomicCompareExchangeStrong(&m_fiber, word, std::bit_cast<uintptr_t>(adoptedImpl));
+        if (std::exchange(word, found) != found)
+            continue;
+        if (adoptedImpl->isAtom()) {
+            WTF::storeStoreFence();
+            const_cast<JSRopeString*>(this)->setPerCellBit(true);
+        }
+        notifyNeedsDestruction();
+        return;
+    }
+    Ref impl = adoptRef(*adoptedImpl);
+    if (impl->isAtom())
+        adoptAtomWithThreads(vm(), static_cast<AtomStringImpl&>(impl.get()));
+}
+
+void JSString::adoptAtomWithThreads(VM& vm, AtomStringImpl& atom) const
+{
+    SUPPRESS_UNCOUNTED_LOCAL StringImpl* impl = tryGetValueImpl();
+    // Another thread can be between is8Bit() and span8() of what value() gave it.
+    if (impl->is8Bit() != atom.is8Bit()) {
+        vm.retainedStrings().addAtomOfOtherWidth(this, atom);
+        return;
+    }
+    // There is one atom for a text, so whoever is faster stores the same.
+    uintptr_t word = std::bit_cast<uintptr_t>(impl);
+    if (impl != &atom && WTF::atomicCompareExchangeStrong(&m_fiber, word, std::bit_cast<uintptr_t>(static_cast<StringImpl*>(&atom))) == word) {
+        atom.ref();
+        vm.retainedStrings().addReplacedImpl(this, adoptRef(*impl));
+    }
+    WTF::storeStoreFence();
+    const_cast<JSString*>(this)->setPerCellBit(true);
+}
+
+AtomStringImpl* JSString::atomizeWithThreads(VM& vm, bool onlyIfExisting) const
+{
+    if (SUPPRESS_UNCOUNTED_LOCAL AtomStringImpl* atom = vm.retainedStrings().atomOfOtherWidth(this))
+        return atom;
+    SUPPRESS_UNCOUNTED_LOCAL StringImpl* impl = tryGetValueImpl();
+    // The lookup hashes it, unless it is empty.
+    bool isFirstUse = !impl->hasHash() && impl->length();
+    RefPtr atom = onlyIfExisting ? AtomStringImpl::lookUp(impl) : AtomStringImpl::add(impl);
+    if (!atom)
+        return nullptr;
+    if (impl->is8Bit() != atom->is8Bit() && isFirstUse) {
+        ASSERT(impl->hasHash());
+        return vm.retainedStrings().addAtomOfOtherWidthAtFirstUse(this, atom.releaseNonNull());
+    }
+    adoptAtomWithThreads(vm, *atom);
+    if (impl = tryGetValueImpl(); impl == atom.get()) [[likely]]
+        return static_cast<AtomStringImpl*>(impl);
+    return vm.retainedStrings().atomOfOtherWidth(this);
 }
 
 #if ENABLE(AOT)
@@ -271,8 +336,10 @@ static NEVER_INLINE RefPtr<StringImpl> tryMakeCharactersOfWideSubstring(AOT::Ins
 #endif
 
 // The characters of a substring that becomes flat. It is shorter than its base.
-static NEVER_INLINE Ref<StringImpl> makeCharactersOfSubstring(const JSRopeString& string, StringImpl& base, unsigned offset, unsigned length)
+template<bool withThreads>
+static NEVER_INLINE Ref<StringImpl> makeCharactersOfSubstringImpl(const JSRopeString& string, StringImpl& base, unsigned offset, unsigned length)
 {
+    assumeThreadsEnabledIs<withThreads>();
 #if ENABLE(AOT)
     // The end of a collection names stack frames by strings that are dead, and has already swept the cache of short parts.
     if (!base.is8Bit() && !string.vm().heap.worldIsStopped()) {
@@ -284,15 +351,27 @@ static NEVER_INLINE Ref<StringImpl> makeCharactersOfSubstring(const JSRopeString
 #else
     UNUSED_PARAM(string);
 #endif
+    // Threads that cut up one text would all be writing to its reference count. A longer copy would have to be reported to the heap.
+    if (threadsEnabled() && length <= (base.is8Bit() ? 256 : 128)) [[unlikely]] {
+        if (base.is8Bit())
+            return StringImpl::create(base.span8().subspan(offset, length));
+        // This is the last chance of a word to get the width of its atom. Longer strings of different widths are slow to compare.
+        constexpr unsigned maxLengthOfWord = 16;
+        auto characters = base.span16().subspan(offset, length);
+        return length <= maxLengthOfWord && WTF::charactersAreAllLatin1(characters) ? StringImpl::create8BitUnconditionally(characters) : StringImpl::create(characters);
+    }
     return StringImpl::createSubstringSharingImpl(base, offset, length);
 }
 
-GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToAtomString(JSGlobalObject* globalObject) const
+ALWAYS_INLINE GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToAtomStringImpl(JSGlobalObject* globalObject) const
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    auto convertToAtomString = [this](StringImpl* string) -> GCOwnedDataScope<AtomStringImpl*> {
+    auto convertToAtomString = [&](StringImpl* string) -> GCOwnedDataScope<AtomStringImpl*> {
+        // Another thread may have resolved it first.
+        if (threadsEnabled() && string && !string->isAtom()) [[unlikely]]
+            return { this, atomizeWithThreads(vm, false) };
         ASSERT(!string || string->isAtom());
         return { this, static_cast<AtomStringImpl*>(string) };
     };
@@ -336,7 +415,12 @@ GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToAtomString(JSGlobal
     convertToNonRope(RefPtr<StringImpl> { WTF::move(atomString) });
     // If we resolved a string that didn't previously exist, notify the heap that we've grown.
     vm.heap.reportExtraMemoryAllocated(this, sizeToReport);
-    return { this, static_cast<AtomStringImpl*>(valueInternal().get()) };
+    return convertToAtomString(valueInternal());
+}
+
+GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToAtomString(JSGlobalObject* globalObject) const
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(resolveRopeToAtomStringImpl, globalObject);
 }
 
 GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToExistingAtomString(JSGlobalObject* globalObject) const
@@ -355,6 +439,8 @@ GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToExistingAtomString(
             return WTF::move(newImpl);
         });
         RETURN_IF_EXCEPTION(scope, { });
+        if (threadsEnabled()) [[unlikely]]
+            return { this, atomizeWithThreads(vm, true) };
         return { this, existingAtomString.get() };
     }
 
@@ -391,10 +477,24 @@ static uint8_t* stackLimitOfCurrentThread(VM& vm)
     return static_cast<uint8_t*>(stack.contains(limit) ? limit : stack.recursionLimit());
 }
 
-template<bool reportAllocation, typename Function>
-const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobalObjectForOOM, NOESCAPE const Function& function) const
+// So that N threads do not make N copies of a long rope. No other lock is taken under this one.
+static NEVER_INLINE bool tryResolveRopeOnce(VM& vm, const JSRopeString& rope)
 {
-    ASSERT(isRope());
+    {
+        CellLocker locker { &rope };
+        if (!rope.isRope())
+            return true;
+        if (!rope.resolveRopeWithoutGC())
+            return false;
+    }
+    vm.heap.reportExtraMemoryAllocated(&rope, rope.getValueImpl()->sizeInBytes());
+    return true;
+}
+
+template<bool reportAllocation, typename Function>
+ALWAYS_INLINE const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobalObjectForOOM, NOESCAPE const Function& function) const
+{
+    ASSERT(wasRope());
 
     VM& vm = this->vm();
     if constexpr (validateDFGDoesGC)
@@ -402,7 +502,10 @@ const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JSGlobalObject* 
 
     if (isSubstring()) {
         ASSERT(!substringBase()->isRope());
-        convertToNonRope(function(makeCharactersOfSubstring(*this, *substringBase()->valueInternal().get(), substringOffset(), length())));
+        StringImpl& base = *substringBase()->valueInternal().get();
+        convertToNonRope(function(threadsEnabled()
+            ? makeCharactersOfSubstringImpl<true>(*this, base, substringOffset(), length())
+            : makeCharactersOfSubstringImpl<false>(*this, base, substringOffset(), length())));
         return valueInternal();
     }
 
@@ -413,6 +516,9 @@ const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JSGlobalObject* 
             return stackLimitOfCurrentThread(vm);
     };
 
+    if (reportAllocation && length() >= 64 * KB && threadsEnabled() && tryResolveRopeOnce(vm, *this)) [[unlikely]]
+        return valueInternal();
+
     if (is8Bit()) {
         std::span<Latin1Character> buffer;
         auto newImpl = StringImpl::tryCreateUninitialized(length(), buffer);
@@ -421,7 +527,7 @@ const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JSGlobalObject* 
             return nullStringImpl();
         }
 
-        size_t sizeToReport = newImpl->cost();
+        size_t sizeToReport = Heap::shouldReportExtraMemory(buffer.size_bytes()) ? newImpl->costForHolder() : 0;
         resolveRopeInternalNoSubstring(buffer, stackLimit());
         convertToNonRope(function(newImpl.releaseNonNull()));
         if constexpr (reportAllocation)
@@ -436,7 +542,7 @@ const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JSGlobalObject* 
         return nullStringImpl();
     }
 
-    size_t sizeToReport = newImpl->cost();
+    size_t sizeToReport = Heap::shouldReportExtraMemory(buffer.size_bytes()) ? newImpl->costForHolder() : 0;
     resolveRopeInternalNoSubstring(buffer, stackLimit());
     convertToNonRope(function(newImpl.releaseNonNull()));
     if constexpr (reportAllocation)
@@ -446,10 +552,12 @@ const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JSGlobalObject* 
 
 const RefPtr<StringImpl>& JSRopeString::resolveRope(JSGlobalObject* nullOrGlobalObjectForOOM) const
 {
-    constexpr bool reportAllocation = true;
-    return resolveRopeWithFunction<reportAllocation>(nullOrGlobalObjectForOOM, [](Ref<StringImpl>&& newImpl) {
-        return WTF::move(newImpl);
-    });
+    return *callWithCopyForThreads([](const JSRopeString* rope, JSGlobalObject* globalObject) ALWAYS_INLINE_LAMBDA {
+        constexpr bool reportAllocation = true;
+        return &rope->resolveRopeWithFunction<reportAllocation>(globalObject, [](Ref<StringImpl>&& newImpl) {
+            return WTF::move(newImpl);
+        });
+    }, this, nullOrGlobalObjectForOOM);
 }
 
 const RefPtr<StringImpl>& JSRopeString::resolveRopeWithoutGC() const
@@ -462,7 +570,7 @@ const RefPtr<StringImpl>& JSRopeString::resolveRopeWithoutGC() const
 
 void JSRopeString::outOfMemory(JSGlobalObject* nullOrGlobalObjectForOOM) const
 {
-    ASSERT(isRope());
+    ASSERT(wasRope());
     if (nullOrGlobalObjectForOOM) {
         VM& vm = nullOrGlobalObjectForOOM->vm();
         auto scope = DECLARE_THROW_SCOPE(vm);
@@ -544,8 +652,9 @@ JSString* NonLatin1SingleCharacterStringCache::make(VM& vm, GCDeferralContext* d
 
 void JSRopeString::iterRopeInternalNoSubstring(jsstring_iterator* iter) const
 {
-    for (size_t i = 0; i < s_maxInternalRopeLength && fiber(i) && !iter->stop; ++i) {
-        if (fiber(i)->isRope()) {
+    auto fibers = this->fibers();
+    for (size_t i = 0; i < s_maxInternalRopeLength && fibers[i] && !iter->stop; ++i) {
+        if (fibers[i]->isRope()) {
             iterRopeSlowCase(iter);
             return;
         }
@@ -553,8 +662,8 @@ void JSRopeString::iterRopeInternalNoSubstring(jsstring_iterator* iter) const
 
     size_t position = 0;
 
-    for (size_t i = 0; i < s_maxInternalRopeLength && fiber(i) && !iter->stop; ++i) {
-        const StringImpl& fiberString = *fiber(i)->valueInternal().get();
+    for (size_t i = 0; i < s_maxInternalRopeLength && fibers[i] && !iter->stop; ++i) {
+        const StringImpl& fiberString = *fibers[i]->valueInternal().get();
         unsigned length = fiberString.length();
         if (fiberString.is8Bit())
             StringImpl::iterCharacters(iter, position, fiberString.span8().data(), length);
@@ -568,7 +677,7 @@ void JSRopeString::iterRopeInternalNoSubstring(jsstring_iterator* iter) const
 
 void JSRopeString::iterRope(jsstring_iterator *iter) const
 {
-     ASSERT(isRope());
+     ASSERT(wasRope());
 
     if (isSubstring()) {
         ASSERT(!substringBase()->isRope());
@@ -593,11 +702,12 @@ void JSRopeString::iterRope(jsstring_iterator *iter) const
 
 void JSRopeString::iterRopeSlowCase(jsstring_iterator* iter) const
 {
+    auto fibers = this->fibers();
     size_t position = length(); // We will be working backwards over the rope.
     Vector<JSString*, 32, UnsafeVectorOverflow> workQueue; // These strings are kept alive by the parent rope, so using a Vector is OK.
 
-    for (size_t i = 0; i < s_maxInternalRopeLength && fiber(i); ++i)
-        workQueue.append(fiber(i));
+    for (size_t i = 0; i < s_maxInternalRopeLength && fibers[i]; ++i)
+        workQueue.append(fibers[i]);
 
     while (!workQueue.isEmpty() && !iter->stop) {
         JSString* currentFiber = workQueue.last();
@@ -618,8 +728,9 @@ void JSRopeString::iterRopeSlowCase(jsstring_iterator* iter) const
                     StringImpl::iterCharacters(iter, position, string->span16().data() + offset, length);
                 continue;
             }
-            for (size_t i = 0; i < s_maxInternalRopeLength && currentFiberAsRope->fiber(i) && !iter->stop; ++i)
-                workQueue.append(currentFiberAsRope->fiber(i));
+            auto innerFibers = currentFiberAsRope->fibers();
+            for (size_t i = 0; i < s_maxInternalRopeLength && innerFibers[i] && !iter->stop; ++i)
+                workQueue.append(innerFibers[i]);
             continue;
         }
 
@@ -637,6 +748,22 @@ void JSRopeString::iterRopeSlowCase(jsstring_iterator* iter) const
 
 #endif
 
+
+NEVER_INLINE AtomStringImpl& JSString::atomizeForIdentifier(JSGlobalObject* globalObject) const
+{
+    VM& vm = globalObject->vm();
+    if (threadsEnabled()) [[unlikely]]
+        return *atomizeWithThreads(vm, false);
+    if (vm.lastAtomizedIdentifierStringImpl.ptr() != valueInternal().get()) {
+        vm.lastAtomizedIdentifierStringImpl = *valueInternal().get();
+        vm.lastAtomizedIdentifierAtomStringImpl = AtomStringImpl::add(protect(valueInternal())).releaseNonNull();
+        // It is possible that AtomStringImpl::add converts existing valueInternal()'s StringImpl to AtomicStringImpl,
+        // thus we need to recheck atomicity status here.
+        if (!existingAtomOrNull())
+            swapToAtomString(vm, RefPtr { vm.lastAtomizedIdentifierAtomStringImpl.ptr() });
+    }
+    return vm.lastAtomizedIdentifierAtomStringImpl.get();
+}
 
 } // namespace JSC
 

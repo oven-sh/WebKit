@@ -93,6 +93,8 @@ bool AdaptiveStructureWatchpointAdaptor::add(CodeBlock* codeBlock, const ObjectP
     switch (key.kind()) {
     case PropertyCondition::Equivalence: {
         return collector.addAdaptiveInferredPropertyValueWatchpoint([&](AdaptiveInferredPropertyValueWatchpoint& watchpoint) {
+            SharedCellLocker threadLocker { key.object() };
+            key.object()->structure()->prepareToWatchTransitions();
             if (hasBeenInvalidated(key, collector.concurrency()))
                 return false;
 
@@ -103,6 +105,8 @@ bool AdaptiveStructureWatchpointAdaptor::add(CodeBlock* codeBlock, const ObjectP
     }
     default: {
         return collector.addAdaptiveStructureWatchpoint([&](AdaptiveStructureWatchpoint& watchpoint) {
+            SharedCellLocker threadLocker { key.object() };
+            key.object()->structure()->prepareToWatchTransitions();
             if (hasBeenInvalidated(key, collector.concurrency()))
                 return false;
 
@@ -118,18 +122,48 @@ bool AdaptiveStructureWatchpointAdaptor::add(CodeBlock* codeBlock, const ObjectP
 DesiredWatchpoints::DesiredWatchpoints() = default;
 DesiredWatchpoints::~DesiredWatchpoints() = default;
 
-void DesiredWatchpoints::addLazily(WatchpointSet& set)
+static CodeOrigin withoutCheckpoint(const CodeOrigin& origin)
 {
+    return CodeOrigin(BytecodeIndex(origin.bytecodeIndex().offset()), origin.inlineCallFrame());
+}
+
+bool DesiredWatchpoints::hasFoldAt(const CodeOrigin& origin) const
+{
+    return m_hasFoldAnywhere || m_originsOfFolds.contains(withoutCheckpoint(origin));
+}
+
+NEVER_INLINE void DesiredWatchpoints::didFold(const CodeOrigin* origin)
+{
+    ASSERT(!isTooLateToFold(origin));
+    if (origin)
+        m_originsOfFolds.add(withoutCheckpoint(*origin));
+    if (m_currentOrigin)
+        m_originsOfFolds.add(withoutCheckpoint((*m_currentOrigin)()));
+    m_hasFoldAnywhere |= !origin && !m_currentOrigin;
+}
+
+void DesiredWatchpoints::addLazily(WatchpointSet& set, NeedsPoint needsPoint)
+{
+    if (threadsEnabled() && needsPoint == NeedsPoint::Yes) [[unlikely]]
+        didFold();
     m_sets.addLazily(&set);
 }
 
-void DesiredWatchpoints::addLazily(InlineWatchpointSet& set)
+void DesiredWatchpoints::addLazily(InlineWatchpointSet& set, NeedsPoint needsPoint)
 {
+    if (threadsEnabled() && needsPoint == NeedsPoint::Yes) [[unlikely]]
+        didFold();
     m_inlineSets.addLazily(&set);
 }
 
 void DesiredWatchpoints::addLazily(Graph& graph, SymbolTable* symbolTable)
 {
+    // Only a closure that was loaded behind the point at the entry can have another instance of the scope.
+    if (threadsEnabled()) [[unlikely]] {
+        InlineCallFrame* frame = m_currentOrigin ? (*m_currentOrigin)().inlineCallFrame() : nullptr;
+        if (!m_currentOrigin || (frame && frame->isClosureCall))
+            didFold();
+    }
     graph.freezeStrong(symbolTable); // Keep this strongly.
     m_symbolTables.addLazily(symbolTable);
 }
@@ -147,11 +181,15 @@ void DesiredWatchpoints::addLazily(JSArrayBufferView* view)
 
 void DesiredWatchpoints::addLazily(const ObjectPropertyCondition& key)
 {
+    if (threadsEnabled()) [[unlikely]]
+        didFold();
     m_adaptiveStructureSets.addLazily(key);
 }
 
 void DesiredWatchpoints::addLazily(DesiredGlobalProperty&& property)
 {
+    if (threadsEnabled()) [[unlikely]]
+        didFold();
     m_globalProperties.addLazily(WTF::move(property));
 }
 
@@ -180,6 +218,11 @@ void DesiredWatchpoints::countWatchpoints(CodeBlock* codeBlock, CommonData* comm
 
 bool DesiredWatchpoints::reallyAdd(CodeBlock* codeBlock, CommonData* commonData)
 {
+    // Whoever changes one of these facts from now on finds the watchpoint.
+    EngineLocker locker { EngineLock::Watchpoints };
+    if (threadsEnabled() && !areStillValidOnMainThread(codeBlock->vm(), codeBlock))
+        return false;
+
     WatchpointCollector collector(*commonData);
     collector.materialize();
 
@@ -212,6 +255,7 @@ bool DesiredWatchpoints::reallyAdd(CodeBlock* codeBlock, CommonData* commonData)
 bool DesiredWatchpoints::areStillValidOnMainThread(VM& vm, CodeBlock* codeBlock)
 {
     for (auto [object, structure, offset, value] : m_loadedProperties) {
+        SharedCellLocker threadLocker { object };
         // If the structure changed, a structure check or a watchpoint covers the load.
         if (object->structure() != structure)
             continue;

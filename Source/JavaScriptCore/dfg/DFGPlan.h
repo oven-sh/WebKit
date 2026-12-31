@@ -51,6 +51,7 @@ namespace DFG {
 
 class ThreadData;
 class JITData;
+class SharedCode;
 
 #if ENABLE(DFG_JIT)
 
@@ -72,10 +73,23 @@ public:
     void cancel() final;
 
     bool isKnownToBeLiveAfterGC() final;
+    // With threads, the one that is to install the code may be blocked for long. So once it is ready, a collection keeps alive neither the cells
+    // that the code refers to weakly nor its structures, and cancels the plan if one of them has died. What the plan inlines stays alive, and so do
+    // the constants of its CodeBlock, until a collection after that. A function whose jobs each have objects of their own would be compiled for ever
+    // that way. So this happens to it once in each VM, and its later plans keep everything alive until they are installed.
+    bool refersWeakly() const { return m_mayReferWeakly && stage() == JITPlanStage::Ready; }
     bool isKnownToBeLiveDuringGC(AbstractSlotVisitor&) final;
     bool iterateCodeBlocksForGC(AbstractSlotVisitor&, NOESCAPE const Function<void(CodeBlock*)>&) final;
     bool checkLivenessAndVisitChildren(AbstractSlotVisitor&) final;
 
+
+    // Whether other threads may use the heap while the code runs. For how a cell is laid out, and what an operation assumes, ask threadsEnabled().
+    bool usesThreads() const { return m_usesThreads; }
+
+    void compileForAllVMs();
+    SharedCode* sharedCode() const { return m_sharedCode.get(); }
+    // Sets the CodeBlock's JITCode and JITData, for the FTL or for shared code.
+    void setCodeWithThreads(JSC::JITCode&);
 
     bool canTierUpAndOSREnter() const { return !m_tierUpAndOSREnterBytecodes.isEmpty(); }
 
@@ -119,8 +133,11 @@ private:
     Operands<std::optional<JSValue>> m_mustHandleValues;
     bool m_mustHandleValuesMayIncludeGarbage WTF_GUARDED_BY_LOCK(m_mustHandleValueCleaningLock) { true };
     Lock m_mustHandleValueCleaningLock;
+    std::unique_ptr<SharedCode> m_sharedCode;
 
     bool m_willTryToTierUp { false };
+    bool m_usesThreads { threadsEnabled() };
+    bool m_mayReferWeakly { threadsEnabled() };
 
     const BytecodeIndex m_osrEntryBytecodeIndex;
 

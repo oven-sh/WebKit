@@ -206,7 +206,8 @@
 - nanosecond
 - nanoseconds
 - nanosecondsDisplay
-- next
+- string: next
+  aliases: [nextOverriddenName]
 - now
 - numInlinedCalls
 - numInlinedGetByIds
@@ -521,7 +522,8 @@
 - private
 - protected
 - public
-- return
+- string: return
+  aliases: [returnOverriddenName]
 - static
 - super
 - switch
@@ -809,11 +811,21 @@
 - ReferenceError
 - enqueueJob
 - resizeAsyncFunctionGenerator
+- appendToDisposableStack
+- tryClaimDisposableStack
+- withThreadsOrElse
+- arrayIteratorNextUnderLock
+- tryAdvanceArrayIterator
+- claimGenerator
+- releaseGenerator
+- beginHold
+- endHold
 
 # JavaScriptCore: builtin function names
 - addDisposableResource
 - apply
 - arrayIteratorNextHelper
+- arrayIteratorNextWithThreads
 - at
 - builtinMapIterable
 - builtinSetIterable
@@ -872,6 +884,11 @@
 - wrappedIterator
 - zip
 - zipKeyed
+- generatorNextWithThreads
+- generatorReturnWithThreads
+- generatorStepWithThreads
+- hold
+- iteratorHelperNextWithThreads
 
 # JavaScriptCore: builtin overridden names
 - string: "[Symbol.asyncDispose]"

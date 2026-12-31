@@ -40,6 +40,7 @@
 #include "DFGLivenessAnalysisPhase.h"
 #include "DFGOSRAvailabilityAnalysisPhase.h"
 #include "DFGPhase.h"
+#include "DFGSharedElements.h"
 #include "JSCInlines.h"
 #include <wtf/HashSet.h>
 #include <wtf/ListDump.h>
@@ -118,6 +119,13 @@ public:
     }
 
 private:
+    bool isWatchingProtocolFor(Node* spread)
+    {
+        auto originOfFold = [spread] { return spread->origin.semantic; };
+        DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
+        return m_graph.isWatchingAllArrayIteratorProtocolWatchpointsForAllocation(spread->child1().node());
+    }
+
     // Just finds nodes that we know how to work with.
     void identifyCandidates()
     {
@@ -137,7 +145,7 @@ private:
                         if (node->child1().useKind() == ArrayUse) {
                             if ((node->child1()->op() == CreateRest || node->child1()->op() == NewArrayBuffer)
                                 && m_candidates.contains(node->child1().node())
-                                && m_graph.isWatchingAllArrayIteratorProtocolWatchpointsForAllocation(node->child1().node()))
+                                && isWatchingProtocolFor(node))
                                 m_candidates.add(node, AvailabilityMap { });
                         }
                     }
@@ -279,6 +287,8 @@ private:
         };
         
         auto escapeBasedOnArrayMode = [&] (ArrayMode mode, Edge edge, Node* source) {
+            auto originOfFold = [source] { return source->origin.semantic; };
+            DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
             switch (mode.type()) {
             case Array::DirectArguments: {
                 if (edge->op() != CreateDirectArguments) {
@@ -378,6 +388,15 @@ private:
                     escape(m_graph.varArgChild(node, 2), node);
                     break;
 
+                case AccessSharedElements:
+                    if (SharedElementAccess::of(node).kind != SharedElementAccess::Kind::Get || m_graph.hasExitSite(node, NegativeIndex))
+                        escape(node->child1(), node);
+                    else
+                        escapeBasedOnArrayMode(node->formerArrayMode(), node->child1(), node);
+                    escape(node->child2(), node);
+                    escape(node->child3(), node);
+                    break;
+
                 case GetArrayLength:
                     escape(node->child2(), node);
                     // Computing the length of a NewArrayWithSpread can require some additions.
@@ -403,7 +422,7 @@ private:
                                 && child->child1().useKind() == ArrayUse
                                 && (child->child1()->op() == CreateRest || child->child1()->op() == NewArrayBuffer)
                                 && isWatchingHavingABadTimeWatchpoint
-                                && m_graph.isWatchingAllArrayIteratorProtocolWatchpointsForAllocation(child->child1().node());
+                                && isWatchingProtocolFor(child.node());
                         } else
                             dontEscape = false;
 
@@ -425,7 +444,7 @@ private:
                     // supported PutById/Offset we would have to be more careful.
                     bool isOK = node->child1().useKind() == ArrayUse
                         && (node->child1()->op() == CreateRest || node->child1()->op() == NewArrayBuffer)
-                        && m_graph.isWatchingAllArrayIteratorProtocolWatchpointsForAllocation(node->child1().node());
+                        && isWatchingProtocolFor(node);
                     if (!isOK)
                         escape(node->child1(), node);
                     break;
@@ -480,6 +499,7 @@ private:
                 case PutHint:
                     break;
                     
+                case GetValidatedButterfly:
                 case GetButterfly:
                     // This barely works. The danger is that the GetButterfly is used by something that
                     // does something escaping to a candidate. Fortunately, the only butterfly-using ops
@@ -493,6 +513,8 @@ private:
                 case FilterCallLinkStatus:
                 case FilterInByStatus:
                 case FilterDeleteByStatus:
+                case RetestStructure:
+                case ExpectAccess:
                 case FilterCheckPrivateBrandStatus:
                 case FilterSetPrivateBrandStatus:
                     break;
@@ -965,6 +987,7 @@ private:
                     break;
                 }
 
+                case AccessSharedElements:
                 case GetByVal: {
                     // FIXME: For ClonedArguments, we would have already done a separate bounds check.
                     // This code will cause us to have two bounds checks - the original one that we
@@ -973,7 +996,7 @@ private:
                     // second bounds check, but still - that's just silly.
                     // https://bugs.webkit.org/show_bug.cgi?id=143076
                     
-                    Node* candidate = m_graph.varArgChild(node, 0).node();
+                    Node* candidate = m_graph.child(node, 0).node();
                     if (!isEliminatedAllocation(candidate))
                         break;
 
@@ -982,8 +1005,8 @@ private:
                         numberOfArgumentsToSkip = candidate->numberOfArgumentsToSkip();
                     
                     Node* result = nullptr;
-                    if (m_graph.varArgChild(node, 1)->isInt32Constant()) {
-                        unsigned index = m_graph.varArgChild(node, 1)->asUInt32();
+                    if (m_graph.child(node, 1)->isInt32Constant()) {
+                        unsigned index = m_graph.child(node, 1)->asUInt32();
                         InlineCallFrame* inlineCallFrame = candidate->origin.semantic.inlineCallFrame();
                         index += numberOfArgumentsToSkip;
                         
@@ -994,6 +1017,9 @@ private:
                             safeToGetStack &=
                                 index < static_cast<unsigned>(codeBlock()->numParameters()) - 1;
                         }
+                        // The check of the bounds would exit for each missing argument.
+                        if (node->op() == AccessSharedElements && (!inlineCallFrame || inlineCallFrame->isVarargs()))
+                            safeToGetStack = false;
                         if (safeToGetStack) {
                             StackAccessData* data;
                             VirtualRegister arg = virtualRegisterForArgumentIncludingThis(index + 1);
@@ -1005,7 +1031,7 @@ private:
                             if (!inlineCallFrame || inlineCallFrame->isVarargs()) {
                                 check = insertionSet.insertNode(
                                     nodeIndex, SpecNone, CheckInBounds, node->origin,
-                                    m_graph.varArgChild(node, 1), Edge(getArrayLength(candidate), Int32Use));
+                                    m_graph.child(node, 1), Edge(getArrayLength(candidate), Int32Use));
                             }
                             
                             result = insertionSet.insertNode(
@@ -1015,13 +1041,13 @@ private:
                     
                     if (!result) {
                         NodeType op;
-                        if (node->arrayMode().isInBounds())
+                        if ((node->op() == GetByVal ? node->arrayMode() : node->formerArrayMode()).isInBounds())
                             op = GetMyArgumentByVal;
                         else
                             op = GetMyArgumentByValOutOfBounds;
                         result = insertionSet.insertNode(
                             nodeIndex, node->prediction(), op, node->origin, OpInfo(numberOfArgumentsToSkip),
-                            m_graph.varArgChild(node, 0), m_graph.varArgChild(node, 1));
+                            m_graph.child(node, 0), m_graph.child(node, 1));
                     }
 
                     // Need to do this because we may have a data format conversion here.
@@ -1473,12 +1499,15 @@ private:
 
                 case CheckArrayOrEmpty:
                 case CheckArray:
+                case GetValidatedButterfly:
                 case GetButterfly:
                 case FilterGetByStatus:
                 case FilterPutByStatus:
                 case FilterCallLinkStatus:
                 case FilterInByStatus:
                 case FilterDeleteByStatus:
+                case RetestStructure:
+                case ExpectAccess:
                 case FilterCheckPrivateBrandStatus:
                 case FilterSetPrivateBrandStatus: {
                     if (!isEliminatedAllocation(node->child1().node()))

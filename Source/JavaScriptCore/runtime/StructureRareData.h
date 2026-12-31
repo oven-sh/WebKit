@@ -91,7 +91,12 @@ public:
     void clearCachedSpecialProperty(CachedSpecialPropertyKey);
 
     TriState cachedHasDefaultToPrimitiveFastAndNonObservable() const { return static_cast<TriState>(m_cachedHasDefaultToPrimitiveFastAndNonObservable); }
-    void setCachedHasDefaultToPrimitiveFastAndNonObservable(TriState mode) { m_cachedHasDefaultToPrimitiveFastAndNonObservable = static_cast<unsigned>(mode); }
+    void setCachedHasDefaultToPrimitiveFastAndNonObservable(TriState mode)
+    {
+        // Another thread may clear what this is derived from at any time.
+        if (!threadsEnabled()) [[likely]]
+            m_cachedHasDefaultToPrimitiveFastAndNonObservable = static_cast<unsigned>(mode);
+    }
 
     JSPropertyNameEnumerator* cachedPropertyNameEnumerator() const;
     uintptr_t cachedPropertyNameEnumeratorAndFlag() const;

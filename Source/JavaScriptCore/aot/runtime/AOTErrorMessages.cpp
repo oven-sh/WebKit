@@ -11,6 +11,7 @@
 #include "AOTBuiltinTable.h"
 #include "AOTCallSiteCache.h"
 #include "AOTCompiledFrame.h"
+#include "AOTDiagnostics.h"
 #include "AOTFunctionNames.h"
 #include "AOTImage.h"
 #include "AOTModuleHost.h"
@@ -494,14 +495,35 @@ String memberOfLockedBuiltin(BuiltinID holder, UniquedStringImpl* key)
     return holder == Builtins::GlobalThis ? shown.toString() : makeString(text, '.', shown);
 }
 
+static String hintOnLockedMember(VM& vm, BuiltinID holder, UniquedStringImpl* key)
+{
+    const BuiltinTable& table = BuiltinTable::singleton();
+    BuiltinName name = table.nameOf(vm, key);
+    if (!name || !table.isGlobalOfThreads(table.findOwnMember(holder, name)))
+        return { };
+    const Image* image = Image::current();
+    bool isTestRun = image && hasFlag(image->header().options.admitted(), AdmittedCode::ReplacedBuiltins);
+    return makeString(". "_s, StringView(key), hintOnGlobalOfThreads, isTestRun ? hintOnThreadsOfTestRun : ""_s);
+}
+
+String hintOnLockedGlobal(VM& vm, UniquedStringImpl* key)
+{
+    return hintOnLockedMember(vm, Builtins::GlobalThis, key);
+}
+
+static String refusalInExecutable(ASCIILiteral change, const String& property, const String& hint = { })
+{
+    return withAOTErrorNote(makeString(change, property, " because built-in objects are read-only in a compiled executable"_s, hint));
+}
+
 String deletionFromLockedBuiltinMessage(const String& property)
 {
-    return withAOTErrorNote(makeString("Cannot delete "_s, property, " because built-in objects are read-only in a compiled executable"_s));
+    return refusalInExecutable("Cannot delete "_s, property);
 }
 
 String assignmentToLockedBuiltinMessage(const String& property)
 {
-    return withAOTErrorNote(makeString("Cannot assign to "_s, property, " because built-in objects are read-only in a compiled executable"_s));
+    return refusalInExecutable("Cannot assign to "_s, property);
 }
 
 String changeThatCompiledCodeRulesOutMessage(ASCIILiteral change)
@@ -621,14 +643,14 @@ String assignmentToLockedBuiltinMessage(VM& vm, BuiltinID holder, UniquedStringI
     bool isOpenWhereBuildSeesWrite = found ? table.at(found).mutability == BuiltinMutability::ConstantUnlessWritten : isNewName && table.canonicalID(holder) != Builtins::ObjectPrototype && table.canTakeNameInTestRuns(holder, name);
     if (isOpenWhereBuildSeesWrite)
         return assignmentThatBuildDidNotSeeMessage(memberOfLockedBuiltin(holder, key));
-    return assignmentToLockedBuiltinMessage(memberOfLockedBuiltin(holder, key));
+    return refusalInExecutable("Cannot assign to "_s, memberOfLockedBuiltin(holder, key), hintOnLockedMember(vm, holder, key));
 }
 
 String deletionFromLockedBuiltinMessage(VM& vm, BuiltinID holder, UniquedStringImpl* key, LockedIn lockedIn)
 {
     if (lockedIn == LockedIn::TestRun)
         return refusalInTestRun(vm, "Cannot delete "_s, holder, key);
-    return deletionFromLockedBuiltinMessage(memberOfLockedBuiltin(holder, key));
+    return refusalInExecutable("Cannot delete "_s, memberOfLockedBuiltin(holder, key), hintOnLockedMember(vm, holder, key));
 }
 
 String assignmentToFoldedMemberMessage(const String& property, LockedIn lockedIn)

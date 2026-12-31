@@ -255,7 +255,7 @@ void AssemblyHelpers::jitAssertCodeBlockMatchesCurrentCalleeCodeBlockOnCallFrame
 {
     if (!Options::useJITAsserts())
         return;
-    if (block.codeType() != FunctionCode)
+    if (block.codeType() != FunctionCode || threadsEnabled())
         return;
     auto kind = block.isConstructor() ? CodeSpecializationKind::CodeForConstruct : CodeSpecializationKind::CodeForCall;
     JIT_COMMENT(*this, "jitAssertCodeBlockMatchesCurrentCalleeCodeBlockOnCallFrame with code block type: ", kind, " | ", scratchGPR, " = callFrame->callee->executableOrRareData");
@@ -413,6 +413,16 @@ AssemblyHelpers::Jump AssemblyHelpers::emitExceptionCheck(VM& vm, ExceptionCheck
 AssemblyHelpers::Jump AssemblyHelpers::emitNonPatchableExceptionCheck(VM& vm, GPRReg exceptionReg)
 {
     return emitExceptionCheck(vm, NormalExceptionCheck, NormalJumpWidth, exceptionReg);
+}
+
+void AssemblyHelpers::emitTagNewObject(GPRReg object, GPRReg scratch)
+{
+    if (!threadsUseJIT())
+        return;
+    loadCurrentVM(scratch);
+    load32(Address(scratch, offsetOfTagAtBirth), scratch);
+    xor32(Address(object, JSCell::indexingTypeAndMiscOffset()), scratch);
+    store32(scratch, Address(object, JSCell::indexingTypeAndMiscOffset()));
 }
 
 void AssemblyHelpers::emitStoreStructureWithTypeInfo(AssemblyHelpers& jit, TrustedImmPtr structure, RegisterID dest)
@@ -796,12 +806,12 @@ AssemblyHelpers::JumpList AssemblyHelpers::hasMegamorphicProperty(VM& vm, GPRReg
     return slowCases;
 }
 
-AssemblyHelpers::JumpList AssemblyHelpers::loadCacheableIdentifierImpl(GPRReg propertyGPR, GPRReg destGPR, bool propertyIsString, bool propertyIsSymbol, bool canBeRope)
+AssemblyHelpers::JumpList AssemblyHelpers::loadCacheableIdentifierImpl(GPRReg propertyGPR, GPRReg destGPR, bool propertyIsString, bool propertyIsSymbol, bool canBeRope, bool withThreads)
 {
     JumpList slowCases;
     if (propertyIsString) {
         loadPtr(Address(propertyGPR, JSString::offsetOfValue()), destGPR);
-        slowCases.append(branchIfNotAtomStringImpl(propertyGPR, destGPR, canBeRope));
+        slowCases.append(branchIfNotAtomStringImpl(propertyGPR, destGPR, canBeRope, withThreads));
     } else if (propertyIsSymbol)
         loadPtr(Address(propertyGPR, Symbol::offsetOfSymbolImpl()), destGPR);
     else {
@@ -813,7 +823,7 @@ AssemblyHelpers::JumpList AssemblyHelpers::loadCacheableIdentifierImpl(GPRReg pr
 
         isString.link(this);
         loadPtr(Address(propertyGPR, JSString::offsetOfValue()), destGPR);
-        slowCases.append(branchIfNotAtomStringImpl(propertyGPR, destGPR, canBeRope));
+        slowCases.append(branchIfNotAtomStringImpl(propertyGPR, destGPR, canBeRope, withThreads));
 
         done.link(this);
     }
@@ -834,6 +844,20 @@ void AssemblyHelpers::emitLoadStructure(RegisterID source, RegisterID dest)
 {
     load32(MacroAssembler::Address(source, JSCell::structureIDOffset()), dest);
     emitNonNullDecodeZeroExtendedStructureID(dest, dest);
+}
+
+auto AssemblyHelpers::emitLoadStructureOrBranchIfLocked(RegisterID cell, RegisterID dest, RegisterID scratch) -> Jump
+{
+    static_assert(!JSCell::structureIDOffset() && ThreadLocks::offsetOfWordInCell == sizeof(StructureID));
+    // Behind the load that may have given the new value.
+    if constexpr (hasWeakMemoryOrder)
+        loadFence();
+    load64(Address(cell), dest);
+    urshift64(dest, TrustedImm32(32), scratch);
+    Jump isLocked = branchTest32(NonZero, scratch, TrustedImm32(ThreadLocks::heldBit));
+    zeroExtend32ToWord(dest, dest);
+    emitNonNullDecodeZeroExtendedStructureID(dest, dest);
+    return isLocked;
 }
 
 void AssemblyHelpers::emitLoadPrototype(GPRReg objectGPR, GPRReg resultGPR, JumpList& slowPath)
@@ -947,21 +971,43 @@ void AssemblyHelpers::emitRandomThunk(GPRReg scratch0, GPRReg scratch1, GPRReg s
     emitLoadStructure(scratch3, scratch3);
     loadPtr(Address(scratch3, Structure::realmOffset()), scratch3);
     // Now, scratch3 holds JSGlobalObject*.
+    emitRandomThunk(Address(scratch3, JSGlobalObject::weakRandomOffset()), scratch0, scratch1, scratch2, result);
+}
 
+void AssemblyHelpers::emitRandomThunk(Address weakRandom, GPRReg scratch0, GPRReg scratch1, GPRReg scratch2, FPRReg result)
+{
     auto loadFromHigh = [&](GPRReg high) {
-        load64(Address(scratch3, JSGlobalObject::weakRandomOffset() + WeakRandom::highOffset()), high);
+        load64(weakRandom.withOffset(WeakRandom::highOffset()), high);
     };
     auto storeToHigh = [&](GPRReg high) {
-        store64(high, Address(scratch3, JSGlobalObject::weakRandomOffset() + WeakRandom::highOffset()));
+        store64(high, weakRandom.withOffset(WeakRandom::highOffset()));
     };
     auto loadFromLow = [&](GPRReg low) {
-        load64(Address(scratch3, JSGlobalObject::weakRandomOffset() + WeakRandom::lowOffset()), low);
+        load64(weakRandom.withOffset(WeakRandom::lowOffset()), low);
     };
     auto storeToLow = [&](GPRReg low) {
-        store64(low, Address(scratch3, JSGlobalObject::weakRandomOffset() + WeakRandom::lowOffset()));
+        store64(low, weakRandom.withOffset(WeakRandom::lowOffset()));
     };
 
     emitRandomThunkImpl(*this, scratch0, scratch1, scratch2, result, loadFromHigh, storeToHigh, loadFromLow, storeToLow);
+}
+
+bool AssemblyHelpers::emitLoadAllocator(LocalAllocator* allocator, GPRReg dest)
+{
+    if (emitsSharedCode() && !isRelativeToVM(allocator)) [[unlikely]] {
+        const void* field = m_vmOfSharedCode->clientHeap.fieldFor(allocator);
+        if (Subspace* subspace = allocator->directory().subspace(); subspace->kind() == SubspaceKind::CompleteSubspace)
+            field = &static_cast<CompleteSubspace*>(subspace)->allocatorsForSizeSteps()[MarkedSpace::sizeClassToIndex(allocator->cellSize())];
+        if (isRelativeToVM(field)) {
+            loadCurrentVM(dest);
+            int32_t offset = VMRelativeAddress::of(*m_vmOfSharedCode, field)->offset;
+            loadPtr(Address(dest, offset), dest);
+            return true;
+        }
+        SharedCodeScope::keepToOneVM();
+    }
+    move(TrustedImmPtr(allocator), dest);
+    return false;
 }
 
 void AssemblyHelpers::emitAllocateWithNonNullAllocator(GPRReg resultGPR, const JITAllocator& allocator, GPRReg allocatorGPR, GPRReg scratchGPR, JumpList& slowPath, SlowAllocationResult slowAllocationResult)
@@ -980,8 +1026,9 @@ void AssemblyHelpers::emitAllocateWithNonNullAllocator(GPRReg resultGPR, const J
     Jump zeroPath;
     Jump done;
 
-    if (allocator.isConstant())
-        move(TrustedImmPtr(allocator.allocator().localAllocator()), allocatorGPR);
+    Jump noAllocator;
+    if (allocator.isConstant() && emitLoadAllocator(allocator.allocator().localAllocator(), allocatorGPR))
+        noAllocator = branchTestPtr(Zero, allocatorGPR);
 
 #if CPU(ARM64)
     auto dataTempRegister = getCachedDataTempRegisterIDAndInvalidate();
@@ -1079,12 +1126,15 @@ void AssemblyHelpers::emitAllocateWithNonNullAllocator(GPRReg resultGPR, const J
     jump(bumpLabel);
 #endif
 
+    JumpList failures { zeroPath };
+    if (noAllocator.isSet())
+        failures.append(noAllocator);
     if (slowAllocationResult == SlowAllocationResult::ClearToNull) {
-        zeroPath.link(this);
+        failures.link(this);
         move(TrustedImm32(0), resultGPR);
         slowPath.append(jump());
     } else
-        slowPath.append(zeroPath);
+        slowPath.append(failures);
 
     done.link(this);
 }
@@ -1219,6 +1269,17 @@ void AssemblyHelpers::emitAllocate(GPRReg resultGPR, const JITAllocator& allocat
     }
 
     emitAllocateWithNonNullAllocator(resultGPR, allocator, allocatorGPR, scratchGPR, slowPath, slowAllocationResult);
+}
+
+void AssemblyHelpers::emitLoadAllocatorOfFinalObject(VM& vm, GPRReg structureGPR, GPRReg allocatorGPR, GPRReg scratchGPR)
+{
+    static_assert(sizeof(JSObjectWithButterfly) + JSFinalObject::maxInlineCapacity * sizeof(EncodedJSValue) <= MarkedSpace::largeCutoff);
+    static_assert(MarkedSpace::sizeStep == 2 * sizeof(EncodedJSValue));
+    load8(Address(structureGPR, Structure::inlineCapacityOffset()), allocatorGPR);
+    addPtr(TrustedImm32((sizeof(JSObjectWithButterfly) + MarkedSpace::sizeStep - 1) / sizeof(EncodedJSValue)), allocatorGPR);
+    urshiftPtr(TrustedImm32(1), allocatorGPR);
+    move(TrustedImmPtr(subspaceFor<JSFinalObject>(vm)->allocatorsForSizeSteps().data()), scratchGPR);
+    loadPtr(BaseIndex(scratchGPR, allocatorGPR, ScalePtr), allocatorGPR);
 }
 
 void AssemblyHelpers::emitAllocateVariableSized(GPRReg resultGPR, const JITAllocator& allocator, Address subspaceAllocatorsBase, GPRReg allocationSize, GPRReg scratchGPR1, GPRReg scratchGPR2, JumpList& slowPath, SlowAllocationResult slowAllocationResult)
@@ -1372,6 +1433,18 @@ void AssemblyHelpers::restoreCalleeSavesFromVMEntryFrameCalleeSavesBufferImpl(GP
     UNUSED_PARAM(skipList);
 #endif // NUMBER_OF_CALLEE_SAVES_REGISTERS > 0
 }
+
+#if ENABLE(JIT)
+void AssemblyHelpers::emitStackCheckAndPoll(VM& vm, unsigned frameSize, CodePtr<JSEntryPtrTag>& behindPoll)
+{
+    addPtr(TrustedImm32(-frameSize), GPRInfo::callFrameRegister, GPRInfo::regT1);
+    branchPtr(Above, AbsoluteAddress(vm.traps().addressOfTrapAwareSoftStackLimit()), GPRInfo::regT1)
+        .linkThunk(CodeLocationLabel(vm.getCTIStub(pollInPrologueGenerator).retaggedCode<NoPtrTag>()), this);
+    addLinkTask([&behindPoll, behind = label()](LinkBuffer& linkBuffer) {
+        behindPoll = linkBuffer.locationOf<JSEntryPtrTag>(behind);
+    });
+}
+#endif
 
 void AssemblyHelpers::emitVirtualCall(VM& vm, CallLinkInfo* info)
 {
@@ -1949,6 +2022,10 @@ void AssemblyHelpers::getArityPadding(VM& vm, unsigned numberOfParameters, GPRRe
 
 AssemblyHelpers::JumpList AssemblyHelpers::loadTypedArrayBufferWrapper(GPRReg baseGPR, GPRReg resultGPR)
 {
+    // Another thread may be replacing the weak handle.
+    if (threadsEnabled()) [[unlikely]]
+        return jump();
+
     JumpList slowCases;
 
     slowCases.append(branchTest8(Zero, Address(baseGPR, JSArrayBufferView::offsetOfMode()), TrustedImm32(isWastefulTypedArrayMode)));

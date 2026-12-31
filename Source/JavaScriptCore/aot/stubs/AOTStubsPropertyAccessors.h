@@ -15,6 +15,19 @@ void callGetterAndReturn(StubAssembler&, GPRReg receiver, GPRReg getterSetter, J
 void countSlowPathRead(StubAssembler&);
 void callGetterFunctionAndReturn(StubAssembler&, GPRReg receiver, GPRReg getter, JumpList& cannot);
 void callSetterAndReturn(StubAssembler&, GPRReg receiver, GPRReg value, GPRReg getterSetter, JumpList& cannot);
+
+struct ClosureAdditionRegisters {
+    GPRReg closure;
+    GPRReg name;
+    GPRReg value;
+    GPRReg addition;
+    GPRReg storage;
+    GPRReg allocator;
+    GPRReg scratch;
+    FPRReg pair;
+};
+void addFirstPropertyOfClosureAndReturn(StubAssembler&, const ClosureAdditionRegisters&, SlotOrigin, JumpList& cannot);
+void returnCachedNameOfFunction(StubAssembler&, GPRReg number, GPRReg cached, GPRReg scratch, JumpList& isNotCached);
 void callCustomGetterAndReturn(StubAssembler&, GPRReg receiver, GPRReg accessorIndex, GPRReg uid, std::optional<GPRReg> keyCell);
 void callCustomSetterAndReturn(StubAssembler&, GPRReg receiver, GPRReg value, GPRReg accessorIndex, GPRReg uid, std::optional<GPRReg> keyCell);
 

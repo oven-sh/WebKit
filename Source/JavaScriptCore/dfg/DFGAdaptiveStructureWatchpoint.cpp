@@ -29,6 +29,7 @@
 #if ENABLE(DFG_JIT)
 
 #include "CodeBlockInlines.h"
+#include "CodeInvalidation.h"
 #include "JSCellInlines.h"
 
 namespace JSC::DFG {
@@ -60,7 +61,7 @@ void AdaptiveStructureWatchpoint::install(VM&)
 {
     RELEASE_ASSERT(m_key.isWatchable(PropertyCondition::MakeNoChanges));
     
-    m_key.object()->structure()->addTransitionWatchpoint(this);
+    Structure::ofObjectInTransition(m_key.object())->addTransitionWatchpoint(this);
 }
 
 void AdaptiveStructureWatchpoint::fireInternal(VM& vm, const FireDetail& detail)
@@ -69,6 +70,7 @@ void AdaptiveStructureWatchpoint::fireInternal(VM& vm, const FireDetail& detail)
     if (m_codeBlock->isPendingDestruction())
         return;
 
+    SharedCellLocker threadLocker { m_key.object() };
     if (m_key.isWatchable(PropertyCondition::EnsureWatchability)) {
         install(vm);
         return;
@@ -79,7 +81,7 @@ void AdaptiveStructureWatchpoint::fireInternal(VM& vm, const FireDetail& detail)
     LazyFireDetail lazyDetail([&](PrintStream& out) {
         out.print("Adaptation of ", m_key, " failed: ", detail);
     });
-    m_codeBlock->jettison(Profiler::JettisonDueToUnprofiledWatchpoint, CountReoptimization, &lazyDetail);
+    CodeInvalidation::invalidate(*m_codeBlock, Profiler::JettisonDueToUnprofiledWatchpoint, CountReoptimization, lazyDetail);
 }
 
 } // namespace JSC::DFG

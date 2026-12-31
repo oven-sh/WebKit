@@ -12,6 +12,7 @@
 #include "AOTInstance.h"
 #include "AOTPrefixCode.h"
 #include "AOTProgramIdentifiers.h"
+#include "AOTSharedTables.h"
 #include "AOTState.h"
 #include "AOTVector.h"
 #include "DeferGCInlines.h"
@@ -127,8 +128,12 @@ JSString* ProgramStrings::constant(VM& vm, uint32_t number)
 {
     if (JSString* cell = constantIfCreated(number))
         return cell;
+    TablesLocker tablesLocker { m_state };
+    if (JSString* cell = threadsEnabled() ? constantIfCreated(number) : nullptr) [[unlikely]]
+        return cell;
     JSString* cell = string(vm, m_image.text().stringConstant(number), Made::Once);
     reinterpret_cast<uint8_t*>(cell)[JSCell::typeInfoFlagsOffset()] |= ConstantCellWords::flagOfStringConstant;
+    publicationFence();
     Locker locker { m_state.caches->lock() };
     if (m_usesWideReferences)
         m_instance.runtime.constants.wideStringCells[number].set(m_constantCells, cell);
@@ -141,7 +146,7 @@ JSString* ProgramStrings::constant(VM& vm, uint32_t number)
 JSString* ProgramStrings::writtenNameOfFunction(VM& vm, FunctionID function)
 {
     uint32_t number = function.index() - m_tables.closureFunctions.first;
-    uint64_t* cached = !m_usesWideReferences && m_tables.hasClosureNumber(number) ? &m_instance.runtime.constants.functionNameCache[number % ConstantCellWords::numberOfCachedFunctionNames] : nullptr;
+    uint64_t* cached = !m_usesWideReferences && m_tables.hasClosureNumber(number) ? &instanceOfCurrentThread(m_instance).runtime.constants.functionNameCache[number % ConstantCellWords::numberOfCachedFunctionNames] : nullptr;
     if (cached && static_cast<uint32_t>(*cached) == number + 1)
         return uncheckedDowncast<JSString>(MarkedBlockCage::decode(m_instance.cellCageBase, static_cast<uint32_t>(*cached >> 32)));
     std::optional<uint32_t> name = m_tables.nameOfFunction(function.index());
@@ -175,7 +180,11 @@ JSCell* ProgramStrings::keyCell(VM& vm, uint32_t number)
         created = Symbol::create(vm, *symbol);
     else
         created = jsOwnedStringKeepingImpl(vm, name.string());
+    TablesLocker tablesLocker { m_state };
+    if (JSCell* cell = threadsEnabled() ? keyCellIfCreated(number) : nullptr) [[unlikely]]
+        return cell;
     m_state.immortalCells->add(created);
+    publicationFence();
     const ConstantCellWords& constants = m_instance.runtime.constants;
     if (m_usesWideReferences)
         constants.wideKeyCells[number] = created;
@@ -200,6 +209,7 @@ JSValue ProgramStrings::bigIntConstant(JSGlobalObject* globalObject, uint32_t nu
     catchScope.assertNoException();
     if (result.isCell()) {
         m_state.immortalCells->add(result.asCell());
+        publicationFence();
         cell = result.asCell();
     }
     return result;

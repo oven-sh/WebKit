@@ -160,6 +160,7 @@ static void registerClobberCheck(AssemblyHelpers& jit, RegisterSet dontClobber)
 
 MacroAssemblerCodeRef<JITThunkPtrTag> slowPathCallThunkGenerator(VM& vm, const SlowPathCallKey& key)
 {
+    SharedCodeScope sharedCode { vm };
     AssemblyHelpers jit(nullptr);
     jit.tagReturnAddress();
 

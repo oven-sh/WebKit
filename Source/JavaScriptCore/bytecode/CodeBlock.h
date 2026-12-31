@@ -35,6 +35,7 @@
 #include "DirectEvalCodeCache.h"
 #include "ICStatusMap.h"
 #include "JSCell.h"
+#include "JSCellButterfly.h"
 #include "MetadataTable.h"
 #include "Operands.h"
 #include "Printer.h"
@@ -44,6 +45,7 @@
 #if ENABLE(DFG_JIT)
 #include "DFGCodeOriginPool.h"
 #include "LazyValueProfile.h"
+#include <wtf/Bag.h>
 #endif
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -53,6 +55,7 @@ namespace JSC {
 #if ENABLE(DFG_JIT)
 namespace DFG {
 class JITData;
+class SharedCode;
 } // namespace DFG
 #endif
 
@@ -65,6 +68,7 @@ class LazyCallLinkInfo;
 class CallLinkInfoBase;
 class CodeBlockSet;
 class JITCodeMap;
+class DirectCallLinkInfo;
 class JSModuleEnvironment;
 class LLIntOffsetsExtractor;
 class LLIntPrototypeLoadAdaptiveStructureWatchpoint;
@@ -126,7 +130,8 @@ protected:
     CodeBlock(VM&, Structure*, ScriptExecutable* ownerExecutable, UnlinkedCodeBlock*, JSScope*);
 
     void finishCreation(VM&, CopyParsedBlockTag, CodeBlock& other);
-    bool finishCreation(VM&, ScriptExecutable* ownerExecutable, UnlinkedCodeBlock*, JSScope*);
+    // With a model, variables are resolved as they were for that, and the scope only gives the realm.
+    bool finishCreation(VM&, ScriptExecutable* ownerExecutable, UnlinkedCodeBlock*, JSScope*, CodeBlock* model = nullptr);
 
     WriteBarrier<JSGlobalObject> m_globalObject;
 
@@ -213,6 +218,7 @@ public:
 
     static constexpr ptrdiff_t offsetOfNumParameters() { return OBJECT_OFFSETOF(CodeBlock, m_numParameters); }
     static constexpr ptrdiff_t offsetOfVM() { return OBJECT_OFFSETOF(CodeBlock, m_vm); }
+    static constexpr ptrdiff_t offsetOfRareData() { return OBJECT_OFFSETOF(CodeBlock, m_rareData); }
 
     CodeBlock* alternative() const { return static_cast<CodeBlock*>(m_alternative.get()); }
     void setAlternative(VM&, CodeBlock*);
@@ -306,6 +312,7 @@ public:
     
 #if ENABLE(JIT)
     RefPtr<BaselineJITCode> sharedBaselineCode();
+    void shareBaselineCode(BaselineJITCode&);
     void setupWithUnlinkedBaselineCode(Ref<BaselineJITCode>);
 
     static constexpr ptrdiff_t offsetOfJITData() { return OBJECT_OFFSETOF(CodeBlock, m_jitData); }
@@ -355,10 +362,13 @@ public:
     CodeBlock* newReplacement();
     NODELETE CodeBlock* replacement();
 
+    bool isChargedFor(JSC::JITCode& code) { return !code.isShared() && (!threadsEnabled() || isChargedWithThreadsFor(code)); }
+    JS_EXPORT_PRIVATE bool isChargedWithThreadsFor(JSC::JITCode&);
+
     void setJITCode(Ref<JSC::JITCode>&& codeMoveIn)
     {
         Ref code = WTF::move(codeMoveIn);
-        if (!code->isShared())
+        if (isChargedFor(code))
             heap()->reportExtraMemoryAllocated(this, code->size());
 
         ConcurrentJSLocker locker(m_lock);
@@ -367,6 +377,8 @@ public:
     }
 
     RefPtr<JSC::JITCode> jitCode() { return m_jitCode; }
+    // For the thread that runs it. Threads share code, so they would contend for its reference count.
+    JSC::JITCode* borrowJITCode() LIFETIME_BOUND { return m_jitCode.get(); }
     static constexpr ptrdiff_t jitCodeOffset() { return OBJECT_OFFSETOF(CodeBlock, m_jitCode); }
     // The last marking visit found this block past its TTL with no observed execution.
     bool agedOut() const { return m_visitChildrenSkippedDueToOldAge; }
@@ -399,7 +411,54 @@ public:
     
     ScriptExecutable* ownerExecutable() const LIFETIME_BOUND { return m_ownerExecutable.get(); }
     
-    VM& vm() const { return *m_vm; }
+    VM& vm() const { return vmOfCurrentThread(*m_vm); }
+
+    // With useJSThreads an executable has the CodeBlock of the thread that got there first, and that has the copies of the others.
+    bool isRunBy(VM& vm) const { return m_vm == &vm; }
+    VM& vmThatRunsIt() const { return *m_vm; }
+    CodeBlock* copyForThread(unsigned index) const
+    {
+        JSCellButterfly* copies = m_rareData->m_copiesOfThreads.get();
+        return copies && index < copies->length() ? std::bit_cast<CodeBlock*>(JSValue::encode(copies->get(index))) : nullptr;
+    }
+    // A function can do without a scope.
+    CodeBlock* createCopyForThread(VM&, JSScope*);
+    bool hasCopies() const { return !!m_rareData->m_copiesOfThreads; }
+    CodeBlock* firstCopy() { return originalOfCopy() ? originalOfCopy() : this; }
+    JS_EXPORT_PRIVATE CodeBlock* copyOfCurrentVMIfAny();
+    // These are for the first copy, and include it. The copies keep each other alive, so they age out together.
+    void forEachCopy(NOESCAPE const Invocable<void(CodeBlock&)> auto&);
+    void noteWhetherAllCopiesAreOld(SlotVisitor&);
+    void jettisonAllCopiesAtGCEnd();
+
+    // See DFG::SharedCode. The first copy has one for the DFG, for the FTL and for each loop at which that is entered.
+    struct OfferOfOptimizedCode {
+        WriteBarrier<CodeBlock> code;
+        MonotonicTime endOfClaim;
+        unsigned key { 0 };
+        bool isForOneVM { false };
+    };
+    OfferOfOptimizedCode& offerOfOptimizedCode(const ConcurrentJSLocker&, unsigned key) LIFETIME_BOUND;
+    void withdrawOffersOfOptimizedCode();
+    // How often code that this copy had taken has exited too much.
+    uint8_t& numberOfMisfits() LIFETIME_BOUND { return m_rareData->m_numberOfMisfits; }
+#if ENABLE(DFG_JIT)
+    DFG::SharedCode* sharedOptimizedCode();
+    void becomeInstanceOf(CodeBlock&);
+    // Then its DFG::CommonData belongs to another CodeBlock.
+    bool hasTakenItsCode();
+    Bag<DirectCallLinkInfo>& directCallLinkInfos() LIFETIME_BOUND;
+#endif
+    // Of an executable's CodeBlock: what that VM runs now, in any tier. Null if it has not run the code. Also for compiler threads.
+    JS_EXPORT_PRIVATE CodeBlock* versionFor(VM&);
+    CodeBlock* ensureVersionFor(VM&, JSScope*);
+    // Makes this what its VM runs. The executable stays as it is.
+    void installForThread();
+    // Optimized code lives only while all that it refers to weakly does, as behind the edge of an executable.
+    template<typename Visitor> bool tryProveOptimizedCodeLive(Visitor&);
+    void withdrawDeadOffersAtGCEnd(Heap&);
+    void inheritOldAgeAtGCEnd();
+    CodeBlock* originalOfCopy() const { return m_rareData ? m_rareData->m_originalOfCopy.get() : nullptr; }
 
     VirtualRegister thisRegister() const { return m_unlinkedCode->thisRegister(); }
 
@@ -641,14 +700,16 @@ public:
 
     void dontJITAnytimeSoon()
     {
-        m_unlinkedCode->llintExecuteCounter().deferIndefinitely();
+        llintExecuteCounter().deferIndefinitely();
     }
 
     void jitSoon();
     void jitNextInvocation();
 
-    const BaselineExecutionCounter& llintExecuteCounter() const
+    BaselineExecutionCounter& llintExecuteCounter() const
     {
+        if (threadsEnabled() && m_rareData) [[unlikely]]
+            return m_rareData->m_llintExecuteCounter;
         return m_unlinkedCode->llintExecuteCounter();
     }
 
@@ -918,6 +979,8 @@ private:
     bool m_recordedStatusesNeedReconciliationAtGCEnd : 1 { true };
 #endif
 public:
+    // Of the Baseline version: see DFG::Plan::refersWeakly(). Written in the GC end phase too.
+    bool m_gcHasCancelledReadyPlan : 1 { false };
 
     // Internal methods for use by validation code. It would be private if it wasn't
     // for the fact that we use it from anonymous namespaces.
@@ -930,6 +993,16 @@ public:
         Vector<HandlerInfo> m_exceptionHandlers;
 
         DirectEvalCodeCache m_directEvalCodeCache;
+
+        WriteBarrier<JSCellButterfly> m_copiesOfThreads;
+        WriteBarrier<CodeBlock> m_originalOfCopy;
+        // With threads, these take the place of what the executable and the UnlinkedCodeBlock have.
+        WriteBarrier<CodeBlock> m_compiledVersion; // Null in the interpreter, then this CodeBlock or its optimized replacement.
+        CodePtr<JSEntryPtrTag> m_entry;
+        CodePtr<JSEntryPtrTag> m_entryWithArityCheck;
+        BaselineExecutionCounter m_llintExecuteCounter;
+        Vector<OfferOfOptimizedCode, 0, CrashOnOverflow, 2> m_offersOfOptimizedCode;
+        uint8_t m_numberOfMisfits { 0 };
     };
 
     void clearExceptionHandlers()
@@ -1166,9 +1239,10 @@ static_assert(sizeof(CodeBlock) <= 224, "Keep it small for memory saving");
 #endif
 
 template <typename ExecutableType>
-void ScriptExecutable::prepareForExecution(VM& vm, JSFunction* function, JSScope* scope, CodeSpecializationKind kind, CodeBlock*& resultCodeBlock)
+ALWAYS_INLINE void ScriptExecutable::prepareForExecution(VM& vm, JSFunction* function, JSScope* scope, CodeSpecializationKind kind, CodeBlock*& resultCodeBlock)
 {
     if (hasJITCodeFor(kind)) {
+        subscriptionFence();
         if constexpr (std::same_as<ExecutableType, EvalExecutable>)
             resultCodeBlock = uncheckedDowncast<ExecutableType>(this)->codeBlock();
         else if constexpr (std::same_as<ExecutableType, ProgramExecutable>)

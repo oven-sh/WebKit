@@ -328,7 +328,7 @@ static inline RegExpObject* createRegExpObject(JSGlobalObject* globalObject, JSV
 
     Structure* structure = getRegExpStructure(globalObject, newTarget);
     RETURN_IF_EXCEPTION(scope, nullptr);
-    return RegExpObject::create(vm, structure, regExp, areLegacyFeaturesEnabled(globalObject, newTarget));
+    return RegExpObject::create(vm, structure, regExp, areLegacyFeaturesEnabled(globalObject, newTarget))->markAsSharedByThreads();
 }
 
 RegExpObject* regExpCreate(JSGlobalObject* globalObject, JSValue newTarget, const String& pattern, OptionSet<Yarr::Flags> flags)
@@ -357,14 +357,16 @@ RegExpObject* regExpCreate(JSGlobalObject* globalObject, JSValue newTarget, JSVa
     // converting the flags first is not observable.
     if (patternArg.isString()) {
         JSString* patternString = asString(patternArg);
-        if (patternString->isRope() && (patternString->isSubstring() || patternString->length() <= JSString::maxLengthForOnStackResolve)) {
+        // Asked once: a substring that another thread resolves meanwhile may be too long for the stack.
+        bool isSubstring = patternString->isSubstring();
+        if (patternString->isRope() && (isSubstring || patternString->length() <= JSString::maxLengthForOnStackResolve)) {
             auto flags = toFlags(globalObject, flagsArg);
             RETURN_IF_EXCEPTION(scope, nullptr);
             // Converting the flags can run code that resolves the pattern.
             if (patternString->isRope()) {
                 auto* rope = uncheckedDowncast<JSRopeString>(patternString);
                 RegExp* regExp = nullptr;
-                if (rope->isSubstring())
+                if (isSubstring)
                     regExp = vm.regExpCache()->lookup(rope->tryGetView(), flags);
                 else if (rope->is8Bit())
                     regExp = lookUpRegExpForRopeOnStack<Latin1Character>(vm, rope, flags);
@@ -372,7 +374,9 @@ RegExpObject* regExpCreate(JSGlobalObject* globalObject, JSValue newTarget, JSVa
                     regExp = lookUpRegExpForRopeOnStack<char16_t>(vm, rope, flags);
                 if (regExp) {
                     // Share the cached pattern, so a pattern string that is used again is not copied again.
-                    rope->convertToNonRope(regExp->pattern().impl());
+                    // With threads, an 8-bit string has to stay 8-bit.
+                    if (!threadsEnabled() || regExp->pattern().is8Bit() == rope->is8Bit()) [[likely]]
+                        rope->convertToNonRope(regExp->pattern().impl());
                     RELEASE_AND_RETURN(scope, createRegExpObject(globalObject, newTarget, regExp));
                 }
             }
@@ -410,7 +414,7 @@ static RegExpObject* regExpCreateFromRegExp(JSGlobalObject* globalObject, JSValu
         }
     }
 
-    return RegExpObject::create(vm, structure, regExp, areLegacyFeaturesEnabled(globalObject, newTarget));
+    return RegExpObject::create(vm, structure, regExp, areLegacyFeaturesEnabled(globalObject, newTarget))->markAsSharedByThreads();
 }
 
 RegExpObject* constructRegExpWithFlags(JSGlobalObject* globalObject, RegExpObject* pattern, JSValue flagsArg)

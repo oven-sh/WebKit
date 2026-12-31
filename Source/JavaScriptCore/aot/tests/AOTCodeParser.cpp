@@ -1628,6 +1628,7 @@ void CodeTextParser::appendOperation(const RecordInCodeText& record)
     uint16_t traitBits = 0;
     parseFieldsOf(draft, opcode, isConstant ? nullptr : &traitBits);
     draft.setOrigin(parseOrigin());
+    draft.isShared = acceptWord("shared"_s);
     expectEndOfLine();
     checkFrameOf(draft.origin(), record.line);
     if (hasFailed())

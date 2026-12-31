@@ -147,7 +147,7 @@ ALWAYS_INLINE JSObject* RegExpObject::literalAsReceiver(JSGlobalObject* globalOb
 inline RegExpObject* RegExpObject::copyOfSharedLiteral(VM& vm)
 {
     ASSERT(isSharedLiteral());
-    return create(vm, realm()->regExpStructure(), regExp());
+    return create(vm, realm()->regExpStructure(), regExp())->markAsSharedByThreads();
 }
 
 ALWAYS_INLINE bool RegExpObject::isSymbolReplaceFastAndNonObservable(JSGlobalObject* globalObject)
@@ -215,7 +215,7 @@ ALWAYS_INLINE unsigned getRegExpObjectLastIndexAsUnsigned(JSGlobalObject* global
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    JSValue jsLastIndex = regExpObject->getLastIndex();
+    JSValue jsLastIndex = regExpObject->getLastIndex<RegExpObject::IsForSearch::Yes>();
     unsigned lastIndex;
     if (jsLastIndex.isUInt32()) [[likely]] {
         lastIndex = jsLastIndex.asUInt32();

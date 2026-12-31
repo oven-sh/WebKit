@@ -112,18 +112,25 @@ void SetPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
     globalObject->installSetPrototypeWatchpoint(this);
 }
 
+NEVER_INLINE static EncodedJSValue throwNotASetError(JSGlobalObject* globalObject, JSValue thisValue)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (!thisValue.isCell())
+        return throwVMError(globalObject, scope, createNotAnObjectError(globalObject, thisValue));
+    return throwVMTypeError(globalObject, scope, "Set operation called on non-Set object"_s);
+}
+
 ALWAYS_INLINE static JSSet* getSet(JSGlobalObject* globalObject, JSValue thisValue)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (!thisValue.isCell()) [[unlikely]] {
-        throwVMError(globalObject, scope, createNotAnObjectError(globalObject, thisValue));
-        return nullptr;
-    }
-    if (auto* set = dynamicDowncast<JSSet>(thisValue.asCell())) [[likely]]
+    if (auto* set = dynamicDowncast<JSSet>(thisValue)) [[likely]]
         return set;
-    throwTypeError(globalObject, scope, "Set operation called on non-Set object"_s);
+    scope.release();
+    throwNotASetError(globalObject, thisValue);
     return nullptr;
 }
 
@@ -167,13 +174,9 @@ JSC_DEFINE_HOST_FUNCTION(setProtoFuncDelete, (JSGlobalObject* globalObject, Call
 
 JSC_DEFINE_HOST_FUNCTION(setProtoFuncHas, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
-    VM& vm = globalObject->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm);
-
-    JSSet* set = getSet(globalObject, callFrame->thisValue());
-    RETURN_IF_EXCEPTION(scope, JSValue::encode(jsUndefined()));
-
-    RELEASE_AND_RETURN(scope, JSValue::encode(jsBoolean(set->has(globalObject, callFrame->argument(0)))));
+    if (auto* set = dynamicDowncast<JSSet>(callFrame->thisValue())) [[likely]]
+        return JSValue::encode(jsBoolean(set->has(globalObject, callFrame->argument(0))));
+    return throwNotASetError(globalObject, callFrame->thisValue());
 }
 
 JSC_DEFINE_HOST_FUNCTION(setProtoFuncSize, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -217,8 +220,50 @@ static uint32_t getSetSizeAsInt(JSGlobalObject* globalObject, JSValue value)
     return static_cast<uint32_t>(intOrInfSize);
 }
 
+// In the order of their addresses, so that a.union(b) and b.union(a) do not wait for each other.
+class SetPairLocker {
+public:
+    ALWAYS_INLINE SetPairLocker(JSSet* a, JSSet* b)
+        : m_first(std::min(a, b))
+        , m_second(std::max(a, b))
+    {
+    }
+
+private:
+    SharedCellLocker m_first;
+    SharedCellLocker m_second;
+};
+
+// These two are for the holder of a SetPairLocker.
+static ALWAYS_INLINE bool lockedSetHas(JSGlobalObject* globalObject, JSSet* set, JSValue key)
+{
+    if (!set->storage() || set->hasCompactStorage()) [[unlikely]]
+        return set->has(globalObject, key);
+    return JSSet::Helper::isValidTableIndex(JSSet::Helper::find(globalObject, set->storageRef(), key).entryKeyIndex);
+}
+
+static ALWAYS_INLINE void forEachInLockedSet(VM& vm, JSGlobalObject* globalObject, JSCell* storage, NOESCAPE const auto& callback)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    for (JSSet::Helper::Entry entry = 0;;) {
+        auto next = JSSet::Helper::transitAndNext(vm, *storage, entry);
+        if (!next.storage)
+            return;
+        storage = next.storage;
+        entry = next.entry + 1;
+        IterationStatus status = IterationStatus::Continue;
+        if constexpr (std::is_void_v<decltype(callback(vm, globalObject, next.key))>)
+            callback(vm, globalObject, next.key);
+        else
+            status = callback(vm, globalObject, next.key);
+        if (scope.exception() || status == IterationStatus::Done)
+            return;
+    }
+}
+
 static EncodedJSValue fastSetIntersection(JSGlobalObject* globalObject, JSSet* thisSet, JSSet* otherSet)
 {
+    SetPairLocker threadLocker { thisSet, otherSet };
     VM& vm = globalObject->vm();
 
     JSSet* result = JSSet::create(vm, globalObject->setStructure());
@@ -235,13 +280,14 @@ static EncodedJSValue fastSetIntersection(JSGlobalObject* globalObject, JSSet* t
     if (sourceStorageCell == vm.orderedHashTableSentinel())
         return JSValue::encode(result);
 
-    forEachInSetStorage(vm, globalObject, sourceStorageCell, 0, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) {
+    CellLocker resultLocker { result };
+    forEachInLockedSet(vm, globalObject, sourceStorageCell, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) {
         auto scope = DECLARE_THROW_SCOPE(vm);
 
-        bool targetHasEntry = targetSet->has(globalObject, entryKey);
+        bool targetHasEntry = lockedSetHas(globalObject, targetSet, entryKey);
         RETURN_IF_EXCEPTION(scope, void());
         if (targetHasEntry) {
-            result->add(globalObject, entryKey);
+            result->addWithoutLocking(globalObject, entryKey, { });
             RETURN_IF_EXCEPTION(scope, void());
         }
     });
@@ -296,7 +342,7 @@ JSC_DEFINE_HOST_FUNCTION(setProtoFuncIntersection, (JSGlobalObject* globalObject
         }
 
         scope.release();
-        forEachInSetStorage(vm, globalObject, storageCell, 0, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) {
+        forEachInSetStorage(vm, globalObject, thisSet, storageCell, 0, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) {
             auto scope = DECLARE_THROW_SCOPE(vm);
 
             JSValue hasResult;
@@ -341,6 +387,7 @@ JSC_DEFINE_HOST_FUNCTION(setProtoFuncIntersection, (JSGlobalObject* globalObject
 
 static EncodedJSValue fastSetUnion(JSGlobalObject* globalObject, JSSet* thisSet, JSSet* otherSet)
 {
+    SetPairLocker threadLocker { thisSet, otherSet };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -357,8 +404,9 @@ static EncodedJSValue fastSetUnion(JSGlobalObject* globalObject, JSSet* thisSet,
         return JSValue::encode(result);
 
     scope.release();
-    forEachInSetStorage(vm, globalObject, otherStorageCell, 0, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) {
-        result->add(globalObject, entryKey);
+    CellLocker resultLocker { result };
+    forEachInLockedSet(vm, globalObject, otherStorageCell, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) {
+        result->addWithoutLocking(globalObject, entryKey, { });
     });
     return JSValue::encode(result);
 }
@@ -416,6 +464,7 @@ JSC_DEFINE_HOST_FUNCTION(setProtoFuncUnion, (JSGlobalObject* globalObject, CallF
 
 static EncodedJSValue fastSetIsSubsetOf(JSGlobalObject* globalObject, JSSet* thisSet, JSSet* otherSet)
 {
+    SetPairLocker threadLocker { thisSet, otherSet };
     VM& vm = globalObject->vm();
 
     if (thisSet->size() > otherSet->size())
@@ -431,10 +480,10 @@ static EncodedJSValue fastSetIsSubsetOf(JSGlobalObject* globalObject, JSSet* thi
         return JSValue::encode(jsBoolean(true));
 
     bool isSubset = true;
-    forEachInSetStorage(vm, globalObject, thisStorageCell, 0, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) -> IterationStatus {
+    forEachInLockedSet(vm, globalObject, thisStorageCell, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) -> IterationStatus {
         auto scope = DECLARE_THROW_SCOPE(vm);
 
-        bool otherHasEntry = otherSet->has(globalObject, entryKey);
+        bool otherHasEntry = lockedSetHas(globalObject, otherSet, entryKey);
         RETURN_IF_EXCEPTION(scope, IterationStatus::Done);
 
         if (!otherHasEntry) {
@@ -448,6 +497,7 @@ static EncodedJSValue fastSetIsSubsetOf(JSGlobalObject* globalObject, JSSet* thi
 
 static EncodedJSValue fastSetDifference(JSGlobalObject* globalObject, JSSet* thisSet, JSSet* otherSet)
 {
+    SetPairLocker threadLocker { thisSet, otherSet };
     VM& vm = globalObject->vm();
 
 #if ENABLE(AOT)
@@ -461,13 +511,14 @@ static EncodedJSValue fastSetDifference(JSGlobalObject* globalObject, JSSet* thi
     if (thisStorageCell == vm.orderedHashTableSentinel())
         return JSValue::encode(result);
 
-    forEachInSetStorage(vm, globalObject, thisStorageCell, 0, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) {
+    CellLocker resultLocker { result };
+    forEachInLockedSet(vm, globalObject, thisStorageCell, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) {
         auto scope = DECLARE_THROW_SCOPE(vm);
 
-        bool otherHasEntry = otherSet->has(globalObject, entryKey);
+        bool otherHasEntry = lockedSetHas(globalObject, otherSet, entryKey);
         RETURN_IF_EXCEPTION(scope, void());
         if (!otherHasEntry) {
-            result->add(globalObject, entryKey);
+            result->addWithoutLocking(globalObject, entryKey, { });
             RETURN_IF_EXCEPTION(scope, void());
         }
     });
@@ -523,7 +574,7 @@ JSC_DEFINE_HOST_FUNCTION(setProtoFuncDifference, (JSGlobalObject* globalObject, 
         }
 
         scope.release();
-        forEachInSetStorage(vm, globalObject, resultStorageCell, 0, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) {
+        forEachInSetStorage(vm, globalObject, result, resultStorageCell, 0, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) {
             auto scope = DECLARE_THROW_SCOPE(vm);
 
             JSValue hasResult;
@@ -602,6 +653,7 @@ JSC_DEFINE_HOST_FUNCTION(setProtoFuncDifference, (JSGlobalObject* globalObject, 
 
 static EncodedJSValue fastSetSymmetricDifference(JSGlobalObject* globalObject, JSSet* thisSet, JSSet* otherSet)
 {
+    SetPairLocker threadLocker { thisSet, otherSet };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -618,17 +670,18 @@ static EncodedJSValue fastSetSymmetricDifference(JSGlobalObject* globalObject, J
         return JSValue::encode(result);
 
     scope.release();
-    forEachInSetStorage(vm, globalObject, otherStorageCell, 0, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) {
+    CellLocker resultLocker { result };
+    forEachInLockedSet(vm, globalObject, otherStorageCell, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) {
         auto scope = DECLARE_THROW_SCOPE(vm);
 
-        bool thisHasEntry = thisSet->has(globalObject, entryKey);
+        bool thisHasEntry = lockedSetHas(globalObject, thisSet, entryKey);
         RETURN_IF_EXCEPTION(scope, void());
 
         if (thisHasEntry) {
-            result->remove(globalObject, entryKey);
+            result->removeWithoutLocking(globalObject, entryKey);
             RETURN_IF_EXCEPTION(scope, void());
         } else {
-            result->add(globalObject, entryKey);
+            result->addWithoutLocking(globalObject, entryKey, { });
             RETURN_IF_EXCEPTION(scope, void());
         }
     });
@@ -776,7 +829,7 @@ JSC_DEFINE_HOST_FUNCTION(setProtoFuncIsSubsetOf, (JSGlobalObject* globalObject, 
 
     scope.release();
     bool isSubset = true;
-    forEachInSetStorage(vm, globalObject, thisStorageCell, 0, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) -> IterationStatus {
+    forEachInSetStorage(vm, globalObject, thisSet, thisStorageCell, 0, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) -> IterationStatus {
         auto scope = DECLARE_THROW_SCOPE(vm);
 
         JSValue hasResult;
@@ -804,6 +857,7 @@ JSC_DEFINE_HOST_FUNCTION(setProtoFuncIsSubsetOf, (JSGlobalObject* globalObject, 
 
 static EncodedJSValue fastSetIsSupersetOf(JSGlobalObject* globalObject, JSSet* thisSet, JSSet* otherSet)
 {
+    SetPairLocker threadLocker { thisSet, otherSet };
     VM& vm = globalObject->vm();
 
     if (thisSet->size() < otherSet->size())
@@ -819,10 +873,10 @@ static EncodedJSValue fastSetIsSupersetOf(JSGlobalObject* globalObject, JSSet* t
         return JSValue::encode(jsBoolean(true));
 
     bool isSuperset = true;
-    forEachInSetStorage(vm, globalObject, otherStorageCell, 0, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) -> IterationStatus {
+    forEachInLockedSet(vm, globalObject, otherStorageCell, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) -> IterationStatus {
         auto scope = DECLARE_THROW_SCOPE(vm);
 
-        bool thisHasEntry = thisSet->has(globalObject, entryKey);
+        bool thisHasEntry = lockedSetHas(globalObject, thisSet, entryKey);
         RETURN_IF_EXCEPTION(scope, IterationStatus::Done);
         if (!thisHasEntry) {
             isSuperset = false;
@@ -924,6 +978,7 @@ JSC_DEFINE_HOST_FUNCTION(setProtoFuncIsSupersetOf, (JSGlobalObject* globalObject
 
 static EncodedJSValue fastSetIsDisjointFrom(JSGlobalObject* globalObject, JSSet* thisSet, JSSet* otherSet)
 {
+    SetPairLocker threadLocker { thisSet, otherSet };
     VM& vm = globalObject->vm();
 
     JSSet* smallerSet = otherSet;
@@ -943,10 +998,10 @@ static EncodedJSValue fastSetIsDisjointFrom(JSGlobalObject* globalObject, JSSet*
         return JSValue::encode(jsBoolean(true));
 
     bool isDisjoint = true;
-    forEachInSetStorage(vm, globalObject, smallerStorageCell, 0, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) -> IterationStatus {
+    forEachInLockedSet(vm, globalObject, smallerStorageCell, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) -> IterationStatus {
         auto scope = DECLARE_THROW_SCOPE(vm);
 
-        bool largerHasEntry = largerSet->has(globalObject, entryKey);
+        bool largerHasEntry = lockedSetHas(globalObject, largerSet, entryKey);
         RETURN_IF_EXCEPTION(scope, IterationStatus::Done);
         if (largerHasEntry) {
             isDisjoint = false;
@@ -1004,7 +1059,7 @@ JSC_DEFINE_HOST_FUNCTION(setProtoFuncIsDisjointFrom, (JSGlobalObject* globalObje
 
         scope.release();
         bool isDisjoint = true;
-        forEachInSetStorage(vm, globalObject, thisStorageCell, 0, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) -> IterationStatus {
+        forEachInSetStorage(vm, globalObject, thisSet, thisStorageCell, 0, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) -> IterationStatus {
             auto scope = DECLARE_THROW_SCOPE(vm);
 
             JSValue hasResult;

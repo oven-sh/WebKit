@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "HeapCellInlines.h"
 #include "AllocationFailureMode.h"
 #include "IsoSubspace.h"
 #include "VM.h"
@@ -43,6 +44,13 @@ ALWAYS_INLINE void* IsoSubspace::allocate(VM& vm, size_t cellSize, GCDeferralCon
 }
 
 } // namespace GCClient
+
+inline std::atomic<uint64_t>* IsoSubspace::stampOf(const HeapCell* cell)
+{
+    Subspace* subspace = cell->subspace();
+    auto* space = subspace->isIsoSubspace() ? static_cast<IsoSubspace*>(subspace) : nullptr;
+    return space && space->m_hasStamps ? &stampOf(cell, space->cellSize()) : nullptr;
+}
 
 inline void IsoSubspace::clearIsoCellSetBit(PreciseAllocation* preciseAllocation)
 {

@@ -103,7 +103,7 @@ void describe(const SlotVisitor& visitor, const JSCell* cell, ASCIILiteral probl
         MarkedBlock& block = heapCell->markedBlock();
         dataLog(", in block ", RawPointer(&block), " of cells of ", block.cellSize(), " bytes with marks of version ", block.markingVersion());
         dataLog(", newly allocated: ", block.isNewlyAllocated(reference), " in version ", block.newlyAllocatedVersion(), ", block on a free list: ", block.handle().isFreeListed());
-        if (&block.vm() != &cell->vm())
+        if (&block.vm() != &cell->owningVM())
             dataLog(", of another heap");
     }
     dataLogLn(heapCell->cellKind() == HeapCell::JSCell ? ", a cell" : ", storage");
@@ -121,6 +121,9 @@ void describeClass(const void* reference)
 
 } // anonymous namespace
 
+#if COMPILER(CLANG)
+__attribute__((minsize))
+#endif
 void CellVisitValidator::validate(SlotVisitor& visitor, const JSCell* cell)
 {
     if (!visitor.m_mutatorsAreStopped || visitor.m_isAnalyzingHeap)

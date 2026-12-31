@@ -28,6 +28,7 @@
 
 #if ENABLE(B3_JIT)
 
+#include "AllowMacroScratchRegisterUsage.h"
 #include "AllowMacroScratchRegisterUsageIf.h"
 #include "B3AtomicValue.h"
 #include "B3BasicBlockInlines.h"
@@ -36,10 +37,12 @@
 #include "B3FenceValue.h"
 #include "B3MathExtras.h"
 #include "B3MemoryValue.h"
+#include "B3PatchpointValue.h"
 #include "B3SlotBaseValue.h"
 #include "B3StackmapGenerationParams.h"
 #include "B3UpsilonValue.h"
 #include "B3ValueInlines.h"
+#include "CCallHelpers.h"
 #include "ProbeContext.h"
 #include "SuperSampler.h"
 
@@ -147,12 +150,12 @@ LValue Output::constBool(bool value)
     return booleanFalse;
 }
 
-LValue Output::constInt32(int32_t value)
+NEVER_INLINE LValue Output::constInt32(int32_t value)
 {
     return m_block->appendNew<B3::Const32Value>(m_proc, origin(), value);
 }
 
-LValue Output::constInt64(int64_t value)
+NEVER_INLINE LValue Output::constInt64(int64_t value)
 {
     return m_block->appendNew<B3::Const64Value>(m_proc, origin(), value);
 }
@@ -911,7 +914,7 @@ void Output::trap()
     m_block->appendNew<Value>(m_proc, B3::Oops, origin());
 }
 
-ValueFromBlock Output::anchor(LValue value)
+NEVER_INLINE ValueFromBlock Output::anchor(LValue value)
 {
     B3::UpsilonValue* upsilon = m_block->appendNew<B3::UpsilonValue>(m_proc, origin(), value);
     return ValueFromBlock(upsilon, m_block);
@@ -1007,6 +1010,36 @@ LValue Output::store(LValue value, TypedPointer pointer, StoreType type)
     }
     RELEASE_ASSERT_NOT_REACHED();
     return nullptr;
+}
+
+// Each use finds the VM again, for the price of the constant that it would have been.
+LValue Output::pointerInSharedCode(void* pointer, bool isAllocator)
+{
+    auto address = VMRelativeAddress::of(*SharedCodeScope::vm(), pointer);
+    if (!pointer || (!address && !isAllocator))
+        return constInt64(std::bit_cast<intptr_t>(pointer));
+
+    intptr_t offset = address ? address->offset : 0;
+    PatchpointValue* base = patchpoint(pointerType());
+    base->effects = Effects::none();
+    if (!address || !address->fields.isEmpty())
+        base->effects.reads = HeapRange::top();
+    if (!address)
+        base->clobber(RegisterSet::macroClobberedGPRs());
+    base->setGenerator([pointer, offset, isInVM = !!address](CCallHelpers& jit, const StackmapGenerationParams& params) {
+        if (isInVM)
+            return jit.move(CCallHelpers::TrustedImmPtr(std::bit_cast<void*>(std::bit_cast<intptr_t>(pointer) - offset)), params[0].gpr());
+        AllowMacroScratchRegisterUsage allowScratch(jit);
+        jit.emitLoadAllocator(static_cast<LocalAllocator*>(pointer), params[0].gpr());
+    });
+    LValue result = offset ? add(base, constInt64(offset)) : base;
+    m_relativePointers.add(result, std::bit_cast<intptr_t>(pointer));
+    return result;
+}
+
+std::optional<intptr_t> Output::knownPointer(LValue value)
+{
+    return value->hasIntPtr() ? value->asIntPtr() : m_relativePointers.getOptional(value);
 }
 
 TypedPointer Output::absolute(const void* address)

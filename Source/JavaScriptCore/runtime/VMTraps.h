@@ -27,6 +27,7 @@
 
 #include "JSExportMacros.h"
 #include "StackManager.h"
+#include "ThreadsEnabled.h"
 #include <wtf/AutomaticThread.h>
 #include <wtf/Box.h>
 #include <wtf/Condition.h>
@@ -153,6 +154,7 @@ public:
     v(NeedWatchdogCheck) \
     v(NeedDebuggerBreak) \
     v(NeedStopTheWorld) \
+    v(NeedSafepoint) \
     v(NeedExceptionHandling)
 
 #define DECLARE_VMTRAPS_EVENT_BIT_SHIFT(event__)  event__##BitShift,
@@ -181,8 +183,9 @@ public:
     static_assert(NumberOfEvents <= bitsInBitField);
     static constexpr BitField AllEvents = (1ull << NumberOfEvents) - 1;
     static constexpr BitField AsyncEvents = AllEvents & ~NeedExceptionHandling;
-    static constexpr BitField NonDebuggerEvents = AllEvents & ~NeedDebuggerBreak;
-    static constexpr BitField NonDebuggerAsyncEvents = AsyncEvents & ~NeedDebuggerBreak;
+    // These are handled by exception checks, in the middle of operations. NeedSafepoint is for polls only.
+    static constexpr BitField NonDebuggerEvents = AllEvents & ~(NeedDebuggerBreak | NeedSafepoint);
+    static constexpr BitField NonDebuggerAsyncEvents = AsyncEvents & NonDebuggerEvents;
 
     static constexpr bool isAsyncEvent(BitField event)
     {
@@ -250,7 +253,7 @@ public:
         if (isAsyncEvent(event))
             updateThreadStopRequestIfNeeded();
         // A thread parked in Atomics.wait / memory.atomic.wait handles no traps; wake it so it sees this one.
-        if (event == NeedTermination)
+        if (event == NeedTermination || (event == NeedWatchdogCheck && threadsEnabled()))
             notifySyncWaiterForTermination();
     }
 
@@ -276,6 +279,7 @@ public:
     inline void setStackSoftLimit(void*);
 
     ALWAYS_INLINE void** addressOfSoftStackLimit() { return m_stack.addressOfSoftStackLimit(); }
+    void* addressOfTrapAwareSoftStackLimit() { return m_stack.addressOfTrapAwareSoftStackLimit(); }
 
     static constexpr ptrdiff_t offsetOfStackManager() { return OBJECT_OFFSETOF(VMTraps, m_stack); }
     static constexpr ptrdiff_t offsetOfSoftStackLimit()
@@ -313,6 +317,7 @@ private:
 
     CONCURRENT_SAFE void cancelThreadStopIfNeeded() WTF_REQUIRES_LOCK(m_trapSignalingLock);
     CONCURRENT_SAFE void requestThreadStopIfNeeded(Locker<Lock>&) WTF_REQUIRES_LOCK(m_trapSignalingLock);
+    CONCURRENT_SAFE void sendSignalIfNeeded(Locker<Lock>&) WTF_REQUIRES_LOCK(m_trapSignalingLock);
     JS_EXPORT_PRIVATE CONCURRENT_SAFE void updateThreadStopRequestIfNeeded();
     JS_EXPORT_PRIVATE CONCURRENT_SAFE void notifySyncWaiterForTermination();
 
@@ -364,6 +369,7 @@ private:
     friend class LLIntOffsetsExtractor;
     friend class SignalSender;
     friend class DeferTraps;
+    friend class ThreadCarrier;
     friend class VMManager;
 };
 

@@ -113,6 +113,7 @@ public:
 
     unsigned column() const { ASSERT(m_rareData || !m_errorInfoMaterialized); return m_rareData ? m_rareData->lineColumn.column : 0; }
     void setColumn(unsigned column) { ensureRareData().lineColumn.column = column; }
+    // Under the CellLocker that the caller has tested hasMaterializedErrorInfo() with.
     JS_EXPORT_PRIVATE bool tryReplaceStackTraceByFramesBelow(VM&, JSCell* caller, unsigned limit);
     void setStackFrames(VM& vm, WTF::Vector<JSC::StackFrame>&& stackFrames);
     bool hasMaterializedErrorInfo() const { return m_errorInfoMaterialized; }
@@ -125,6 +126,7 @@ public:
     
     JS_EXPORT_PRIVATE RefPtr<StringImpl> tryGetMessageForDebugging();
 
+    // Hold a CellLocker of the error while using the result, or that of sourceURL().
     Vector<StackFrame>* stackTrace() LIFETIME_BOUND
     {
         if (m_returnAddresses) [[unlikely]]
@@ -145,6 +147,7 @@ public:
 
     void setStackPropertyProvidedByCapturedStackTrace()
     {
+        CellLocker threadLocker { this };
         if (!m_errorInfoMaterialized)
             m_stackPropertyProvidedByCapturedStackTrace = true;
     }
@@ -212,6 +215,7 @@ protected:
     bool m_stackPropertyProvidedByCapturedStackTrace : 1;
     bool m_nativeGetterTypeError : 1;
     bool m_parseError : 1;
+    bool m_framesAreBeingFormatted : 1 { false }; // With threads only. The formatter can call JavaScript, which lets go of the lock.
 #if ENABLE(WEBASSEMBLY)
     bool m_catchableFromWasm : 1;
 #endif
@@ -221,6 +225,8 @@ protected:
 #endif
 
 private:
+    static bool putImpl(JSCell*, JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
+
     size_t stackTraceMemorySize() const;
     void updateReportedStackTraceMemory();
     void reportStackTraceMemory(VM&);

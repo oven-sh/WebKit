@@ -29,6 +29,7 @@
 #include "AdaptiveInferredPropertyValueWatchpointBase.h"
 #include "CachedSpecialPropertyAdaptiveStructureWatchpoint.h"
 #include "ChainedWatchpoint.h"
+#include "CodeInvalidation.h"
 #include "CodeBlockJettisoningWatchpoint.h"
 #include "DFGAdaptiveStructureWatchpoint.h"
 #include "FunctionRareData.h"
@@ -77,6 +78,8 @@ void Watchpoint::operator delete(Watchpoint* watchpoint, std::destroying_delete_
 
 Watchpoint::~Watchpoint()
 {
+    // Even if it is on no list: it is not while another thread fires it.
+    EngineLocker locker { EngineLock::Watchpoints };
     if (isOnList()) {
         // This will happen if we get destroyed before the set fires. That's totally a valid
         // possibility. For example:
@@ -111,12 +114,16 @@ WatchpointSet::~WatchpointSet()
     // don't fire watchpoints on deletion. We assume that any code that is interested in
     // watchpoints already also separately has a mechanism to make sure that the code is
     // either keeping the watchpoint set's owner alive, or does some weak reference thing.
+    if (!m_setIsNotEmpty)
+        return;
+    EngineLocker locker { EngineLock::Watchpoints };
     while (!m_set.isEmpty())
         m_set.begin()->remove();
 }
 
 void WatchpointSet::add(Watchpoint* watchpoint)
 {
+    ASSERT(EngineLocker::isHeld(EngineLock::Watchpoints));
     ASSERT(!isCompilationThread());
     ASSERT(state() != IsInvalidated);
     if (!watchpoint)
@@ -126,16 +133,31 @@ void WatchpointSet::add(Watchpoint* watchpoint)
     m_state.storeRelaxed(IsWatched);
 }
 
-void WatchpointSet::fireAllSlow(VM& vm, const FireDetail& detail)
+ALWAYS_INLINE void WatchpointSet::fireAllSlowImpl(VM& vm, const FireDetail& detail)
 {
+    EngineLocker locker { EngineLock::Watchpoints };
+    if (threadsEnabled() && state() != IsWatched) [[unlikely]]
+        return;
     ASSERT(state() == IsWatched);
     
-    m_state.storeWithStoreFence(IsInvalidated); // Do this first. Needed for adaptive watchpoints.
+    m_state.storeWithStoreFence(threadsEnabled() ? IsBeingFired : IsInvalidated); // Do this first. Needed for adaptive watchpoints.
     fireAllWatchpoints(vm, detail);
+    // A thread that sees the change which follows has to see what the watchpoints have done.
+    CodeInvalidation::publishFlags();
+    if (threadsEnabled()) [[unlikely]]
+        m_state.storeWithStoreFence(IsInvalidated);
+}
+
+void WatchpointSet::fireAllSlow(VM& vm, const FireDetail& detail)
+{
+    JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(fireAllSlowImpl, std::ref(vm), std::cref(detail));
 }
 
 void WatchpointSet::fireAllSlow(VM&, DeferredWatchpointFire* deferredWatchpoints)
 {
+    EngineLocker locker { EngineLock::Watchpoints };
+    if (threadsEnabled() && state() != IsWatched) [[unlikely]]
+        return;
     ASSERT(state() == IsWatched);
 
     deferredWatchpoints->takeWatchpointsToFire(this);
@@ -183,6 +205,32 @@ void WatchpointSet::fireAllWatchpoints(VM& vm, const FireDetail& detail)
     }
 }
 
+template<typename Set>
+static void storeAndTouchImpl(Set& set, VM& vm, const FireDetail& detail, const ScopedLambda<void()>& store)
+{
+    ASSERT(threadsEnabled());
+    if (set.state() == IsInvalidated)
+        return store();
+    EngineLocker locker { EngineLock::Watchpoints };
+    if (set.state() == ClearWatchpoint) {
+        store();
+        set.startWatching();
+        return;
+    }
+    set.touch(vm, detail);
+    store();
+}
+
+void WatchpointSet::storeAndTouch(VM& vm, const FireDetail& detail, const ScopedLambda<void()>& store)
+{
+    storeAndTouchImpl(*this, vm, detail, store);
+}
+
+void InlineWatchpointSet::storeAndTouch(VM& vm, const FireDetail& detail, const ScopedLambda<void()>& store)
+{
+    storeAndTouchImpl(*this, vm, detail, store);
+}
+
 void WatchpointSet::take(WatchpointSet* other)
 {
     ASSERT(state() == ClearWatchpoint);
@@ -204,11 +252,29 @@ void InlineWatchpointSet::fireAll(VM& vm, const char* reason)
 
 WatchpointSet* InlineWatchpointSet::inflateSlow()
 {
+    EngineLocker locker { EngineLock::Watchpoints };
+    if (threadsEnabled() && isFat()) [[unlikely]]
+        return fat();
     ASSERT(isThin());
     ASSERT(!isCompilationThread());
-    WatchpointSet* fat = &WatchpointSet::create(decodeState(m_data.loadRelaxed())).leakRef();
+    uintptr_t data = m_data.loadRelaxed();
+    WatchpointSet* fat = &WatchpointSet::create(decodeState(data)).leakRef();
+    if (threadsEnabled()) [[unlikely]] {
+        if (m_data.compareExchangeStrong(data, std::bit_cast<uintptr_t>(fat)) == data)
+            return fat;
+        // tryInvalidateWithoutLock() came first.
+        fat->m_state.storeRelaxed(IsInvalidated);
+    }
     m_data.store<MemoryOrder::Release>(std::bit_cast<uintptr_t>(fat));
     return fat;
+}
+
+bool InlineWatchpointSet::tryInvalidateWithoutLock()
+{
+    uintptr_t data = m_data.loadRelaxed();
+    if (data == encodeState(IsInvalidated))
+        return true;
+    return isThin(data) && isThin(m_data.compareExchangeStrong(data, encodeState(IsInvalidated)));
 }
 
 void InlineWatchpointSet::freeFat()
@@ -239,6 +305,9 @@ void printInternal(PrintStream& out, JSC::WatchpointState state)
         return;
     case JSC::IsInvalidated:
         out.print("IsInvalidated");
+        return;
+    case JSC::IsBeingFired:
+        out.print("IsBeingFired");
         return;
     }
     RELEASE_ASSERT_NOT_REACHED();

@@ -25,6 +25,7 @@
 #include "JSCInlines.h"
 #include "SparseArrayValueMap.h"
 #include "StringPrototype.h"
+#include "ThreadRestriction.h"
 #include <wtf/Borrow.h>
 #include <wtf/text/StringBuilder.h>
 
@@ -220,7 +221,7 @@ JSC_DEFINE_HOST_FUNCTION(stringRaw, (JSGlobalObject* globalObject, CallFrame* ca
     RETURN_IF_EXCEPTION(scope, { });
 
     JSValue rawValue = cooked->getDirect(vm, Identifiers::rawAtom());
-    if (!rawValue || rawValue.isGetterSetter() || rawValue.isCustomGetterSetter()) [[unlikely]] {
+    if (!rawValue || rawValue.isGetterSetter() || rawValue.isCustomGetterSetter() || isRestrictedToThread(cooked)) [[unlikely]] {
         rawValue = cooked->get(globalObject, Identifiers::rawAtom());
         RETURN_IF_EXCEPTION(scope, { });
     }
@@ -244,6 +245,7 @@ JSC_DEFINE_HOST_FUNCTION(stringRaw, (JSGlobalObject* globalObject, CallFrame* ca
     for (uint64_t index = 0; ; ++index) {
         JSValue segment;
         if (rawArray) [[likely]] {
+            SharedCellLocker threadLocker { rawArray };
             Butterfly* butterfly = rawArray->butterfly();
             switch (rawArray->indexingType()) {
             case ALL_INT32_INDEXING_TYPES:

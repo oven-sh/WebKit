@@ -387,6 +387,7 @@ JSObject* IntlCollator::resolvedOptions(JSGlobalObject* globalObject) const
 
 void IntlCollator::setBoundCompare(VM& vm, JSBoundFunction* format)
 {
+    publicationFence();
     m_boundCompare.set(vm, this, format);
 }
 

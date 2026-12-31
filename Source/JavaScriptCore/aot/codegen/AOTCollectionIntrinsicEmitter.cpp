@@ -53,6 +53,17 @@ public:
     LValue storageOf(CellPointer owner) { return m_out.loadPtr(m_out.address(m_heaps.entire(AbstractHeap::CollectionStorage), owner.value(), JSMap::offsetOfStorage())); }
     TypedPointer tableField(LValue table, ptrdiff_t offset) { return m_out.address(m_heaps.entire(AbstractHeap::CollectionStorage), table, offset); }
 
+    // Another reader may have settled a striped table since an earlier load, and the place is then in the new table.
+    LValue storageWithPlaces(const OperationContext& context, CellPointer owner)
+    {
+        if (m_program.usesThreads)
+            m_out.forgetLoadsFrom(m_heaps.entire(AbstractHeap::CollectionStorage));
+        LValue table = storageOf(owner);
+        if (m_program.usesThreads)
+            emitter<ThrowEmitter>().requireOrCrash(context, isZero(Word32(m_out.load8ZeroExt32(tableField(table, CompactTable::offsetOfStatus())))), std::nullopt, ProofSource::RememberedFact);
+        return table;
+    }
+
     LValue closedMark() { return m_out.loadPtr(m_out.address(m_heaps.AOTInstance_fixedFields, vm().value(), VM::offsetOfOrderedHashTableSentinel())); }
 
     LValue flagsOf(LValue table) { return m_out.load8ZeroExt32(tableField(table, CompactTable::offsetOfKeysShift())); }
@@ -622,7 +633,7 @@ void CollectionIntrinsicEmitter::generateGetValueAtPlaceInMap(const ValueContext
     Boxed found = selectByBranch<Boxed>(lessThan(place, integer(0)), [&] {
         return undefined();
     }, [&] {
-        LValue table = reader.storageOf(map);
+        LValue table = reader.storageWithPlaces(value, map);
         LValue slot = m_out.add(table, place.value());
         if (checksBoundsUnder(build().options().testing) || emittersCheckProofs()) {
             emitter<ThrowEmitter>().requireOrCrash(value, Condition(m_out.notNull(table)), std::nullopt, ProofSource::RememberedFact);
@@ -811,7 +822,7 @@ std::array<Operand, 4> CollectionIntrinsicEmitter::readColumns(LValue table, Key
     joinColumns(table, false);
 
     m_out.appendTo(hasOtherKeys);
-    if (key == KeyOfLookup::String) {
+    if (key == KeyOfLookup::String && !m_program.usesThreads) {
         LBasicBlock isInImage = newBlock();
         m_out.branch(hasBits(Word32(flags), CompactTable::keysAreInImage).value(), normalEdge(isInImage), normalEdge(isNotSearchedHere));
         m_out.appendTo(isInImage);
@@ -1177,9 +1188,10 @@ Operand CollectionIntrinsicEmitter::valueAtTestedEntry(const ValueContext& value
     LBasicBlock isAbsent = newBlock();
     LBasicBlock liesElsewhere = newBlock();
     OperandJoin join(m_out, Representation::JSValue);
-    if (columns.keyIsString) {
+    // The table may have been striped when these columns were read, and settled when those of the test were.
+    if (columns.keyIsString || m_program.usesThreads) {
         LBasicBlock hasColumn = newBlock();
-        m_out.branch(m_out.notZero64(columns.values), normalEdge(hasColumn), unlikelyEdge(liesElsewhere));
+        m_out.branch(m_out.notZero64(columns.values), normalEdge(hasColumn), columns.keyIsString ? unlikelyEdge(liesElsewhere) : rareEdge(liesElsewhere));
         m_out.appendTo(hasColumn);
     }
     m_out.branch(m_out.lessThan(entry, m_out.constInt64(0)), unlikelyEdge(isNotFound), normalEdge(isFound));
@@ -1299,7 +1311,7 @@ void CollectionIntrinsicEmitter::generateTryPutValueAtPlaceInMap(const ValueCont
         m_out.branch(equal(moves, movesOfEntriesInCollections()).value(), normalEdge(liesWhereItWasFound), targets.notTaken);
 
         m_out.appendTo(liesWhereItWasFound);
-        LValue table = reader.storageOf(map);
+        LValue table = reader.storageWithPlaces(value, map);
         if (checksBoundsUnder(build().options().testing) || emittersCheckProofs()) {
             emitter<ThrowEmitter>().requireOrCrash(value, Condition(m_out.notNull(table)), std::nullopt, ProofSource::RememberedFact);
             Condition isLive(m_out.equal(m_out.load8ZeroExt32(reader.tableField(table, CompactTable::offsetOfStatus())), m_out.constInt32(static_cast<int32_t>(CompactTable::Status::Live))));

@@ -1,0 +1,10 @@
+# of the files of data only a native addon has a type attribute
+# RUN: verify
+# DIAGNOSTIC: InvalidModule 1
+
+variable g0 name="_0" module=m1 declared={type=anything} flags=[IsImmutable]
+variable g1 name="_0" module=m2 declared={type=anything} flags=[IsImmutable]
+module m0 path="main" displayPath="main"
+module m1 path="goodAddon" displayPath="goodAddon" kind=Data requireResult=DefaultExport typeAttribute="napi" exports=[{name="default" variable=g0}]
+module m2 path="badText" displayPath="badText" kind=Data requireResult=DefaultExport typeAttribute="text" exports=[{name="default" variable=g1}]
+entry module=m0

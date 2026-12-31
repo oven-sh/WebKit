@@ -317,10 +317,11 @@ public:
     void dump(PrintStream& out) const;
 
     PolyProtoAccessChain* polyProtoAccessChain() const { return m_polyProtoAccessChain.get(); }
+    void setPrototypeChainWithThreads(RefPtr<PolyProtoAccessChain>&& chain) { m_polyProtoAccessChain = WTF::move(chain); }
 
     bool usesPolyProto() const
     {
-        return !!m_polyProtoAccessChain;
+        return m_polyProtoAccessChain && m_polyProtoAccessChain->usesPolyProto();
     }
 
     NODELETE bool requiresIdentifierNameMatch() const;

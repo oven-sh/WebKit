@@ -313,6 +313,8 @@ static bool isEntryAllocatedArray(const Code& code, ValueID list)
 
 static bool birthMayMoveInSweep(const Program& program, const Facts& facts, const Code& code, const Operation& made)
 {
+    if (made.opcode == Opcode::Substring)
+        return code.at(made.block()).isInLoop && !staysInSweptCodeByItself(made);
     if (!made.traits().isUnobservable() || (PayloadWord::storage(made.opcode) && made.storage() != AllocationStorage::Heap))
         return false;
     switch (made.opcode) {

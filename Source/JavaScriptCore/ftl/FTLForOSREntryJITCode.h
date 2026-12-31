@@ -52,9 +52,6 @@ public:
     void setBytecodeIndex(BytecodeIndex value) { m_bytecodeIndex = value; }
     BytecodeIndex bytecodeIndex() const { return m_bytecodeIndex; }
     
-    void countEntryFailure() { m_entryFailureCount++; }
-    unsigned entryFailureCount() const { return m_entryFailureCount; }
-    
     ForOSREntryJITCode* ftlForOSREntry() final;
 
     void setArgumentFlushFormats(FixedVector<DFG::FlushFormat>&& argumentFlushFormats)
@@ -67,7 +64,6 @@ private:
     FixedVector<DFG::FlushFormat> m_argumentFlushFormats;
     ScratchBuffer* m_entryBuffer; // Only for OSR entry code blocks.
     BytecodeIndex m_bytecodeIndex;
-    unsigned m_entryFailureCount;
 };
 
 } // namespace JSC::FTL

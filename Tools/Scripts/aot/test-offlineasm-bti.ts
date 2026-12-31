@@ -32,6 +32,8 @@ const reference = new LabelReference(noOrigin, nonGlobal);
 const failures = [
   ["label indirectCallOrJumpTarget nop", lower(label("_function"), instruction("nop"))],
   ["label indirectJumpTarget nop", lower(label("_llint_op_add"), instruction("nop"))],
+  ["label indirectJumpTarget break", lower(label("_llint_threads_op_add"), instruction("break"))],
+  ["label indirectCallOrJumpTarget break", lower(label("_llint_threads_native_call_trampoline"), instruction("break"))],
   ["label indirectJumpTarget ret", lower(label("_slot", { alignTo: 64n }), instruction("ret"))],
   ["label label indirectJumpTarget nop", lower(label("_llint_op_sub"), label("_llint_op_sub_wide16"), instruction("nop"))],
   ["label label indirectCallOrJumpTarget nop", lower(label("_called"), label("_llint_op_mul"), instruction("nop"))],

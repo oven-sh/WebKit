@@ -88,6 +88,12 @@ NEVER_INLINE inline String makeMessage(ASCIILiteral prefix, std::optional<size_t
 }
 }
 
+// Its error is always moved out, so the thousands of places that have one need no code to destroy it.
+union HelperResult {
+    ALWAYS_INLINE ~HelperResult() { }
+    std::expected<void, String> value;
+};
+
 class ParserBase {
 public:
     typedef String ErrorType;
@@ -154,9 +160,9 @@ protected:
     } while (0)
 
 #define WASM_FAIL_IF_HELPER_FAILS(helper) do {                      \
-        auto helperResult = helper;                                 \
-        if (!helperResult) [[unlikely]]                             \
-            return makeUnexpected(WTF::move(helperResult.error()));   \
+        HelperResult helperResult { helper };                       \
+        if (!helperResult.value) [[unlikely]]                       \
+            return makeUnexpected(WTF::move(helperResult.value.error())); \
     } while (0)
 
 private:

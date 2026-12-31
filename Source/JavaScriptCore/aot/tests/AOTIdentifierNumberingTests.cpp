@@ -197,11 +197,25 @@ static void testFirstFunctionIsFirstInSource()
     AOT_TEST_CHECK(std::ranges::equal(numbers.stringConstants().strings(), std::array { stringOfFirstFunction, stringOfLastFunction }));
 }
 
+static void testPathsOfBuiltinsAreLeftOut()
+{
+    NamedProgram named;
+    std::array kept { named.key("constructor"_s), named.key("module.exports"_s), named.keyMentionedBy("%PrivateGlobals%"_s, 1) };
+    std::array leftOut { named.key("%NativeFunctions%"_s), named.key("native:Bindgen:ffi.bind.ts:cc"_s) };
+    IdentifierNumbering numbering = named.number();
+    for (PropertyKeyID key : kept)
+        AOT_TEST_CHECK(numbering.numberOf(key));
+    AOT_TEST_CHECK(named.program->builtinNameOf(leftOut[0]));
+    for (PropertyKeyID key : leftOut)
+        AOT_TEST_CHECK(!numbering.numberOf(key));
+}
+
 std::span<const NativeTest> identifierNumberingTests()
 {
     static constexpr NativeTest tests[] = {
         { "image/identifier-numbering/more-promises-than-columns"_s, testMorePromisesThanColumns },
         { "image/identifier-numbering/first-function-is-first-in-source"_s, testFirstFunctionIsFirstInSource },
+        { "image/identifier-numbering/paths-of-built-ins-are-left-out"_s, testPathsOfBuiltinsAreLeftOut },
     };
     return tests;
 }

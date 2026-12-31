@@ -29,6 +29,7 @@
 
 #include "JSCInlines.h"
 #include "SymbolPrototype.h"
+#include "VMGroup.h"
 #include <wtf/text/SymbolRegistry.h>
 
 namespace JSC {
@@ -89,7 +90,7 @@ JSC_DEFINE_HOST_FUNCTION(callSymbol, (JSGlobalObject* globalObject, CallFrame* c
     auto value = string->value(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    return JSValue::encode(Symbol::createWithDescription(vm, value->get(), string));
+    return JSValue::encode(Symbol::createWithDescription(vm, *value->get(), string));
 }
 
 JSC_DEFINE_HOST_FUNCTION(constructSymbol, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -97,6 +98,19 @@ JSC_DEFINE_HOST_FUNCTION(constructSymbol, (JSGlobalObject* globalObject, CallFra
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     return throwVMError(globalObject, scope, createNotAConstructorError(globalObject, callFrame->jsCallee()));
+}
+
+// The registry has 16 locks for all threads. A symbol that this one asked for lately takes none.
+static NEVER_INLINE Symbol* registeredSymbolWithThreads(VM& vm, StringImpl& key)
+{
+    auto& recentSymbols = vm.groupMember()->recentRegisteredSymbols;
+    RefPtr<SymbolImpl>& uid = recentSymbols[key.hash() % recentSymbols.size()];
+    if (!uid || !equal(*uid, key))
+        uid = SymbolRegistry::symbolForKey(key);
+    // Without writing to its reference count.
+    if (Symbol* symbol = vm.symbolImplToSymbolMap.get(uid.get()))
+        return symbol;
+    return Symbol::create(vm, Ref { *uid });
 }
 
 JSC_DEFINE_HOST_FUNCTION(symbolConstructorFor, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -109,6 +123,8 @@ JSC_DEFINE_HOST_FUNCTION(symbolConstructorFor, (JSGlobalObject* globalObject, Ca
     auto string = stringKey->value(globalObject);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
+    if (threadsEnabled()) [[unlikely]]
+        return JSValue::encode(registeredSymbolWithThreads(vm, *string->get()));
     return JSValue::encode(Symbol::create(vm, SymbolRegistry::symbolForKey(*string->get())));
 }
 

@@ -54,7 +54,7 @@ public:
 
     static Symbol* create(VM&);
     static Symbol* createWithDescription(VM&, const String&);
-    static Symbol* createWithDescription(VM&, const String&, JSString*);
+    static Symbol* createWithDescription(VM&, StringImpl&, JSString*);
     JS_EXPORT_PRIVATE static Symbol* create(VM&, SymbolImpl& uid);
 
     SymbolImpl& uid() const LIFETIME_BOUND { return m_privateName.uid(); }
@@ -81,11 +81,13 @@ public:
 private:
     Symbol(VM&);
     Symbol(VM&, const String&);
-    Symbol(VM&, const String&, JSString*);
+    Symbol(VM&, StringImpl&, JSString*);
     Symbol(VM&, SymbolImpl& uid);
 
     static void destroy(JSCell*);
     void finishCreation(VM&);
+
+    static Symbol* findOrCreateForAllThreads(VM&, SymbolImpl&);
 
     PrivateName m_privateName;
     WriteBarrier<JSString> m_description;

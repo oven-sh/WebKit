@@ -23,6 +23,7 @@ import {
 import {
   builtinFlags,
   noHostNumber,
+  overloadsWithoutThreads,
   type ModelBuiltin,
   type ModelClass,
   type ModelClosedKeys,
@@ -119,6 +120,8 @@ function checkBuiltin(builtin: ModelBuiltin, problems: Problems): void {
     problems.add(null, `${builtin.text}: the ids of its members are not consecutive`);
   if (!hasConsecutiveIds(builtin.overloads))
     problems.add(null, `${builtin.text}: the ids of its overloads are not consecutive`);
+  if (overloadsWithoutThreads(builtin.overloads).some((overload, index) => overload !== builtin.overloads[index]))
+    problems.add(null, `${builtin.text}: an overload that needs threads stands in front of one that does not`);
   if (builtin.hostNumber > maxHostNumber && builtin.hostNumber !== noHostNumber)
     problems.add(null, `${builtin.text}: hostNumber ${builtin.hostNumber} is above ${maxHostNumber}`);
 }
@@ -199,10 +202,11 @@ function formatBuiltin(builtin: ModelBuiltin): string {
     ["inheritsFrom", formatId("BuiltinID", prototype.link === "Builtin" ? prototype.builtin : null)],
     ["instanceClass", formatId("BuiltinClassID", builtin.instanceClass)],
     ["sameObjectAs", formatId("BuiltinID", builtin.sameObjectAs)],
+    ["effectsLike", formatId("BuiltinID", builtin.effectsLike)],
     ["firstMember", formatId("BuiltinID", members.length === 0 ? null : members[0])],
     ["memberCount", formatUnlessZero(members.length)],
     ["firstOverload", formatId("BuiltinOverloadID", overloads.length === 0 ? null : overloads[0])],
-    ["overloadCount", formatUnlessZero(overloads.length)],
+    ["overloadCount", formatUnlessZero(overloadsWithoutThreads(overloads).length)],
     ["isNamedByText", builtin.hostNumber === noHostNumber ? null : "true"],
     ["isAddedAtFirstRead", builtin.isAddedAtFirstRead ? "true" : null],
     ["isAddedAsEnumerable", builtin.isAddedAsEnumerable ? "true" : null],

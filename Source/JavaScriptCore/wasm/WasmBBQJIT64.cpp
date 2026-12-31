@@ -286,6 +286,7 @@ Value BBQJIT::instanceValue()
 
 [[nodiscard]] PartialResult BBQJIT::setGlobal(uint32_t index, Value value)
 {
+    emitPublicationFence(StorageType(m_info.globals[index].type));
     const Wasm::GlobalInformation& global = m_info.globals[index];
     Type type = global.type;
 
@@ -1878,6 +1879,7 @@ void BBQJIT::emitArraySetUnchecked(TypeSignatureIndex typeIndex, Value arrayref,
 
 [[nodiscard]] PartialResult BBQJIT::addArraySet(TypeSignatureIndex typeIndex, TypedExpression typedArray, ExpressionType index, ExpressionType value)
 {
+    emitPublicationFence(getArrayElementType(typeIndex));
     auto arrayref = typedArray.value();
     if (arrayref.isConst()) {
         ASSERT(arrayref.asI64() == JSValue::encode(jsNull()));
@@ -1947,6 +1949,7 @@ void BBQJIT::emitArraySetUnchecked(TypeSignatureIndex typeIndex, Value arrayref,
 
 [[nodiscard]] PartialResult BBQJIT::addArrayFill(TypeSignatureIndex typeIndex, TypedExpression typedArray, ExpressionType offset, ExpressionType value, ExpressionType size)
 {
+    emitPublicationFence(getArrayElementType(typeIndex));
     auto arrayref = typedArray.value();
     if (arrayref.isConst()) {
         ASSERT(arrayref.asI64() == JSValue::encode(jsNull()));
@@ -2301,6 +2304,7 @@ void BBQJIT::emitAllocateGCStructUninitialized(GPRReg resultGPR, TypeSignatureIn
 
 [[nodiscard]] PartialResult BBQJIT::addStructSet(TypedExpression typedStruct, const RTT& structRTT, uint32_t fieldIndex, Value value)
 {
+    emitPublicationFence(structRTT.field(fieldIndex).type);
     auto structValue = typedStruct.value();
     if (structValue.isConst()) {
         // This is the only constant struct currently possible.

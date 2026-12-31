@@ -9,6 +9,7 @@
 
 #include <JavaScriptCore/AOTSlotRepresentation.h>
 #include <JavaScriptCore/Structure.h>
+#include <JavaScriptCore/ThreadLocks.h>
 #include <JavaScriptCore/WriteBarrier.h>
 #include <bit>
 #include <optional>
@@ -64,6 +65,7 @@ public:
         bool reportsReplacements { false };
         bool hasExtraProperties { false };
         bool hasSpareWord { false };
+        bool isRestricted { false };
         Structure* extraPropertiesStructure { nullptr };
         JSObject* heldExtraProperties { nullptr };
         std::optional<std::span<const uint16_t>> outOfLineKeyOrder;
@@ -113,7 +115,11 @@ public:
         return named && !named->isDictionary();
     }
     uint16_t extraPropertiesCellSize() const { return hasExtraProperties() ? m_extraKeysAndCellSize.extraPropertiesCellSize : 0; }
-    void setSuccessorByPrivateName(VM& vm, CompiledStructure* successor) { m_successorByPrivateName.set(vm, this, successor); }
+    void setSuccessorByPrivateName(VM& vm, CompiledStructure* successor)
+    {
+        if (m_successorByPrivateName.get() != successor)
+            m_successorByPrivateName.set(vm, this, successor);
+    }
     const uint64_t* wordsOfObjectWithoutFields() const { return m_wordsOfObjectWithoutFields; }
     void setWordsOfObjectWithoutFields(const uint64_t* words) { m_wordsOfObjectWithoutFields = words; }
     JSObject* heldExtraProperties() const
@@ -150,7 +156,7 @@ public:
         ASSERT(hasOutOfLineKeyOrder() && !hasKeyOrderOfOneObject());
         RareData* rareData = const_cast<RareData*>(this->rareData());
         KeyOrderEntries& entries = rareData->outOfLineKeyOrder;
-        if (rareData->keyOrderHasEnded || entries.size() == entries.capacity())
+        if (rareData->keyOrderHasEnded || entries.size() == entries.capacity() || threadsEnabled())
             return false;
         entries.append(entry);
         return true;
@@ -163,18 +169,30 @@ public:
     bool keyOrderWasFoundAgain() const
     {
         ASSERT(hasOutOfLineKeyOrder());
-        return rareData()->keyOrderWasFoundAgain;
+        return WTF::atomicLoad<MemoryOrder::Relaxed>(&const_cast<RareData*>(rareData())->keyOrderWasFoundAgain);
     }
     void didFindKeyOrderAgain() const
     {
         ASSERT(hasOutOfLineKeyOrder());
-        const_cast<RareData*>(rareData())->keyOrderWasFoundAgain = true;
+        WTF::atomicStore<MemoryOrder::Relaxed>(&const_cast<RareData*>(rareData())->keyOrderWasFoundAgain, true);
     }
     bool hasKeyOrderOfOneObject() const { return m_furtherFlags.contains(FurtherFlag::HasKeyOrderOfOneObject); }
     bool reportsReplacements() const { return m_furtherFlags.contains(FurtherFlag::ReportsReplacements); }
     bool has(FurtherFlag flag) const { return m_furtherFlags.contains(flag); }
-    void set(FurtherFlag flag) { m_furtherFlags.add(flag); }
-    void clear(FurtherFlag flag) { m_furtherFlags.remove(flag); }
+    void set(FurtherFlag flag)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            WTF::atomicExchangeOr(reinterpret_cast<uint8_t*>(&m_furtherFlags), static_cast<uint8_t>(flag));
+        else
+            m_furtherFlags.add(flag);
+    }
+    void clear(FurtherFlag flag)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            WTF::atomicExchangeAnd(reinterpret_cast<uint8_t*>(&m_furtherFlags), static_cast<uint8_t>(~static_cast<uint8_t>(flag)));
+        else
+            m_furtherFlags.remove(flag);
+    }
     std::span<const RefPtr<UniquedStringImpl>> keysNamedByOrder() const
     {
         ASSERT(hasKeyOrderOfOneObject());
@@ -237,6 +255,7 @@ public:
         auto* structure = const_cast<CompiledStructure*>(this);
         structure->m_listedFields = listed.fields;
         structure->m_listedSize = static_cast<uint16_t>(listed.size);
+        publicationFence();
         structure->m_listedOrderAndCount = listed.orderAndCount;
     }
 

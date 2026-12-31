@@ -36,6 +36,7 @@
 #include "FFIStubs.h"
 #include "JSCInlines.h"
 #include "Options.h"
+#include "FFICallsOfThread.h"
 #include <wtf/DataLog.h>
 #include <wtf/RawPointer.h>
 #include <wtf/text/MakeString.h>
@@ -189,6 +190,14 @@ void* JSFFICallback::nativeEntrypoint() const
 
 const char* JSFFICallback::setReturnCString(const UTF8CString& string)
 {
+    if (threadsEnabled()) [[unlikely]] {
+        CellLocker threadLocker { this };
+        Vector<char> characters(byteCast<char>(string.span()));
+        characters.append('\0');
+        if (auto* calls = FFI::CallsOfThread::current())
+            return calls->keepReturnedCString(this, WTF::move(characters));
+        return m_returnCStringOfEachThread.set(&vm(), WTF::move(characters)).iterator->value.begin();
+    }
     m_returnCString.clear();
     m_returnCString.append(byteCast<char>(string.span()));
     m_returnCString.append('\0');
@@ -197,6 +206,7 @@ const char* JSFFICallback::setReturnCString(const UTF8CString& string)
 
 void JSFFICallback::close()
 {
+    CellLocker threadLocker { this };
     if (m_closed)
         return;
     m_closed = true;

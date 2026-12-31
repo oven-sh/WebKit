@@ -133,17 +133,40 @@ void ArithProfile<BitfieldType>::emitSetHeapBigInt(CCallHelpers& jit) const
         emitUnconditionalSet(jit, ObservedResults::HeapBigInt);
 }
 
+static void emitSetBitsOfArithProfile(CCallHelpers& jit, const void* bits, auto mask)
+{
+    CCallHelpers::JumpList hasThem;
+#if CPU(X86_64) || CPU(ARM64)
+    // Threads share the profile, and would take turns at its cache line.
+    if (threadsEnabled()) [[unlikely]] {
+#if CPU(X86_64)
+        GPRReg missingGPR = jit.scratchRegister();
+#else
+        GPRReg missingGPR = jit.getCachedMemoryTempRegisterIDAndInvalidate();
+#endif
+        jit.move(CCallHelpers::TrustedImmPtr(bits), missingGPR);
+        jit.load16(CCallHelpers::Address(missingGPR), missingGPR);
+        jit.not32(missingGPR);
+        hasThem.append(jit.branchTest32(CCallHelpers::Zero, missingGPR, mask));
+    }
+#endif
+    jit.or16(mask, CCallHelpers::AbsoluteAddress(bits));
+    hasThem.link(&jit);
+}
+
 template<typename BitfieldType>
 void ArithProfile<BitfieldType>::emitUnconditionalSet(CCallHelpers& jit, BitfieldType mask) const
 {
     static_assert(std::same_as<BitfieldType, uint16_t>);
-    jit.or16(CCallHelpers::TrustedImm32(mask), CCallHelpers::AbsoluteAddress(addressOfBits()));
+    if (threadsEnabled() && (m_bits & mask) == mask)
+        return;
+    emitSetBitsOfArithProfile(jit, addressOfBits(), CCallHelpers::TrustedImm32(mask));
 }
 
 template<typename BitfieldType>
 void ArithProfile<BitfieldType>::emitUnconditionalSet(CCallHelpers& jit, GPRReg mask) const
 {
-    jit.or16(mask, CCallHelpers::AbsoluteAddress(addressOfBits()));
+    emitSetBitsOfArithProfile(jit, addressOfBits(), mask);
 }
 
 // Generate the implementations of the functions above for UnaryArithProfile/BinaryArithProfile

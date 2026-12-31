@@ -10,6 +10,7 @@
 
 #include "AOTArrayAllocationProfile.h"
 #include "AOTArrayStorageForms.h"
+#include "AOTStubsSharedArrays.h"
 #include "Butterfly.h"
 #include "JSObject.h"
 #include "JSTypeInfo.h"
@@ -70,13 +71,19 @@ static CCallHelpers::BaseIndex elementBelowLengthOfList(StraightEmitter& emitter
     return CCallHelpers::BaseIndex(storage, position, CCallHelpers::TimesEight);
 }
 
-static void loadContiguousElementOrEmpty(StraightEmitter& emitter, const BodyValue& value, GPRReg element)
+static GPRReg loadContiguousElementOrEmpty(StraightEmitter& emitter, const BodyValue& value)
 {
+    if (emitter.isShared(value)) {
+        emitter.callStub(value, findSharedElement(), { value.arrayOperand(), value.positionOperand() });
+        return emitter.resultOfCall();
+    }
     CCallHelpers& jit = emitter.jit();
+    GPRReg element = emitter.takeResultRegister();
     CCallHelpers::JumpList isAbsent;
     jit.move(CCallHelpers::TrustedImm32(0), element);
     jit.load64(elementBelowLengthOfList(emitter, value, ArrayStorage::Contiguous, isAbsent), element);
     isAbsent.link(&jit);
+    return element;
 }
 
 static void generateIsPristineArray(StraightEmitter& emitter, const BodyValue& value)
@@ -102,7 +109,7 @@ static void generateArrayStorageKind(StraightEmitter& emitter, const BodyValue& 
     CCallHelpers& jit = emitter.jit();
     GPRReg kind = emitter.loadIntoResultRegister(value.arrayOperand());
     jit.load8(CCallHelpers::Address(kind, JSCell::indexingTypeAndMiscOffset()), kind);
-    jit.and32(CCallHelpers::TrustedImm32(arrayStorageTestMask), kind);
+    jit.and32(CCallHelpers::TrustedImm32(emitter.isShared(value) ? 0 : arrayStorageTestMask), kind);
     jit.sub32(CCallHelpers::TrustedImm32(Int32Shape - 2), kind);
     jit.urshift32(CCallHelpers::TrustedImm32(1), kind);
     CCallHelpers::Jump hasForm = jit.branch32(CCallHelpers::BelowOrEqual, kind, CCallHelpers::TrustedImm32(static_cast<int32_t>(ArrayStorage::Contiguous)));
@@ -146,15 +153,13 @@ void StraightEmitter::generateArrayIntrinsic(const BodyValue& value)
         generateArrayStorageKind(*this, value);
         return;
     case Opcode::HasContiguousIndex: {
-        GPRReg result = takeResultRegister();
-        loadContiguousElementOrEmpty(*this, value, result);
+        GPRReg result = loadContiguousElementOrEmpty(*this, value);
         jit().test64(CCallHelpers::NonZero, result, result, result);
         defineBoolean(value, result);
         return;
     }
     case Opcode::GetContiguousIndex: {
-        GPRReg result = takeResultRegister();
-        loadContiguousElementOrEmpty(*this, value, result);
+        GPRReg result = loadContiguousElementOrEmpty(*this, value);
         CCallHelpers::Jump isFilled = jit().branchTest64(CCallHelpers::NonZero, result);
         jit().move(CCallHelpers::TrustedImm64(JSValue::encode(jsUndefined())), result);
         isFilled.link(&jit());
@@ -162,6 +167,14 @@ void StraightEmitter::generateArrayIntrinsic(const BodyValue& value)
         return;
     }
     case Opcode::GetDoubleIndex: {
+        if (isShared(value)) {
+            GPRReg element = loadContiguousElementOrEmpty(*this, value);
+            CCallHelpers::Jump isNumber = jit().branchIfNumber(element);
+            jit().move(CCallHelpers::TrustedImm64(JSValue::encode(jsNaN())), element);
+            isNumber.link(&jit());
+            define(value, element);
+            return;
+        }
         CCallHelpers::JumpList isAbsent;
         GPRReg result = takeResultRegister();
         jit().move(CCallHelpers::TrustedImm64(static_cast<int64_t>(arrayStorageFormOf(ArrayStorage::Double).hole)), result);

@@ -32,6 +32,7 @@
 #include "BytecodeStructs.h"
 #include "CheckpointOSRExitSideState.h"
 #include "DFGOSRExitCompilerCommon.h"
+#include "ElementAssembler.h"
 #include "FTLJITCode.h"
 #include "FTLLocation.h"
 #include "FTLOSRExit.h"
@@ -40,6 +41,7 @@
 #include "FTLState.h"
 #include "JSCJSValueInlines.h"
 #include "LinkBuffer.h"
+#include "LoopHolds.h"
 #include "MaxFrameExtentForSlowPathCall.h"
 #include "OperandsInlines.h"
 #include "ProbeContext.h"
@@ -214,6 +216,11 @@ static MacroAssemblerCodeRef<OSRExitPtrTag> compileStub(VM& vm, unsigned exitID,
     // Note that the stack is as B3 left it except for the slot that we made above for saveAllRegisters().
 
     saveAllRegisters(jit, registerScratch);
+
+    if (jitCode->numberOfHolds) [[unlikely]] {
+        jit.loadCurrentVM(GPRInfo::regT0);
+        ElementAssembler::releaseVectors(jit, jitCode->numberOfHolds, GPRInfo::regT0, GPRInfo::regT1);
+    }
     
     if constexpr (validateDFGDoesGC) {
         if (Options::validateDoesGC()) {
@@ -255,7 +262,7 @@ static MacroAssemblerCodeRef<OSRExitPtrTag> compileStub(VM& vm, unsigned exitID,
         Location::forValueRep(valueReps[0]).restoreInto(jit, registerScratch, GPRInfo::regT0);
         reboxAccordingToFormat(exit.m_descriptor->m_profileDataFormat, jit, GPRInfo::regT0, GPRInfo::regT1, GPRInfo::regT2);
         
-        if (exit.m_kind == BadCache || exit.m_kind == BadIndexingType) {
+        if (exit.m_kind == BadCache || exit.m_kind == UnstableStructure || exit.m_kind == BadIndexingType) {
             CodeOrigin codeOrigin = exit.m_codeOriginForExitProfile;
             CodeBlock* codeBlock = jit.baselineCodeBlockFor(codeOrigin);
             if (ArrayProfile* arrayProfile = codeBlock->getArrayProfile(codeOrigin.bytecodeIndex())) {
@@ -656,6 +663,8 @@ static MacroAssemblerCodeRef<OSRExitPtrTag> compileStub(VM& vm, unsigned exitID,
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileFTLOSRExit, void*, (CallFrame* callFrame, void* returnPC))
 {
     VM& vm = callFrame->deprecatedVM();
+    if (threadsUseJIT()) [[unlikely]]
+        LoopHolds::releaseVectors(vm);
     // Don't need an ActiveScratchBufferScope here because we DeferGCForAWhile below.
 
     if constexpr (validateDFGDoesGC) {
@@ -676,7 +685,9 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileFTLOSRExit, void*, (CallFrame*
     // really be profitable.
     DeferGCForAWhile deferGC(vm);
 
-    JITCode* jitCode = codeBlock->jitCode()->ftl();
+    JITCode* jitCode = codeBlock->borrowJITCode()->ftl();
+    if (void* ramp = jitCode->common.shared ? codeBlock->dfgJITData()->instanceData()->rampsByReturnPC.get(returnPC) : nullptr) [[unlikely]]
+        return ramp;
     unsigned exitID = jitCode->osrExitIndexForReturnPC(returnPC);
     dataLogLnIf(shouldDumpDisassembly() || Options::verboseOSR() || Options::verboseFTLOSRExit(), "Compiling OSR exit with exitID = ", exitID);
 
@@ -703,10 +714,20 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileFTLOSRExit, void*, (CallFrame*
         }
     }
 
-    jitCode->m_osrExitStubs.append({ exitID, compileStub(vm, exitID, jitCode, exit, exitValues, valueReps, codeBlock) });
-    CodePtr<OSRExitPtrTag> code = jitCode->m_osrExitStubs.last().code.code();
+    auto stub = compileStub(vm, exitID, jitCode, exit, exitValues, valueReps, codeBlock);
+    CodePtr<OSRExitPtrTag> code = stub.code();
+
+    if (!vm.groupMember()) [[likely]]
+        jitCode->m_osrExitStubs.append({ exitID, WTF::move(stub) });
+    else if (!DFG::tryKeepExitStubWithThreads(vm, *codeBlock, jitCode->osrExitStubsOf(codeBlock), exitID, WTF::move(stub)))
+        return code.taggedPtr();
+    else if (jitCode->common.shared) {
+        codeBlock->dfgJITData()->instanceData()->rampsByReturnPC.add(returnPC, code.taggedPtr());
+        return code.taggedPtr();
+    }
 
     MacroAssembler::replaceWithJump(jitCode->osrExitEntrance(exit), CodeLocationLabel<OSRExitPtrTag>(code));
+
     return code.taggedPtr();
 }
 

@@ -25,6 +25,9 @@
 
 #pragma once
 
+#include "DFGSharedElements.h"
+#include "DFGSharedAccessValidation.h"
+#include "DFGSharedHeap.h"
 #include "dfg/DFGNodeType.h"
 #if ENABLE(DFG_JIT)
 
@@ -121,6 +124,7 @@ AbstractInterpreter<AbstractStateType>::AbstractInterpreter(Graph& graph, Abstra
     , m_graph(graph)
     , m_vm(m_graph.m_vm)
     , m_state(state)
+    , m_executeEdges(graph.usesThreads() ? filterEdgesWithThreads : filterEdges)
 {
     if (m_graph.m_form == SSA)
         m_phiChildren = makeUniqueWithoutFastMallocCheck<PhiChildren>(m_graph);
@@ -171,18 +175,39 @@ void AbstractInterpreter<AbstractStateType>::startExecuting()
 }
 
 template<typename AbstractStateType>
-void AbstractInterpreter<AbstractStateType>::executeEdges(Node* node)
+NEVER_INLINE void AbstractInterpreter<AbstractStateType>::forgetStructuresThatAreReadAgain(Node* node)
 {
-    m_graph.doToChildren(
+    if (SharedHeap::concludesNothingFromHeader(node->op()))
+        return;
+    m_graph.doToChildren(node, [&](Edge edge) {
+        if (!edge->isTuple() && (forNode(edge).m_type & SpecObject))
+            SharedHeap::forgetStructureIfReadAgain(m_graph, node, edge, forNode(edge));
+    });
+}
+
+template<typename AbstractStateType>
+NEVER_INLINE void AbstractInterpreter<AbstractStateType>::filterEdges(AbstractInterpreter& self, Node* node)
+{
+    self.m_graph.doToChildren(
         node,
         [&](Edge& edge) {
-            filterEdgeByUse(edge);
+            self.filterEdgeByUse(edge);
         });
+}
+
+template<typename AbstractStateType>
+void AbstractInterpreter<AbstractStateType>::filterEdgesWithThreads(AbstractInterpreter& self, Node* node)
+{
+    self.forgetStructuresThatAreReadAgain(node);
+    filterEdges(self, node);
 }
 
 template<typename AbstractStateType>
 void AbstractInterpreter<AbstractStateType>::executeKnownEdgeTypes(Node* node)
 {
+    if (m_graph.usesThreads()) [[unlikely]]
+        forgetStructuresThatAreReadAgain(node);
+
     // Some use kinds are required to not have checks, because we know somehow that the incoming
     // value will already have the type we want. In those cases, AI may not be smart enough to
     // prove that this is indeed the case. But the existance of the edge is enough to prove that
@@ -441,6 +466,11 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     verifyEdges(node);
     
     m_state.createValueForNode(node);
+
+#if ASSERT_ENABLED
+    if (node->op() == MatchStructure || node->op() == MultiGetByOffset || node->op() == MultiPutByOffset || node->op() == MultiDeleteByOffset)
+        validateThatProofIsForgotten(m_graph, forNode(node->child1()));
+#endif
     
     switch (node->op()) {
     case JSConstant:
@@ -1709,6 +1739,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case MapIteratorKey:
     case MapIteratorValue:
     case LoadMapValue:
+    case SelectValue:
     case ExtractValueFromWeakMapGet:
         makeHeapTopForNode(node);
         break;
@@ -1742,6 +1773,12 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         setTypeForNode(node, SpecCellOther);
         break;
 
+    case MapIteratorStep:
+        m_state.setTypeForTupleNode(node, 0, SpecHeapTop);
+        m_state.setTypeForTupleNode(node, 1, SpecHeapTop);
+        m_state.setNonCellTypeForTupleNode(node, 2, SpecBoolean);
+        clearForNode(node);
+        break;
     case MapIteratorNext:
         m_state.setTypeForTupleNode(node, 0, SpecCellOther);
         m_state.setNonCellTypeForTupleNode(node, 1, SpecInt32Only);
@@ -2789,7 +2826,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             auto foldGetByValOnConstantProperty = [&] (Edge& arrayEdge, Edge& indexEdge) {
                 // FIXME: We can expand this for non x86 environments.
                 // https://bugs.webkit.org/show_bug.cgi?id=134641
-                if (!isX86())
+                if (!isX86() || threadsEnabled())
                     return false;
 
                 AbstractValue& arrayValue = forNode(arrayEdge);
@@ -2952,7 +2989,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         } else {
             unsigned numExtraArgs = numExtraAtomicsArgs(node->op());
             Edge storageEdge = m_graph.child(node, 2 + numExtraArgs);
-            if (!storageEdge)
+            if (!storageEdge || m_graph.usesThreads())
                 clobberWorld();
         }
 
@@ -3329,6 +3366,18 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         setTypeForNode(node, SpecString);
         break;
             
+    case CheckButterfly:
+        break;
+
+    case AccessSharedElements: {
+        auto access = SharedElementAccess::of(node);
+        if (access.doesAnything())
+            clobberWorld();
+        if (node->hasResult())
+            setTypeForNode(node, access.resultType());
+        break;
+    }
+
     case ArrayPop:
         clobberWorld();
         makeHeapTopForNode(node);
@@ -3380,6 +3429,8 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             
             if (node->op() == GetMyArgumentByValOutOfBounds)
                 result.merge(SpecOther);
+            if (m_graph.usesThreads())
+                result.m_value = JSValue();
 
             setForNode(node, result);
             break;
@@ -3392,7 +3443,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case RegExpExec:
     case RegExpExecNonGlobalOrSticky:
     case RegExpExecSticky:
-        if (node->op() == RegExpExec) {
+        if (node->op() == RegExpExec || (node->op() == RegExpExecSticky && m_graph.usesThreads())) {
             // Even if we've proven known input types as RegExpObject and String,
             // accessing lastIndex is effectful if it's a global regexp.
             clobberWorld();
@@ -3404,7 +3455,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                     break;
 
                 if (!globalObject->isHavingABadTime()) {
-                    m_graph.watchpoints().addLazily(globalObject->havingABadTimeWatchpointSet());
+                    m_graph.watchpoints().addLazily(globalObject->havingABadTimeWatchpointSet(), NeedsPoint::No);
                     RegisteredStructureSet structureSet;
                     structureSet.add(m_graph.registerStructure(globalObject->regExpMatchesArrayStructure()));
                     structureSet.add(m_graph.registerStructure(globalObject->regExpMatchesArrayWithIndicesStructure()));
@@ -3433,6 +3484,8 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case RegExpMatchFast:
         ASSERT(node->child2().useKind() == RegExpObjectUse);
         ASSERT(node->child3().useKind() == StringUse || node->child3().useKind() == KnownStringUse);
+        if (m_graph.usesThreads())
+            clobberWorld();
         setTypeForNode(node, SpecOther | SpecArray);
         break;
 
@@ -3457,7 +3510,8 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case StringReplace:
     case StringReplaceAll:
     case StringReplaceRegExp:
-        if (node->child1().useKind() == StringUse
+        if (!m_graph.usesThreads()
+            && node->child1().useKind() == StringUse
             && node->child2().useKind() == RegExpObjectUse
             && node->child3().useKind() == StringUse) {
             // This doesn't clobber the world. It just reads and writes regexp state.
@@ -3778,6 +3832,10 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         case PhantomCreateRest:
             break;
         default: {
+            if (m_graph.usesThreads()) [[unlikely]] {
+                clobberWorld();
+                break;
+            }
             Graph::ProtocolWatchResult watch = Graph::ProtocolWatchResult::Unwatchable;
             if (node->child1().useKind() == ArrayUse)
                 watch = m_graph.tryWatchArrayIteratorProtocol(node->child1().node(), forNode(node->child1())).first;
@@ -3992,7 +4050,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         if (JSValue base = forNode(node->child1()).m_value) {
             if (auto* function = dynamicDowncast<JSFunction>(base)) {
                 if (FunctionRareData* rareData = function->rareData()) {
-                    if (rareData->allocationProfileWatchpointSet().isStillValid() && m_graph.isWatchingStructureCacheClearedWatchpoint(node)) {
+                    if (m_graph.mayFoldLoads() && rareData->allocationProfileWatchpointSet().isStillValid() && m_graph.isWatchingStructureCacheClearedWatchpoint(node)) {
                         if (Structure* structure = rareData->objectAllocationStructure()) {
                             m_graph.freeze(rareData);
                             m_graph.watchpoints().addLazily(rareData->allocationProfileWatchpointSet());
@@ -4019,7 +4077,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             }
             if (auto* function = dynamicDowncast<JSFunction>(base)) {
                 if (FunctionRareData* rareData = function->rareData()) {
-                    if (rareData->allocationProfileWatchpointSet().isStillValid() && m_graph.isWatchingStructureCacheClearedWatchpoint(node)) {
+                    if (m_graph.mayFoldLoads() && rareData->allocationProfileWatchpointSet().isStillValid() && m_graph.isWatchingStructureCacheClearedWatchpoint(node)) {
                         Structure* structure = rareData->internalFunctionAllocationStructure();
                         if (structure
                             && structure->classInfoForCells() == JSPromise::info()
@@ -4058,7 +4116,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             if (JSValue base = forNode(node->child1()).m_value) {
                 if (auto* function = dynamicDowncast<JSFunction>(base)) {
                     if (FunctionRareData* rareData = function->rareData()) {
-                        if (rareData->allocationProfileWatchpointSet().isStillValid() && m_graph.isWatchingStructureCacheClearedWatchpoint(node)) {
+                        if (m_graph.mayFoldLoads() && rareData->allocationProfileWatchpointSet().isStillValid() && m_graph.isWatchingStructureCacheClearedWatchpoint(node)) {
                             Structure* structure = rareData->internalFunctionAllocationStructure();
                             if (structure
                                 && structure->classInfoForCells() == classInfo
@@ -4116,7 +4174,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 structure = globalObject->nullPrototypeObjectStructure();
             else if (base.isObject()) {
                 // Having a bad time clears the structureCache, and so it should invalidate this structure.
-                if (m_graph.isWatchingStructureCacheClearedWatchpoint(node))
+                if (m_graph.mayFoldLoads() && m_graph.isWatchingStructureCacheClearedWatchpoint(node))
                     structure = globalObject->structureCache().emptyObjectStructureConcurrently(base.getObject(), JSFinalObject::defaultInlineCapacity);
             }
 
@@ -4137,7 +4195,8 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case ReflectOwnKeys: {
         if (node->child1().useKind() == ObjectUse) {
             auto& structureSet = forNode(node->child1()).m_structure;
-            if (structureSet.isFinite() && structureSet.size() == 1) {
+            // With threads, the structure that has been proven can be the one from before a change that another thread is making.
+            if (structureSet.isFinite() && structureSet.size() == 1 && !m_graph.usesThreads()) {
                 RegisteredStructure structure = structureSet.onlyStructure();
                 if (auto* rareData = structure->rareDataConcurrently()) {
                     if (!!rareData->cachedPropertyNamesConcurrently(node->cachedPropertyNamesKind())) {
@@ -4719,6 +4778,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             didFoldClobberStructures();
         }
         break;
+    case GetValidatedButterfly:
     case GetButterfly:
     case AllocatePropertyStorage:
     case ReallocatePropertyStorage:
@@ -5610,7 +5670,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 JSGlobalObject* globalObject = m_graph.globalObjectFor(node->origin.semantic);
                 if (callee->realmMayBeNull() == globalObject) {
                     if (FunctionRareData* rareData = newTarget->rareData()) {
-                        if (rareData->allocationProfileWatchpointSet().isStillValid() && globalObject->structureCacheClearedWatchpointSet().isStillValid()) {
+                        if (m_graph.mayFoldLoads() && rareData->allocationProfileWatchpointSet().isStillValid() && globalObject->structureCacheClearedWatchpointSet().isStillValid()) {
                             Structure* structure = rareData->internalFunctionAllocationStructure();
                             if (callee->classInfo() == ObjectConstructor::info() && node->numChildren() == 2) {
                                 if (structure && structure->classInfoForCells() == JSFinalObject::info() && structure->hasMonoProto()) {
@@ -5740,6 +5800,19 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
 
     case CheckTraps:
+        if (m_graph.usesThreads())
+            clobberWorld();
+        break;
+
+    case StripGoesOn:
+        setNonCellTypeForNode(node, SpecBoolean);
+        break;
+
+    case BeginWrite:
+    case EndWrite:
+    case PublicationFence:
+    case ReleaseHolds:
+    case BeginStrip:
     case LogShadowChickenPrologue:
     case LogShadowChickenTail:
     case ProfileType:
@@ -5759,6 +5832,9 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case FilterPutByStatus:
     case FilterInByStatus:
     case FilterDeleteByStatus:
+    case RetestStructure:
+    case ExpectAccess:
+    case CheckReload:
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
     case ClearCatchLocals:
@@ -5850,6 +5926,40 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         clobberWorld();
         break;
     }
+
+    case ClaimGenerator:
+        clobberWorld();
+        setNonCellTypeForNode(node, SpecInt32Only);
+        break;
+
+    case ReleaseGenerator:
+        clobberWorld();
+        setNonCellTypeForNode(node, SpecBoolean);
+        break;
+
+    case BeginHold:
+        clobberWorld();
+        break;
+
+    case EndHold:
+        clobberWorld();
+        break;
+
+    case GetAsyncContextOfThread:
+        setTypeForNode(node, SpecCell);
+        break;
+
+    case GetThreadLocal:
+        makeHeapTopForNode(node);
+        break;
+
+    case PutThreadLocal:
+        break;
+
+    case AsyncIteratorNext:
+        clobberWorld();
+        makeHeapTopForNode(node);
+        break;
 
     case EnqueueAsyncGeneratorDriver: {
         clobberWorld();
@@ -6061,6 +6171,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
     }
     
+    ASSERT(!m_graph.usesThreads() || !node->hasResult() || node->isTuple() || !forNode(node).m_value || SharedHeap::mayHaveKnownValue(m_graph, node));
     return m_state.isValid();
 }
 
@@ -6309,6 +6420,10 @@ template<typename AbstractStateType>
 FiltrationResult AbstractInterpreter<AbstractStateType>::filter(
     AbstractValue& value, const RegisteredStructureSet& set, SpeculatedType admittedTypes)
 {
+#if ASSERT_ENABLED
+    if (!value.m_structure.isSubsetOf(set))
+        validateThatProofIsForgotten(m_graph, value);
+#endif
     if (value.filter(m_graph, set, admittedTypes) == FiltrationOK)
         return FiltrationOK;
     m_state.setIsValid(false);
@@ -6319,6 +6434,10 @@ template<typename AbstractStateType>
 FiltrationResult AbstractInterpreter<AbstractStateType>::filterArrayModes(
     AbstractValue& value, ArrayModes arrayModes, SpeculatedType admittedTypes)
 {
+#if ASSERT_ENABLED
+    if (value.m_arrayModes & ~arrayModes)
+        validateThatProofIsForgotten(m_graph, value);
+#endif
     if (value.filterArrayModes(arrayModes, admittedTypes) == FiltrationOK)
         return FiltrationOK;
     m_state.setIsValid(false);

@@ -11,6 +11,7 @@
 #include "AOTChildProcess.h"
 #include "AOTRuntimeTable.h"
 #include "AOTState.h"
+#include "AOTStubTestSupport.h"
 #include "AOTVector.h"
 #include "ArgList.h"
 #include "BlockDirectoryInlines.h"
@@ -432,6 +433,22 @@ static bool isMapped(void* page)
 {
     unsigned char state = 0;
     return !mincore(page, pageSize(), &state);
+}
+
+// Another thread can map memory where the test has just unmapped some. Under ASan every thread does as it starts.
+template<void (*test)()>
+static void runWithoutOtherThreads()
+{
+    // The child allocates, so the scavenger must not hold a lock at the fork.
+    WTF::fastDisableScavenger();
+    int errorOutput = dup(STDERR_FILENO);
+    AOT_TEST_CHECK(errorOutput >= 0);
+    ChildOutcome outcome = runInChild([&] {
+        AOT_TEST_CHECK(dup2(errorOutput, STDERR_FILENO) >= 0);
+        test();
+    });
+    close(errorOutput);
+    AOT_TEST_CHECK(outcome == ChildOutcome::Finished);
 }
 
 static bool isZero(const uint8_t* bytes, size_t size)
@@ -1998,8 +2015,8 @@ std::span<const NativeTest> heapCageTests()
 #endif
         { "heap-cage/reserved-range/random-windows-lie-far-apart"_s, testRandomWindowsLieFarApart },
 #if OS(LINUX) && !ENABLE(AOT_GUARDED_PAGES)
-        { "heap-cage/pages-of-a-vm/pieces-of-one-mapping-go-together"_s, testPiecesOfOneMappingGoTogether },
-        { "heap-cage/pages-of-a-vm/a-piece-that-goes-early-leaves-its-neighbors"_s, testEarlyReleasedPieceLeavesNeighbors },
+        { "heap-cage/pages-of-a-vm/pieces-of-one-mapping-go-together"_s, runWithoutOtherThreads<testPiecesOfOneMappingGoTogether> },
+        { "heap-cage/pages-of-a-vm/a-piece-that-goes-early-leaves-its-neighbors"_s, runWithoutOtherThreads<testEarlyReleasedPieceLeavesNeighbors> },
 #endif
         { "heap-cage/cage/encode-decode-round-trip"_s, testEncodeDecodeRoundTrip },
         { "heap-cage/cage/base-of-any-cell"_s, testBaseOfAnyCell },

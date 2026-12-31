@@ -26,6 +26,7 @@
 #pragma once
 
 #include "DeferGC.h"
+#include "ThreadLocks.h"
 #include "WeakGCHashTable.h"
 #include <wtf/HashMap.h>
 
@@ -53,11 +54,14 @@ public:
 
     ValueArg* get(const KeyType& key) const
     {
+        if (threadsEnabled()) [[unlikely]]
+            return getWithThreads(key);
         return m_map.get(key);
     }
 
     AddResult set(const KeyType& key, ValueType value)
     {
+        SharedStateLocker locker { m_threadLock };
         AddResult result = m_map.set(key, value);
         markDirty(m_vm);
         return result;
@@ -72,6 +76,7 @@ public:
     template<typename Functor>
     ValueArg* ensureValue(const KeyType& key, NOESCAPE const Functor& functor)
     {
+        SharedStateLocker locker { m_threadLock };
         // If functor invokes GC, GC can prune WeakGCMap, and manipulate HashMap while we are touching it in ensure function.
         // The functor must not invoke GC.
         AssertNoGC assertNoGC;
@@ -89,11 +94,13 @@ public:
 
     bool remove(const KeyType& key)
     {
+        SharedStateLocker locker { m_threadLock };
         return m_map.remove(key);
     }
 
     void clear()
     {
+        SharedStateLocker locker { m_threadLock };
         m_map.clear();
     }
 
@@ -108,9 +115,19 @@ public:
     template<typename Func>
     void forEach(Func);
 
+    // Whoever uses an iterator or an AddResult of a map that threads share holds this.
+    const SharedStateLock& threadLock() const { return m_threadLock; }
+
 private:
+    NEVER_INLINE ValueArg* getWithThreads(const KeyType& key) const
+    {
+        SharedStateReadLocker locker { m_threadLock };
+        return m_map.get(key);
+    }
+
     HashMapType m_map;
     VM& m_vm;
+    SharedStateLock m_threadLock;
 };
 
 } // namespace JSC

@@ -408,4 +408,15 @@ struct Float16Adaptor {
     }
 };
 
+// On x86-64, clang loads a double a second time to truncate it. Another thread can have overwritten the element by then.
+template<typename Adaptor, typename Element>
+ALWAYS_INLINE Element loadedOnceFor(Element element)
+{
+#if CPU(X86_64)
+    if constexpr (std::is_same_v<Element, double> && std::is_integral_v<typename Adaptor::Type> && sizeof(typename Adaptor::Type) <= sizeof(int32_t) && Adaptor::typeValue != TypeUint8Clamped)
+        __asm__("" : "+x"(element));
+#endif
+    return element;
+}
+
 } // namespace JSC

@@ -326,9 +326,10 @@ static std::optional<InternalErrorKind> findModuleError(const Program& program, 
     bool hasValidRuntimeModule = module.runtimeModule
         ? rules.hasRuntimeModule && program.builtins().contains(module.runtimeModule)
         : !rules.hasRuntimeModule || isLibrary;
+    bool isNativeAddon = module.kind == ModuleKind::Data && module.typeAttribute && equalSpans(program.string(module.typeAttribute), "napi"_span8);
     bool hasValidLinks = (!!module.referrer == rules.hasReferrer || (module.referrer && module.kind == ModuleKind::CommonJs))
         && (!module.data || rules.canHaveData)
-        && (!module.typeAttribute || isUncompiledCode(module) || (module.kind == ModuleKind::SourceText && !isLibrary))
+        && (!module.typeAttribute || isUncompiledCode(module) || ((module.kind == ModuleKind::SourceText || isNativeAddon) && !isLibrary))
         && !!module.namespaceLayout == hasNamespaceLayout(module.kind);
     auto isBound = [&](const ModuleExport& entry) {
         return hasOneBinding(program, entry, modulesWithVariableThatHoldsMock, modulesWithInstances);

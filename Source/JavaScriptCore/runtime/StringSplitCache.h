@@ -27,6 +27,7 @@
 #pragma once
 
 #include <JavaScriptCore/MatchResult.h>
+#include <JavaScriptCore/ThreadsEnabled.h>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -78,7 +79,8 @@ public:
 
     static constexpr unsigned maxRepeatedTextLength = 16;
 
-    static bool canBeRepeatedText(const StringImpl* string) { return string && string->is8Bit() && string->length() - 1 < maxRepeatedTextLength; }
+    // Not with threads, which would all write to the tags or the count of misses for each short text that they split.
+    static bool canBeRepeatedText(const StringImpl* string) { return string && string->is8Bit() && string->length() - 1 < maxRepeatedTextLength && !threadsEnabled(); }
 
     static bool wasSplitRecently(const StringImpl& text)
     {

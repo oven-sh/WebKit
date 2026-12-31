@@ -112,6 +112,7 @@ public:
     void generateStringRangeEqualsLiteral(const ValueContext&);
     void generateStringRangeToNumber(const ValueContext&);
     void generateStringRangeParseInt(const ValueContext&);
+    void generateGetSharedMapValueByStringRange(const ValueContext&);
     void generateFindStringRangeInMap(const ValueContext&);
     CharacterView viewOfRange(const ValueContext&);
     Condition isLongRope(ValueID string);
@@ -173,6 +174,7 @@ public:
     // For a slot that was read as empty: the run time fills it, and the cell's pointer is held against the atom that it hands back.
     void branchOnAtomMadeForName(const OperationContext&, CellPointer, StringID, BranchTargets);
     Condition holdsName(CellPointer);
+    CellPointer behindFlagOfName(CellPointer);
     void makeCellsHoldAtomOf(StringID);
     void makeCellsHoldAtomOf(StringID, const String& text);
     void branchOnTextAt(const CharacterView&, Word32 offset, StringID, BranchTargets);

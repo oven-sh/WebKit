@@ -12,9 +12,11 @@
 #include "AOTBarrierEmitter.h"
 #include "AOTBodyIndex.h"
 #include "AOTBuildContext.h"
+#include "AOTBurstEmitter.h"
 #include "AOTCallEmitter.h"
 #include "AOTCellAllocationEmitter.h"
 #include "AOTConstantEmitter.h"
+#include "AOTEntryEmitter.h"
 #include "AOTEnvironmentEmitter.h"
 #include "AOTFrameMapEmitter.h"
 #include "AOTGenerator.h"
@@ -233,6 +235,7 @@ StubCallResult SavedFrameEmitter::suspend(const ValueContext& value, StubKey key
         if (readBackOutOfHeapFrame(value.block(), value.id()))
             fail(value, InternalErrorKind::InvalidSuspension);
     }
+    emitter<EntryEmitter>().checkThreadBehindSuspension();
     return result;
 }
 
@@ -2108,6 +2111,10 @@ ValueID SavedFrameEmitter::forEachValueReadInStretch(BlockID block, ValueID yiel
             m_placeBehindSuspensionFoundLast = place + 1;
             return id;
         }
+        if (const Bursts::Part* part = operation.opcode == Opcode::BeginBurst ? BurstEmitter::partOf(m_code, id) : nullptr) {
+            for (ValueID lookup : part->lookups)
+                read(BurstEmitter::partOf(m_code, lookup)->holderAtBegin);
+        }
         if (operation.opcode == Opcode::Narrowed)
             read(operation.operand(OperandIndex::Narrowed::value));
         else if (operation.opcode != Opcode::ReleaseEnvironment || m_code.marksOf(id).contains(SweepMark::ReleasesOperand)) {
@@ -2651,6 +2658,7 @@ void SavedFrameEmitter::yieldOutOfHeapFrame(const ValueContext& value)
     beginStretchOfHeapFrame(value.block(), frame);
     if (readBackOutOfHeapFrame(value.block(), value.id()))
         fail(value, InternalErrorKind::InvalidSuspension);
+    emitter<EntryEmitter>().checkThreadBehindSuspension();
 }
 
 GeneratorFunctionOrigin SavedFrameEmitter::originOfGeneratorFunction(FunctionID function) const
@@ -2722,7 +2730,10 @@ CellPointer SavedFrameEmitter::allocateGenerator(std::optional<CellPointer> clos
         CodeGenerator::InitializationScope scope(generator());
         if (closure) {
             m_out.store32(structureID->value(), result.value(), m_heaps.JSCell_structureID);
-            m_out.store32(m_out.load32(structure->value(), m_heaps.Structure_indexingModeIncludingHistory), result.value(), m_heaps.JSCell_usefulBytes);
+            LValue usefulBytes = m_out.load32(structure->value(), m_heaps.Structure_indexingModeIncludingHistory);
+            if (m_program.usesThreads)
+                usefulBytes = m_out.bitXor(usefulBytes, m_out.load32(mutableInstanceField(AOT_INSTANCE_OFFSET(ownership.bitsOfBirth) + sizeof(StructureID))));
+            m_out.store32(usefulBytes, result.value(), m_heaps.JSCell_usefulBytes);
         } else
             cells.storeHeader(result, loadImmutable64(AOT_INSTANCE_OFFSET(coroutines.plainGeneratorHeader)));
         m_out.storePtr(m_out.intPtrZero, result.value(), m_heaps.JSNonArray_butterfly);
@@ -2911,9 +2922,10 @@ void SavedFrameEmitter::generateStepGenerator(const ValueContext& value)
 {
     Boxed generator = in<Boxed>(value->generatorOperand());
     Boxed sentValue = in<Boxed>(value->valueOperand());
-    LValue mode = m_out.constInt64(static_cast<int64_t>(value->resumeMode()));
+    const bool isShared = value->isShared() && inputs().stubCatalog.options().sharesGenerators;
+    LValue mode = m_out.constInt64(static_cast<int64_t>(value->resumeMode()) | (isShared ? stepsSharedGeneratorBit : 0));
     CallOptions options;
-    if (value->check() == GeneratorStepCheck::None && value->resumeMode() == ResumeMode::Next && hasOneInstance() && this->generator().usesLoopForms(value.block())) {
+    if (value->check() == GeneratorStepCheck::None && value->resumeMode() == ResumeMode::Next && hasOneInstance() && !isShared && this->generator().usesLoopForms(value.block())) {
         build().statistics().count(StatisticID::GeneratorStepsInLine);
         options.emitterOfStubCall = emitStepOfGeneratorInLine;
     }
@@ -2970,6 +2982,8 @@ void SavedFrameEmitter::branchUnlessUnmodifiedGenerator(Operand operand, const T
     branchUnless(isZero(hasOtherPrototype), otherwise);
     branchUnless(Condition(m_out.isNull(m_out.loadPtr(cell.value(), m_heaps.JSObject_butterfly))), otherwise);
     CellPointer prototype(m_out.load64(loadStructure(cell).value(), m_heaps.Structure_prototype));
+    if (inputs().stubCatalog.options().sharesGenerators)
+        branchUnless(isCell(Boxed(prototype.value())), otherwise);
     Word32 structureID = loadStructureID(prototype);
     Condition hangsBelowEmptyPrototype = equal(structureID, loadImmutable32(AOT_INSTANCE_OFFSET(coroutines.emptyGeneratorPrototypeStructureID)));
     Condition isAsAllPlainOnesAreMade = equal(loadStructureID(cell), loadImmutable32(AOT_INSTANCE_OFFSET(coroutines.plainGeneratorHeader)));
@@ -3010,6 +3024,8 @@ void SavedFrameEmitter::generateStepAsyncGenerator(const ValueContext& value)
     LValue awaitsCall = value->calledBuiltin() ? m_out.constInt64(consumerOfStepAwaitsCall) : m_out.int64Zero;
     if (ValueID goesByDriver = value->goesByDriverOperand())
         awaitsCall = m_out.select(in<Condition>(goesByDriver).value(), m_out.int64Zero, awaitsCall);
+    if (value->isShared() && inputs().stubCatalog.options().sharesAsyncGenerators)
+        awaitsCall = m_out.bitOr(awaitsCall, m_out.constInt64(stepsSharedAsyncGeneratorBit));
     defineValueAndWord(value, suspend(value, stepAsyncGenerator(*consumer), { in<CellPointer>(value->generatorOperand()).value(), cellOrZero(driver), in<Boxed>(value->valueOperand()).value(), awaitsCall }, driver));
 }
 

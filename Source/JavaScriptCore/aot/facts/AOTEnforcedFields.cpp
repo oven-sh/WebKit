@@ -13,6 +13,7 @@
 #include "AOTIRProgram.h"
 #include "AOTLinkTables.h"
 #include "AOTResultRules.h"
+#include "AOTSharing.h"
 #include "MarkedSpace.h"
 #include <algorithm>
 #include <span>
@@ -475,7 +476,7 @@ static bool holdsPositions(const Program& program, const LinkTables& linked, con
     return isPosition || linked.fieldsReadAsIntegers.names(program, declaration.layout, key) || linked.fieldsStoredCounts.names(program, declaration.layout, key);
 }
 
-EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& linked, const LinkTables& held, const Families& families, const FamiliesOfInstances& familiesOfInstances, WrittenTypesOfFamilies& writtenInFamilies, TypeArena& types, FieldReference reference)
+EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& linked, const LinkTables& held, const Families& families, const FamiliesOfInstances& familiesOfInstances, WrittenTypesOfFamilies& writtenInFamilies, TypeArena& types, FieldReference reference, const SharingFacts& sharing)
 {
     if (!slotsOfLayoutMayBeHeldToTypes(program, familiesOfInstances, reference.layout))
         return { };
@@ -516,6 +517,8 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
             }
         }
     }
+
+    bool isDeclared = written && written != TypeTable::anything;
 
     if (!isAppended && !moreIsStoredThanIsSeen && (!written || written == TypeTable::anything)) {
         bool isFilledOnceByDefinition = fieldAt(program, declaration).form.containsAll({ FieldForm::IsReadOnly, FieldForm::IsNotConfigurable });
@@ -574,6 +577,15 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
     }
 
     if (!type)
+        return { };
+
+    // A store of another type empties the slot, which on a shared layout slows all threads down (mayLeaveSlotUnderLock()).
+    auto isExpectedToHold = [&] {
+        if (!isDeclared || !key || (!isAppended && fieldAt(program, declaration).flags.containsAny({ FieldFlags::IsPrivate, FieldFlags::IsHidden })))
+            return false;
+        return mayGuessTypesOfSharedLayout(program, sharing, declaration.layout) && !linked.fieldsStoredUntypedValues.containsWord(FieldsOfNumbers::wordOfAnyDeclarer(key));
+    };
+    if (sharing.ofLayout(declaration.layout) == Sharing::Shared && !isExpectedToHold() && (isAppended || !everyStoreIsProvenToFitInEnforcedFields(linked, types, declaration, types.withPrimitives(type, Primitive::UndefinedOrNull | Primitive::Absent))))
         return { };
 
     if (!isAppended && !fieldAt(program, declaration).form.isEmpty() && types.at(type).hasOnlyPrimitives(rawValuesInEnforcedFields | Primitive::UndefinedOrNull))

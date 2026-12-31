@@ -180,7 +180,8 @@ void Allocator::prepareSuspension(PatchOperation* patch)
         evict(reg);
     });
     forEachRegister(kept & m_bound, [&](Reg reg) {
-        if (isFrameAddressAtSuspension(m_valueIn[reg.index()]))
+        const Operation* value = m_valueIn[reg.index()];
+        if (isFrameAddressAtSuspension(value) || (m_proc.traits().mayResumeOnOtherThread && value->hasNoPosition()))
             unbind(reg);
     });
 

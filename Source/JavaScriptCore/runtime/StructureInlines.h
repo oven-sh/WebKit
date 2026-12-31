@@ -166,7 +166,7 @@ inline JSValue Structure::prototypeForLookup(JSGlobalObject* globalObject) const
 
 inline JSValue Structure::prototypeForLookup(JSGlobalObject* globalObject, JSCell* base) const
 {
-    ASSERT(base->structure() == this);
+    ASSERT(threadsEnabled() || base->structure() == this);
     if (isObject())
         return storedPrototype(asObject(base));
     return prototypeForLookupPrimitiveImpl(globalObject, this);
@@ -174,14 +174,17 @@ inline JSValue Structure::prototypeForLookup(JSGlobalObject* globalObject, JSCel
 
 inline StructureChain* Structure::prototypeChain(VM& vm, JSGlobalObject* globalObject, JSObject* base) const
 {
-    ASSERT(base->structure() == this);
+    ASSERT(threadsEnabled() || base->structure() == this);
     // We cache our prototype chain so our clients can share it.
-    if (!isValid(globalObject, m_cachedPrototypeChain.get(), base)) {
+    StructureChain* chain = m_cachedPrototypeChain.get();
+    if (!isValid(globalObject, chain, base)) {
+        EngineLocker locker { EngineLock::Watchpoints };
         JSValue prototype = prototypeForLookup(globalObject, base);
         const_cast<Structure*>(this)->clearCachedPrototypeChain();
-        m_cachedPrototypeChain.set(vm, this, StructureChain::create(vm, prototype.isNull() ? nullptr : asObject(prototype)));
+        chain = StructureChain::create(vm, prototype.isNull() ? nullptr : asObject(prototype));
+        m_cachedPrototypeChain.set(vm, this, chain);
     }
-    return m_cachedPrototypeChain.get();
+    return chain;
 }
 
 inline bool Structure::isValid(JSGlobalObject* globalObject, StructureChain* cachedPrototypeChain, JSObject* base) const
@@ -206,7 +209,7 @@ inline void Structure::didCachePropertyReplacement(VM& vm, PropertyOffset offset
     firePropertyReplacementWatchpointSet(vm, offset, "Did cache property replacement");
 }
 
-inline WatchpointSet* Structure::propertyReplacementWatchpointSet(PropertyOffset offset)
+ALWAYS_INLINE WatchpointSet* Structure::propertyReplacementWatchpointSet(PropertyOffset offset)
 {
     ConcurrentJSLocker locker(m_lock);
     StructureRareData* rareData = tryRareData();
@@ -245,6 +248,9 @@ inline unsigned Structure::dictionaryPropertyCount() const
 
 ALWAYS_INLINE void Structure::didAddProperty(VM&, PropertyName propertyName, unsigned attributes)
 {
+    // Other threads can see the property before the caller has set these flags.
+    if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue && threadsEnabled()) [[unlikely]]
+        setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == Identifiers::underscoreProtoAtom());
     if (attributes & PropertyAttribute::DontEnum || propertyName.isSymbol())
         setIsQuickPropertyAccessAllowedForEnumeration(false);
     if (attributes & PropertyAttribute::ReadOnly)
@@ -266,7 +272,7 @@ ALWAYS_INLINE void Structure::didAddProperty(VM&, PropertyName propertyName, uns
 }
 
 template<Structure::ShouldPin shouldPin, typename Func>
-inline PropertyOffset Structure::add(VM& vm, PropertyName propertyName, unsigned attributes, NOESCAPE const Func& func)
+ALWAYS_INLINE PropertyOffset Structure::addImpl(VM& vm, PropertyName propertyName, unsigned attributes, NOESCAPE const Func& func)
 {
     ASSERT(!isCompilationThread());
     PropertyTable* table = ensurePropertyTable(vm);
@@ -306,7 +312,13 @@ inline PropertyOffset Structure::add(VM& vm, PropertyName propertyName, unsigned
 }
 
 template<Structure::ShouldPin shouldPin, typename Func>
-inline PropertyOffset Structure::remove(VM& vm, PropertyName propertyName, NOESCAPE const Func& func)
+inline PropertyOffset Structure::add(VM& vm, PropertyName propertyName, unsigned attributes, NOESCAPE const Func& func)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(template addImpl<shouldPin>, std::ref(vm), propertyName, attributes, std::cref(func));
+}
+
+template<Structure::ShouldPin shouldPin, typename Func>
+ALWAYS_INLINE PropertyOffset Structure::remove(VM& vm, PropertyName propertyName, NOESCAPE const Func& func)
 {
     ASSERT(!isCompilationThread());
     PropertyTable* table = ensurePropertyTable(vm);
@@ -367,6 +379,9 @@ inline PropertyOffset Structure::attributeChange(VM& vm, PropertyName propertyNa
     ASSERT(JSC::isValidOffset(get(vm, propertyName)));
 
     checkConsistency();
+    PropertyOffset newMaxOffset = maxOffset();
+    if (threadsEnabled()) [[unlikely]]
+        newMaxOffset = willChangeAttributesWithThreads(vm, *table, propertyName, attributes);
     PropertyOffset offset = table->updateAttributeIfExists(propertyName.uid(), attributes);
     if (offset == invalidOffset)
         return offset;
@@ -383,8 +398,6 @@ inline PropertyOffset Structure::attributeChange(VM& vm, PropertyName propertyNa
     if (attributes & PropertyAttribute::ReadOnly)
         setContainsReadOnlyProperties();
 
-    PropertyOffset newMaxOffset = maxOffset();
-
     func(locker, offset, newMaxOffset);
 
     ASSERT(maxOffset() == newMaxOffset);
@@ -398,11 +411,12 @@ template<typename Func>
 inline PropertyOffset Structure::addPropertyWithoutTransition(VM& vm, PropertyName propertyName, unsigned attributes, NOESCAPE const Func& func)
 {
     RELEASE_ASSERT(!vm.hasCompiledCode() || (!isCompiledStructure() && typeInfo().type() != SlimClosureType));
+    ASSERT(currentThreadMayAddInPlace(vm));
     return add<ShouldPin::Yes>(vm, propertyName, attributes, func);
 }
 
 template<typename Func>
-inline PropertyOffset Structure::removePropertyWithoutTransition(VM& vm, PropertyName propertyName, NOESCAPE const Func& func)
+ALWAYS_INLINE PropertyOffset Structure::removePropertyWithoutTransition(VM& vm, PropertyName propertyName, NOESCAPE const Func& func)
 {
     ASSERT(isUncacheableDictionary());
     ASSERT(isPinnedPropertyTable());
@@ -570,16 +584,27 @@ ALWAYS_INLINE Structure* Structure::addPropertyTransitionToExistingStructureImpl
     return nullptr;
 }
 
+ALWAYS_INLINE void Structure::ensureTransitionWatchpointsHaveFired() const
+{
+    if (threadsEnabled() && m_transitionWatchpointSet.state() != IsInvalidated) [[unlikely]]
+        fireTransitionWatchpoints(vm());
+}
+
 ALWAYS_INLINE Structure* Structure::addPropertyTransitionToExistingStructure(Structure* structure, PropertyName propertyName, unsigned attributes, PropertyOffset& offset)
 {
     ASSERT(!isCompilationThread());
-    return addPropertyTransitionToExistingStructureImpl(structure, propertyName.uid(), attributes, offset);
+    Structure* existingTransition = addPropertyTransitionToExistingStructureImpl(structure, propertyName.uid(), attributes, offset);
+    if (existingTransition)
+        structure->ensureTransitionWatchpointsHaveFired();
+    return existingTransition;
 }
 
 ALWAYS_INLINE Structure* Structure::addPropertyTransitionToExistingStructureConcurrently(Structure* structure, UniquedStringImpl* uid, unsigned attributes, PropertyOffset& offset)
 {
     ConcurrentJSLocker locker(structure->m_lock);
     Structure* result = addPropertyTransitionToExistingStructureImpl(structure, uid, attributes, offset);
+    if (!structure->haveTransitionWatchpointsFired()) [[unlikely]]
+        return nullptr;
     if (result && structure->vm().mayHaveUncacheableTransitions() && !(result->previousID() == structure && result->hasSameCellFlagsAs(*structure)))
         return nullptr;
     return result;
@@ -603,7 +628,7 @@ inline Structure* StructureTransitionTable::trySingleTransition() const
     return nullptr;
 }
 
-inline Structure* StructureTransitionTable::get(PointerKey rep, unsigned attributes, TransitionKind transitionKind) const
+ALWAYS_INLINE Structure* StructureTransitionTable::get(PointerKey rep, unsigned attributes, TransitionKind transitionKind) const
 {
     if (isUsingSingleSlot()) {
         auto* transition = trySingleTransition();

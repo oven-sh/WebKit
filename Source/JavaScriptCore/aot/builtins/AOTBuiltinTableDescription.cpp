@@ -402,13 +402,21 @@ static BuiltinTableIDRange<ID> idsBelow(unsigned count)
 JSValue BuiltinTable::describeForTesting(JSGlobalObject* realm) const
 {
     TableWriter writer(*this);
+    auto thoseOfThisProcess = [&]<typename ID>(BuiltinTableIDRange<ID> ids, const auto& entryOf) {
+        Vector<ID> result;
+        for (ID id : ids) {
+            if (BuiltinID entry = entryOf(id); threadsEnabled() || !entry || !has(BuiltinMark::NeedsThreads, entry))
+                result.append(id);
+        }
+        return result;
+    };
     auto entries = [&] {
-        writer.list(idsBelow<BuiltinID>(builtinCount()), [&](BuiltinID id) {
+        writer.list(thoseOfThisProcess(idsBelow<BuiltinID>(builtinCount()), std::identity()), [&](BuiltinID id) {
             writer.writeEntry(id);
         });
     };
     auto classes = [&] {
-        writer.list(idsBelow<BuiltinClassID>(classCount()), [&](BuiltinClassID id) {
+        writer.list(thoseOfThisProcess(idsBelow<BuiltinClassID>(classCount()), [&](BuiltinClassID id) { return at(id).prototype; }), [&](BuiltinClassID id) {
             writer.writeClass(id);
         });
     };

@@ -39,7 +39,8 @@ static void generateStepGenerator(StraightEmitter& emitter, const BodyValue& val
     }
     StubKey stub = stepGenerator(check);
     const StubSignature& signature = emitter.catalog().summaryOf(stub).signature;
-    emitter.callStub(value, stub, { value.generatorOperand(), StraightArgument::word(static_cast<uint64_t>(value.resumeMode())), value.valueOperand() });
+    uint64_t mode = static_cast<uint64_t>(value.resumeMode()) | (emitter.catalog().options().sharesGenerators ? stepsSharedGeneratorBit : 0);
+    emitter.callStub(value, stub, { value.generatorOperand(), StraightArgument::word(mode), value.valueOperand() });
     emitter.defineResult(value, static_cast<uint32_t>(StepGeneratorResult::Value), signature.firstResult.gpr());
     if (!emitter.resultIsRead(value, static_cast<uint32_t>(StepGeneratorResult::Status)))
         return;

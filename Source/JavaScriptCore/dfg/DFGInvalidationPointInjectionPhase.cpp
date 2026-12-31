@@ -75,11 +75,33 @@ public:
             insertInvalidationCheck(0, block->at(0));
             m_insertionSet.execute(block);
         }
+
+        if (threadsEnabled()) {
+            for (BasicBlock* root : m_graph.m_roots)
+                insertInvalidationCheckAtEntry(root);
+        }
         
         return true;
     }
 
 private:
+    // Another thread may have fired a watchpoint since the code was chosen. See "Invalidation" in docs/ThreadsJIT.md.
+    void insertInvalidationCheckAtEntry(BasicBlock* block)
+    {
+        for (unsigned nodeIndex = 0; nodeIndex < block->size(); ++nodeIndex) {
+            Node* node = block->at(nodeIndex);
+            if (node->op() == SetArgumentDefinitely || node->op() == SetArgumentMaybe || !node->origin.exitOK)
+                continue;
+            // Only an exception may exit to op_catch.
+            if (block->isCatchEntrypoint && node->origin.forExit == block->at(0)->origin.forExit)
+                continue;
+            insertInvalidationCheck(nodeIndex, node);
+            m_insertionSet.execute(block);
+            return;
+        }
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+
     void handle(unsigned nodeIndex, Node* node)
     {
         if (m_originThatHadFire.isSet() && m_originThatHadFire != node->origin.forExit) {

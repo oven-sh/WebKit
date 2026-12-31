@@ -32,6 +32,7 @@
 #include "LLIntCommon.h"
 #include "MacroAssembler.h"
 #include "MinimumReservedZoneSize.h"
+#include "VMRelativeAddress.h"
 #include <algorithm>
 #include <limits>
 #include <mutex>
@@ -980,6 +981,27 @@ void Options::notifyOptionsChanged()
     if (isX86_64() && !isX86_64_AVX())
         Options::useWasmSIMD() = false;
 
+#if !ENABLE(AOT) || CPU(ARM64E) || ENABLE(C_LOOP)
+    Options::useJSThreads() = false;
+#endif
+#if USE(BUN_JSC_ADDITIONS)
+    if (isFeatureRemoved(RemovableFeature::Threads))
+        Options::useJSThreads() = false;
+#endif
+    if (Options::useJSThreads()) {
+        Options::useLLInt() = true;
+        Options::useLOLJIT() = false;
+        Options::useGlobalGC() = false;
+        // An ArrayStorage is only read under its lock, and threads take turns at filling its holes.
+        Options::keepDenseArraysDense() = true;
+        Options::useUnlinkedCodeBlockJettisoning() = false;
+#if USE(BUN_JSC_ADDITIONS)
+        Options::useFFIICStub() = false;
+        // Linked code would read the loader's tables.
+        Options::usePrelinkedModuleInfo() = false;
+#endif
+    }
+
     // At initialization time, we may decide that useJIT should be false for any
     // number of reasons (including failing to allocate JIT memory), and therefore,
     // will / should not be able to enable any JIT related services.
@@ -1264,6 +1286,28 @@ void Options::finalize()
 {
     ASSERT(!g_jscConfig.options.allowUnfinalizedAccess);
     g_jscConfig.options.isFinalized = true;
+
+    // Only here, so that it does not matter which of the two options is set first.
+    if (Options::useJSThreads() && Options::useJSThreadsJIT() && (Options::runsCompiledImage() || Options::useExceptionFuzz() || !CurrentVMSlot::tryInitialize()))
+        Options::useJSThreadsJIT() = false;
+    if (Options::useJSThreads() && !Options::useJSThreadsJIT()) {
+        Options::useBaselineJIT() = false;
+        Options::useBaselineJITCodeSharing() = false;
+        Options::useDFGJIT() = false;
+        Options::useFTLJIT() = false;
+    }
+
+    // Eight markers do not keep up with sixteen threads. Only a compiled program starts its markers as it needs them.
+    // Not in notifyOptionsChanged(), after which the embedder may still turn threads off.
+    if (Options::useJSThreads() && Options::runsCompiledImage() && Options::numberOfGCMarkers() == 8 && !OptionsHelper::wasOverridden(numberOfGCMarkersID))
+        Options::numberOfGCMarkers() = std::max(8u, computeNumberOfGCMarkers(32) / 2);
+
+    // The sharing analysis ends a lookup at the globals that these add. Without them it would go on to what the global object inherits.
+    if (Options::useJSThreads() && Options::runsCompiledImage()) {
+        Options::alwaysUseSharedArrayBuffer() = true;
+        Options::useExplicitResourceManagement() = true;
+        Options::useTemporal() = true;
+    }
 
     // The following should only be done at the end after all options
     // have been initialized.

@@ -31,7 +31,6 @@
 namespace JSC::FTL {
 
 ForOSREntryJITCode::ForOSREntryJITCode()
-    : m_entryFailureCount(0)
 {
 }
 

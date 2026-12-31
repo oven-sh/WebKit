@@ -36,6 +36,7 @@
 #include "DFGCodeOriginPool.h"
 #include "DFGJumpReplacement.h"
 #include "DFGOSREntry.h"
+#include "DFGSharedCode.h"
 #include "InlineCallFrameSet.h"
 #include "JITMathIC.h"
 #include "JSCast.h"
@@ -102,6 +103,12 @@ public:
     bool isUnlinked() const { return m_isUnlinked; }
     bool isStillValid() const { return m_isStillValid; }
 
+    // For threads, where no thread writes into code that another may run. Each invalidation point tests this.
+    bool tryRequestExit() { return !flagOfExit().exchange(true, std::memory_order_release); }
+    bool shouldExit() const { return flagOfExit().load(std::memory_order_relaxed); }
+    // For the compiler, before anyone can request an exit.
+    MacroAssembler::Jump branchIfShouldExit(MacroAssembler&);
+
     CatchEntrypointData* catchOSREntryDataForBytecodeIndex(BytecodeIndex bytecodeIndex)
     {
         return tryBinarySearch<CatchEntrypointData, BytecodeIndex>(
@@ -122,6 +129,9 @@ public:
     
     void clearWatchpoints();
     void clearDirectCallLinkInfos();
+
+    OptimizingCallLinkInfo* addCallLinkInfo(CodeOrigin, CodeBlock* owner);
+    DirectCallLinkInfo* addDirectCallLinkInfo(CodeOrigin, CodeBlock* owner, ExecutableBase*);
 
     RefPtr<InlineCallFrameSet> inlineCallFrames;
     Ref<CodeOriginPool> codeOrigins;
@@ -147,14 +157,22 @@ public:
 
     ScratchBuffer* catchOSREntryBuffer;
     RefPtr<Profiler::Compilation> compilation;
+    std::unique_ptr<SharedCode> shared;
+    CodePtr<JSEntryPtrTag> behindPollInPrologue;
 
     unsigned frameRegisterCount { std::numeric_limits<unsigned>::max() };
     unsigned requiredRegisterCountForExit { std::numeric_limits<unsigned>::max() };
 
 private:
+    std::atomic<bool>& flagOfExit() const;
+
     bool m_isUnlinked { false };
     bool m_isStillValid { true };
     bool m_hasVMTrapsBreakpointsInstalled { false };
+    // Only without one of the DenseFlags.
+    mutable std::atomic<bool> m_shouldExit { false };
+    bool m_hasTestOfFlag { false };
+    uint16_t m_indexOfDenseFlag { 0 };
 };
 
 CodeBlock* codeBlockForVMTrapPC(void* pc);

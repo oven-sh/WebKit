@@ -216,8 +216,8 @@ public:
         return m_id;
     }
 
-    void setSourceURLDirective(const String& sourceURLDirective) { m_sourceURLDirective = sourceURLDirective; }
-    void setSourceMappingURLDirective(const String& sourceMappingURLDirective) { m_sourceMappingURLDirective = sourceMappingURLDirective; }
+    JS_EXPORT_PRIVATE void setSourceURLDirective(const String&);
+    JS_EXPORT_PRIVATE void setSourceMappingURLDirective(const String&);
     void setSourceTaintedOrigin(SourceTaintKind kind, SourceTaintedOrigin taintedness) { m_taintedness[kind] = taintedness; }
 
     SourceTaintedness taintedness() const { return m_taintedness; }
@@ -440,6 +440,15 @@ private:
 
         bool isDeferred() const { return m_isDeferred; }
 
+        // For a generator that reads what the host removes together with the registry entry. Only with threads, under the ModuleLocker.
+        void setServesOneEntry() { m_entriesLeft = EntriesLeft::One; }
+        bool isUsedUp() const { return m_entriesLeft == EntriesLeft::Zero; }
+        void willBeUsedForRecord()
+        {
+            if (m_entriesLeft == EntriesLeft::One)
+                m_entriesLeft = EntriesLeft::Zero;
+        }
+
         unsigned hash() const final
         {
             return m_source.impl()->hash();
@@ -473,6 +482,8 @@ private:
         SyntheticSourceGenerator m_generator;
         LazySyntheticSourceGenerator m_lazyGenerator;
         bool m_isDeferred { false };
+        enum class EntriesLeft : uint8_t { Any, One, Zero };
+        EntriesLeft m_entriesLeft { EntriesLeft::Any };
     };
 
 #if ENABLE(WEBASSEMBLY)

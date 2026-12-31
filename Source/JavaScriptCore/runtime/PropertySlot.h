@@ -376,7 +376,7 @@ public:
 
 private:
     JS_EXPORT_PRIVATE JSValue functionGetter(JSGlobalObject*) const;
-    JS_EXPORT_PRIVATE JSValue customGetter(VM&, PropertyName) const;
+    JS_EXPORT_PRIVATE JSValue customGetter(PropertyName) const;
 
     union Data {
         Data() { } // Needed because of GetValueFunc and PutValueFunc.
@@ -415,17 +415,16 @@ ALWAYS_INLINE JSValue PropertySlot::getValue(JSGlobalObject* globalObject, Prope
         return JSValue::decode(m_data.value);
     if (m_propertyType == TypeGetter)
         return functionGetter(globalObject);
-    return customGetter(getVM(globalObject), propertyName);
+    return customGetter(propertyName);
 }
 
 ALWAYS_INLINE JSValue PropertySlot::getValue(JSGlobalObject* globalObject, uint64_t propertyName) const
 {
-    VM& vm = getVM(globalObject);
     if (m_propertyType == TypeValue)
         return JSValue::decode(m_data.value);
     if (m_propertyType == TypeGetter)
         return functionGetter(globalObject);
-    return customGetter(getVM(globalObject), Identifier::from(vm, propertyName));
+    return customGetter(Identifier::from(getVM(globalObject), propertyName));
 }
 
 } // namespace JSC

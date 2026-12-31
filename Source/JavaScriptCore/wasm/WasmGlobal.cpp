@@ -110,6 +110,7 @@ void Global::set(JSGlobalObject* globalObject, JSValue argument)
     case Wasm::TypeKind::RefNull:
     case Wasm::TypeKind::Externref:
     case Wasm::TypeKind::Funcref: {
+        publicationFence();
         if (isExternref(m_type)) {
             RELEASE_ASSERT(m_owner);
             if (!m_type.isNullable() && argument.isNull()) {

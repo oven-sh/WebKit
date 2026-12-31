@@ -322,7 +322,7 @@ RefPtr<RegisterID> ResolveNode::emitBytecode(BytecodeGenerator& generator, Regis
     else {
 #if ENABLE(AOT)
         // Nothing reads a temporary after its check has thrown.
-        RefPtr<RegisterID> uncheckedResult = Options::runsCompiledImage() && finalDest->isTemporary() ? finalDest : generator.newTemporary();
+        RefPtr<RegisterID> uncheckedResult = bytecodeStaysInInterpreter() && finalDest->isTemporary() ? finalDest : generator.newTemporary();
 #else
         RefPtr<RegisterID> uncheckedResult = generator.newTemporary();
 #endif
@@ -2231,6 +2231,16 @@ RegisterID* BytecodeIntrinsicNode::emit_intrinsic_toThis(BytecodeGenerator& gene
     ASSERT(!node->m_next);
 
     return generator.move(dst, generator.emitToThis(src.get()));
+}
+
+// Emits only one of its two arguments, so that the other does not count against inlining.
+// Not for the builtins of an embedder, whose bytecode can come from another process.
+RegisterID* BytecodeIntrinsicNode::emit_intrinsic_withThreadsOrElse(BytecodeGenerator& generator, RegisterID* dst)
+{
+    ArgumentListNode* node = m_args->m_listNode;
+    ASSERT(node->m_next && !node->m_next->m_next);
+    RefPtr<RegisterID> result = generator.emitNode(dst, threadsEnabled() ? node : node->m_next);
+    return generator.move(dst, result.get());
 }
 
 RegisterID* BytecodeIntrinsicNode::emit_intrinsic_idWithProfile(BytecodeGenerator& generator, RegisterID* dst)

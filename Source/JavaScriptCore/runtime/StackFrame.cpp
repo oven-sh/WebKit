@@ -234,11 +234,18 @@ SourceID StackFrame::sourceID() const
 
 static String processSourceURL(VM& vm, const JSC::StackFrame& frame, const String& sourceURL, AllowURLOverride allowOverride = AllowURLOverride::Yes)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    // Bun's overrideSourceURL() returns the URL as it is.
+    UNUSED_PARAM(vm);
+    UNUSED_PARAM(frame);
+    UNUSED_PARAM(allowOverride);
+#else
     if (allowOverride == AllowURLOverride::Yes && vm.clientData && (!protocolIsInHTTPFamily(sourceURL) && !protocolIs(sourceURL, "blob"_s))) {
         String overrideURL = vm.clientData->overrideSourceURL(frame, sourceURL);
         if (!overrideURL.isNull())
             return overrideURL;
     }
+#endif
 
     if (!sourceURL.isNull())
         return sourceURL;
@@ -324,7 +331,7 @@ String StackFrame::functionName(VM& vm) const
                 name = getCalculatedDisplayName(vm, uncheckedDowncast<JSObject>(jsFrame.callee.get())).impl();
             else if (jsFrame.codeBlock) {
                 if (auto* executable = dynamicDowncast<FunctionExecutable>(jsFrame.codeBlock->ownerExecutable()))
-                    name = executable->ecmaNameWithoutGC();
+                    name = withoutSymbol(executable->ecmaNameWithoutGC());
             }
 
             if (name.isNull())

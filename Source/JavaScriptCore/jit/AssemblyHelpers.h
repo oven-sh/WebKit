@@ -65,6 +65,8 @@ public:
         : m_codeBlock(codeBlock)
         , m_baselineCodeBlock(codeBlock ? codeBlock->baselineAlternative() : nullptr)
     {
+        if (threadsEnabled()) [[unlikely]]
+            m_vmOfSharedCode = SharedCodeScope::vm();
         if (m_codeBlock) {
             ASSERT(m_baselineCodeBlock);
             ASSERT(!m_baselineCodeBlock->alternative());
@@ -198,7 +200,7 @@ public:
     JumpList findMegamorphicCacheEntry(VM&, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
     std::tuple<JumpList, JumpList> storeMegamorphicProperty(VM&, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg valueGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
     JumpList hasMegamorphicProperty(VM&, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
-    JumpList loadCacheableIdentifierImpl(GPRReg propertyGPR, GPRReg destGPR, bool propertyIsString, bool propertyIsSymbol, bool canBeRope = true);
+    JumpList loadCacheableIdentifierImpl(GPRReg propertyGPR, GPRReg destGPR, bool propertyIsString, bool propertyIsSymbol, bool canBeRope = true, bool withThreads = threadsEnabled());
 
     void moveValue(JSValue value, GPRReg valueGPR, TagRegistersMode mode = DoNotHaveTagRegisters)
     {
@@ -855,15 +857,19 @@ public:
     // per-cell bit lets both checks be skipped when it is set; a clear bit proves nothing, so the
     // checks remain on the fall-through path. stringGPR must survive the impl load, so the two
     // registers cannot be the same.
-    JumpList branchIfNotAtomStringImpl(GPRReg stringGPR, GPRReg implGPR, bool canBeRope = true)
+    JumpList branchIfNotAtomStringImpl(GPRReg stringGPR, GPRReg implGPR, bool canBeRope = true, bool withThreads = threadsEnabled())
     {
         ASSERT(noOverlap(stringGPR, implGPR));
         JumpList notAtomCases;
-        Jump knownAtom = branchTest8(NonZero, Address(stringGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(TypeInfoPerCellBit));
+        Jump knownAtom;
+        // Another thread may have replaced the StringImpl, and set the bit, since implGPR was loaded.
+        if (!withThreads)
+            knownAtom = branchTest8(NonZero, Address(stringGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(TypeInfoPerCellBit));
         if (canBeRope)
             notAtomCases.append(branchIfRopeStringImpl(implGPR));
         notAtomCases.append(branchTest64(Zero, Address(implGPR, StringImpl::stateOffset()), TrustedImm32(StringImpl::flagIsAtom())));
-        knownAtom.link(this);
+        if (knownAtom.isSet())
+            knownAtom.link(this);
         return notAtomCases;
     }
 
@@ -1352,6 +1358,8 @@ public:
     }
     
     void emitLoadStructure(RegisterID cell, RegisterID dest);
+    // Both at one moment. While another thread changes the attributes of a property, the object is locked and may have the new value already.
+    Jump emitLoadStructureOrBranchIfLocked(RegisterID cell, RegisterID dest, RegisterID scratch);
     void emitNonNullDecodeZeroExtendedStructureID(RegisterID source, RegisterID dest);
     void emitLoadPrototype(GPRReg objectGPR, GPRReg resultGPR, JumpList& slowPath);
 
@@ -1426,6 +1434,11 @@ public:
     {
         if (isX86())
             return;
+        if (threadsEnabled()) {
+            // Other threads find the object without the help of the collector.
+            storeFence();
+            return;
+        }
         Jump ok = jumpIfMutatorFenceNotNeeded(vm);
         storeFence();
         ok.link(this);
@@ -1451,6 +1464,17 @@ public:
     // update the indexing mask.
     void nukeStructureAndStoreButterfly(VM& vm, GPRReg butterfly, GPRReg object)
     {
+        if (threadsEnabled()) {
+            // See JSObject::nukeStructureAndSetButterfly(). An object that is not locked is one that no other thread can reach.
+            Jump isLocked = branchTest8(NonZero, Address(object, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(IndexingTypeLockIsHeld));
+            or32(TrustedImm32(std::bit_cast<int32_t>(StructureID::nukedStructureIDBit)), Address(object, JSCell::structureIDOffset()));
+            isLocked.link(this);
+            storeFence();
+            storePtr(butterfly, Address(object, JSObject::butterflyOffset()));
+            storeFence();
+            return;
+        }
+
         if (isX86()) {
             or32(TrustedImm32(std::bit_cast<int32_t>(StructureID::nukedStructureIDBit)), Address(object, JSCell::structureIDOffset()));
             storePtr(butterfly, Address(object, JSObject::butterflyOffset()));
@@ -1567,12 +1591,16 @@ public:
         functor(TypeofType::Undefined, true);
     }
     
+    // Right behind emitFunctionPrologue(). The code behind this does not see a poll.
+    void emitStackCheckAndPoll(VM&, unsigned frameSize, CodePtr<JSEntryPtrTag>& behindPoll);
+
     void emitVirtualCall(VM&, CallLinkInfo*);
     void emitVirtualCallWithoutMovingGlobalObject(VM&, GPRReg callLinkInfoGPR, CallMode);
     
     void makeSpaceOnStackForCCall();
     void reclaimSpaceOnStackForCCall();
 
+    void emitRandomThunk(Address weakRandom, GPRReg scratch0, GPRReg scratch1, GPRReg scratch2, FPRReg result);
     void emitRandomThunk(JSGlobalObject*, GPRReg scratch0, GPRReg scratch1, GPRReg scratch2, FPRReg result);
     void emitRandomThunk(GPRReg scratch0, GPRReg scratch1, GPRReg scratch2, GPRReg scratch3, FPRReg result);
 
@@ -1597,8 +1625,16 @@ public:
     // atBoundary, if given, is called in front of each instruction between the test of the next interval and the jump back, and behind the last.
     void emitFreeListRefill(const FreeListRefill&, JumpList& slowPath, const ScopedLambda<void()>* atBoundary = nullptr);
     
+    // The allocator in the profile of a constructor is another thread's, if that was the first to call it. The structure must not be null.
+    JS_EXPORT_PRIVATE void emitLoadAllocatorOfFinalObject(VM&, GPRReg structureGPR, GPRReg allocatorGPR, GPRReg scratchGPR);
+    // True if that can be null: in shared code, on a VM that has not made its own yet.
+    bool emitLoadAllocator(LocalAllocator*, GPRReg);
     void emitAllocate(GPRReg resultGPR, const JITAllocator&, GPRReg allocatorGPR, GPRReg scratchGPR, JumpList& slowPath, SlowAllocationResult = SlowAllocationResult::ClearToNull);
     
+    // With threads, arrays and plain objects are born with their VM's tag.
+    static constexpr ptrdiff_t offsetOfTagAtBirth = VM::offsetOfOwnership() + OBJECT_OFFSETOF(AOT::OwnershipWords, bitsOfBirth) + JSCell::indexingTypeAndMiscOffset();
+    void emitTagNewObject(GPRReg object, GPRReg scratch);
+
     template<typename StructureType>
     void emitAllocateJSCell(GPRReg resultGPR, const JITAllocator& allocator, GPRReg allocatorGPR, StructureType structure, GPRReg scratchGPR, JumpList& slowPath, SlowAllocationResult slowAllocationResult = SlowAllocationResult::ClearToNull)
     {
@@ -1611,6 +1647,7 @@ public:
     {
         emitAllocateJSCell(resultGPR, allocator, allocatorGPR, structure, scratchGPR, slowPath, slowAllocationResult);
         storePtr(storage, Address(resultGPR, JSObject::butterflyOffset()));
+        emitTagNewObject(resultGPR, scratchGPR);
     }
     
     template<typename ClassType, typename StructureType, typename StorageType>
@@ -1619,7 +1656,10 @@ public:
         GPRReg scratchGPR2, JumpList& slowPath, size_t size, SlowAllocationResult slowAllocationResult = SlowAllocationResult::ClearToNull)
     {
         Allocator allocator = allocatorForConcurrently<ClassType>(vm, size, AllocatorForMode::AllocatorIfExists);
-        emitAllocateJSObject(resultGPR, JITAllocator::constant(allocator), scratchGPR1, structure, storage, scratchGPR2, slowPath, slowAllocationResult);
+        emitAllocateJSCell(resultGPR, JITAllocator::constant(allocator), scratchGPR1, structure, scratchGPR2, slowPath, slowAllocationResult);
+        storePtr(storage, Address(resultGPR, JSObject::butterflyOffset()));
+        if constexpr (std::is_same_v<ClassType, JSArray>)
+            emitTagNewObject(resultGPR, scratchGPR2);
     }
     
     template<typename ClassType, typename StructureType, typename StorageType>

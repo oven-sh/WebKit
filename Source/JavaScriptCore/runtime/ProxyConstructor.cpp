@@ -72,6 +72,7 @@ Structure* createProxyRevocableResultStructure(VM& vm, JSGlobalObject& globalObj
 JSC_DEFINE_HOST_FUNCTION(proxyRevoke, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     auto* callee = uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee());
+    CellLocker threadLocker { callee };
     JSValue proxyValue = callee->getField(JSFunctionWithFields::Field::RevocableProxy);
     if (proxyValue.isNull())
         return JSValue::encode(jsUndefined());

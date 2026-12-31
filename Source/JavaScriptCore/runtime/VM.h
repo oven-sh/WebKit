@@ -48,10 +48,13 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <JavaScriptCore/NativeFunction.h>
 #include <JavaScriptCore/NonLatin1SingleCharacterStringCache.h>
 #include <JavaScriptCore/NumericStrings.h>
+#include <JavaScriptCore/OwnershipWords.h>
 #include <JavaScriptCore/PropertyRun.h>
 #include <JavaScriptCore/SmallStrings.h>
 #include <JavaScriptCore/StringReplaceCache.h>
 #include <JavaScriptCore/StrongForward.h>
+#include <JavaScriptCore/ThreadLocks.h>
+#include <JavaScriptCore/ThreadSynchronizationState.h>
 #include <JavaScriptCore/VMThreadContext.h>
 #include <JavaScriptCore/WeakGCMap.h>
 #include <JavaScriptCore/WriteBarrier.h>
@@ -59,6 +62,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <wtf/BumpPointerAllocator.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/Compiler.h>
+#include <wtf/DoublyLinkedList.h>
 #include <wtf/HashCountedSet.h>
 #include <wtf/LazyRef.h>
 #include <wtf/LazyUniqueRef.h>
@@ -145,6 +149,7 @@ class JSObject;
 struct JSPIContext;
 class JSPromise;
 class JSPropertyNameEnumerator;
+class JITPlan;
 class JITSizeStatistics;
 class JITThunks;
 class MegamorphicCache;
@@ -162,6 +167,7 @@ class DeferredWorkTimer;
 class PinballCompletion;
 class RegExp;
 class RegExpCache;
+class RetainedStrings;
 class Register;
 #if ENABLE(SAMPLING_PROFILER)
 class SamplingProfiler;
@@ -177,6 +183,8 @@ class Structure;
 class Symbol;
 class TypedArrayController;
 class VMEntryScope;
+class VMGroup;
+class VMGroupMember;
 class TypeProfiler;
 class TypeProfilerLog;
 class TerminationDeadline;
@@ -289,7 +297,24 @@ public:
     JS_EXPORT_PRIVATE static Ref<VM> create(HeapType = HeapType::Small, WTF::RunLoop* = nullptr);
     JS_EXPORT_PRIVATE static RefPtr<VM> tryCreate(HeapType = HeapType::Small, WTF::RunLoop* = nullptr);
     static Ref<VM> createContextGroup(HeapType = HeapType::Small);
+    static Ref<VM> createForThread(VMGroup&);
     JS_EXPORT_PRIVATE ~VM();
+
+    // Null without useJSThreads.
+    VMGroup* group() const { return m_group; }
+    VMGroupMember* groupMember() const { return m_groupMember.get(); }
+    static constexpr ptrdiff_t offsetOfGroupMember() { return OBJECT_OFFSETOF(VM, m_groupMember); }
+    // This VM, unless it is that of a thread that `new Thread` started.
+    VM& rootVM() const { return *m_rootVM; }
+    bool isThreadVM() const { return m_rootVM != this; }
+    void createCellsThatThreadsShare();
+    void didMoveToCurrentThread() { m_slotOfMachineCode = ThreadLocks::slotOfMachineCode(); }
+    static constexpr ptrdiff_t offsetOfSlotOfMachineCode() { return OBJECT_OFFSETOF(VM, m_slotOfMachineCode); }
+    // Only with threadsUseJIT().
+    AOT::OwnershipWords& ownership() { return m_ownership; }
+    static constexpr ptrdiff_t offsetOfOwnership() { return OBJECT_OFFSETOF(VM, m_ownership); }
+    std::span<HeldVector> heldVectors() LIFETIME_BOUND { return m_heldVectors; }
+    static constexpr ptrdiff_t offsetOfHeldVector(unsigned slot) { return OBJECT_OFFSETOF(VM, m_heldVectors) + slot * sizeof(HeldVector); }
 
     Watchdog* watchdog() { return m_watchdog.getIfExists(); }
     Watchdog& ensureWatchdog() { return m_watchdog.get(*this); }
@@ -391,6 +416,7 @@ public:
         ClearScratchBuffers = 1 << 3,
         FirePrimitiveGigacageEnabled = 1 << 4,
         PopListeners = 1 << 5,
+        ForgetOwnLastIndices = 1 << 6,
     };
 
     // FIXME rdar://161576886
@@ -483,6 +509,14 @@ private:
     WeakRandom m_heapRandom;
     Integrity::Random m_integrityRandom;
 
+    VM* const m_rootVM;
+    const std::unique_ptr<VMGroupMember> m_groupMember;
+    VMGroup* const m_group;
+    // That of the thread which has the API lock.
+    ThreadLocks::Slot* m_slotOfMachineCode { nullptr };
+    AOT::OwnershipWords m_ownership { };
+    std::array<HeldVector, HeldVector::count> m_heldVectors { };
+
     bool hasEntryScopeServiceRequest(EntryScopeService service)
     {
         return entryScopeServices().contains(service);
@@ -540,7 +574,7 @@ public:
     static constexpr bool mayHaveUncacheableTransitions() { return false; }
 #endif
     void setMayHaveUncacheableTransitions() { m_mayHaveUncacheableTransitions = true; }
-    bool m_mayHaveUncacheableTransitions { false };
+    bool m_mayHaveUncacheableTransitions { threadsEnabled() }; // Any other VM of the group may have made one.
     
     ALWAYS_INLINE CompleteSubspace& primitiveGigacageAuxiliarySpace() LIFETIME_BOUND { return heap.primitiveGigacageAuxiliarySpace; }
     ALWAYS_INLINE CompleteSubspace& auxiliarySpace() LIFETIME_BOUND { return heap.auxiliarySpace; }
@@ -730,13 +764,17 @@ public:
     // first AsyncLocalStorage); never cleared. Until then no async context can have
     // been captured anywhere in this VM, so the capture/restore paths are skipped.
     bool isAsyncContextTrackingEnabled() const { return m_asyncContextTrackingEnabled; }
-    void setAsyncContextTrackingEnabled() { m_asyncContextTrackingEnabled = true; }
+    // For all threads of the group, which it may have to stop.
+    JS_EXPORT_PRIVATE void setAsyncContextTrackingEnabled();
 #endif
     bool* addressOfMightBeExecutingTaintedCode() LIFETIME_BOUND { return &m_mightBeExecutingTaintedCode; }
     void setMightBeExecutingTaintedCode(bool value = true) { m_mightBeExecutingTaintedCode = value; }
 
     bool mightHaveThirdPartyTaintedCode() const { return m_mightHaveThirdPartyTaintedCode; }
     void setMightHaveThirdPartyTaintedCode() { m_mightHaveThirdPartyTaintedCode = true; }
+
+    // With useJSThreads only.
+    RetainedStrings& retainedStrings() { return *m_retainedStrings; }
 
     WriteBarrier<JSBigInt> heapBigIntConstantOne;
     WriteBarrier<JSBigInt> heapBigIntConstantZero;
@@ -835,7 +873,7 @@ public:
     static bool isInMiniMode()
     {
 #if ENABLE(JIT) || !ENABLE(AOT)
-        return (!Options::useJIT() && !Options::runsCompiledImage()) || Options::forceMiniVMMode();
+        return (!Options::useJIT() && !Options::runsCompiledImage() && !threadsEnabled()) || Options::forceMiniVMMode();
 #else
         return Options::forceMiniVMMode();
 #endif
@@ -843,7 +881,7 @@ public:
 
     static bool useUnlinkedCodeBlockJettisoning()
     {
-        return Options::useUnlinkedCodeBlockJettisoning() || isInMiniMode();
+        return Options::useUnlinkedCodeBlockJettisoning() || (isInMiniMode() && !threadsEnabled());
     }
 
     static void computeCanUseJIT();
@@ -855,6 +893,9 @@ public:
     SourceProviderCacheMap sourceProviderCacheMap;
 #if ENABLE(JIT)
     std::unique_ptr<JITThunks> jitStubs;
+    // Makes what JIT code expects of its VM. Most threads never need it.
+    void prepareForJITWithThreads();
+    void generateThunksThatThreadsShare();
     MacroAssemblerCodeRef<JITThunkPtrTag> getCTIStub(ThunkGenerator);
     MacroAssemblerCodeRef<JITThunkPtrTag> getCTIStub(CommonJITThunkID);
     std::unique_ptr<SharedJITStubSet> m_sharedJITStubs;
@@ -926,6 +967,8 @@ public:
     {
         return offsetOfTraps() + VMTraps::offsetOfTrapsBits();
     }
+
+    static constexpr ptrdiff_t offsetOfStackPointerAtVMEntry() { return OBJECT_OFFSETOF(VM, m_stackPointerAtVMEntry); }
 
     static constexpr ptrdiff_t offsetOfSoftStackLimit()
     {
@@ -1009,6 +1052,9 @@ public:
     // - You can only set the ScratchBuffer's activeLength from the main thread.
     // - You can only write to entries in the ScratchBuffer from the main thread.
     ScratchBuffer* scratchBufferForSize(size_t size);
+    void growScratchBufferOfSharedCode(size_t size) { m_scratchBufferOfSharedCode = scratchBufferForSize(std::max(size, sizeOfScratchBufferOfThunks)); }
+    // For one that a compiler has been given.
+    ScratchBuffer* resolveScratchBuffer(ScratchBuffer*);
     void clearScratchBuffers();
     bool isScratchBuffer(void*);
 
@@ -1059,7 +1105,12 @@ public:
 
     LazyUniqueRef<VM, MegamorphicCache> m_megamorphicCache;
     ALWAYS_INLINE MegamorphicCache* megamorphicCache() { return m_megamorphicCache.getIfExists(); }
-    MegamorphicCache& ensureMegamorphicCache() { return m_megamorphicCache.get(*this); }
+    MegamorphicCache& ensureMegamorphicCache()
+    {
+        // See MegamorphicCacheWithThreads.
+        RELEASE_ASSERT(!threadsEnabled());
+        return m_megamorphicCache.get(*this);
+    }
 
     LazyUniqueRef<VM, StringSplitCache> m_stringSplitCache;
     ALWAYS_INLINE StringSplitCache* stringSplitCache() { return m_stringSplitCache.getIfExists(); }
@@ -1082,10 +1133,36 @@ public:
         Add,
         Remove,
         Change,
+        Replace, // Only the value of a plain data property.
         Prototype,
     };
     JS_EXPORT_PRIVATE void invalidateStructureChainIntegrity(StructureChainIntegrityEvent, JSObject* changed, UniquedStringImpl* uid = nullptr);
     void invalidateStructureChainIntegrity(StructureChainIntegrityEvent, JSObject* changed, std::span<UniquedStringImpl* const> uids);
+    // After anything by which the program can tell that what another thread did came first: a lock, an atomic, a join.
+    // False if what they have posted has to wait for a poll.
+    ALWAYS_INLINE bool didSynchronizeWithOtherThreads()
+    {
+#if ENABLE(AOT)
+        if (threadsEnabled()) [[unlikely]]
+            return !aotState().hasPostedChainChanges.load() || aotState().tryTakePostedChainChanges();
+#endif
+        return true;
+    }
+
+    // Only where the program itself synchronizes. The engine calls the one above for its own reasons too.
+    ALWAYS_INLINE void didReachSynchronizationPoint()
+    {
+        if (threadsEnabled()) [[unlikely]] {
+            if (m_hasOwnLastIndices)
+                setHasOwnLastIndices(false);
+        }
+    }
+    ThreadSynchronizationState& synchronizationState() LIFETIME_BOUND { return m_synchronizationState; }
+    static constexpr ptrdiff_t offsetOfSynchronizationState() { return OBJECT_OFFSETOF(VM, m_synchronizationState); }
+    bool hasOwnLastIndices() const { return m_hasOwnLastIndices; }
+    static constexpr ptrdiff_t offsetOfHasOwnLastIndices() { return OBJECT_OFFSETOF(VM, m_hasOwnLastIndices); }
+    const bool* addressOfHasOwnLastIndices() const { return &m_hasOwnLastIndices; }
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL void setHasOwnLastIndices(bool);
 
 #if ENABLE(REGEXP_TRACING)
     using RTTraceList = ListHashSet<RegExp*>;
@@ -1212,9 +1289,9 @@ public:
     TypeProfiler* typeProfiler() LIFETIME_BOUND { return m_typeProfiler.get(); }
     JS_EXPORT_PRIVATE void dumpTypeProfilerData();
 
-    FunctionHasExecutedCache* functionHasExecutedCache() LIFETIME_BOUND { return &m_functionHasExecutedCache; }
+    FunctionHasExecutedCache* functionHasExecutedCache() LIFETIME_BOUND { return &m_rootVM->m_functionHasExecutedCache; }
 
-    ControlFlowProfiler* controlFlowProfiler() LIFETIME_BOUND { return m_controlFlowProfiler.get(); }
+    ControlFlowProfiler* controlFlowProfiler() LIFETIME_BOUND { return m_rootVM->m_controlFlowProfiler.get(); }
     bool enableControlFlowProfiler();
     bool disableControlFlowProfiler();
 
@@ -1282,7 +1359,7 @@ public:
     ALWAYS_INLINE bool allowRedeclaringSymbols() const { return m_allowRedeclaringSymbols; }
 
     void setShouldBuildPCToCodeOriginMapping() { m_shouldBuildPCToCodeOriginMapping = true; }
-    bool shouldBuilderPCToCodeOriginMapping() const { return m_shouldBuildPCToCodeOriginMapping; }
+    bool shouldBuilderPCToCodeOriginMapping() { return rootVM().m_shouldBuildPCToCodeOriginMapping; }
 
     BytecodeIntrinsicRegistry& bytecodeIntrinsicRegistry()
     {
@@ -1408,6 +1485,10 @@ public:
 
     int64_t numberOfActiveJITPlans() const { return m_numberOfActiveJITPlans.load(std::memory_order_relaxed); }
 
+    // Its part of the JITWorklist, under the lock of that.
+    DoublyLinkedList<JITPlan> pendingJITPlans;
+    DoublyLinkedList<JITPlan> readyJITPlans;
+
     void changeNumberOfReadyJITPlans(int64_t value)
     {
         int64_t previous = m_numberOfReadyJITPlans.fetch_add(value, std::memory_order_relaxed);
@@ -1420,7 +1501,7 @@ public:
 
     void notifyDebuggerHookInjected() { m_isDebuggerHookInjected = true; }
     bool isDebuggerHookInjected() const { return m_isDebuggerHookInjected; }
-    int64_t incrementModuleAsyncEvaluationCount() { return m_moduleAsyncEvaluationCount++; }
+    int64_t incrementModuleAsyncEvaluationCount() { return m_rootVM->m_moduleAsyncEvaluationCount++; }
 
 #if ENABLE(WEBASSEMBLY_DEBUGGER)
     Wasm::DebugState* debugStateIfExists() { return m_debugState.get(); }
@@ -1428,7 +1509,9 @@ public:
 #endif
 
 private:
-    VM(VMType, HeapType, WTF::RunLoop* = nullptr, bool* success = nullptr);
+    VM(VMType, HeapType, WTF::RunLoop* = nullptr, bool* success = nullptr, VMGroup* = nullptr);
+    void createInitialCells();
+    void takeInitialCellsOfRootVM();
     static VM*& sharedInstanceInternal();
     void createNativeThunk();
 
@@ -1492,6 +1575,7 @@ private:
     void primitiveGigacageDisabled();
 
     void callPromiseRejectionCallback(Strong<JSPromise>&);
+    void drainMicrotasksImpl();
     void didExhaustMicrotaskQueue();
 
 #if ENABLE(GC_VALIDATION)
@@ -1536,6 +1620,7 @@ private:
     std::unique_ptr<std::array<AtomStringImpl*, cachedBytecodeTwoCharacterAtomsSize>> m_cachedBytecodeTwoCharacterAtoms;
     std::unique_ptr<std::array<AtomStringImpl*, 1u << cachedBytecodeThreeCharacterAtomsLog2Size>> m_cachedBytecodeThreeCharacterAtoms;
     std::unique_ptr<IntlCache> m_intlCache;
+    std::unique_ptr<RetainedStrings> m_retainedStrings;
     std::unique_ptr<BuiltinExecutables> m_builtinExecutables;
     HashMap<RefPtr<UniquedStringImpl>, RefPtr<WatchpointSet>> m_impurePropertyWatchpointSets;
     std::unique_ptr<TypeProfiler> m_typeProfiler;
@@ -1559,6 +1644,8 @@ private:
 #endif
     std::unique_ptr<FuzzerAgent> m_fuzzerAgent;
     LazyUniqueRef<VM, ShadowChicken> m_shadowChicken;
+    static constexpr size_t sizeOfScratchBufferOfThunks = 1 * KB;
+    ScratchBuffer* m_scratchBufferOfSharedCode { nullptr };
     void createBytecodeIntrinsicRegistry();
     std::unique_ptr<BytecodeIntrinsicRegistry> m_bytecodeIntrinsicRegistry;
     uint64_t m_drainMicrotaskDelayScopeCount { 0 };
@@ -1570,6 +1657,8 @@ private:
 
     WTF::Function<void(VM&)> m_microtaskTickCallback;
     std::atomic<bool> m_isMicrotaskTickCallbackRequested { false };
+    bool m_hasOwnLastIndices { false };
+    ThreadSynchronizationState m_synchronizationState;
 #if USE(BUN_JSC_ADDITIONS)
     bool m_hostObservesMicrotaskBoundaries { false };
     ErrorInfoFunction m_onComputeErrorInfo;
@@ -1606,11 +1695,21 @@ public:
     struct SynchronousModuleQueue {
         Vector<SynchronousModuleTask> tasks;
         SynchronousModuleQueue* prev { nullptr };
+        // See JSModuleLoader::loadModuleSync(). Not in the loader, which other threads use between two tasks.
+        const JSCell* reloadingLoader { nullptr };
+        UniquedStringImpl* rootBeingReloaded { nullptr };
     };
     SynchronousModuleQueue* m_synchronousModuleQueue { nullptr };
 #if ENABLE(AOT)
     // While the innermost queue is this one, reactions go to the normal microtask queue. It stays in the chain so that the collector still visits it.
     SynchronousModuleQueue* m_suspendedSynchronousModuleQueue { nullptr };
+    // See JSModuleLoader::isMakingModuleInline(). Not in the loader, which other threads use while the module's script runs.
+    struct ModuleBeingMadeInline {
+        const JSCell* loader;
+        UniquedStringImpl* key;
+        const ModuleBeingMadeInline* outer;
+    };
+    const ModuleBeingMadeInline* m_moduleBeingMadeInline { nullptr };
 #endif
     // The queue that reactions are diverted to.
     SynchronousModuleQueue* synchronousModuleQueue() const
@@ -1669,6 +1768,7 @@ private:
     DoublyLinkedList<Debugger> m_debuggers;
     const MemoryCompactLookupOnlyRobinHoodHashSet<String>* m_externalPrivateNameSet { nullptr };
 
+    friend struct VMRelativeAddress;
     friend class Heap;
     friend class ExceptionScope; // Friend for exception checking purpose only.
     friend class TopExceptionScope; // Friend for exception checking purpose only.
@@ -1681,6 +1781,8 @@ private:
     friend class FFI::CallbackEntryScope;
     friend class JSArrayBufferView;
 #endif
+    friend class BlockingScope;
+    friend class ThreadCarrier;
     friend class VMTraps;
     friend class VMEntryScope;
 };

@@ -63,12 +63,16 @@ bool JITFinalizer::finalize()
 
     CodeBlock* codeBlock = m_plan.codeBlock();
 
-    codeBlock->setJITCode(m_jitCode.copyRef());
+    if (m_plan.sharedCode()) [[unlikely]]
+        m_plan.setCodeWithThreads(m_jitCode);
+    else {
+        codeBlock->setJITCode(m_jitCode.copyRef());
 
-    auto data = m_plan.tryFinalizeJITData(m_jitCode.get());
-    if (!data) [[unlikely]]
-        return false;
-    codeBlock->setDFGJITData(WTF::move(data));
+        auto data = m_plan.tryFinalizeJITData(m_jitCode.get());
+        if (!data) [[unlikely]]
+            return false;
+        codeBlock->setDFGJITData(WTF::move(data));
+    }
 #if USE(BUN_JSC_ADDITIONS)
     codeBlock->snapshotExecutionCounterForAging(codeBlock->dfgJITData()->tierUpCounter().count());
 #endif

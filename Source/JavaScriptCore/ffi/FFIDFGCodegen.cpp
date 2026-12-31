@@ -34,6 +34,7 @@
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 #include "DFGSlowPathGenerator.h"
+#include "FFICallHost.h"
 #include "FFIContext.h"
 #include "FFIConversions.h"
 #include "FFISignature.h"
@@ -352,12 +353,18 @@ void SpeculativeJIT::compileCallFFI(Node* node)
 
     flushRegisters();
 
-    emitStoreCodeOrigin(node->origin.semantic);
-    storePtr(GPRInfo::callFrameRegister, &vm().topCallFrame);
-    move(TrustedImmPtr(target), GPRInfo::argumentGPR0);
-    move(stackPointerRegister, GPRInfo::argumentGPR1);
-    move(TrustedImmPtr(invokeThunk.taggedPtr()), GPRInfo::nonArgGPR0);
-    call(GPRInfo::nonArgGPR0, OperationPtrTag);
+    if (threadsEnabled()) [[unlikely]] {
+        DFG_ASSERT(m_graph, node, !needsArenaBracket);
+        move(stackPointerRegister, GPRInfo::argumentGPR2);
+        callOperation(operationFFICallWithThreads, TrustedImmPtr(&vm()), LinkableConstant(*this, function), GPRInfo::argumentGPR2);
+    } else {
+        emitStoreCodeOrigin(node->origin.semantic);
+        storePtr(GPRInfo::callFrameRegister, &vm().topCallFrame);
+        move(TrustedImmPtr(target), GPRInfo::argumentGPR0);
+        move(stackPointerRegister, GPRInfo::argumentGPR1);
+        move(TrustedImmPtr(invokeThunk.taggedPtr()), GPRInfo::nonArgGPR0);
+        call(GPRInfo::nonArgGPR0, OperationPtrTag);
+    }
 
     if (needsArenaBracket && signature.returnType() != FFI::Type::CString) {
         setupArguments<decltype(operationFFIArenaExit)>(TrustedImmPtr(frozenGlobalObject));
@@ -368,6 +375,15 @@ void SpeculativeJIT::compileCallFFI(Node* node)
     exceptionCheck();
 
     Address returnSlot = slotAddressFor(returnSlotIndex);
+    auto boxInOperation = [&] {
+        GPRTemporary slotValue(this);
+        GPRTemporary result(this);
+        GPRReg slotValueGPR = slotValue.gpr();
+        GPRReg resultGPR = result.gpr();
+        load64(returnSlot, slotValueGPR);
+        callOperation(operationFFIBoxSlot, resultGPR, TrustedImmPtr(frozenGlobalObject), TrustedImm32(static_cast<int32_t>(static_cast<uint32_t>(signature.returnType()))), slotValueGPR, TrustedImm32(needsArenaBracket && signature.returnType() == FFI::Type::CString ? 1 : 0));
+        jsValueResult(resultGPR, node);
+    };
     switch (signature.returnType()) {
     case FFI::Type::Void: {
         GPRTemporary result(this);
@@ -423,6 +439,10 @@ void SpeculativeJIT::compileCallFFI(Node* node)
 
     case FFI::Type::Double:
     case FFI::Type::Float: {
+        if (threadsEnabled()) [[unlikely]] {
+            boxInOperation();
+            break;
+        }
         FPRTemporary fpValue(this);
         GPRTemporary result(this);
         FPRReg valueFPR = fpValue.fpr();
@@ -453,16 +473,9 @@ void SpeculativeJIT::compileCallFFI(Node* node)
     case FFI::Type::Pointer:
     case FFI::Type::CString:
     case FFI::Type::Function:
-    case FFI::Type::Buffer: {
-        GPRTemporary slotValue(this);
-        GPRTemporary result(this);
-        GPRReg slotValueGPR = slotValue.gpr();
-        GPRReg resultGPR = result.gpr();
-        load64(returnSlot, slotValueGPR);
-        callOperation(operationFFIBoxSlot, resultGPR, TrustedImmPtr(frozenGlobalObject), TrustedImm32(static_cast<int32_t>(static_cast<uint32_t>(signature.returnType()))), slotValueGPR, TrustedImm32(needsArenaBracket && signature.returnType() == FFI::Type::CString ? 1 : 0));
-        jsValueResult(resultGPR, node);
+    case FFI::Type::Buffer:
+        boxInOperation();
         break;
-    }
 
     case FFI::Type::RESERVED_WasNapiEnv:
     case FFI::Type::BufferLength:

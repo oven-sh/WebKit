@@ -1156,7 +1156,7 @@ private:
 static ALWAYS_INLINE void showRunOf(const ReturnAddressTrace& trace, ShownFrameFilter filter, unsigned numberToOmit, const auto& emit)
 {
     const Image& image = *Image::current();
-    CallSiteCache& cache = *trace.instance->vm->aotState().callSiteCache;
+    CallSiteCache& cache = *instanceOfCurrentThread(*trace.instance).vm->aotState().callSiteCache;
     uintptr_t codeStart = imageCodeStart();
     auto didShow = [](TraceFrame&, const LogicalFrame&) { };
     ShownFrameLister lister(image, cache.inlineFrames(), filter, numberToOmit, didShow, emit);
@@ -1536,6 +1536,7 @@ static ALWAYS_INLINE SuspendedAsyncFunction describeSuspendedAsyncFunction(Saved
 {
     if (saved->kind() != CoroutineKind::AsyncFunction)
         return { };
+    SharedCellLocker locker { saved };
     switch (saved->continuation()) {
     case SavedFrame::Continuation::None:
         return { saved, nullptr, nullptr };
@@ -1591,7 +1592,7 @@ void appendAwaitingCallers(const ReturnAddressTrace& trace, WTF::Vector<StackFra
 {
     if (!trace.numberOfAwaitingCallers)
         return;
-    CallSiteCache& cache = *trace.instance->vm->aotState().callSiteCache;
+    CallSiteCache& cache = *instanceOfCurrentThread(*trace.instance).vm->aotState().callSiteCache;
     uintptr_t codeStart = imageCodeStart();
     size_t maxSize = (trace.isOfCaptureStackTrace ? numberOfFramesInFront : results.size()) + trace.limit;
     for (uint32_t address : trace.awaitingCallers())
@@ -1670,8 +1671,8 @@ Vector<JSPromise*, 4> promisesSettledBy(JSCell* coroutine)
             promises.append(promise);
         else if (JSPromise* own = asyncFunctionPromise(current))
             promises.append(own);
-        else if (auto* saved = tryGetSavedFrame(current); saved && saved->waiter())
-            work.append(saved->waiter());
+        else if (SavedFrame* waiter = findSuspendedAsyncFunction(current).waiter)
+            work.append(waiter);
     }
     return promises;
 }
@@ -1728,9 +1729,11 @@ JSCell* appendDirectAsyncCallers(VM& vm, JSCell*, WTF::Vector<StackFrame>& resul
             // The elements of a combinator share its promise. The caller keeps the list of the promises it has followed.
             if (current.coroutine->continuation() == SavedFrame::Continuation::CombinatorElement)
                 return current.coroutine;
+            SharedCellLocker locker { current.promise };
             if (!isAwaitedByCompiledCode(current.promise->flags()) || results.size() >= maxStackSize)
                 return hasNoAwaiters(*current.promise) ? nullptr : current.coroutine;
             JSValue context = current.promise->inlineReactionContext();
+            locker.unlockEarly();
             if (!context || !context.isCell())
                 return current.coroutine;
             caller = findSuspendedAsyncFunction(context.asCell());
@@ -1749,10 +1752,12 @@ static NEVER_INLINE bool tryFindAwaitingCallers(JSCell* awaiter, size_t maxStack
     size_t limit = std::min<size_t>(maxStackSize, ReturnAddressTrace::maxAwaitingCallers);
     uintptr_t codeStart = imageCodeStart();
     auto tryAppend = [&](const SavedFrame& saved) ALWAYS_INLINE_LAMBDA {
-        uintptr_t offset = std::bit_cast<uintptr_t>(saved.resumeAddress()) - codeStart;
+        // Another thread can resume what awaits a combinator.
+        const void* resumeAddress = saved.resumeAddress();
+        uintptr_t offset = std::bit_cast<uintptr_t>(resumeAddress) - codeStart;
         if (callers.size + 1 >= limit || offset >= ReturnAddressTrace::encodableCodeSize || offset % codeOffsetUnit) [[unlikely]]
             return false;
-        callers.addresses[callers.size++] = ReturnAddressTrace::encode(saved.resumeAddress(), codeStart);
+        callers.addresses[callers.size++] = ReturnAddressTrace::encode(resumeAddress, codeStart);
         return true;
     };
 
@@ -1768,12 +1773,14 @@ static NEVER_INLINE bool tryFindAwaitingCallers(JSCell* awaiter, size_t maxStack
             else if (!current.promise)
                 break;
             else if (current.coroutine->continuation() != SavedFrame::Continuation::CombinatorElement) {
+                SharedCellLocker locker { current.promise };
                 if (!isAwaitedByCompiledCode(current.promise->flags())) {
                     if (!hasNoAwaiters(*current.promise))
                         last = current.coroutine;
                     break;
                 }
                 JSValue context = current.promise->inlineReactionContext();
+                locker.unlockEarly();
                 if (context && context.isCell())
                     caller = findSuspendedAsyncFunction(context.asCell());
             }

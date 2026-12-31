@@ -9,6 +9,7 @@
 #if ENABLE(AOT)
 
 #include "AOTConversionEmitter.h"
+#include "AOTHintEmitter.h"
 #include "AOTRepresentationRules.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTStringEmitter.h"
@@ -216,6 +217,8 @@ void OperatorEmitter::generateComparisonOfNumbers(const ValueContext& value, std
 
 void OperatorEmitter::generateRelation(const ValueContext& value, Relation relation)
 {
+    if (value->form() != OperatorForm::Integers && value->form() != OperatorForm::Numbers)
+        emitter<HintEmitter>().prefetchMergedStrings(value);
     ValueID left = value->leftOperand();
     ValueID right = value->rightOperand();
     Condition result;

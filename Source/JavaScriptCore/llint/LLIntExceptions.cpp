@@ -60,7 +60,7 @@ MacroAssemblerCodeRef<ExceptionHandlerPtrTag> callToThrow(VM& vm)
     }
 #endif
 #if ENABLE(JIT)
-    if (Options::useJIT())
+    if (usesJITForJavaScript())
         return LLInt::callToThrowThunk();
 #endif
     return LLInt::getCodeRef<ExceptionHandlerPtrTag>(llint_throw_during_call_trampoline);
@@ -69,7 +69,7 @@ MacroAssemblerCodeRef<ExceptionHandlerPtrTag> callToThrow(VM& vm)
 MacroAssemblerCodeRef<ExceptionHandlerPtrTag> handleUncaughtException(VM&)
 {
 #if ENABLE(JIT)
-    if (Options::useJIT())
+    if (usesJITForJavaScript())
         return handleUncaughtExceptionThunk();
 #endif
     return LLInt::getCodeRef<ExceptionHandlerPtrTag>(llint_handle_uncaught_exception);
@@ -78,7 +78,7 @@ MacroAssemblerCodeRef<ExceptionHandlerPtrTag> handleUncaughtException(VM&)
 MacroAssemblerCodeRef<ExceptionHandlerPtrTag> handleCatch(OpcodeSize size)
 {
 #if ENABLE(JIT)
-    if (Options::useJIT())
+    if (usesJITForJavaScript())
         return handleCatchThunk(size);
 #endif
     switch (size) {

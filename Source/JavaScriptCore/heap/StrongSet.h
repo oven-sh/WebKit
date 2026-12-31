@@ -28,6 +28,7 @@
 #include <JavaScriptCore/GCConductor.h>
 #include <JavaScriptCore/SlotVisitorMacros.h>
 #include <JavaScriptCore/StrongBlock.h>
+#include <JavaScriptCore/ThreadLocks.h>
 #include <wtf/HashCountedSet.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -63,6 +64,7 @@ public:
     JS_EXPORT_PRIVATE ~StrongSet();
 
     VM& vm() { return m_vm; }
+    const SharedStateLock& threadLock() const { return m_threadLock; }
 
     static StrongSet* setFor(HandleSlot);
 
@@ -90,6 +92,7 @@ public:
 
 private:
     JS_EXPORT_PRIVATE HandleSlot allocateSlow();
+    JS_EXPORT_PRIVATE HandleSlot allocateWithThreads();
     JS_EXPORT_PRIVATE void didFreeSlot(StrongBlock*, unsigned usedCount);
     void deallocateFromCurrentBlock(StrongBlock*, HandleSlot);
     void didBecomeEmpty(StrongBlock*);
@@ -104,6 +107,7 @@ private:
     void forEachLiveCell(NOESCAPE const Invocable<void(JSCell*)> auto&);
 
     VM& m_vm;
+    SharedStateLock m_threadLock;
     // The hoisted cursors of m_currentBlock. All three stay null while there is
     // no current block, which is what lets the fast path skip a null check on
     // m_currentBlock: null cursors compare equal, so the first allocate() of a
@@ -148,6 +152,8 @@ inline HandleSlot StrongSet::tryAllocateFromCurrent()
 
 inline HandleSlot StrongSet::allocate()
 {
+    if (threadsEnabled()) [[unlikely]]
+        return allocateWithThreads();
     if (HandleSlot slot = tryAllocateFromCurrent()) [[likely]]
         return slot;
     return allocateSlow();
@@ -162,6 +168,7 @@ inline void StrongSet::deallocate(HandleSlot slot)
 {
     StrongBlock* block = StrongBlock::blockFor(slot);
     ASSERT(slot >= block->payload() && slot < block->payloadEnd());
+    SharedStateLocker locker { block->strongSet()->m_threadLock };
     if (block->isCurrent()) {
         block->strongSet()->deallocateFromCurrentBlock(block, slot);
         return;

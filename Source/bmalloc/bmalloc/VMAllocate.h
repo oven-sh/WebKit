@@ -264,7 +264,10 @@ inline void* tryVMAllocate(size_t vmSize, VMTag usage)
     if (result == MAP_FAILED)
         return nullptr;
 #if BOS(LINUX)
+    // Fails on a kernel without CONFIG_ANON_VMA_NAME. It can fail with EAGAIN each time, so it is not repeated.
+    int savedErrno = errno;
     prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, result, vmSize, vmTagName(usage));
+    errno = savedErrno;
     // bmalloc-owned memory opts out of THP per VMA (not PR_SET_THP_DISABLE, which exec'd
     // children inherit): under `enabled=always` a 4K touch would otherwise fault 2MB.
     SYSCALL(madvise(result, vmSize, MADV_NOHUGEPAGE));

@@ -108,7 +108,8 @@ function addDisposableResource(disposeCapability, value, isAsync /* , method */)
 {
     'use strict';
 
-    @assert(@isArray(disposeCapability));
+    // With threads it is the stack itself, which another thread can dispose of at any time.
+    @assert(@withThreadsOrElse(true, @isArray(disposeCapability)));
 
     var resource;
     if (@argumentCount() < 4) {
@@ -120,7 +121,7 @@ function addDisposableResource(disposeCapability, value, isAsync /* , method */)
         resource = @createDisposableResource(@undefined, isAsync, @argument(3));
     }
 
-    @arrayPush(disposeCapability, resource);
+    @withThreadsOrElse(@appendToDisposableStack(disposeCapability, resource), @arrayPush(disposeCapability, resource));
 }
 
 // https://tc39.es/proposal-explicit-resource-management/#sec-disposablestack.prototype.adopt
@@ -138,7 +139,7 @@ function adopt(value, onDispose)
         @throwTypeError("DisposableStack.prototype.adopt requires that onDispose argument be a callable");
 
     var closure = () => { onDispose.@call(@undefined, value); }
-    @addDisposableResource(@getDisposableStackInternalField(this, @disposableStackFieldCapability), @undefined, /* isAsync */ false, closure);
+    @addDisposableResource(@withThreadsOrElse(this, @getDisposableStackInternalField(this, @disposableStackFieldCapability)), @undefined, /* isAsync */ false, closure);
 
     return value;
 }
@@ -158,7 +159,7 @@ function deferMethod(onDispose)
     if (!@isCallable(onDispose))
         @throwTypeError("DisposableStack.prototype.defer requires that onDispose argument be a callable");
 
-    @addDisposableResource(@getDisposableStackInternalField(this, @disposableStackFieldCapability), @undefined, /* isAsync */ false, onDispose);
+    @addDisposableResource(@withThreadsOrElse(this, @getDisposableStackInternalField(this, @disposableStackFieldCapability)), @undefined, /* isAsync */ false, onDispose);
 
     return @undefined;
 }
@@ -171,7 +172,7 @@ function dispose()
     if (!@isDisposableStack(this))
         @throwTypeError("DisposableStack.prototype.dispose requires that |this| be a DisposableStack object");
 
-    if (@getDisposableStackInternalField(this, @disposableStackFieldState) === @DisposableStackStateDisposed)
+    if (@withThreadsOrElse(!@tryClaimDisposableStack(this), @getDisposableStackInternalField(this, @disposableStackFieldState) === @DisposableStackStateDisposed))
         return @undefined;
 
     @putDisposableStackInternalField(this, @disposableStackFieldState, @DisposableStackStateDisposed);
@@ -210,7 +211,7 @@ function move()
     if (!@isDisposableStack(this))
         @throwTypeError("DisposableStack.prototype.move requires that |this| be a DisposableStack object");
 
-    if (@getDisposableStackInternalField(this, @disposableStackFieldState) === @DisposableStackStateDisposed)
+    if (@withThreadsOrElse(!@tryClaimDisposableStack(this), @getDisposableStackInternalField(this, @disposableStackFieldState) === @DisposableStackStateDisposed))
         throw new @ReferenceError("DisposableStack.prototype.move requires that |this| be a pending DisposableStack object");
 
     var newDisposableStack = new @DisposableStack();
@@ -233,7 +234,7 @@ function use(value)
     if (@getDisposableStackInternalField(this, @disposableStackFieldState) === @DisposableStackStateDisposed)
         throw new @ReferenceError("DisposableStack.prototype.use requires that |this| be a pending DisposableStack object");
 
-    @addDisposableResource(@getDisposableStackInternalField(this, @disposableStackFieldCapability), value, /* isAsync */ false);
+    @addDisposableResource(@withThreadsOrElse(this, @getDisposableStackInternalField(this, @disposableStackFieldCapability)), value, /* isAsync */ false);
 
     return value;
 }

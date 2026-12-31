@@ -172,12 +172,13 @@ State::~State() = default;
 PropertyInlineCache* State::addPropertyInlineCache()
 {
     ASSERT(!graph.m_plan.isUnlinked());
+    RELEASE_ASSERT(!threadsEnabled());
     return jitCode->common.m_repatchingPropertyInlineCaches.add();
 }
 
 OptimizingCallLinkInfo* State::addCallLinkInfo(CodeOrigin codeOrigin)
 {
-    return jitCode->common.m_callLinkInfos.add(codeOrigin, graph.m_codeBlock);
+    return jitCode->common.addCallLinkInfo(codeOrigin, graph.m_codeBlock);
 }
 
 } // namespace JSC::FTL

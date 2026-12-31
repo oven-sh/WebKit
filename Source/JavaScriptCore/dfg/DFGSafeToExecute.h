@@ -248,6 +248,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case SkipScope:
     case GetGlobalObject:
     case GetGlobalThis:
+    case GetAsyncContextOfThread:
     case UnwrapGlobalProxy:
     case GetClosureVar:
     case GetGlobalVar:
@@ -341,6 +342,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case MapIteratorValue:
     case StringIteratorNext:
     case StringIteratorNextWithUndefined:
+    case SelectValue:
     case ExtractValueFromWeakMapGet:
     case WeakMapGet:
     case AtomicsIsLockFree:
@@ -421,6 +423,9 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case FilterPutByStatus:
     case FilterInByStatus:
     case FilterDeleteByStatus:
+    case RetestStructure:
+    case ExpectAccess:
+    case CheckReload:
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
     case EnumeratorPutByVal:
@@ -435,6 +440,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case GetArrayLength:
     case GetUndetachedTypeArrayLength:
     case GetTypedArrayLengthAsInt52:
+    case GetValidatedButterfly:
     case GetVectorLength:
     case ArrayPop:
     case ArrayShift:
@@ -707,6 +713,8 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case PutCellButterflySlot:
     case ArraySortCompact:
     case ArraySortCommit:
+    case CheckButterfly:
+    case AccessSharedElements:
     case NewArrayWithSpecies:
     case NewArrayWithSizeAndStructure:
     case NewArrayBuffer:
@@ -737,6 +745,14 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case CallNumberConstructor:
     case NumberToStringWithRadix:
     case SetFunctionName:
+    case MapIteratorStep:
+    case ClaimGenerator:
+    case ReleaseGenerator:
+    case BeginHold:
+    case EndHold:
+    case GetThreadLocal:
+    case PutThreadLocal:
+    case AsyncIteratorNext:
     case EnqueueAsyncGeneratorDriver:
     case NewStringObject:
     case NewRegExpUntyped:
@@ -773,6 +789,12 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case Throw:
     case ThrowStaticError:
     case CountExecution:
+    case BeginWrite:
+    case EndWrite:
+    case PublicationFence:
+    case ReleaseHolds:
+    case BeginStrip:
+    case StripGoesOn:
     case SuperSamplerBegin:
     case SuperSamplerEnd:
     case ForceOSRExit:

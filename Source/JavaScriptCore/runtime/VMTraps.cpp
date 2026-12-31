@@ -29,6 +29,7 @@
 #include "CallFrameInlines.h"
 #include "CodeBlock.h"
 #include "CodeBlockSet.h"
+#include "CodeInvalidation.h"
 #include "DFGCommonData.h"
 #include "ExceptionHelpers.h"
 #include "HeapInlines.h"
@@ -36,7 +37,10 @@
 #include "LLIntPCRanges.h"
 #include "MachineContext.h"
 #include "MacroAssemblerCodeRef.h"
+#include "ThreadCarrier.h"
+#include "ThreadScheduler.h"
 #include "VMEntryScopeInlines.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include "VMManager.h"
 #include "VMTrapsInlines.h"
@@ -198,6 +202,14 @@ void VMTraps::invalidateCodeBlocksOnStack(Locker<Lock>&, CallFrame* topCallFrame
     }
 }
 
+// With threads, only code from before the first Thread lacks polls, and only where it allocates nothing. There a safepoint can wait.
+static bool needsSignal(VM& vm)
+{
+    if (!threadsEnabled())
+        return vm.traps().needHandling(VMTraps::AsyncEvents);
+    return vm.traps().needHandling(VMTraps::AsyncEvents & ~VMTraps::NeedSafepoint) && vm.group() && vm.group()->noThreadsWatchpointIsValid();
+}
+
 class VMTraps::SignalSender final : public ThreadSafeRefCounted<VMTraps::SignalSender> {
 public:
     SignalSender(const AbstractLocker&, VM& vm)
@@ -228,6 +240,11 @@ public:
                     return SignalAction::NotHandled;
                 }
                 ASSERT(currentCodeBlock->hasInstalledVMTrapsBreakpoints());
+                // On Darwin this is not the thread of the VM.
+                if (threadsEnabled()) {
+                    CodeInvalidation::requestExit(*currentCodeBlock, Profiler::JettisonDueToVMTraps, DontCountReoptimization);
+                    return SignalAction::Handled;
+                }
                 VM& vm = currentCodeBlock->vm();
 
                 // This signal handler is triggered by the mutator thread due to the installed halt instructions
@@ -295,7 +312,7 @@ private:
             if (traps().m_isShuttingDown)
                 return workDone(locker);
 
-            if (!traps().needHandling(VMTraps::AsyncEvents))
+            if (!needsSignal(m_vm))
                 return workDone(locker);
 
             // We know that no trap could have been processed and re-added because we are holding the lock.
@@ -395,8 +412,16 @@ CONCURRENT_SAFE void VMTraps::requestThreadStopIfNeeded(Locker<Lock>& locker)
 
     m_needToInvalidateCodeBlocks = true;
 
+    if (!threadsEnabled())
+        sendSignalIfNeeded(locker);
+
+    m_threadStopRequested = true;
+}
+
+CONCURRENT_SAFE void VMTraps::sendSignalIfNeeded(Locker<Lock>& locker)
+{
 #if ENABLE(SIGNAL_BASED_VM_TRAPS)
-    if (!Options::usePollingTraps() && !m_isShuttingDown) {
+    if (!Options::usePollingTraps() && !m_isShuttingDown && (!threadsEnabled() || needsSignal(vm()))) {
         // sendSignal() can loop until it has confirmation that the mutator thread
         // has received the trap request. We'll call it from another thread so that
         // requestThreadStopIfNeeded() does not block.
@@ -407,8 +432,6 @@ CONCURRENT_SAFE void VMTraps::requestThreadStopIfNeeded(Locker<Lock>& locker)
 #else
     UNUSED_PARAM(locker);
 #endif
-
-    m_threadStopRequested = true;
 }
 
 CONCURRENT_SAFE void VMTraps::updateThreadStopRequestIfNeeded()
@@ -422,6 +445,10 @@ CONCURRENT_SAFE void VMTraps::updateThreadStopRequestIfNeeded()
     shouldStop |= vm().hasCompiledCode() && vm().hasTerminationRequest();
 #endif
 
+    // The stop may have been requested for a safepoint, without one.
+    if (threadsEnabled())
+        sendSignalIfNeeded(locker);
+
     if (shouldStop == m_threadStopRequested)
         return; // State already matches, nothing to do.
 
@@ -433,6 +460,8 @@ CONCURRENT_SAFE void VMTraps::updateThreadStopRequestIfNeeded()
 
 CONCURRENT_SAFE void VMTraps::notifySyncWaiterForTermination()
 {
+    if (VMGroupMember* member = vm().groupMember(); member && member->carrier)
+        member->carrier->request(ThreadCarrier::Interrupt);
     vm().syncWaiter()->notify();
 }
 
@@ -449,7 +478,7 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
     if (isDeferringTermination())
         mask &= ~NeedTermination;
 
-    {
+    if (!threadsEnabled()) {
         Locker codeBlockSetLocker { vm.heap.codeBlockSet().getLock() };
         vm.heap.forEachCodeBlockIgnoringJITPlans(codeBlockSetLocker, [&] (CodeBlock* codeBlock) {
             // We want to jettison all code blocks that have vm traps breakpoints, otherwise we could hit them later.
@@ -496,6 +525,8 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
             ASSERT(vm.watchdog());
             if (!vm.watchdog()->isActive() || !vm.watchdog()->shouldTerminate(vm.entryScope->globalObject())) [[likely]]
                 continue;
+            if (vm.group() && !vm.isThreadVM())
+                vm.group()->scheduler().terminateThreads();
             [[fallthrough]];
 
         case NeedTermination:
@@ -504,6 +535,13 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
             if (!isDeferringTermination())
                 vm.throwTerminationException();
             return true;
+
+        case NeedSafepoint:
+            mask &= ~NeedSafepoint;
+            if (!vm.group()->stopAtPoll(vm))
+                m_trapBits.exchangeOr(NeedSafepoint);
+            didHandleTrap = true;
+            break;
 
         case NeedStopTheWorld:
             VMManager::singleton().notifyVMStop(vm, StopTheWorldEvent::VMStopped);

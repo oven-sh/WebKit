@@ -27,6 +27,7 @@
 #include "JSBoundFunction.h"
 #include "JSCInlines.h"
 #include "ProxyObject.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 
 #include "AOTCompiledCallee.h"
@@ -86,7 +87,7 @@ bool InternalFunction::setPrototype(JSObject* object, JSGlobalObject* globalObje
 }
 #endif
 
-InternalFunction::InternalFunction(VM& vm, Structure* structure, NativeFunction functionForCall, NativeFunction functionForConstruct)
+NEVER_INLINE InternalFunction::InternalFunction(VM& vm, Structure* structure, NativeFunction functionForCall, NativeFunction functionForConstruct)
     : Base(vm, structure)
     , m_functionForCall(toTagged(functionUnlessRemoved(functionForCall)))
     , m_functionForConstruct(functionForConstruct ? toTagged(functionUnlessRemoved(functionForConstruct)) : callHostFunctionAsConstructor)
@@ -272,9 +273,23 @@ Structure* InternalFunction::createSubclassStructure(JSGlobalObject* globalObjec
     if (structure && structure->classInfoForCells() == baseClass->classInfoForCells() && structure->realm() == baseGlobalObject) [[likely]]
         return addBrandForCompiledSuperCall(vm, targetFunction, structure);
 
+    CellLocker threadLocker { targetFunction };
     // .prototype can't be a getter if we canUseAllocationProfiles().
     JSValue prototypeValue = targetFunction->get(globalObject, Identifiers::prototypeAtom());
     RETURN_IF_EXCEPTION(scope, nullptr);
+
+    if (threadsEnabled()) [[unlikely]] {
+        // Locking the prototype can let another thread change the function.
+        for (JSValue previous; prototypeValue.isObject() && prototypeValue != previous;) {
+            previous = prototypeValue;
+            asObject(prototypeValue)->didBecomePrototype(vm);
+            prototypeValue = targetFunction->get(globalObject, Identifiers::prototypeAtom());
+            RETURN_IF_EXCEPTION(scope, nullptr);
+        }
+        structure = rareData->internalFunctionAllocationStructure();
+        if (structure && structure->classInfoForCells() == baseClass->classInfoForCells() && structure->realm() == baseGlobalObject)
+            return addBrandForCompiledSuperCall(vm, targetFunction, structure);
+    }
 
     if (JSObject* prototype = dynamicDowncast<JSObject>(prototypeValue))
         return addBrandForCompiledSuperCall(vm, targetFunction, rareData->createInternalFunctionAllocationStructureFromBase(vm, baseGlobalObject, prototype, baseClass));
@@ -285,7 +300,12 @@ Structure* InternalFunction::createSubclassStructure(JSGlobalObject* globalObjec
 InternalFunction* InternalFunction::createFunctionThatMasqueradesAsUndefined(VM& vm, JSGlobalObject* globalObject, unsigned length, const String& name, NativeFunction nativeFunction)
 {
     Structure* structure = Structure::create(vm, globalObject, globalObject->objectPrototype(), TypeInfo(InternalFunctionType, InternalFunction::StructureFlags | MasqueradesAsUndefined), InternalFunction::info());
-    globalObject->masqueradesAsUndefinedWatchpointSet().fireAll(globalObject->vm(), "Allocated masquerading object");
+    auto& set = globalObject->masqueradesAsUndefinedWatchpointSet();
+    auto fire = [&] { set.fireAll(vm, "Allocated masquerading object"); };
+    if (threadsUseJIT() && set.isStillValid()) [[unlikely]]
+        vm.group()->runWithOtherThreadsStopped(vm, fire);
+    else
+        fire();
     InternalFunction* function = new (NotNull, allocateCell<InternalFunction>(vm)) InternalFunction(vm, structure, nativeFunction);
     function->finishCreation(vm, length, name, PropertyAdditionMode::WithoutStructureTransition);
     return function;

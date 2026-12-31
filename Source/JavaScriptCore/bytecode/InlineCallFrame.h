@@ -255,7 +255,19 @@ struct InlineCallFrame {
 inline CodeBlock* baselineCodeBlockForInlineCallFrame(InlineCallFrame* inlineCallFrame)
 {
     RELEASE_ASSERT(inlineCallFrame);
+    // Another VM may have compiled the code.
+    if (threadsEnabled()) [[unlikely]]
+        return inlineCallFrame->baselineCodeBlock->copyOfCurrentVMIfAny();
     return inlineCallFrame->baselineCodeBlock.get();
+}
+
+// Stands for one inlined copy of a site in the exit profile of the outermost function. For an inlined site it is a hash, and no instruction is there.
+inline BytecodeIndex indexOfCopyInExitProfile(const CodeOrigin& codeOrigin)
+{
+    BytecodeIndex result = codeOrigin.bytecodeIndex();
+    for (auto* frame = codeOrigin.inlineCallFrame(); frame; frame = frame->directCaller.inlineCallFrame())
+        result = BytecodeIndex(WTF::pairIntHash(result.asBits(), frame->directCaller.bytecodeIndex().asBits()) >> 8);
+    return result;
 }
 
 inline CodeBlock* baselineCodeBlockForOriginAndBaselineCodeBlock(const CodeOrigin& codeOrigin, CodeBlock* baselineCodeBlock)

@@ -22,6 +22,7 @@
 #include "Identifier.h"
 
 #include "IdentifierInlines.h"
+#include "JSCInlines.h"
 #include "NumericStrings.h"
 #include <wtf/Assertions.h>
 
@@ -53,6 +54,19 @@ Identifier Identifier::from(VM& vm, int value)
 Identifier Identifier::from(VM& vm, double value)
 {
     return Identifier(vm.numericStrings.add(value));
+}
+
+JSC_THREADS_CALL StringImpl* exchangeSymbolForCopy(StringImpl* name)
+{
+    if (!name || !name->isSymbol())
+        return name;
+    Ref symbol = adoptRef(*name);
+    return &StringImpl::createSubstringSharingImpl(symbol, 0, symbol->length()).leakRef();
+}
+
+NEVER_INLINE JSValue jsStringOfPrivateName(VM& vm, const Identifier& name)
+{
+    return jsString(vm, withoutSymbol(name.impl()).releaseImpl());
 }
 
 void Identifier::dump(PrintStream& out) const

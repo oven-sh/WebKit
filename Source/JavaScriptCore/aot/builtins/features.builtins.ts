@@ -100,5 +100,6 @@ export default b.declarations(
     "Date",
     "JSONParse",
     "BuiltinFunctions",
+    "Threads",
   ),
 );

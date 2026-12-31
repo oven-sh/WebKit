@@ -63,6 +63,9 @@ public:
     void addLazily(CodeBlock* codeOriginOwner, Structure*, Structure*);
     void reallyAdd(VM&, CommonData*);
     template<typename Visitor> void visitChildren(Visitor&);
+    // As CodeBlock::propagateTransitions().
+    template<typename Visitor> void propagate(Visitor&);
+    bool areAllMarked(VM&) const;
 
 private:
     CodeBlock* m_codeBlock { nullptr };

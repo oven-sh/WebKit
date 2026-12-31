@@ -1339,7 +1339,14 @@ public:
     void compileAllocatePropertyStorage(Node*);
     void compileReallocatePropertyStorage(Node*);
     void compileNukeStructureAndSetButterfly(Node*);
+    void compileBeginWrite(Node*);
+    void compileEndWrite(Node*);
+    void orderBehindStructure(GPRReg object);
     void compileGetButterfly(Node*);
+    void compileGetValidatedButterfly(Node*);
+    void compileCheckButterfly(Node*);
+    void speculateElementsAreWritable(Node*, GPRReg object, GPRReg butterfly);
+    void compileAccessSharedElements(Node*);
     void compileCallDOMGetter(Node*);
     void compileCallDOM(Node*);
 #if USE(BUN_JSC_ADDITIONS)
@@ -1589,6 +1596,7 @@ public:
     void emitRegExpSearchDirectJITCall(GPRReg globalObjectGPR, GPRReg baseGPR, GPRReg argumentGPR, bool argumentIsString, bool argumentCanBeRope, GPRReg regExpAndFlagsGPR, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, JumpList& doneCases);
 #endif
     void compileRegExpTestInline(Node*);
+    void compileBuiltinWithThreads(Node*);
     void compileRegExpSearch(Node*);
     void compileRegExpStringIteratorNext(Node*);
     void compileStringReplace(Node*);
@@ -1667,6 +1675,7 @@ public:
     void compilePutCellButterflySlot(Node*);
     void compileArraySortCompact(Node*);
     void compileArraySortCommit(Node*);
+    void compileArraySortWithThreads(Node*);
     void compileNewArrayWithSize(Node*);
     void compileNewArrayWithButterfly(Node*);
     void compileNewArrayWithSpecies(Node*);
@@ -1986,6 +1995,7 @@ public:
     // will make conflicting speculations about the same operand). In such cases this
     // flag is cleared, indicating no further code generation should take place.
     bool m_compileOkay;
+    bool m_isInWrite { false };
 
     Vector<Label> m_osrEntryHeads;
     

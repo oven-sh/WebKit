@@ -61,7 +61,8 @@ static constexpr unsigned offsetNoMatch = std::numeric_limits<unsigned>::max();
 // avoid spending exponential time on complex regular expressions.
 static constexpr unsigned matchLimit = 100000000;
 
-enum class MatchFrom { VMThread, CompilerThread };
+// BlockedVMThread is the VM's thread while it lets other threads collect. It uses the heap and changes the cell only in RegExp::prepareToMatchAgain().
+enum class MatchFrom { VMThread, CompilerThread, BlockedVMThread };
 
 enum class JSRegExpResult {
     Match = 1,

@@ -27,7 +27,7 @@ template<CellVisitKind> struct InlineCellVisit;
 
 template<typename CellType, typename... ClassesWithFields>
 struct CellFieldsVisit {
-    ALWAYS_INLINE static bool tryVisit(FastMarkAppender& appender, JSCell* cell, Structure* structure)
+    ALWAYS_INLINE static bool tryVisit(auto& appender, JSCell* cell, Structure* structure)
     {
         appender.appendStructure(structure);
         [[maybe_unused]] auto* typedCell = uncheckedDowncast<CellType>(cell);
@@ -38,13 +38,18 @@ struct CellFieldsVisit {
 
 template<typename ObjectType, typename... ClassesWithFields>
 struct ObjectFieldsVisit {
-    ALWAYS_INLINE static bool tryVisit(FastMarkAppender& appender, JSCell* cell, Structure* structure)
+    ALWAYS_INLINE static bool tryVisit(auto& appender, JSCell* cell, Structure* structure)
     {
         appender.appendStructure(structure);
-        auto* object = uncheckedDowncast<ObjectType>(cell);
-        object->visitButterfly(appender);
-        (ClassesWithFields::visitFields(object, appender), ...);
+        uncheckedDowncast<ObjectType>(cell)->visitButterfly(appender);
+        visitFields(appender, cell);
         return true;
+    }
+
+    ALWAYS_INLINE static void visitFields([[maybe_unused]] auto& appender, JSCell* cell)
+    {
+        [[maybe_unused]] auto* object = uncheckedDowncast<ObjectType>(cell);
+        (ClassesWithFields::visitFields(object, appender), ...);
     }
 };
 
@@ -63,7 +68,7 @@ template<> struct InlineCellVisit<CellVisitKind::Function> : ObjectFieldsVisit<J
 template<> struct InlineCellVisit<CellVisitKind::FunctionWithFields> : ObjectFieldsVisit<JSFunctionWithFields, JSCallee, JSFunction, JSFunctionWithFields> { };
 
 template<> struct InlineCellVisit<CellVisitKind::Structure> {
-    ALWAYS_INLINE static bool tryVisit(FastMarkAppender& appender, JSCell* cell, Structure* structure)
+    ALWAYS_INLINE static bool tryVisit(auto& appender, JSCell* cell, Structure* structure)
     {
         auto* visitedStructure = uncheckedDowncast<Structure>(cell);
         if (visitedStructure->variant() != Structure::StructureVariant::Normal)
@@ -83,7 +88,7 @@ template<> struct InlineCellVisit<CellVisitKind::Structure> {
 namespace JSC {
 
 template<CellVisitPlacement requestedPlacement>
-ALWAYS_INLINE bool tryVisitInline(FastMarkAppender& appender, JSCell* cell, Structure* structure, CellVisitKind kind)
+ALWAYS_INLINE bool tryVisitInline(auto& appender, JSCell* cell, Structure* structure, CellVisitKind kind)
 {
     appender.setCurrentCell(cell);
     switch (kind) {
@@ -99,6 +104,26 @@ ALWAYS_INLINE bool tryVisitInline(FastMarkAppender& appender, JSCell* cell, Stru
 #undef JSC_VISIT_CELL_OF_KIND
     }
     RELEASE_ASSERT_NOT_REACHED();
+}
+
+// A copy of visitButterfly() is up to 7 KB, and few Maps and Sets have a butterfly: they use the copy of arrays.
+ALWAYS_INLINE bool tryVisitInLoopWithLessCode(auto& appender, JSCell* cell, Structure* structure, CellVisitKind kind)
+{
+    appender.setCurrentCell(cell);
+    switch (kind) {
+    case CellVisitKind::Map:
+        InlineCellVisit<CellVisitKind::Map>::visitFields(appender, cell);
+        break;
+    case CellVisitKind::Set:
+        InlineCellVisit<CellVisitKind::Set>::visitFields(appender, cell);
+        break;
+    case CellVisitKind::Array:
+        InlineCellVisit<CellVisitKind::Array>::visitFields(appender, cell);
+        break;
+    default:
+        return tryVisitInline<CellVisitPlacement::InLoop>(appender, cell, structure, kind);
+    }
+    return ObjectFieldsVisit<JSNonFinalObject>::tryVisit(appender, cell, structure);
 }
 
 ALWAYS_INLINE bool tryVisitInline(FastMarkAppender& appender, JSCell* cell, Structure* structure, CellVisitKind kind)

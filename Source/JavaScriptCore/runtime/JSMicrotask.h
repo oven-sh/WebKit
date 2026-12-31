@@ -38,12 +38,24 @@ class JSAsyncGenerator;
 class JSModuleRecord;
 class ThrowScope;
 
+using InternalMicrotaskJob = void(JSGlobalObject*, VM&, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache*);
+#define JSC_COUNT_INTERNAL_MICROTASK(name) + 1
+extern const std::array<InternalMicrotaskJob*, 0 JSC_FOR_EACH_INTERNAL_MICROTASK(JSC_COUNT_INTERNAL_MICROTASK)> internalMicrotaskJobs;
+#undef JSC_COUNT_INTERNAL_MICROTASK
+
 #if USE(BUN_JSC_ADDITIONS)
 // maxMicrotaskArguments is 4 here: the last one is the async context, or an argument of Bun's own jobs.
-void runInternalMicrotask(JSGlobalObject*, VM&, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache* = nullptr);
+ALWAYS_INLINE void runInternalMicrotask(JSGlobalObject* globalObject, VM& vm, InternalMicrotask task, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache* microtaskCallCache = nullptr)
+{
 #else
-void runInternalMicrotask(JSGlobalObject*, VM&, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, MicrotaskCallCache* = nullptr);
+ALWAYS_INLINE void runInternalMicrotask(JSGlobalObject* globalObject, VM& vm, InternalMicrotask task, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, MicrotaskCallCache* microtaskCallCache = nullptr)
+{
+    JSValue argument3;
 #endif
+    auto index = static_cast<size_t>(task);
+    RELEASE_ASSERT(index < internalMicrotaskJobs.size());
+    internalMicrotaskJobs[index](globalObject, vm, task, payload, argument0, argument1, argument2, argument3, microtaskCallCache);
+}
 
 void asyncModuleResolveEvaluation(JSGlobalObject*, VM&, ThrowScope&, JSModuleRecord*, JSValue result);
 

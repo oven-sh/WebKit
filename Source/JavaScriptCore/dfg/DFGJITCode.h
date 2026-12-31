@@ -146,6 +146,25 @@ private:
     FixedVector<Value> m_constants;
 };
 
+// How far a CodeBlock of the DFG has got with entering the FTL at a loop.
+struct OSREntryState {
+    enum class TriggerReason : uint8_t {
+        DontTrigger,
+        CompilationDone,
+        StartCompilation,
+    };
+
+    // Map each bytecode of CheckTierUpAndOSREnter to its trigger forcing OSR Entry.
+    // This can never be modified after it has been initialized since the addresses of the triggers
+    // are used by the JIT.
+    HashMap<BytecodeIndex, TriggerReason> tierUpEntryTriggers;
+
+    WriteBarrier<CodeBlock> osrEntryBlock;
+    unsigned osrEntryRetry { 0 };
+    unsigned entryFailureCount { 0 };
+    bool abandonOSREntry { false };
+};
+
 class JITData final : public ButterflyArray<JITData, HandlerPropertyInlineCache, void*> {
     friend class JSC::LLIntOffsetsExtractor;
 public:
@@ -156,6 +175,19 @@ public:
     static constexpr ptrdiff_t offsetOfIsInvalidated() { return OBJECT_OFFSETOF(JITData, m_isInvalidated); }
 
     static std::unique_ptr<JITData> tryCreate(VM&, CodeBlock*, const JITCode&, ExitJumpTable&&);
+    // For the FTL, and for an instance of SharedCode.
+    static std::unique_ptr<JITData> createWithThreads(CodeBlock&);
+
+    // What code that is not shared has in its JITCode.
+    struct InstanceData {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(InstanceData);
+        Bag<DirectCallLinkInfo> directCallLinkInfos;
+        OSREntryState entryState;
+        // The FTL has to search for the exit that a return address belongs to.
+        HashMap<void*, void*> rampsByReturnPC;
+    };
+    InstanceData* instanceData() LIFETIME_BOUND { return m_instanceData.get(); }
+    InstanceData& createInstanceData() LIFETIME_BOUND { return *(m_instanceData = makeUnique<InstanceData>()); }
 
     void appendExitStub(unsigned exitIndex, MacroAssemblerCodeRef<OSRExitPtrTag> code)
     {
@@ -163,7 +195,9 @@ public:
         m_exitStubs.append({ exitIndex, WTF::move(code) });
     }
     void setExitJumpTableEntry(unsigned exitIndex, CodePtr<OSRExitPtrTag> code) { m_exitJumpTable[exitIndex] = code; }
-    const OSRExitStubs& exitStubs() const LIFETIME_BOUND { return m_exitStubs; }
+    OSRExitStubs& exitStubs() LIFETIME_BOUND { return m_exitStubs; }
+    // Shared code is not patched to go to them.
+    void* findExitStub(unsigned exitIndex) const;
 
     bool isInvalidated() const { return !!m_isInvalidated; }
 
@@ -199,6 +233,10 @@ public:
     static constexpr ptrdiff_t offsetOfNeverExecutedEntry() { return OBJECT_OFFSETOF(JITData, m_neverExecutedEntry); }
 
     explicit JITData(unsigned propertyCacheSize, unsigned poolSize, const JITCode&, ExitJumpTable&&);
+    JITData(unsigned propertyCacheSize, unsigned poolSize)
+        : Base(propertyCacheSize, poolSize)
+    {
+    }
 
     void reconcileWeakReferencesAtGCEnd()
     {
@@ -217,9 +255,13 @@ private:
     FixedVector<CodeBlockJettisoningWatchpoint> m_watchpoints;
     ExitJumpTable m_exitJumpTable;
     OSRExitStubs m_exitStubs;
+    std::unique_ptr<InstanceData> m_instanceData;
     uint8_t m_isInvalidated { 0 };
     uint8_t m_neverExecutedEntry { 1 };
 };
+
+// The exit is recorded either way. Code that is not kept lives until the VM's next poll or such exit, so nothing may be patched to go to it.
+bool tryKeepExitStubWithThreads(VM&, CodeBlock&, OSRExitStubs&, unsigned exitIndex, MacroAssemblerCodeRef<OSRExitPtrTag>);
 
 class JITCode final : public DirectJITCode {
 public:
@@ -268,8 +310,8 @@ public:
 
     RegisterSet liveRegistersToPreserveAtExceptionHandlingCallSite(CodeBlock*, CallSiteIndex) final;
 #if ENABLE(FTL_JIT)
-    CodeBlock* osrEntryBlock() LIFETIME_BOUND { return m_osrEntryBlock.get(); }
-    void setOSREntryBlock(VM&, const JSCell* owner, CodeBlock* osrEntryBlock);
+    OSREntryState& entryStateOf(CodeBlock*) LIFETIME_BOUND;
+    void setOSREntryBlock(VM&, CodeBlock* owner, CodeBlock* osrEntryBlock);
     void clearOSREntryBlockAndResetThresholds(CodeBlock* dfgCodeBlock);
 #endif
 
@@ -321,20 +363,8 @@ public:
     // Map each bytecode of CheckTierUpAndOSREnter to its stream index.
     HashMap<BytecodeIndex, unsigned> bytecodeIndexToStreamIndex;
 
-    enum class TriggerReason : uint8_t {
-        DontTrigger,
-        CompilationDone,
-        StartCompilation,
-    };
-
-    // Map each bytecode of CheckTierUpAndOSREnter to its trigger forcing OSR Entry.
-    // This can never be modified after it has been initialized since the addresses of the triggers
-    // are used by the JIT.
-    HashMap<BytecodeIndex, TriggerReason> tierUpEntryTriggers;
-
-    WriteBarrier<CodeBlock> m_osrEntryBlock;
-    unsigned osrEntryRetry { 0 };
-    bool abandonOSREntry { false };
+    using TriggerReason = OSREntryState::TriggerReason;
+    OSREntryState m_entryState;
 #endif // ENABLE(FTL_JIT)
 };
 

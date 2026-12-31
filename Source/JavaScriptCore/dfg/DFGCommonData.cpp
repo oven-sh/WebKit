@@ -85,8 +85,48 @@ bool CommonData::invalidateLinkedCode(Profiler::JettisonReason reason)
     return true;
 }
 
+// Each call tests the flag of its function. Side by side, they stay in the cache. The first is not used.
+namespace DenseFlags {
+static std::array<std::atomic<bool>, 1 << 16> all;
+static Lock lock;
+static uint16_t lastUsed WTF_GUARDED_BY_LOCK(lock);
+
+static Vector<uint16_t>& freed() WTF_REQUIRES_LOCK(lock)
+{
+    static NeverDestroyed<Vector<uint16_t>> indices;
+    return indices;
+}
+}
+
+std::atomic<bool>& CommonData::flagOfExit() const
+{
+    return m_indexOfDenseFlag ? DenseFlags::all[m_indexOfDenseFlag] : m_shouldExit;
+}
+
+MacroAssembler::Jump CommonData::branchIfShouldExit(MacroAssembler& jit)
+{
+    if (!std::exchange(m_hasTestOfFlag, true)) {
+        RELEASE_ASSERT(!shouldExit());
+        Locker locker { DenseFlags::lock };
+        if (!DenseFlags::freed().isEmpty())
+            m_indexOfDenseFlag = DenseFlags::freed().takeLast();
+        else if (DenseFlags::lastUsed < DenseFlags::all.size() - 1)
+            m_indexOfDenseFlag = ++DenseFlags::lastUsed;
+    }
+#if CPU(X86_64)
+    if (auto address = std::bit_cast<uintptr_t>(&flagOfExit()); address <= INT32_MAX)
+        return jit.branchIfByteIsSetAtLowAddress(address);
+#endif
+    return jit.branchTest8(MacroAssembler::NonZero, MacroAssembler::AbsoluteAddress(&flagOfExit()));
+}
+
 CommonData::~CommonData()
 {
+    if (m_indexOfDenseFlag) {
+        Locker locker { DenseFlags::lock };
+        flagOfExit().store(false, std::memory_order_relaxed);
+        DenseFlags::freed().append(m_indexOfDenseFlag);
+    }
     if (m_isUnlinked)
         return;
     if (m_hasVMTrapsBreakpointsInstalled) [[unlikely]] {
@@ -169,9 +209,27 @@ void CommonData::finalizeCatchEntrypoints(Vector<CatchEntrypointData>&& catchEnt
 
 void CommonData::clearWatchpoints()
 {
+    EngineLocker locker { EngineLock::Watchpoints };
     m_watchpoints = FixedVector<CodeBlockJettisoningWatchpoint>();
     m_adaptiveStructureWatchpoints = FixedVector<AdaptiveStructureWatchpoint>();
     m_adaptiveInferredPropertyValueWatchpoints = FixedVector<AdaptiveInferredPropertyValueWatchpoint>();
+}
+
+OptimizingCallLinkInfo* CommonData::addCallLinkInfo(CodeOrigin codeOrigin, CodeBlock* owner)
+{
+    auto* info = m_callLinkInfos.add(codeOrigin, owner);
+    if (auto* code = threadsEnabled() ? SharedCodeScope::optimizedCode() : nullptr)
+        code->add(info);
+    return info;
+}
+
+DirectCallLinkInfo* CommonData::addDirectCallLinkInfo(CodeOrigin codeOrigin, CodeBlock* owner, ExecutableBase* executable)
+{
+    auto* code = threadsEnabled() ? SharedCodeScope::optimizedCode() : nullptr;
+    auto* info = m_directCallLinkInfos.add(codeOrigin, code ? CallLinkInfo::UseDataIC::Yes : CallLinkInfo::UseDataIC::No, owner, executable);
+    if (code)
+        code->add(info);
+    return info;
 }
 
 void CommonData::clearDirectCallLinkInfos()

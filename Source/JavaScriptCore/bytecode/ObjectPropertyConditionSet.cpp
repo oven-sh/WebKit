@@ -245,6 +245,9 @@ ObjectPropertyCondition generateCondition(
     case PropertyCondition::Equivalence: {
         JSValue value;
         {
+            SharedCellLocker threadLocker { object };
+            if (threadsEnabled() && object->structure() != structure) [[unlikely]]
+                return ObjectPropertyCondition();
             Locker<JSCellLock> cellLocker { NoLockingNecessary };
             if (concurrency != Concurrency::MainThread) {
                 cellLocker = Locker { object->cellLock() };

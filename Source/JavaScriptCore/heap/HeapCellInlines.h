@@ -28,6 +28,7 @@
 #include "CellContainer.h"
 #include "HeapCell.h"
 #include "PreciseAllocation.h"
+#include "ThreadsEnabled.h"
 #include "VM.h"
 
 namespace JSC {
@@ -56,10 +57,15 @@ ALWAYS_INLINE PreciseAllocation& HeapCell::preciseAllocation() const
 
 ALWAYS_INLINE JSC::Heap* HeapCell::heap() const
 {
-    return &vm().heap;
+    return &owningVM().heap;
 }
 
 ALWAYS_INLINE VM& HeapCell::vm() const
+{
+    return vmOfCurrentThread(owningVM());
+}
+
+ALWAYS_INLINE VM& HeapCell::owningVM() const
 {
     if (isPreciseAllocation())
         return preciseAllocation().vm();

@@ -35,13 +35,14 @@ struct KeyName {
 };
 
 KeyName nameOfKeyWithoutAllocating(JSGlobalObject*, JSCell* key, KeyAtomization);
+KeyName nameOfKeyForLeaf(Instance*, JSCell* key, KeyAtomization);
 std::optional<uint32_t> indexOfKey(JSValue key);
 std::optional<Identifier> nameForKeyedCache(JSGlobalObject*, JSValue key);
 std::optional<Identifier> nameOfShortArray(Instance*, JSValue key);
 Identifier toPropertyKey(Instance*, JSValue key);
 UniquedStringImpl* atomOfKey(JSValue key);
 UniquedStringImpl* uidOfKey(JSCell* key);
-std::optional<UniquedStringImpl*> findNameEqualToLongString(JSValue base, JSValue key, bool checksPrototypes = true);
+std::optional<RefPtr<UniquedStringImpl>> findNameEqualToLongString(JSValue base, JSValue key, bool checksPrototypes = true);
 bool hasOnlyOrdinaryLookupsOnChain(JSObject* base);
 // For a key that has no atom. It is false also when the image of a compiled object on the chain has the key's text as a name: the text may
 // name a field, and the name has its atom from then on.

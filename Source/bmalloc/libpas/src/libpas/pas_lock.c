@@ -30,6 +30,7 @@
 #if !PAS_OS(DARWIN)
 
 #include "pas_futex.h"
+#include <errno.h>
 
 /* lock->futex is 0 when unlocked, 1 when locked, and 2 when locked with possible sleepers. Only an
    unlock that sees 2 pays for a wake. */
@@ -42,8 +43,12 @@ void pas_lock_lock_slow(pas_lock* lock, unsigned expected)
                 return;
         }
 
-        if (expected != 0)
+        if (expected != 0) {
+            /* An allocation that succeeds leaves errno alone, even if it has waited: the client may be about to read its own. */
+            int saved_errno = errno;
             pas_futex_wait(&lock->futex, 2);
+            errno = saved_errno;
+        }
 
         /* Acquire as 2, not 1: other threads may still be asleep, and the next unlock must wake them. */
         expected = 0;
@@ -53,7 +58,9 @@ void pas_lock_lock_slow(pas_lock* lock, unsigned expected)
 void pas_lock_unlock_slow(pas_lock* lock)
 {
     __atomic_store_n(&lock->futex, 0, __ATOMIC_RELEASE);
+    int saved_errno = errno;
     pas_futex_wake_one(&lock->futex);
+    errno = saved_errno;
 }
 
 #endif /* !PAS_OS(DARWIN) */

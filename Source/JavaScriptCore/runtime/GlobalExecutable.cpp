@@ -82,20 +82,21 @@ CodeBlock* GlobalExecutable::replaceCodeBlockWith(VM& vm, CodeBlock* newCodeBloc
     return oldCodeBlock;
 }
 
-bool GlobalExecutable::canReleaseLinkedCodeNow(VM& vm)
+bool GlobalExecutable::canReleaseLinkedCodeNow()
 {
     CodeBlock* codeBlock = this->codeBlock();
     if (!codeBlock)
         return true;
-    if (codeBlock->jitType() != JITType::InterpreterThunk)
+    // The copy of another thread may have been compiled.
+    if (codeBlock->jitType() != JITType::InterpreterThunk || (threadsUseJIT() && codeBlock->hasCopies()))
         return false;
 #if ENABLE(JIT)
     if (JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull()) {
-        if (worklist->compilationState(vm, JITCompilationKey(codeBlock->unlinkedCodeBlock(), JITCompilationMode::Baseline)) != JITWorklist::NotKnown)
+        // Another thread can finish the evaluation of a module.
+        VM& vm = codeBlock->vmThatRunsIt();
+        if (worklist->compilationState(vm, JITCompilationKey(vm, codeBlock->unlinkedCodeBlock(), JITCompilationMode::Baseline)) != JITWorklist::NotKnown)
             return false;
     }
-#else
-    UNUSED_PARAM(vm);
 #endif
     return true;
 }

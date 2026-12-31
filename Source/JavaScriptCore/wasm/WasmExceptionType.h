@@ -69,7 +69,8 @@ namespace JSC::Wasm {
     macro(OutOfBoundsElementSegmentAccess, "Offset + array length would exceed the length of an element segment"_s) \
     macro(OutOfMemory, "Out of memory"_s) \
     macro(IllegalArgument, "Illegal argument"_s) \
-    macro(Termination, "Termination"_s)
+    macro(Termination, "Termination"_s) \
+    macro(FunctionOfAnotherThread, "call to a function of an instance that another thread created"_s)
 
 enum class ExceptionType : uint32_t {
 #define MAKE_ENUM(enumName, error) enumName,
@@ -107,6 +108,7 @@ ALWAYS_INLINE bool isTypeErrorExceptionType(ExceptionType type)
     case ExceptionType::NullExnrefReference:
     case ExceptionType::NullI31Get:
     case ExceptionType::BadSignature:
+    case ExceptionType::FunctionOfAnotherThread:
     case ExceptionType::OutOfBoundsTrunc:
     case ExceptionType::Unreachable:
     case ExceptionType::DivisionByZero:

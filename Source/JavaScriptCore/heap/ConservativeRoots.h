@@ -90,6 +90,8 @@ private:
     size_t m_size;
     size_t m_capacity;
     JSC::Heap& m_heap;
+    MarkedSpace& m_space;
+    const MarkedBlockSet& m_blocks;
     MarkedBlockCage::Indices m_narrowReferencesInFrameCells;
     HeapCell* m_inlineRoots[inlineCapacity];
 };

@@ -52,6 +52,7 @@
 #include "RegularExpression.h"
 #include "ScriptCallStack.h"
 #include "ScriptCallStackFactory.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include "Weak.h"
 #include <wtf/Box.h>
@@ -815,6 +816,22 @@ NODELETE static String functionName(JSC::CallFrame* callFrame)
 
 #if ENABLE(JIT)
 
+// Other threads read the code of a native function without a lock.
+class SwapNativeCodeScope {
+public:
+    explicit SwapNativeCodeScope(JSC::VM& vm)
+    {
+        if (!vm.group())
+            return;
+        m_apiLocker.emplace(vm);
+        m_stopOtherThreads.emplace(vm);
+    }
+
+private:
+    std::optional<JSC::JSLockHolder> m_apiLocker;
+    std::optional<JSC::StopOtherThreadsScope> m_stopOtherThreads;
+};
+
 struct ReplacedNativeExecutable {
     ~ReplacedNativeExecutable()
     {
@@ -921,16 +938,13 @@ static JSC::EncodedJSValue internalFunctionWithDebuggerHook(JSC::JSGlobalObject*
     {
         Locker locker { s_replacedInternalFunctionsLock };
         auto index = replacedInternalFunctions().find(internalFunction);
-        auto& replacedInternalFunction = replacedInternalFunctions()[index];
-        switch (kind) {
-        case JSC::CodeSpecializationKind::CodeForCall:
-            original = replacedInternalFunction->callFunction;
-            break;
-
-        case JSC::CodeSpecializationKind::CodeForConstruct:
-            original = replacedInternalFunction->constructFunction;
-            break;
-        }
+        // Another thread may have removed the breakpoint since this one chose the hook.
+        if (index == notFound)
+            original = internalFunction->nativeFunctionFor(kind);
+        else if (kind == JSC::CodeSpecializationKind::CodeForCall)
+            original = replacedInternalFunctions()[index]->callFunction;
+        else
+            original = replacedInternalFunctions()[index]->constructFunction;
     }
 
     if (auto* debugger = globalObject->debugger())
@@ -987,6 +1001,7 @@ Protocol::ErrorStringOr<void> InspectorDebuggerAgent::addSymbolicBreakpoint(cons
 
 #if ENABLE(JIT)
     {
+        SwapNativeCodeScope swapScope(m_debugger.vm());
         JSC::DeferGCForAWhile deferGC(m_debugger.vm());
         m_debugger.vm().notifyDebuggerHookInjected();
 
@@ -1066,6 +1081,7 @@ Protocol::ErrorStringOr<void> InspectorDebuggerAgent::removeSymbolicBreakpoint(c
     }
 
 #if ENABLE(JIT)
+    SwapNativeCodeScope swapScope(m_debugger.vm());
     {
         Locker locker { s_replacedNativeExecutablesLock };
 
@@ -1714,6 +1730,10 @@ void InspectorDebuggerAgent::didCreateNativeExecutable(JSC::NativeExecutable& na
     if (!JSC::Options::useJIT())
         return;
 
+    // The thunk would look for the exceptions of all threads in this VM.
+    if (JSC::threadsEnabled() && !JSC::threadsUseJIT())
+        return;
+
     if (m_symbolicBreakpoints.isEmpty())
         return;
 
@@ -2229,6 +2249,9 @@ void InspectorDebuggerAgent::clearInspectorBreakpointState()
     m_pauseOnMicrotasksBreakpoint = nullptr;
 
 #if ENABLE(JIT)
+    std::optional<SwapNativeCodeScope> swapScope;
+    if (!m_symbolicBreakpoints.isEmpty())
+        swapScope.emplace(m_debugger.vm());
     {
         Locker locker { s_replacedNativeExecutablesLock };
 
@@ -2272,6 +2295,7 @@ void InspectorDebuggerAgent::clearInspectorBreakpointState()
             return false;
         });
     }
+    swapScope.reset();
 #endif
 
     m_symbolicBreakpoints.clear();

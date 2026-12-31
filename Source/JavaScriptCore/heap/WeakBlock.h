@@ -27,6 +27,7 @@
 
 #include "CellContainer.h"
 #include "WeakImpl.h"
+#include <JavaScriptCore/ThreadsEnabled.h>
 #include <JavaScriptCore/WeakHandleOwner.h>
 #include <wtf/Atomics.h>
 #include <wtf/DoublyLinkedList.h>
@@ -329,6 +330,8 @@ inline WeakImpl::State WeakImpl::setDeallocated()
 
 SUPPRESS_NODELETE inline void WeakImpl::clear()
 {
+    if (threadsEnabled()) [[unlikely]]
+        return clearConcurrently();
     WeakBlock* block = WeakBlock::blockFor(this);
     block->assertCanClear();
     State previousState = setDeallocated();

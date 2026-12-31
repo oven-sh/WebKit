@@ -85,6 +85,12 @@ inline void emitPushLinkRegister(CCallHelpers& jit) { jit.pushPair(ARM64Register
 inline void emitPopLinkRegister(CCallHelpers& jit) { jit.popPair(ARM64Registers::zr, CCallHelpers::linkRegister); }
 void emitPopLinkRegisterAndReturnToOldOne(CCallHelpers&);
 void emitPopFrameRecordAndReturnToOldLinkRegister(CCallHelpers&);
+inline void emitAlignStackPointer(CCallHelpers&) { }
+#else
+inline void emitAlignStackPointer(CCallHelpers& jit) { jit.andPtr(CCallHelpers::TrustedImm32(-static_cast<int32_t>(stackAlignmentBytes())), CCallHelpers::stackPointerRegister); }
+// A call keeps its return address on the stack.
+inline void emitPushLinkRegister(CCallHelpers&) { }
+inline void emitPopLinkRegister(CCallHelpers&) { }
 #endif
 
 } } // namespace JSC::AOT

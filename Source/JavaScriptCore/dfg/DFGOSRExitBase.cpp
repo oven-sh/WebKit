@@ -40,6 +40,12 @@ void OSRExitBase::considerAddingAsFrequentExitSite(CodeBlock* profiledCodeBlock,
     if (!exitKindMayJettison(m_kind))
         return;
 
+    // Otherwise each site of the function and its inlinees would take a compilation of its own.
+    if (m_kind == FailedReload || m_kind == LockedElements) [[unlikely]] {
+        ExitProfile::add(profiledCodeBlock, FrequentExitSite(m_kind, jitType, ExitFromNotInlined));
+        return;
+    }
+
     CodeBlock* sourceProfiledCodeBlock =
         baselineCodeBlockForOriginAndBaselineCodeBlock(
             m_codeOriginForExitProfile, profiledCodeBlock);
@@ -56,6 +62,12 @@ void OSRExitBase::considerAddingAsFrequentExitSite(CodeBlock* profiledCodeBlock,
         else
             site = FrequentExitSite(m_codeOriginForExitProfile.bytecodeIndex(), m_kind, jitType, inlineKind);
         ExitProfile::add(sourceProfiledCodeBlock, site);
+
+        if (site.kind() == UnstableStructure) [[unlikely]] {
+            ExitProfile::add(sourceProfiledCodeBlock, FrequentExitSite(site.bytecodeIndex(), BadCache, jitType, inlineKind));
+            // The proof belongs to this copy of the site. Others may be inlined for objects that no other thread has.
+            ExitProfile::add(profiledCodeBlock, FrequentExitSite(indexOfCopyInExitProfile(m_codeOriginForExitProfile), m_kind, jitType, ExitFromNotInlined));
+        }
     }
 }
 

@@ -38,6 +38,7 @@
 #include "AggregateError.h"
 #include "SuppressedError.h"
 #include "InternalFieldTuple.h"
+#include "VMGroup.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "FFIContext.h"
 #include "JSFFICallback.h"
@@ -69,6 +70,7 @@
 #include "BooleanObjectInlines.h"
 #include "BooleanPrototypeInlines.h"
 #include "BuiltinNames.h"
+#include "CellWatch.h"
 #include "ChainedWatchpoint.h"
 #include "ClonedArguments.h"
 #include "CodeBlock.h"
@@ -89,6 +91,7 @@
 #include "ErrorConstructorInlines.h"
 #include "ErrorInstanceInlines.h"
 #include "ErrorPrototypeInlines.h"
+#include "ErrorSettings.h"
 #include "FinalizationRegistryConstructorInlines.h"
 #include "FinalizationRegistryPrototypeInlines.h"
 #include "FunctionConstructorInlines.h"
@@ -305,6 +308,7 @@
 #include "TemporalZonedDateTime.h"
 #include "TemporalZonedDateTimeConstructor.h"
 #include "TemporalZonedDateTimePrototype.h"
+#include "ThreadSynchronization.h"
 #include "TopExceptionScope.h"
 #include "VMTrapsInlines.h"
 #include "WaiterListManager.h"
@@ -1120,6 +1124,14 @@ SUPPRESS_ASAN inline void JSGlobalObject::initStaticGlobals()
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
+#if USE(BUN_JSC_ADDITIONS)
+static JSC_DECLARE_CUSTOM_GETTER(asyncContextOfCurrentThread);
+JSC_DEFINE_CUSTOM_GETTER(asyncContextOfCurrentThread, (JSGlobalObject* globalObject, EncodedJSValue, PropertyName))
+{
+    return JSValue::encode(globalObject->asyncContextData());
+}
+#endif
+
 void JSGlobalObject::init(VM& vm)
 {
     ASSERT(vm.traps().isDeferringTermination());
@@ -1293,6 +1305,11 @@ void JSGlobalObject::init(VM& vm)
             AbstractModuleSourcePrototype* prototype = init.owner->m_abstractModuleSourcePrototype.get(init.owner);
             auto* constructor = AbstractModuleSourceConstructor::create(init.vm, AbstractModuleSourceConstructor::createStructure(init.vm, init.owner, init.owner->m_functionPrototype.get()), prototype);
             prototype->putDirectWithoutTransition(init.vm, Identifiers::constructorAtom(), constructor, static_cast<unsigned>(PropertyAttribute::DontEnum));
+            // For the initializer of WebAssembly.Module: lock rule 7 of docs/Threads.md.
+            if (threadsEnabled()) [[unlikely]] {
+                prototype->didBecomePrototype(init.vm);
+                LazyConstructors::markAsPrototype(init.vm, constructor);
+            }
             init.set(constructor);
         });
 
@@ -1645,6 +1662,8 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     m_generatorFunctionPrototype->putDirectWithoutTransition(vm, Identifiers::prototypeAtom(), m_generatorPrototype.get(), PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly);
     m_generatorStructure.set(vm, this, JSGenerator::createStructure(vm, this, m_generatorPrototype.get()));
     m_asyncFunctionGeneratorStructure.set(vm, this, JSAsyncFunctionGenerator::createStructure(vm, this, m_generatorPrototype.get()));
+    if (threadsEnabled()) [[unlikely]]
+        installGeneratorMethodsForThreads(vm, this);
 
     m_asyncFunctionPrototype.set(vm, this, AsyncFunctionPrototype::create(vm, AsyncFunctionPrototype::createStructure(vm, this, m_functionPrototype.get())));
     AsyncFunctionConstructor* asyncFunctionConstructor = AsyncFunctionConstructor::create(vm, AsyncFunctionConstructor::createStructure(vm, this, functionConstructor), m_asyncFunctionPrototype.get());
@@ -2052,6 +2071,31 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
         init.set(JSFunction::create(init.vm, init.owner, 2, "iteratorHelperCreate"_s, iteratorHelperPrivateFuncCreate, ImplementationVisibility::Private, IteratorHelperCreateIntrinsic));
     });
 
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::appendToDisposableStack)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 2, "appendToDisposableStack"_s, disposableStackPrivateFuncAppend, ImplementationVisibility::Private));
+    });
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::tryClaimDisposableStack)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 1, "tryClaimDisposableStack"_s, disposableStackPrivateFuncTryClaim, ImplementationVisibility::Private));
+    });
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::arrayIteratorNextUnderLock)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 1, "next"_s, arrayIteratorPrivateFuncNextUnderLock, ImplementationVisibility::Private));
+    });
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::tryAdvanceArrayIterator)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 3, "tryAdvanceArrayIterator"_s, arrayIteratorPrivateFuncTryAdvance, ImplementationVisibility::Private));
+    });
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::claimGenerator)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 2, "claimGenerator"_s, generatorPrivateFuncClaim, ImplementationVisibility::Private));
+    });
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::releaseGenerator)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 2, "releaseGenerator"_s, generatorPrivateFuncRelease, ImplementationVisibility::Private));
+    });
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::beginHold)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 2, "beginHold"_s, threadLockPrivateFuncBeginHold, ImplementationVisibility::Private));
+    });
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::endHold)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 1, "endHold"_s, threadLockPrivateFuncEndHold, ImplementationVisibility::Private));
+    });
+
     // Reflect.ownKeys as a private helper, i.e. the object's [[OwnPropertyKeys]] as an Array.
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::ownKeys)].initLater([](const Initializer<JSCell>& init) {
         init.set(JSFunction::create(init.vm, init.owner, 1, "ownKeys"_s, reflectObjectOwnKeys, ImplementationVisibility::Private, ReflectOwnKeysIntrinsic));
@@ -2328,9 +2372,11 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     m_internalFieldTupleStructure.set(vm, this, InternalFieldTuple::createStructure(vm, this));
 
     InternalFieldTuple* asyncContext = InternalFieldTuple::create(vm, internalFieldTupleStructure(), jsUndefined(), jsUndefined());
-    putDirectWithoutTransition(
-        vm, Identifiers::asyncContextPrivateName(),
-        asyncContext, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
+    constexpr unsigned asyncContextAttributes = PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly;
+    if (threadsEnabled()) [[unlikely]]
+        putDirectCustomAccessor(vm, Identifiers::asyncContextPrivateName(), CustomGetterSetter::create(vm, asyncContextOfCurrentThread, nullptr), asyncContextAttributes | PropertyAttribute::CustomValue);
+    else
+        putDirectWithoutTransition(vm, Identifiers::asyncContextPrivateName(), asyncContext, asyncContextAttributes);
     m_asyncContextData.set(vm, this, asyncContext);
 #endif
 
@@ -2525,6 +2571,9 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
         AOT::RuntimeHooks::didWatchBuiltins(this);
 #endif
 
+    if (threadsEnabled()) [[unlikely]]
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, installThreadAPI>(vm, this);
+
     // Unfortunately, the prototype objects of the builtin objects can be touched from concurrent compilers. So eagerly initialize them only if we use JIT.
     if (Options::useJIT()) {
         this->booleanPrototype();
@@ -2547,6 +2596,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 bool JSGlobalObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
+    CellLocker threadLocker { receiverToLock(slot, asObject(cell)) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSGlobalObject* thisObject = uncheckedDowncast<JSGlobalObject>(cell);
@@ -2575,8 +2625,9 @@ bool JSGlobalObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyNam
 bool JSGlobalObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
     VM& vm = globalObject->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm);
     JSGlobalObject* thisObject = uncheckedDowncast<JSGlobalObject>(object);
+    CellLocker threadLocker { object };
+    auto scope = DECLARE_THROW_SCOPE(vm);
 
     SymbolTableEntry::Fast entry;
     PropertyDescriptor currentDescriptor;
@@ -2588,6 +2639,39 @@ bool JSGlobalObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalO
         if (!isCompatibleDescriptor)
             return false;
 
+        const bool becomesReadOnly = descriptor.writablePresent() && !descriptor.writable() && !entry.isReadOnly();
+        if (becomesReadOnly && thisObject->storesToVariablesWithoutLock()) [[unlikely]] {
+            // This lets go of the lock.
+            thisObject->endStoresToVariablesWithoutLock();
+            RELEASE_AND_RETURN(scope, defineOwnProperty(thisObject, globalObject, propertyName, descriptor, shouldThrow));
+        }
+
+        if (threadsEnabled() && becomesReadOnly) [[unlikely]] {
+            CellWatch::note(CellWatch::Change::Redefinition, thisObject, propertyName);
+            // Others read the value and the attributes under the lock of the table, so both change under it.
+            EngineLocker watchpointsLocker { EngineLock::Watchpoints };
+            SymbolTable* symbolTable = thisObject->symbolTable();
+            auto find = [&](const ConcurrentJSLocker& locker) -> SymbolTableEntry& {
+                auto iter = symbolTable->find(locker, propertyName.uid());
+                RELEASE_ASSERT(iter != symbolTable->end(locker));
+                return iter->value;
+            };
+            if (descriptor.value()) {
+                InlineWatchpointSet* set = nullptr;
+                {
+                    ConcurrentJSLocker locker(symbolTable->m_lock);
+                    set = find(locker).watchpointSet();
+                }
+                if (set)
+                    set->invalidate(vm, VariableWriteFireDetail(thisObject, propertyName));
+            }
+            ConcurrentJSLocker locker(symbolTable->m_lock);
+            if (descriptor.value())
+                thisObject->variableAt(entry.scopeOffset()).set(vm, thisObject, descriptor.value());
+            find(locker).setReadOnly();
+            return true;
+        }
+
         if (descriptor.value()) {
             bool ignoreReadOnlyErrors = true;
             bool putResult = false;
@@ -2595,7 +2679,7 @@ bool JSGlobalObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalO
                 ASSERT(putResult);
             RETURN_IF_EXCEPTION(scope, false);
         }
-        if (descriptor.writablePresent() && !descriptor.writable() && !entry.isReadOnly()) {
+        if (becomesReadOnly) {
             {
                 SymbolTable* symbolTable = thisObject->symbolTable();
                 ConcurrentJSLocker locker(symbolTable->m_lock);
@@ -2609,6 +2693,47 @@ bool JSGlobalObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalO
     }
 
     RELEASE_AND_RETURN(scope, Base::defineOwnProperty(thisObject, globalObject, propertyName, descriptor, shouldThrow));
+}
+
+bool JSGlobalObject::hasWritableVariable() const
+{
+    SymbolTable* symbolTable = this->symbolTable();
+    ConcurrentJSLocker locker(symbolTable->m_lock);
+    for (auto iter = symbolTable->begin(locker), end = symbolTable->end(locker); iter != end; ++iter) {
+        if (!iter->value.isReadOnly() && !iter->key->isSymbol())
+            return true;
+    }
+    return false;
+}
+
+void JSGlobalObject::endStoresToVariablesWithoutLock()
+{
+    if (!storesToVariablesWithoutLock())
+        return;
+    VM& vm = this->vm();
+    // No thread stops between its test of the set and its store.
+    StopOtherThreadsScope stopOtherThreads { vm };
+    m_varReadOnlyWatchpointSet->fireAll(vm, "A variable is about to become read-only");
+}
+
+void JSGlobalObject::prepareToOverrideExports()
+{
+    if (!threadsUseJIT())
+        return;
+    VM& vm = this->vm();
+    WatchpointSet& set = vm.group()->constantExportsWatchpointSet();
+    if (set.hasBeenInvalidated())
+        return;
+    {
+        // Code is installed under this lock, and only while the set is valid.
+        EngineLocker locker { EngineLock::Watchpoints };
+        if (!set.isBeingWatched()) {
+            set.fireAll(vm, "An export may be replaced");
+            return;
+        }
+    }
+    StopOtherThreadsScope stopOtherThreads { vm };
+    set.fireAll(vm, "An export may be replaced");
 }
 
 // https://tc39.es/ecma262/#sec-candeclareglobalfunction
@@ -2667,8 +2792,17 @@ void JSGlobalObject::createGlobalFunctionBinding(const Identifier& ident)
 template void JSGlobalObject::createGlobalFunctionBinding<BindingCreationContext::Global>(const Identifier&);
 template void JSGlobalObject::createGlobalFunctionBinding<BindingCreationContext::Eval>(const Identifier&);
 
+static ALWAYS_INLINE void willAddGlobalVariable(JSGlobalObject* globalObject)
+{
+    // Inline caches take any other structure to mean that the name is still absent.
+    if (threadsUseJIT() && !globalObject->structure()->isDictionary()) [[unlikely]]
+        globalObject->convertToDictionary(globalObject->vm());
+}
+
 void JSGlobalObject::addSymbolTableEntry(const Identifier& ident)
 {
+    CellLocker threadLocker { this };
+    willAddGlobalVariable(this);
     ConcurrentJSLocker locker(symbolTable()->m_lock);
     ASSERT(!symbolTable()->contains(locker, ident.impl()));
 
@@ -2709,6 +2843,24 @@ NODELETE static inline JSObject* lastInPrototypeChain(JSObject* object)
 
 // Private namespace for helpers for JSGlobalObject::haveABadTime()
 namespace {
+
+// The other threads must be stopped.
+void forEachVMThatSharesObjects(VM& vm, const ScopedLambda<void(VM&)>& function)
+{
+    if (VMGroup* group = vm.group())
+        group->actAsEachVM(function);
+    else
+        function(vm);
+}
+
+template<typename Functor>
+void forEachLiveCellOfAllThreads(VM& vm, Functor& functor)
+{
+    forEachVMThatSharesObjects(vm, [&](VM& each) {
+        HeapIterationScope iterationScope(each.heap);
+        each.heap.objectSpace().forEachLiveCell(iterationScope, functor);
+    });
+}
 
 class GlobalObjectDependencyFinder : public MarkedBlock::VoidFunctor {
 public:
@@ -2976,6 +3128,15 @@ public:
         return !someStructureIsBelowInterceptor;
     }
 
+    bool findsNothingBelowInterceptorInAnyThread(VM& vm) const
+    {
+        bool result = true;
+        forEachVMThatSharesObjects(vm, [&](VM& each) {
+            result &= findsNothingBelowInterceptor(each);
+        });
+        return result;
+    }
+
 private:
     bool inheritsFromInterceptor(JSObject* object) const
     {
@@ -3112,6 +3273,13 @@ void JSGlobalObject::haveABadTime(VM& vm)
     if (isHavingABadTime())
         return;
 
+    if (VMGroup* group = vm.group(); group && !group->currentThreadHasStoppedOthers()) {
+        group->runWithOtherThreadsStopped(vm, [&] {
+            haveABadTime(vm);
+        });
+        return;
+    }
+
 #if ENABLE(AOT)
     if (vm.hasCompiledCode())
         AOT::RuntimeHooks::willInterceptIndexedAccesses(vm);
@@ -3179,10 +3347,7 @@ void JSGlobalObject::haveABadTime(VM& vm)
 
     Vector<JSObject*> foundObjects;
     ObjectsWithBrokenIndexingFinder<BadTimeFinderMode::SingleGlobal> finder(foundObjects, this);
-    {
-        HeapIterationScope iterationScope(vm.heap);
-        vm.heap.objectSpace().forEachLiveCell(iterationScope, finder); // Attempt step 2 above.
-    }
+    forEachLiveCellOfAllThreads(vm, finder); // Attempt step 2 above.
 
     if (finder.needsMultiGlobalsScan()) {
         foundObjects.clear();
@@ -3190,10 +3355,7 @@ void JSGlobalObject::haveABadTime(VM& vm)
         // Find all globals that will also have a bad time as a side effect of
         // this global having a bad time.
         GlobalObjectDependencyFinder dependencies;
-        {
-            HeapIterationScope iterationScope(vm.heap);
-            vm.heap.objectSpace().forEachLiveCell(iterationScope, dependencies);
-        }
+        forEachLiveCellOfAllThreads(vm, dependencies);
 
         HashSet<JSGlobalObject*> globalsHavingABadTime;
         Deque<JSGlobalObject*> globals;
@@ -3214,10 +3376,7 @@ void JSGlobalObject::haveABadTime(VM& vm)
         }
 
         ObjectsWithBrokenIndexingFinder<BadTimeFinderMode::MultipleGlobals> finder(foundObjects, globalsHavingABadTime);
-        {
-            HeapIterationScope iterationScope(vm.heap);
-            vm.heap.objectSpace().forEachLiveCell(iterationScope, finder); // Step 2 above.
-        }
+        forEachLiveCellOfAllThreads(vm, finder); // Step 2 above.
     }
 
     while (!foundObjects.isEmpty()) {
@@ -3244,6 +3403,13 @@ void JSGlobalObject::haveABadTime(VM& vm, JSObject* interceptor)
     if (isHavingABadTime())
         return;
 
+    if (VMGroup* group = vm.group(); group && !group->currentThreadHasStoppedOthers()) {
+        group->runWithOtherThreadsStopped(vm, [&] {
+            haveABadTime(vm, interceptor);
+        });
+        return;
+    }
+
     bool ordinaryArraysAreOutOfReach = interceptor != arrayPrototype() && interceptor != objectPrototype() && prototypesOfOrdinaryArraysAreLocked(this);
     if (!ordinaryArraysAreOutOfReach) {
         haveABadTime(vm);
@@ -3257,17 +3423,19 @@ void JSGlobalObject::haveABadTime(VM& vm, JSObject* interceptor)
 
     DeferGC deferGC(vm);
 
-    m_typedArraysInterceptIndexedStores = true;
+    // Compiled code keeps the storage of an object over a poll, unless other threads may change that object or one of its prototypes.
+    bool convertsOnlyHeirs = threadsEnabled() && vm.group()->hasThreads();
+    if (!convertsOnlyHeirs)
+        m_typedArraysInterceptIndexedStores = true;
 
     Vector<JSObject*> foundObjects;
     Vector<JSGlobalObject*> affectedRealms;
     ObjectsWithInterceptorInChainFinder finder(interceptor, foundObjects, affectedRealms);
-    if (m_prototypesThatCanChangeInterceptIndexedAccesses || finder.findsNothingBelowInterceptor(vm))
+    if (m_prototypesThatCanChangeInterceptIndexedAccesses || finder.findsNothingBelowInterceptorInAnyThread(vm))
         foundObjects.append(interceptor);
     else {
-        m_prototypesThatCanChangeInterceptIndexedAccesses = true;
-        HeapIterationScope iterationScope(vm.heap);
-        vm.heap.objectSpace().forEachLiveCell(iterationScope, finder);
+        m_prototypesThatCanChangeInterceptIndexedAccesses = !convertsOnlyHeirs;
+        forEachLiveCellOfAllThreads(vm, finder);
     }
 
     for (JSGlobalObject* realm : affectedRealms)
@@ -3552,6 +3720,10 @@ void JSGlobalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     thisObject->m_typedArrayProto.visit(visitor);
     thisObject->m_typedArraySuperConstructor.visit(visitor);
     thisObject->m_regExpGlobalData.visitAggregate(visitor);
+    thisObject->m_regExpGlobalDataOfThreads.visitAggregate(visitor);
+    for (auto& structure : thisObject->m_threadClassStructures)
+        visitor.append(structure);
+    visitor.append(thisObject->m_errorSettings);
 
     {
         if (thisObject->m_weakTickets) {
@@ -3583,13 +3755,21 @@ NEVER_INLINE IntlCollator* JSGlobalObject::cachedLocaleCompareCollator(JSString*
     String localeString { locale->value(this)->get() };
     RETURN_IF_EXCEPTION(scope, nullptr);
 
-    if (m_cachedLocaleCompareCollator && !vm.intlCache().hasLanguageChange() && m_cachedLocaleCompareCollatorLanguagesEpoch == vm.intlCache().languagesEpoch() && m_cachedLocaleCompareCollatorLocale == localeString)
+    auto* ofThread = threadsEnabled() && vm.isThreadVM() ? &vm.intlCache().localeCompareCollator : nullptr;
+    if (ofThread) [[unlikely]] {
+        if (ofThread->object && ofThread->locale == localeString && !vm.intlCache().hasLanguageChange())
+            return uncheckedDowncast<IntlCollator>(ofThread->object.get());
+    } else if (m_cachedLocaleCompareCollator && !vm.intlCache().hasLanguageChange() && m_cachedLocaleCompareCollatorLanguagesEpoch == vm.intlCache().languagesEpoch() && m_cachedLocaleCompareCollatorLocale == localeString)
         return m_cachedLocaleCompareCollator.get();
 
     IntlCollator* collator = IntlCollator::create(vm, collatorStructure());
     collator->initializeCollator(this, locale, jsUndefined());
     RETURN_IF_EXCEPTION(scope, nullptr);
 
+    if (ofThread) [[unlikely]] {
+        *ofThread = { Weak<JSObject>(collator), WTF::move(localeString) };
+        return collator;
+    }
     m_cachedLocaleCompareCollatorLocale = WTF::move(localeString);
     m_cachedLocaleCompareCollatorLanguagesEpoch = vm.intlCache().languagesEpoch();
     m_cachedLocaleCompareCollator.set(vm, this, collator);
@@ -3605,13 +3785,21 @@ NEVER_INLINE IntlNumberFormat* JSGlobalObject::cachedToLocaleStringNumberFormat(
     String localeString { locale->value(this)->get() };
     RETURN_IF_EXCEPTION(scope, nullptr);
 
-    if (m_cachedToLocaleStringNumberFormat && !vm.intlCache().hasLanguageChange() && m_cachedToLocaleStringNumberFormatLanguagesEpoch == vm.intlCache().languagesEpoch() && m_cachedToLocaleStringNumberFormatLocale == localeString)
+    auto* ofThread = threadsEnabled() && vm.isThreadVM() ? &vm.intlCache().toLocaleStringNumberFormat : nullptr;
+    if (ofThread) [[unlikely]] {
+        if (ofThread->object && ofThread->locale == localeString && !vm.intlCache().hasLanguageChange())
+            return uncheckedDowncast<IntlNumberFormat>(ofThread->object.get());
+    } else if (m_cachedToLocaleStringNumberFormat && !vm.intlCache().hasLanguageChange() && m_cachedToLocaleStringNumberFormatLanguagesEpoch == vm.intlCache().languagesEpoch() && m_cachedToLocaleStringNumberFormatLocale == localeString)
         return m_cachedToLocaleStringNumberFormat.get();
 
     IntlNumberFormat* numberFormat = IntlNumberFormat::create(vm, numberFormatStructure());
     numberFormat->initializeNumberFormat(this, locale, jsUndefined());
     RETURN_IF_EXCEPTION(scope, nullptr);
 
+    if (ofThread) [[unlikely]] {
+        *ofThread = { Weak<JSObject>(numberFormat), WTF::move(localeString) };
+        return numberFormat;
+    }
     m_cachedToLocaleStringNumberFormatLocale = WTF::move(localeString);
     m_cachedToLocaleStringNumberFormatLanguagesEpoch = vm.intlCache().languagesEpoch();
     m_cachedToLocaleStringNumberFormat.set(vm, this, numberFormat);
@@ -3623,6 +3811,9 @@ NEVER_INLINE IntlNumberFormat* JSGlobalObject::cachedToLocaleStringNumberFormat(
 
 void JSGlobalObject::addStaticGlobals(std::span<GlobalPropertyInfo> globals)
 {
+    CellLocker threadLocker { this };
+    willAddGlobalVariable(this);
+    SharedStateLocker tableLocker { symbolTable()->m_lock.forThreads() };
     ScopeOffset startOffset = addVariables(globals.size(), jsUndefined());
 
     for (auto [i, global] : indexedRange(globals)) {
@@ -3665,6 +3856,11 @@ void JSGlobalObject::clearRareData(JSCell* cell)
 template<typename SpeciesWatchpoint>
 void JSGlobalObject::tryInstallSpeciesWatchpoint(JSObject* prototype, JSObject* constructor, std::unique_ptr<ObjectPropertyChangeAdaptiveWatchpoint<InlineWatchpointSet>>& constructorWatchpoint, std::unique_ptr<SpeciesWatchpoint>& speciesWatchpoint, InlineWatchpointSet& speciesWatchpointSet, HasSpeciesProperty hasSpeciesProperty, GetterSetter* speciesGetterSetter)
 {
+    CellLocker prototypeLocker { prototype };
+    CellLocker constructorLocker { constructor };
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
+    if (threadsEnabled() && speciesWatchpointSet.state() != ClearWatchpoint) [[unlikely]]
+        return;
     RELEASE_ASSERT(!constructorWatchpoint);
     RELEASE_ASSERT(!speciesWatchpoint);
 
@@ -3769,6 +3965,7 @@ void JSGlobalObject::tryInstallSpeciesWatchpoint(JSObject* prototype, JSObject* 
 
 void JSGlobalObject::installSaneChainWatchpoints()
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     ASSERT(!arrayPrototype()->structure()->mayInterceptIndexedAccesses());
     ASSERT(!arrayPrototype()->structure()->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero());
     ASSERT(!arrayPrototype()->structure()->hasPolyProto());
@@ -3876,6 +4073,8 @@ void JSGlobalObject::tryInstallTypedArraySpeciesWatchpoint(TypedArrayType type)
     VM& vm = this->vm();
     auto* prototype = typedArrayPrototype(type);
     auto* constructor = typedArrayConstructor(type);
+    CellLocker prototypeLocker { prototype };
+    CellLocker constructorLocker { constructor };
     auto& watchpointSet = typedArraySpeciesWatchpointSet(type);
     ASSERT(m_typedArrayConstructorSpeciesWatchpoint);
     if (constructor->getPrototypeDirect() != m_typedArraySuperConstructor.get(this)) {
@@ -3887,6 +4086,7 @@ void JSGlobalObject::tryInstallTypedArraySpeciesWatchpoint(TypedArrayType type)
 
 void JSGlobalObject::installTypedArrayConstructorSpeciesWatchpoint(JSTypedArrayViewConstructor* constructor)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     VM& vm = this->vm();
     PropertySlot slot(constructor, PropertySlot::InternalMethodType::VMInquiry, &vm);
     constructor->getOwnPropertySlot(constructor, this, Identifiers::speciesSymbol().impl(), slot);
@@ -3898,6 +4098,7 @@ void JSGlobalObject::installTypedArrayConstructorSpeciesWatchpoint(JSTypedArrayV
 
 void JSGlobalObject::installTypedArrayIteratorProtocolWatchpoint(JSObject* base, TypedArrayType typedArrayType)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     VM& vm = this->vm();
 
     DeferTerminationForAWhile deferScope(vm);
@@ -3965,6 +4166,7 @@ JSObject* JSGlobalObject::webAssemblyModuleBaseConstructorBase() const
 
 void JSGlobalObject::installTypedArrayPrototypeIteratorProtocolWatchpoint(JSTypedArrayViewPrototype* prototype)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     VM& vm = this->vm();
     ObjectPropertyCondition condition = setupAdaptiveWatchpoint(this, prototype, Identifiers::iteratorSymbol());
     m_typedArrayPrototypeSymbolIteratorWatchpoint = makeUnique<ObjectPropertyChangeAdaptiveWatchpoint<InlineWatchpointSet>>(this, condition, m_typedArrayPrototypeIteratorProtocolWatchpointSet);
@@ -3973,12 +4175,14 @@ void JSGlobalObject::installTypedArrayPrototypeIteratorProtocolWatchpoint(JSType
 
 void JSGlobalObject::installNumberPrototypeWatchpoint(NumberPrototype* numberPrototype)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     ASSERT(m_numberToStringWatchpointSet.isStillValid());
     installObjectPropertyChangeAdaptiveWatchpoint(setupAdaptiveWatchpoint(this, numberPrototype, Identifiers::toStringAtom()), m_numberToStringWatchpointSet);
 }
 
 void JSGlobalObject::installMapPrototypeWatchpoint(MapPrototype* mapPrototype)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     if (m_mapIteratorProtocolWatchpointSet.isStillValid())
         installObjectPropertyChangeAdaptiveWatchpoint(setupAdaptiveWatchpoint(this, mapPrototype, Identifiers::iteratorSymbol()), m_mapIteratorProtocolWatchpointSet);
     ASSERT(m_mapSetWatchpointSet.isStillValid());
@@ -3987,6 +4191,7 @@ void JSGlobalObject::installMapPrototypeWatchpoint(MapPrototype* mapPrototype)
 
 void JSGlobalObject::installSetPrototypeWatchpoint(SetPrototype* setPrototype)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     if (m_setIteratorProtocolWatchpointSet.isStillValid())
         installObjectPropertyChangeAdaptiveWatchpoint(setupAdaptiveWatchpoint(this, setPrototype, Identifiers::iteratorSymbol()), m_setIteratorProtocolWatchpointSet);
     ASSERT(m_setAddWatchpointSet.isStillValid());
@@ -3998,35 +4203,42 @@ void JSGlobalObject::installSetPrototypeWatchpoint(SetPrototype* setPrototype)
 
 void JSGlobalObject::installObjectAdaptiveStructureWatchpoint(const ObjectPropertyCondition& key, InlineWatchpointSet& watchpointSet)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
 #if ENABLE(AOT)
     if (m_vm->hasCompiledCode() && AOT::RuntimeHooks::deferWatchpoint(this, key, watchpointSet, AOT::RuntimeHooks::DeferredWatchpointKind::Structure))
         return;
 #endif
     auto watchpoint = makeUniqueRef<ObjectAdaptiveStructureWatchpoint>(this, key, watchpointSet);
-    watchpoint->install(*m_vm);
+    watchpoint->install(vm());
     m_installedObjectAdaptiveStructureWatchpoints.append(WTF::move(watchpoint));
 }
 
 void JSGlobalObject::installObjectPropertyChangeAdaptiveWatchpoint(const ObjectPropertyCondition& key, InlineWatchpointSet& watchpointSet)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
 #if ENABLE(AOT)
     if (m_vm->hasCompiledCode() && AOT::RuntimeHooks::deferWatchpoint(this, key, watchpointSet, AOT::RuntimeHooks::DeferredWatchpointKind::PropertyChange))
         return;
 #endif
     auto watchpoint = makeUniqueRef<ObjectPropertyChangeAdaptiveWatchpoint<InlineWatchpointSet>>(this, key, watchpointSet);
-    watchpoint->install(*m_vm);
+    watchpoint->install(vm());
     m_installedObjectPropertyChangeAdaptiveWatchpoints.append(WTF::move(watchpoint));
 }
 
 void JSGlobalObject::installChainedWatchpoint(InlineWatchpointSet& from, InlineWatchpointSet& to)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     auto watchpoint = makeUniqueRef<ChainedWatchpoint>(this, to);
-    watchpoint->install(from, *m_vm);
+    watchpoint->install(from, vm());
     m_installedChainedWatchpoints.append(WTF::move(watchpoint));
 }
 
 void JSGlobalObject::tryInstallPropertyDescriptorFastPathWatchpoint()
 {
+    SharedCellLocker prototypeLocker { objectPrototype() };
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
+    if (threadsEnabled() && m_propertyDescriptorFastPathWatchpointSet.state() != ClearWatchpoint) [[unlikely]]
+        return;
     VM& vm = this->vm();
 
     DeferTerminationForAWhile deferScope(vm);
@@ -4114,6 +4326,8 @@ NODELETE void slowValidateCell(JSGlobalObject* globalObject)
 
 void JSGlobalObject::setInspectable(bool inspectable)
 {
+    if (VMGroup* group = vm().group(); group && inspectable)
+        group->generatesCodeForDebugger.store(true);
 #if ENABLE(REMOTE_INSPECTOR)
     // FIXME: <http://webkit.org/b/246237> Local inspection should be controlled by `inspectable` API.
     if (!m_inspectorDebuggable) [[unlikely]]
@@ -4156,6 +4370,7 @@ void JSGlobalObject::setName(const String& name)
 
 void JSGlobalObject::bumpGlobalLexicalBindingEpoch(VM& vm)
 {
+    publicationFence();
 #if ENABLE(AOT)
     if (vm.hasCompiledCode())
         AOT::RuntimeHooks::didChangeGlobalLexicalBindings(this);
@@ -4163,11 +4378,17 @@ void JSGlobalObject::bumpGlobalLexicalBindingEpoch(VM& vm)
     if (++m_globalLexicalBindingEpoch == Options::thresholdForGlobalLexicalBindingEpoch()) {
         // Since the epoch overflows, we should rewrite all the CodeBlock to adjust to the newly started generation.
         m_globalLexicalBindingEpoch = 1;
-        vm.heap.codeBlockSet().iterate([&] (CodeBlock* codeBlock) {
-            if (codeBlock->globalObject() != this)
-                return;
-            codeBlock->notifyLexicalBindingUpdate();
-        });
+        auto updateCodeBlocksOf = [&](VM& vm) {
+            vm.heap.codeBlockSet().iterate([&] (CodeBlock* codeBlock) {
+                if (codeBlock->globalObject() != this)
+                    return;
+                codeBlock->notifyLexicalBindingUpdate();
+            });
+        };
+        if (VMGroup* group = vm.group()) [[unlikely]]
+            group->runWithOtherThreadsStopped(vm, [&] { group->actAsEachVM(updateCodeBlocksOf); });
+        else
+            updateCodeBlocksOf(vm);
     }
 }
 
@@ -4228,14 +4449,30 @@ void JSGlobalObject::queueMicrotaskSlow(VM& vm, QueuedTask&& task)
     microtaskQueue().enqueue(WTF::move(task));
 }
 
+// With threads every task comes to the slow path, since the queue is not the realm's alone.
+static ALWAYS_INLINE MicrotaskQueue* queueThatTakesTaskOfThread([[maybe_unused]] VM& vm, [[maybe_unused]] JSGlobalObject& realm)
+{
+#if ENABLE(AOT)
+    if (threadsEnabled() && realm.canFastQueueMicrotask() && !vm.crossTaskToken()) {
+        if (MicrotaskQueue& queue = realm.microtaskQueue(); queue.canEnqueueWithoutSlowPath()) [[likely]]
+            return &queue;
+    }
+#endif
+    return nullptr;
+}
+
 NEVER_INLINE void JSGlobalObject::queueMicrotaskSlow(VM& vm, InternalMicrotask job, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2)
 {
+    if (MicrotaskQueue* queue = queueThatTakesTaskOfThread(vm, *this))
+        return queue->enqueueFast(QueuedTask { nullptr, job, payload, this, argument0, argument1, argument2 });
     queueMicrotaskSlow(vm, QueuedTask { nullptr, job, payload, this, argument0, argument1, argument2 });
 }
 
 #if USE(BUN_JSC_ADDITIONS)
 NEVER_INLINE void JSGlobalObject::queueMicrotaskSlow(VM& vm, InternalMicrotask job, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3)
 {
+    if (MicrotaskQueue* queue = queueThatTakesTaskOfThread(vm, *this))
+        return queue->enqueueFast(QueuedTask { nullptr, job, payload, this, argument0, argument1, argument2, argument3 });
     queueMicrotaskSlow(vm, QueuedTask { nullptr, job, payload, this, argument0, argument1, argument2, argument3 });
 }
 #endif
@@ -4245,9 +4482,18 @@ FFI::FFIContext& JSGlobalObject::ffiContext()
 {
     if (!m_ffiContext) [[unlikely]] {
         ASSERT(!isCompilationThread());
-        auto context = makeUnique<FFI::FFIContext>(vm(), *this);
-        WTF::storeStoreFence();
-        m_ffiContext = WTF::move(context);
+        auto create = [&] {
+            if (m_ffiContext)
+                return;
+            auto context = makeUnique<FFI::FFIContext>(owningVM(), *this);
+            WTF::storeStoreFence();
+            m_ffiContext = WTF::move(context);
+        };
+        // It observes the heap of the thread that made this object.
+        if (threadsEnabled())
+            vm().group()->runWithOtherThreadsStopped(vm(), create);
+        else
+            create();
     }
     return *m_ffiContext;
 }
@@ -4298,6 +4544,8 @@ CheckedPtr<ConsoleClient> JSGlobalObject::consoleClient() const
 
 void JSGlobalObject::setDebugger(Debugger* debugger)
 {
+    if (VMGroup* group = vm().group(); group && debugger)
+        group->generatesCodeForDebugger.store(true);
     m_debugger = debugger;
     updateCanFastQueueMicrotask();
     if (debugger)
@@ -4306,6 +4554,8 @@ void JSGlobalObject::setDebugger(Debugger* debugger)
 
 bool JSGlobalObject::hasInteractiveDebugger() const
 {
+    if (threadsEnabled()) [[unlikely]]
+        return vm().group()->generatesCodeForDebugger.load();
     return m_debugger && m_debugger->isInteractivelyDebugging();
 }
 
@@ -4325,11 +4575,36 @@ WatchpointSet& JSGlobalObject::ensureReferencedPropertyWatchpointSet(UniquedStri
 }
 #endif
 
+static ALWAYS_INLINE std::optional<unsigned> toStackTraceLimit(JSValue value)
+{
+    if (!value.isNumber())
+        return std::nullopt;
+
+    double limit = value.asNumber();
+    if (std::isnan(limit))
+        return std::nullopt;
+    return clampToUnsigned(limit);
+}
+
+static NEVER_INLINE std::optional<unsigned> stackTraceLimitWithThreads(const JSGlobalObject* realm, JSObject* errorConstructor)
+{
+    VM& vm = realm->vm();
+    JSValue value = errorConstructor->getDirect(vm, Identifiers::stackTraceLimitAtom());
+    if (value && value.isCustomGetterSetter()) {
+        // Another thread may just have made the constructor, and the settings before it.
+        subscriptionFence();
+        value = callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::peek>(realm, ErrorSettings::StackTraceLimit);
+    }
+    return toStackTraceLimit(value);
+}
+
 std::optional<unsigned> JSGlobalObject::stackTraceLimit() const
 {
     JSObject* errorConstructor = m_errorStructure.constructorConcurrently();
     if (!errorConstructor)
         return Options::defaultErrorStackTraceLimit();
+    if (threadsEnabled()) [[unlikely]]
+        return stackTraceLimitWithThreads(this, errorConstructor);
 
     VM& vm = this->vm();
     JSValue value;
@@ -4346,13 +4621,7 @@ std::optional<unsigned> JSGlobalObject::stackTraceLimit() const
             m_offsetOfStackTraceLimit = offset;
         }
     }
-    if (!value.isNumber())
-        return std::nullopt;
-
-    double limit = value.asNumber();
-    if (std::isnan(limit))
-        return std::nullopt;
-    return clampToUnsigned(limit);
+    return toStackTraceLimit(value);
 }
 
 JSGlobalObject* JSGlobalObject::create(VM& vm, Structure* structure)
@@ -4408,8 +4677,28 @@ void JSGlobalObject::setWrapperMap(std::unique_ptr<WrapperMap>&& map)
 }
 #endif
 
+RegExpGlobalData& JSGlobalObject::regExpGlobalDataOfCurrentThread()
+{
+    assumeThreadsEnabledIs<true>();
+    ThreadRealmState* state = vm().groupMember()->realmState.get();
+    if (!state)
+        return m_regExpGlobalData;
+    // An ordinary call here would have every path save the registers.
+    if (state->realmOfLastRegExpGlobalData != this) [[unlikely]]
+        [](ThreadRealmState* state, JSGlobalObject* realm) JSC_THREADS_CALL { state->findRegExpGlobalData(realm); }(state, this);
+    return *state->lastRegExpGlobalData;
+}
+
 void JSGlobalObject::addWeakTicket(DeferredWorkTimer::Ticket& ticket)
 {
+    // The set has a lock of its own. That of the global object would slow down every other thread's use of a global.
+    if (threadsEnabled() && m_weakTickets) [[unlikely]] {
+        m_weakTickets->add(ticket);
+        vm().writeBarrier(this);
+        return;
+    }
+
+    CellLocker threadLocker { this };
     Locker locker { cellLock() };
     if (!m_weakTickets) {
         auto weakTickets = makeUnique<ThreadSafeWeakHashSet<DeferredWorkTimer::Ticket>>();
@@ -4431,6 +4720,7 @@ void JSGlobalObject::clearWeakTickets()
 
 FunctionExecutable* JSGlobalObject::tryGetCachedFunctionExecutableForFunctionConstructor(const Identifier& name, StringView program, const SourceOrigin& sourceOrigin, SourceTaintedness sourceTaintedOrigin, const String& sourceURL, const TextPosition& startPosition, LexicallyScopedFeatures lexicallyScopedFeatures, FunctionConstructionMode functionConstructionMode)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     if (!defaultCodeGenerationMode().isEmpty())
         return nullptr;
 
@@ -4445,11 +4735,14 @@ FunctionExecutable* JSGlobalObject::tryGetCachedFunctionExecutableForFunctionCon
     if (lexicallyScopedFeatures != unlinkedExecutable->lexicallyScopedFeatures())
         return nullptr;
 
+    // The source of an executable never changes, and every thread that makes a function waits for this lock.
+    codeLocker.unlockEarly();
+
     // The synthesized program is "<prefix><name>(<params>\n) {\n<body>\n}", so a cached range must
     // begin exactly at the '('. That offset also discriminates the construction mode, since the
     // prefix length is what moves it: an "async function" candidate cannot answer a "function"
     // request even when the text from '(' onward agrees.
-    auto storedSource = executable->source();
+    const SourceCode& storedSource = executable->source();
     int offset = functionConstructorPrefix(functionConstructionMode).length() + name.length();
     if (storedSource.startOffset() != offset)
         return nullptr;
@@ -4457,7 +4750,8 @@ FunctionExecutable* JSGlobalObject::tryGetCachedFunctionExecutableForFunctionCon
     if (program.substring(offset) != storedSource.view())
         return nullptr;
 
-    RefPtr storedProvider = executable->source().provider();
+    // The executable keeps it. Threads that make the same function would all write to its reference count.
+    SUPPRESS_UNCOUNTED_LOCAL auto* storedProvider = storedSource.provider();
     if (storedProvider->startPosition() != startPosition)
         return nullptr;
 
@@ -4479,6 +4773,7 @@ void JSGlobalObject::cachedFunctionExecutableForFunctionConstructor(FunctionExec
         return;
     if (executable->source().provider()->couldBeTainted())
         return;
+    EngineLocker codeLocker { EngineLock::Code };
     auto* unlinkedExecutable = executable->unlinkedExecutable();
     if (unlinkedExecutable->features() & TaggedTemplateFeature)
         return;

@@ -126,6 +126,24 @@ void Watchdog::exitedVM()
     m_hasEnteredVM = false;
 }
 
+Seconds Watchdog::suspend()
+{
+    Seconds timeLeft = m_cpuDeadline - CPUTime::forCurrentThread();
+    exitedVM();
+    return timeLeft;
+}
+
+void Watchdog::resume(Seconds timeLeft)
+{
+    m_hasEnteredVM = true;
+    if (!hasTimeLimit())
+        return;
+    startTimer(std::min(std::max(timeLeft, 0_s), m_timeLimit));
+    // The timer could fire in the turn of another Thread again.
+    if (timeLeft <= 0_s)
+        m_vm->notifyNeedWatchdogCheck();
+}
+
 void Watchdog::startTimer(Seconds timeLimit)
 {
     ASSERT(m_hasEnteredVM);

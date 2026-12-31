@@ -27,8 +27,10 @@
 #include "ProxyObject.h"
 
 #include "BuiltinNames.h"
+#include "CellWatch.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
+#include "JSGlobalProxy.h"
 #include "JSInternalFieldObjectImplInlines.h"
 #include "ObjectConstructor.h"
 #include "VMInlines.h"
@@ -38,6 +40,7 @@
 #include "AOTObject.h"
 #include "AOTObjectModel.h"
 #include "AOTPropertyCaches.h"
+#include "AOTPropertyWalk.h"
 #include "AOTRuntimeReporter.h"
 #include "AOTState.h"
 
@@ -132,6 +135,9 @@ static JSObject* callableTrap(JSGlobalObject* globalObject, JSValue value, CallD
 
 JSObject* ProxyObject::getHandlerTrap(JSGlobalObject* globalObject, JSObject* handler, CallData& callData, const Identifier& ident, HandlerTrap trap)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return getHandlerTrapWithThreads(globalObject, handler, callData, ident, trap);
+
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -180,6 +186,76 @@ JSObject* ProxyObject::getHandlerTrap(JSGlobalObject* globalObject, JSObject* ha
     }
 
     return nullptr;
+}
+
+NEVER_INLINE JSObject* ProxyObject::getHandlerTrapWithThreads(JSGlobalObject* globalObject, JSObject* handler, CallData& callData, const Identifier& ident, HandlerTrap trap)
+{
+    if (m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)].state() == ProxyHandlerOffset::State::HasNoTrap && isHandlerTrapsCacheValid(handler))
+        return nullptr;
+
+#if ENABLE(AOT)
+    if (AOT::Object* compiled = AOT::compiledObjectOrNull(handler)) {
+        if (JSValue value = AOT::PropertyWalk::lookUpInSharedObject(compiled->state(), handler, ident.impl(), AOT::PropertyWalk::Prototypes::Search).value)
+            return callableTrap(globalObject, value, callData, ident);
+    }
+#endif
+
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    JSValue trapValue = handler->get(globalObject, ident);
+    RETURN_IF_EXCEPTION(scope, { });
+    if (trapValue.isUndefined()) {
+        tryCacheAbsenceOfTrap(vm, handler->structure(), ident, trap);
+        return nullptr;
+    }
+    RELEASE_AND_RETURN(scope, callableTrap(globalObject, trapValue, callData, ident));
+}
+
+// Threads read the cache without a lock. So its two structures are set once, and it has no offsets.
+void ProxyObject::tryCacheAbsenceOfTrap(VM& vm, Structure* handlerStructure, const Identifier& ident, HandlerTrap trap)
+{
+    if (handlerStructure->typeInfo().type() != FinalObjectType || !handlerStructure->hasMonoProto() || !handlerStructure->storedPrototype().inherits<ObjectPrototype>())
+        return;
+
+    auto isCachedAndLacksTrap = [&](WriteBarrierStructureID& cached, Structure* structure) {
+        if (structure->isDictionary() || structure->typeInfo().overridesGetOwnPropertySlot())
+            return false;
+        subscriptionFence(); // It may have been a dictionary just now.
+        if (!cached) {
+            WTF::atomicCompareExchangeStrong(std::bit_cast<uint32_t*>(&cached), 0u, structure->id().bits());
+            vm.writeBarrier(this);
+        }
+        return cached.value() == structure->id() && !isValidOffset(structure->get(vm, ident));
+    };
+    if (isCachedAndLacksTrap(m_handlerStructureID, handlerStructure) && isCachedAndLacksTrap(m_handlerPrototypeStructureID, handlerStructure->storedPrototypeStructure()))
+        m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)] = ProxyHandlerOffset(invalidOffset);
+}
+
+bool AllPropertiesLocker::hasPropertyToCreate(JSObject* object)
+{
+    VM& vm = object->vm();
+    SharedCellLocker locker { object };
+    if (object->staticPropertiesReified())
+        return false;
+    for (const ClassInfo* info = object->classInfo(); info; info = info->parentClass) {
+        if (!info->staticPropHashTable)
+            continue;
+        for (auto& entry : *info->staticPropHashTable) {
+            if (entry.attributes() & PropertyAttribute::BuiltinOrFunctionOrAccessorOrLazyProperty && staticPropertyIsPending(vm, *object, Identifier::fromString(vm, entry.m_key)))
+                return true;
+        }
+    }
+    return false;
+}
+
+JSObject* objectBehindProxies(JSObject* object)
+{
+    while (object->type() == ProxyObjectType)
+        object = uncheckedDowncast<ProxyObject>(object)->target();
+    if (object->type() == GlobalProxyType)
+        return uncheckedDowncast<JSGlobalProxy>(object)->target();
+    return object;
 }
 
 #if ENABLE(AOT)
@@ -663,6 +739,21 @@ bool ProxyObject::finishGetOwnProperty(JSGlobalObject* globalObject, JSObject* s
         trapResultAsDescriptor, isTargetPropertyDescriptorDefined, targetPropertyDescriptor, throwException);
     RETURN_IF_EXCEPTION(scope, false);
     if (!valid) {
+        // Object.freeze() has asked, and another thread may have made the answer wrong. It gets the target's attributes,
+        // by which a proxy in front of this one is checked too. No value or function of the target gets past the trap.
+        bool mayHaveChanged = trapResultAsDescriptor.configurable() || (trapResultAsDescriptor.isDataDescriptor() && trapResultAsDescriptor.writable());
+        if (threadsEnabled() && mayHaveChanged) {
+            if (!isTargetPropertyDescriptorDefined && CellWatch::explainsAbsence(vm, propertyName))
+                return false;
+            if (isTargetPropertyDescriptorDefined && CellWatch::hasSeenChange(vm, propertyName)) {
+                unsigned attributes = targetPropertyDescriptor.attributes() & (PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum | PropertyAttribute::DontDelete);
+                if (targetPropertyDescriptor.isAccessorDescriptor())
+                    slot.setGetterSlot(slotBase, (attributes | PropertyAttribute::Accessor) & ~PropertyAttribute::ReadOnly, trapResultAsDescriptor.slowGetterSetter(globalObject));
+                else
+                    slot.setValue(slotBase, attributes, trapResultAsDescriptor.value() ? trapResultAsDescriptor.value() : jsUndefined());
+                return true;
+            }
+        }
         throwTypeError(globalObject, scope, "Result from 'getOwnPropertyDescriptor' fails the IsCompatiblePropertyDescriptor test"_s);
         return false;
     }
@@ -1348,6 +1439,9 @@ bool ProxyObject::performDefineOwnProperty(JSGlobalObject* globalObject, Propert
     if (!settingConfigurableToFalse && !isClosedOrHasFixedProperties(target))
         return true;
 
+    if (threadsEnabled() && descriptor.sealsOrFreezes()) [[unlikely]]
+        CellWatch::ignoreChangesOf(vm, propertyName);
+
     PropertyDescriptor targetDescriptor;
     bool isTargetDescriptorDefined = target->getOwnPropertyDescriptor(globalObject, propertyName, targetDescriptor);
     RETURN_IF_EXCEPTION(scope, false);
@@ -1527,7 +1621,10 @@ void ProxyObject::performGetOwnPropertyNames(JSGlobalObject* globalObject, Prope
             }
         }
 
-        if (uncheckedResultKeys.size()) {
+        // Object.freeze() and Object.seal() skip a key that another thread has deleted.
+        for (auto& key : uncheckedResultKeys) {
+            if (threadsEnabled() && CellWatch::explainsAbsence(vm, &*key))
+                continue;
             throwTypeError(globalObject, scope, "Proxy handler's 'ownKeys' method returned a key that was not present in its non-extensible target"_s);
             return;
         }
@@ -1560,8 +1657,12 @@ void ProxyObject::getOwnPropertyNames(JSObject* object, JSGlobalObject* globalOb
     ProxyObject* thisObject = uncheckedDowncast<ProxyObject>(object);
     if (mode == DontEnumPropertiesMode::Include)
         thisObject->performGetOwnPropertyNames(globalObject, propertyNameArray);
-    else
-        thisObject->performGetOwnEnumerablePropertyNames(globalObject, propertyNameArray);
+    else {
+        callWithCopyForThreads([](ProxyObject* proxy, JSGlobalObject* globalObject, PropertyNameArrayBuilder* names) ALWAYS_INLINE_LAMBDA {
+            AllPropertiesLocker threadLocker { targetToLock(proxy) };
+            proxy->performGetOwnEnumerablePropertyNames(globalObject, *names);
+        }, thisObject, globalObject, &propertyNameArray);
+    }
 }
 
 bool ProxyObject::performSetPrototype(JSGlobalObject* globalObject, JSValue prototype, bool shouldThrowIfCantSet)
@@ -1639,6 +1740,13 @@ JSValue ProxyObject::performGetPrototype(JSGlobalObject* globalObject)
     if (!vm.isSafeToRecurseSoft()) [[unlikely]] {
         throwStackOverflowError(globalObject, scope);
         return { };
+    }
+
+    // A chain with a proxy can be a cycle. Whoever walks it is ready for a trap, and so for other threads to change anything.
+    if (threadsEnabled() && vm.traps().needHandling(VMTraps::NeedSafepoint)) [[unlikely]] {
+        SuspendLocksScope suspendLocks;
+        vm.traps().handleTraps(VMTraps::NeedSafepoint);
+        RETURN_IF_EXCEPTION(scope, { });
     }
 
     JSValue handlerValue = this->handler();

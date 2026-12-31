@@ -52,6 +52,7 @@ public:
 
     template<typename Visitor> void visitRoots(Visitor&, RootVolatility);
     bool hasVisitedExecutionRoots() const { return m_hasVisitedExecutionRoots; }
+    void zeroCachesBeforeFinalize(VM&, CollectionScope);
     void finalize(VM&, CollectionScope);
     void willAnalyzeHeap(VM&);
 
@@ -70,6 +71,8 @@ private:
         void (*clear)(Entry&) { nullptr };
         void (*didFinishCollection)(Entry&, VM&, CollectionScope) { nullptr };
         void (*willAnalyzeHeap)(Entry&, VM&) { nullptr };
+
+        bool isClearedByZeroing() const { return kind == CacheKind::ClearedEachCollection && size; }
     };
 
     void append(Entry&&);
@@ -77,6 +80,7 @@ private:
     SegmentedVector<Entry, 16> m_entries;
     Lock m_lock;
     bool m_hasVisitedExecutionRoots { false };
+    bool m_hasZeroedCaches { false };
 };
 
 extern template void CacheRegistry::visitRoots<SlotVisitor>(SlotVisitor&, RootVolatility);

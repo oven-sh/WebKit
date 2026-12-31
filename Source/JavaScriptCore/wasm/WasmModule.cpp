@@ -29,6 +29,7 @@
 #if ENABLE(WEBASSEMBLY)
 
 #include "JSWebAssemblyInstance.h"
+#include "VMGroup.h"
 #include "WasmCodeInImage.h"
 #include "WasmFunctionIPIntMetadataGenerator.h"
 #include "WasmIPIntGenerator.h"
@@ -89,7 +90,9 @@ void Module::completeSync(IPIntPlan& plan)
     bool isOnWorklist = !plan.prefersSynchronousExecution() && plan.hasWorkForSeveralThreads();
     if (isOnWorklist)
         Wasm::ensureWorklist().enqueue(plan);
-    plan.runSynchronously();
+    BlockingScope::run(WhileBlocked::Collect, [&] {
+        plan.runSynchronously();
+    });
     if (isOnWorklist)
         Wasm::ensureWorklist().removeCompletedPlan(plan);
 }
@@ -147,7 +150,9 @@ void Module::applyCompileOptions(const WebAssemblyCompileOptions& options)
 Ref<CalleeGroup> Module::compileSync(VM& vm, MemoryMode mode)
 {
     Ref<CalleeGroup> calleeGroup = getOrCreateCalleeGroup(vm, mode);
-    calleeGroup->waitUntilFinished();
+    BlockingScope::run(WhileBlocked::Collect, [&] {
+        calleeGroup->waitUntilFinished();
+    });
     return calleeGroup;
 }
 

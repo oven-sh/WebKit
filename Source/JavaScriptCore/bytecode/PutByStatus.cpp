@@ -45,6 +45,9 @@ DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(PutByStatus);
 
 bool PutByStatus::appendVariant(const PutByVariant& variant)
 {
+    // The size of the allocation is only known under the lock.
+    if (threadsEnabled() && variant.mayCopyElements())
+        return false;
     return appendICStatusVariant(m_variants, variant);
 }
 
@@ -94,6 +97,11 @@ PutByStatus PutByStatus::computeFromLLInt(CodeBlock* profiledBlock, BytecodeInde
     Structure* structure = structureID.decode();
 
     StructureID newStructureID = metadata.m_newStructureID;
+    if (threadsEnabled()) [[unlikely]] {
+        // llint_put_by_id_from_cache_of_thread() refills the site without the lock, so the two can be of different entries.
+        if (newStructureID ? newStructureID.decode()->previousID() != structure : !isValidOffset(structure->getConcurrently(uid)))
+            return PutByStatus(LikelyTakesSlowPath);
+    }
     if (!newStructureID) {
         PropertyOffset offset = structure->getConcurrently(uid);
         if (!isValidOffset(offset))
@@ -262,6 +270,10 @@ PutByStatus PutByStatus::computeForPropertyInlineCache(const ConcurrentJSLocker&
             }
 
             case AccessCase::CustomAccessorSetter: {
+                // It needs the lock of the receiver.
+                if (threadsEnabled())
+                    return PutByStatus(JSC::slowVersion(summary), *propertyCache);
+
                 auto conditionSet = access.conditionSet();
                 if (!conditionSet.isStillValid())
                     continue;
@@ -411,6 +423,9 @@ PutByStatus PutByStatus::computeFor(JSGlobalObject* globalObject, const Structur
                 return PutByStatus(LikelyTakesSlowPath);
 
             if (isDirect && attributes) {
+                // Other threads must not see the value before the attributes, and the two stores would not hold the lock.
+                if (threadsEnabled())
+                    return PutByStatus(LikelyTakesSlowPath);
                 Structure* existingTransition = Structure::attributeChangeTransitionToExistingStructureConcurrently(structure, identifier.uid(), 0, offset);
                 if (!existingTransition)
                     return PutByStatus(LikelyTakesSlowPath);

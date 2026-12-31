@@ -451,7 +451,7 @@ void adjustAndJumpToTarget(VM& vm, CCallHelpers& jit, const OSRExitBase& exit)
         for (InlineCallFrame* inlineCallFrame : *inlineCallFrames) {
             jit.move(
                 AssemblyHelpers::TrustedImmPtr(
-                    inlineCallFrame->baselineCodeBlock.get()), GPRInfo::argumentGPR1);
+                    baselineCodeBlockForInlineCallFrame(inlineCallFrame)), GPRInfo::argumentGPR1);
             osrWriteBarrier(vm, jit, GPRInfo::argumentGPR1, GPRInfo::nonArgGPR0);
         }
     }
@@ -463,6 +463,7 @@ void adjustAndJumpToTarget(VM& vm, CCallHelpers& jit, const OSRExitBase& exit)
     CodeBlock* codeBlockForExit = jit.baselineCodeBlockFor(exit.m_codeOrigin);
     ASSERT(codeBlockForExit == codeBlockForExit->baselineVersion());
     ASSERT(JITCode::isBaselineCode(codeBlockForExit->jitType()));
+    ASSERT(codeBlockForExit->isRunBy(vm));
 
     void* jumpTarget;
     bool exitToLLInt = Options::forceOSRExitToLLInt() || codeBlockForExit->jitType() == JITType::InterpreterThunk;
@@ -477,7 +478,11 @@ void adjustAndJumpToTarget(VM& vm, CCallHelpers& jit, const OSRExitBase& exit)
 
         if (exit.isExceptionHandler()) {
             jit.move(CCallHelpers::TrustedImmPtr(&currentInstruction), GPRInfo::regT2);
-            jit.storePtr(GPRInfo::regT2, &std::get<const JSInstruction*>(vm.targetInterpreterPCForThrow));
+            // With threads a ramp may be compiled again at any throw. This is the word that op_catch loads.
+            if (threadsEnabled()) [[unlikely]]
+                jit.storePtr(GPRInfo::regT2, static_cast<void*>(&vm.targetInterpreterPCForThrow));
+            else
+                jit.storePtr(GPRInfo::regT2, &std::get<const JSInstruction*>(vm.targetInterpreterPCForThrow));
         }
 
         jit.move(CCallHelpers::TrustedImmPtr(codeBlockForExit->metadataTable()), LLInt::Registers::metadataTableGPR);

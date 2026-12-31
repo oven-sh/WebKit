@@ -16,6 +16,7 @@
 #include "AOTStubHelpers.h"
 #include "AOTStubRegisters.h"
 #include "AOTStubsGlobalBindings.h"
+#include "CellLockAssembler.h"
 #include "JSGlobalObject.h"
 #include "JSString.h"
 #include "RememberedSlot.h"
@@ -398,7 +399,8 @@ static void returnStringConstant(StubAssembler& jit)
     jit.returnToCaller();
 
     isNotCreated.link(&jit);
-    if (!jit.options().useWideReferences) {
+    // Constants are told apart by their cells, so two threads must not each make one.
+    if (!jit.options().useWideReferences && !jit.options().usesThreads) {
         JumpList cannot;
         jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.stringConstants)), address);
         jit.load32(BaseIndex(address, index, CCallHelpers::TimesFour), result);
@@ -651,8 +653,12 @@ void loadValueAtLocationOfGlobalBinding(StubAssembler& jit, bool seesScriptBindi
         jit.load32(Address(global, JSGlobalObject::globalLexicalBindingEpochOffset()), result);
         cannot.append(jit.branch32(CCallHelpers::NotEqual, result, Address(record, OBJECT_OFFSETOF(GlobalBinding, lexicalBindingEpoch))));
     }
+    if (jit.options().usesThreads)
+        Ordering::fenceLoads(jit);
     jit.load64(Address(record, OBJECT_OFFSETOF(GlobalBinding, location)), record);
     Jump isAddress = jit.branch64(CCallHelpers::GreaterThanOrEqual, record, TrustedImm32(0));
+    if (jit.options().usesThreads)
+        Ordering::fenceLoads(jit);
     jit.loadPtr(Address(global, JSObject::butterflyOffset()), global);
     jit.add64(global, record);
     isAddress.link(&jit);
@@ -711,6 +717,14 @@ void generateSetGlobalBinding(StubAssembler& jit)
     RELEASE_ASSERT(noOverlap(value, number, record, word, global, instanceGPR));
     JumpList callsOperation;
 
+    // Another thread may be moving the properties to more storage.
+    const bool takesLock = jit.options().usesThreads;
+    JumpList isLocked;
+    if (takesLock) {
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), global);
+        isLocked = CellLockAssembler::tryLock(jit, global, word, record);
+    }
+
     static_assert(sizeof(GlobalBinding) == 3 * sizeof(uint64_t));
     jit.getEffectiveAddress(BaseIndex(number, number, CCallHelpers::TimesTwo), record);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.bindings.globalBindings)), word);
@@ -728,9 +742,15 @@ void generateSetGlobalBinding(StubAssembler& jit)
     jit.add64(word, record);
     isAddress.link(&jit);
     jit.store64(value, Address(record));
+    if (takesLock)
+        CellLockAssembler::unlockWithoutBits(jit, global, word);
     returnAfterStoring(jit, global, value);
 
     callsOperation.link(&jit);
+    if (takesLock) {
+        CellLockAssembler::unlockWithoutBits(jit, global, word);
+        isLocked.link(&jit);
+    }
     jit.callOperationAndReturn(operations[jit.key().form()], { .returns = OperationCall::Returns::Void, .saves = OperationCall::Saves::CallerSavedRegisters, .secondArgumentIn = number, .thirdArgumentIn = value });
 }
 

@@ -40,14 +40,20 @@ WTF_EXPORT_PRIVATE void dataLogFV(const char* format, va_list) WTF_ATTRIBUTE_PRI
 WTF_EXPORT_PRIVATE void dataLogF(const char* format, ...) WTF_ATTRIBUTE_PRINTF(1, 2);
 WTF_EXPORT_PRIVATE void dataLogFString(const char*);
 
-template<typename... Types>
-NEVER_INLINE void dataLog(const Types&... values)
+template<typename... Parameters>
+NEVER_INLINE void dataLogOutOfLine(Parameters... values)
 {
     dataFile().print(values...);
 }
 
 template<typename... Types>
-void dataLogLn(const Types&... values)
+ALWAYS_INLINE void dataLog(const Types&... values)
+{
+    dataLogOutOfLine<PrintParameter<Types>...>(values...);
+}
+
+template<typename... Types>
+ALWAYS_INLINE void dataLogLn(const Types&... values)
 {
     dataLog(values..., "\n");
 }

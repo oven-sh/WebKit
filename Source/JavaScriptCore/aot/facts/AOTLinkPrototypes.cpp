@@ -14,6 +14,7 @@
 #include "AOTIRProgram.h"
 #include "AOTLinkStrings.h"
 #include "AOTNameClass.h"
+#include "AOTRaceAssumptions.h"
 #include <algorithm>
 #include <optional>
 #include <wtf/HashMap.h>
@@ -2153,7 +2154,7 @@ bool LinkFlow::PrototypeHelperReader::takeObjectLaid(Operand child, uint32_t pla
         bool isMadeHere = m_summary.nodes[call.subject].kind == SummaryNode::Kind::Closure;
         if (found->value.subject != call.subject || (isMadeHere && !constructsObjectOfStore(*index, call.site, found->value.site)))
             return false;
-        if (!isMadeHere && (!nothingRunsBetween(found->value.site, call.site) || isUsedElsewhere(surrogate)))
+        if (!isMadeHere && (!nothingRunsBetween(found->value.site, call.site) || isUsedElsewhere(surrogate) || !assumeNoRace(m_program, m_id, { found->value.site, call.site })))
             return false;
         parent = found->value.parent;
         m_constructionsLaid.append(place);

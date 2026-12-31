@@ -81,6 +81,7 @@ String memberOfLockedBuiltin(BuiltinID holder, UniquedStringImpl* key);
 String assignmentToLockedBuiltinMessage(const String& property);
 String changeThatCompiledCodeRulesOutMessage(ObjectMutation);
 String changeThatCompiledCodeRulesOutMessage(ASCIILiteral change);
+String hintOnLockedGlobal(VM&, UniquedStringImpl* key);
 String deletionFromLockedBuiltinMessage(const String& property);
 String assignmentThatBuildDidNotSeeMessage(const String& property);
 String moduleObjectRefusedMessage(StringView path);

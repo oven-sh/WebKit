@@ -31,12 +31,14 @@
 #include "DateConstructor.h"
 #include "IntlObject.h"
 #include "JSCTimeZone.h"
+#include "ThreadsEnabled.h"
 #include <unicode/ucal.h>
 #include <wtf/DateMath.h>
 #include <wtf/Lock.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/ThreadSafeRefCounted.h>
+#include <wtf/ThreadSpecific.h>
 #include <wtf/TinyLRUCache.h>
 #include <wtf/unicode/icu/ICUHelpers.h>
 
@@ -59,8 +61,14 @@ struct TimeZoneLRUCachePolicy {
 
 static RefPtr<TimeZoneCacheEntry> timeZoneCacheEntry(const TimeZone& timeZone)
 {
+    using Cache = TinyLRUCache<TimeZone, RefPtr<TimeZoneCacheEntry>, 16, TimeZoneLRUCachePolicy>;
+    // An entry is used under its lock, so threads that share one take turns.
+    if (threadsEnabled()) [[unlikely]] {
+        static NeverDestroyed<ThreadSpecific<Cache>> cacheOfThread;
+        return cacheOfThread.get()->get(timeZone);
+    }
     static Lock cacheLock;
-    static NeverDestroyed<TinyLRUCache<TimeZone, RefPtr<TimeZoneCacheEntry>, 16, TimeZoneLRUCachePolicy>> cache;
+    static NeverDestroyed<Cache> cache;
     Locker locker { cacheLock };
     return cache.get().get(timeZone);
 }

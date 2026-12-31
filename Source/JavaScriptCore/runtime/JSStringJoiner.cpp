@@ -26,6 +26,7 @@
 #include "config.h"
 #include "JSStringJoiner.h"
 
+#include "JSArray.h"
 #include "JSCJSValueInlines.h"
 #include "MathCommon.h"
 #include "PageCount.h"
@@ -38,6 +39,16 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace JSC {
 
 JSStringJoiner::~JSStringJoiner() = default;
+
+// Another thread can give a JSString an atom's characters after the view of its own was taken. Those die with the JSString.
+void JSStringJoiner::copyViewIfOutsideUnderlyingString(StringViewWithUnderlyingString& string)
+{
+    StringView underlying = string.underlyingString;
+    if (std::bit_cast<uintptr_t>(string.view.rawCharacters()) - std::bit_cast<uintptr_t>(underlying.rawCharacters()) < underlying.sizeInBytes()) [[likely]]
+        return;
+    String copy = string.view.toString();
+    string = { copy, copy };
+}
 
 template<typename CharacterType>
 static inline void appendStringToData(std::span<CharacterType>& data, StringView string)
@@ -345,6 +356,28 @@ JSString* JSStringJoiner::joinImpl(JSGlobalObject* globalObject)
 
     return jsString(vm, WTF::move(result));
 }
+
+// Elements can be overwritten under the caller's SharedCellLocker. That lock holds off the collector, which does not see the copy.
+template<IndexingType indexingShape>
+JSString* JSExactLengthJoiner::tryJoinCopy(JSGlobalObject* globalObject, const WriteBarrier<Unknown>* data, unsigned length)
+{
+    // A long array may be mostly holes, and one is enough to fail.
+    if (length >= MIN_SPARSE_ARRAY_INDEX) [[unlikely]] {
+        for (unsigned i = 0; i < length; ++i) {
+            if (!data[i].get())
+                return nullptr;
+        }
+    }
+    Vector<EncodedJSValue, 32> copy;
+    if (!copy.tryGrow(length))
+        return nullptr;
+    auto* elements = std::bit_cast<WriteBarrier<Unknown>*>(copy.mutableSpan().data());
+    copyWholeElements(elements, data, length);
+    return tryJoinUnchanging<indexingShape>(globalObject, elements, length);
+}
+
+template JSString* JSExactLengthJoiner::tryJoinCopy<Int32Shape>(JSGlobalObject*, const WriteBarrier<Unknown>*, unsigned);
+template JSString* JSExactLengthJoiner::tryJoinCopy<ContiguousShape>(JSGlobalObject*, const WriteBarrier<Unknown>*, unsigned);
 
 template<IndexingType indexingShape>
 JSString* JSExactLengthJoiner::joinImpl(JSGlobalObject* globalObject, const WriteBarrier<Unknown>* data, unsigned length)

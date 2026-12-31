@@ -448,7 +448,7 @@ CodePtr<ExceptionHandlerPtrTag> prepareCatchOSREntry(VM& vm, CallFrame* callFram
     if (!Options::useOSREntryToFTL() && optimizedCodeBlock->jitCode()->jitType() == JITType::FTLJIT)
         return nullptr;
 
-    CommonData* dfgCommon = optimizedCodeBlock->jitCode()->dfgCommon();
+    CommonData* dfgCommon = optimizedCodeBlock->borrowJITCode()->dfgCommon();
     RELEASE_ASSERT(dfgCommon);
     DFG::CatchEntrypointData* catchEntrypoint = dfgCommon->catchOSREntryDataForBytecodeIndex(bytecodeIndex);
     if (!catchEntrypoint) {
@@ -492,7 +492,13 @@ CodePtr<ExceptionHandlerPtrTag> prepareCatchOSREntry(VM& vm, CallFrame* callFram
     auto instruction = baselineCodeBlock->instructions().at(callFrame->bytecodeIndex());
     ASSERT(instruction->is<OpCatch>());
     ValueProfileAndVirtualRegisterBuffer* buffer = instruction->as<OpCatch>().metadata(baselineCodeBlock).m_buffer;
-    JSValue* dataBuffer = reinterpret_cast<JSValue*>(dfgCommon->catchOSREntryBuffer->dataBuffer());
+    // Another VM has compiled this entry.
+    if (!buffer) [[unlikely]] {
+        baselineCodeBlock->ensureCatchLivenessIsComputedForBytecodeIndex(bytecodeIndex);
+        baselineCodeBlock->ensureCatchLivenessIsComputedForExecutedCatches();
+        buffer = instruction->as<OpCatch>().metadata(baselineCodeBlock).m_buffer;
+    }
+    JSValue* dataBuffer = reinterpret_cast<JSValue*>(vm.resolveScratchBuffer(dfgCommon->catchOSREntryBuffer)->dataBuffer());
     unsigned index = 0;
     buffer->forEach([&] (ValueProfileAndVirtualRegister& profile) {
         if (!VirtualRegister(profile.m_operand).isLocal())
@@ -502,7 +508,7 @@ CodePtr<ExceptionHandlerPtrTag> prepareCatchOSREntry(VM& vm, CallFrame* callFram
     });
 
     // The active length of catchOSREntryBuffer will be zeroed by ClearCatchLocals node.
-    dfgCommon->catchOSREntryBuffer->setActiveLength(sizeof(JSValue) * index);
+    vm.resolveScratchBuffer(dfgCommon->catchOSREntryBuffer)->setActiveLength(sizeof(JSValue) * index);
     vm.requestEntryScopeService(VM::EntryScopeService::ClearScratchBuffers);
 
     // At this point, we're committed to triggering an OSR entry immediately after we return. Hence, it is safe to modify stack here.

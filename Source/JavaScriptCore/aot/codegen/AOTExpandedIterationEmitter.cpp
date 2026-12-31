@@ -13,10 +13,12 @@
 #include "AOTElementEmitterAllocation.h"
 #include "AOTForInEmitter.h"
 #include "AOTGuardEmitter.h"
+#include "AOTOwnership.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTStubsArrays.h"
 #include "AOTStubsCollections.h"
 #include "AOTStubsPropertyKeys.h"
+#include "AOTStubsSharedArrays.h"
 #include "AOTVector.h"
 #include "Butterfly.h"
 #include "JSArrayBufferView.h"
@@ -103,6 +105,12 @@ void ExpandedIterationEmitter::generateReserveTableCapacity(const ValueContext& 
     callVoidOperation(value, RuntimeOperation::ReserveTableCapacity, { in<CellPointer>(value->tableOperand()), in<Boxed>(value->sourceOperand()) });
 }
 
+void ExpandedIterationEmitter::generateStepSharedIterator(const ValueContext& value)
+{
+    Boxed iterator = in<Boxed>(value->iteratorOperand());
+    define(value, Boxed(callStub(value, stepSharedIterator(), { iterator.value() }).first));
+}
+
 void ExpandedIterationEmitter::generateNextSetElement(const ValueContext& value)
 {
     define(value, Boxed(callStub(value, nextSetElement(), { in<Boxed>(value->iteratorOperand()).value() }).first));
@@ -132,6 +140,11 @@ void GuardEmitter::generateIsEnumeratorCurrent(const ValueContext& value)
 
 void ExpandedIterationEmitter::generateEnumeratorGetByVal(const ValueContext& value)
 {
+    if (value->isShared()) {
+        fail(value, InternalErrorKind::OpcodeWithoutCode);
+        define(value, undefined());
+        return;
+    }
     ForInEmitter& forIn = emitter<ForInEmitter>();
     Boxed boxedObject = in<Boxed>(value->objectOperand());
     Boxed key = in<Boxed>(value->propertyOperand());

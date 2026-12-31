@@ -197,6 +197,7 @@ private:
         OP_PUSH_EAX                     = 0x50,
         OP_POP_EAX                      = 0x58,
         OP_MOVSXD_GvEv                  = 0x63,
+        PRE_FS                          = 0x64,
         PRE_GS                          = 0x65,
         PRE_OPERAND_SIZE                = 0x66,
         PRE_SSE_66                      = 0x66,
@@ -344,6 +345,7 @@ private:
         OP2_IMUL_GvEv                   = 0xAF,
         OP2_CMPXCHGb                    = 0xB0,
         OP2_CMPXCHG                     = 0xB1,
+        OP2_GROUP9_Mq                   = 0xC7,
         OP2_BTR                         = 0xB3,
         OP2_MOVZX_GvEb                  = 0xB6,
         OP2_POPCNT                      = 0xB8,
@@ -552,6 +554,8 @@ private:
         GROUP5_OP_PUSH  = 6,
 
         GROUP11_MOV = 0,
+
+        GROUP9_OP_CMPXCHG16B = 1,
 
         GROUP14_OP_PSLLD = 6,
         GROUP14_OP_PSLLQ = 6,
@@ -2054,6 +2058,12 @@ public:
         }
     }
     
+    void cmpb_im(int imm, uint32_t address)
+    {
+        m_formatter.oneByteOpAddr(OP_GROUP1_EbIb, GROUP1_OP_CMP, address);
+        m_formatter.immediate8(imm);
+    }
+
     void cmpb_im(int imm, int offset, RegisterID base)
     {
         m_formatter.oneByteOp(OP_GROUP1_EbIb, GROUP1_OP_CMP, base, offset);
@@ -4434,6 +4444,11 @@ public:
         m_formatter.prefix(PRE_LOCK);
     }
     
+    void fs()
+    {
+        m_formatter.prefix(PRE_FS);
+    }
+
     // Causes the memory access in the next instruction to be offset by %gs. Usually you use
     // this with a 32-bit absolute address load. That "address" ends up being the offset to
     // %gs. This prefix is ignored by lea. Getting the value of %gs is hard - you can pretty
@@ -4473,6 +4488,12 @@ public:
     void cmpxchgl_rm(RegisterID src, int offset, RegisterID base, RegisterID index, int scale)
     {
         m_formatter.twoByteOp(OP2_CMPXCHG, src, base, index, scale, offset);
+    }
+
+    // Compares rdx:rax with the 16 bytes, and stores rcx:rbx there if they match. Use lock() in front of it.
+    void cmpxchg16b_m(int offset, RegisterID base)
+    {
+        m_formatter.twoByteOp64(OP2_GROUP9_Mq, GROUP9_OP_CMPXCHG16B, base, offset);
     }
 
     void cmpxchgq_rm(RegisterID src, int offset, RegisterID base)

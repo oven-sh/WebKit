@@ -100,10 +100,16 @@ class PromotedLocationDescriptor;
 struct StorageAccessData {
     PropertyOffset offset;
     unsigned identifierNumber;
+    // For a store with threads, unless its object is new: the structures that it is right for.
+    RegisteredStructureSet* structures { nullptr };
+    // It closes a cycle of objects that have just been materialized.
+    bool initializes { false };
 };
 
 struct MultiPutByOffsetData {
     unsigned identifierNumber;
+    bool initializes { false }; // See StorageAccessData.
+    ExitKind exitKind { BadCache };
     Vector<PutByVariant, 2> variants;
     
     bool writesStructures() const;
@@ -523,7 +529,7 @@ public:
     void convertCheckStructureOrEmptyToCheckStructure()
     {
         ASSERT(op() == CheckStructureOrEmpty);
-        setOpAndDefaultFlags(CheckStructure);
+        setOp(CheckStructure);
     }
 
     void convertToCheckStructureImmediate(Node* structure)
@@ -712,6 +718,29 @@ public:
         ASSERT(m_op == PutById || m_op == PutByIdDirect || m_op == PutByIdFlush || m_op == PutPrivateNameById || m_op == PutByIdMegamorphic);
         m_opInfo = data;
         m_op = MultiPutByOffset;
+    }
+
+    void convertToAccessSharedElements(uint32_t accessWord, Edge child1, Edge child2, Edge child3)
+    {
+        uint64_t modeWord = (m_op == AccessSharedElements ? formerArrayMode() : arrayMode()).asWord();
+        m_op = AccessSharedElements;
+        m_opInfo = modeWord << 32 | accessWord;
+        clearFlags(NodeHasVarArgs);
+        mergeFlags(NodeMustGenerate);
+        children = AdjacencyList(AdjacencyList::Fixed, child1, child2, child3);
+    }
+
+    uint32_t sharedElementAccessWord()
+    {
+        ASSERT(m_op == AccessSharedElements);
+        return static_cast<uint32_t>(m_opInfo.as<uint64_t>());
+    }
+
+    // Of the node that this was converted from.
+    ArrayMode formerArrayMode()
+    {
+        ASSERT(m_op == AccessSharedElements);
+        return ArrayMode::fromWord(m_opInfo.as<uint64_t>() >> 32);
     }
 
     void convertToMultiGetByVal(MultiGetByValData* data)
@@ -939,6 +968,9 @@ public:
         m_opInfo2 = OpInfoWrapper();
         children = AdjacencyList();
     }
+
+    // A NewRegExp that only one search gets to see, so its lastIndex needs no OwnLastIndices.
+    bool isRegExpForOneSearch() { return op() == NewRegExp && m_opInfo2.as<bool>(); }
 
     void convertToNewResolvedPromise(Edge argument, bool isResolvedValueKnownNonThenable)
     {
@@ -1855,6 +1887,7 @@ public:
         case EnumeratorNextUpdateIndexAndMode:
         case StringIteratorNext:
         case StringIteratorNextWithUndefined:
+        case MapIteratorStep:
         case MapIteratorNext:
             return true;
         default:
@@ -1903,6 +1936,8 @@ public:
         case StringIteratorNextWithUndefined:
         case MapIteratorNext:
             return 2;
+        case MapIteratorStep:
+            return 3;
         default:
             break;
         }
@@ -2207,6 +2242,7 @@ public:
         case GetInternalField:
         case GetFromArguments:
         case GetArgument:
+        case AccessSharedElements:
         case ArrayPop:
         case ArrayPush:
         case ArrayShift:
@@ -2233,6 +2269,8 @@ public:
         case CallObjectConstructor:
         case MapGet:
         case LoadMapValue:
+        case MapIteratorStep:
+        case GetThreadLocal:
         case MapIteratorKey:
         case MapIteratorValue:
         case MapIterationEntryKey:
@@ -2252,6 +2290,7 @@ public:
         case AtomicsSub:
         case AtomicsXor:
         case GetDynamicVar:
+        case SelectValue:
         case ExtractValueFromWeakMapGet:
         case ToThis:
         case DataViewGetInt:
@@ -2527,12 +2566,42 @@ public:
         return m_opInfo.as<Transition*>();
     }
     
+    std::pair<uint64_t, uint64_t> expectedHeaps()
+    {
+        ASSERT(op() == ExpectAccess);
+        return { m_opInfo.as<uint64_t>(), m_opInfo2.as<uint64_t>() };
+    }
+
+    enum class IfHeld : uint32_t { GoOn, Wait, Exit };
+
+    IfHeld ifHeld()
+    {
+        ASSERT(op() == CheckButterfly);
+        return m_opInfo.as<IfHeld>();
+    }
+
+    void setIfHeld(IfHeld action)
+    {
+        ASSERT(op() == CheckButterfly);
+        m_opInfo = std::to_underlying(action);
+    }
+
+    void convertRetestToCheckStructure()
+    {
+        ASSERT(op() == RetestStructure);
+        NodeFlags keptFlags = flags() & NodeIsTestOfCondition;
+        setOpAndDefaultFlags(CheckStructure);
+        mergeFlags(keptFlags | NodeIsExitOfThreads);
+        child1() = Edge(child1().node(), static_cast<UseKind>(m_opInfo2.as<uint32_t>()));
+    }
+
     bool hasStructureSet()
     {
         switch (op()) {
         case CheckStructure:
         case CheckStructureOrEmpty:
         case CheckStructureImmediate:
+        case RetestStructure:
         case MaterializeNewObject:
             return true;
         default:
@@ -2829,6 +2898,7 @@ public:
     {
         switch (op()) {
         case GetIndexedPropertyStorage:
+        case GetValidatedButterfly:
         case GetArrayLength:
         case GetUndetachedTypeArrayLength:
         case GetTypedArrayLengthAsInt52:
@@ -3135,6 +3205,50 @@ public:
     bool isVMTrapsBreakpointSite()
     {
         ASSERT(op() == InvalidationPoint);
+        return m_opInfo.as<bool>();
+    }
+
+    bool writeIsShared()
+    {
+        ASSERT(op() == BeginWrite);
+        return m_opInfo.as<bool>();
+    }
+
+    bool runsBarrier()
+    {
+        ASSERT(op() == EndWrite);
+        return m_opInfo.as<bool>();
+    }
+
+    void setRunsBarrier()
+    {
+        ASSERT(op() == EndWrite);
+        m_opInfo = true;
+    }
+
+    // In a write, the properties are copied again.
+    unsigned numberOfSlotsToCopy()
+    {
+        ASSERT(op() == NukeStructureAndSetButterfly);
+        return child2()->transition()->previous->outOfLineCapacity();
+    }
+
+    // Only with threads has the array been tested for this one.
+    IndexingType shapeOfSlice()
+    {
+        ASSERT(op() == ArraySlice);
+        return m_opInfo.as<IndexingType>();
+    }
+
+    unsigned numberOfHolds()
+    {
+        ASSERT(op() == ReleaseHolds);
+        return m_opInfo.as<unsigned>();
+    }
+
+    bool stripEndsAtTrap()
+    {
+        ASSERT(op() == StripGoesOn);
         return m_opInfo.as<bool>();
     }
 
@@ -3465,7 +3579,8 @@ public:
 
     bool shouldSpeculateDerivedArray()
     {
-        return isDerivedArraySpeculation(prediction());
+        // Thread.restrict() makes one of an array, so such a check could pass where it is proven to fail.
+        return isDerivedArraySpeculation(prediction()) && !threadsEnabled();
     }
     
     bool shouldSpeculateDirectArguments()
@@ -3875,6 +3990,20 @@ public:
     {
         ASSERT(hasValidRadixConstant());
         return m_opInfo.as<int32_t>();
+    }
+
+    void convertToGetRegExpObjectLastIndex()
+    {
+        setOp(GetRegExpObjectLastIndex);
+        clearFlags(NodeMustGenerate);
+        m_opInfo = OpInfoWrapper();
+    }
+
+    // Then it may give another thread's number. Never without threads.
+    bool getsLastIndexOnlyForTypeCheck()
+    {
+        ASSERT(op() == GetRegExpObjectLastIndex);
+        return m_opInfo.as<uint32_t>();
     }
 
     bool hasIgnoreLastIndexIsWritable()

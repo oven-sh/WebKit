@@ -16,7 +16,7 @@
 namespace JSC {
 
 template<> struct InlineCellVisit<CellVisitKind::CompiledObject> {
-    ALWAYS_INLINE static bool tryVisit(FastMarkAppender& appender, JSCell* cell, Structure* structure)
+    ALWAYS_INLINE static bool tryVisit(auto& appender, JSCell* cell, Structure* structure)
     {
         appender.appendStructure(structure);
         SUPPRESS_MEMORY_UNSAFE_CAST AOT::Object::visitFields(static_cast<AOT::Object*>(cell), *static_cast<const AOT::CompiledStructure*>(structure), appender);
@@ -25,7 +25,7 @@ template<> struct InlineCellVisit<CellVisitKind::CompiledObject> {
 };
 
 template<> struct InlineCellVisit<CellVisitKind::CompiledEnvironment> {
-    ALWAYS_INLINE static bool tryVisit(FastMarkAppender& appender, JSCell* cell, Structure* structure)
+    ALWAYS_INLINE static bool tryVisit(auto& appender, JSCell* cell, Structure* structure)
     {
         appender.appendStructure(structure);
         SUPPRESS_MEMORY_UNSAFE_CAST return AOT::Environment::tryVisitFields(static_cast<AOT::Environment*>(cell), *static_cast<const AOT::CompiledStructure*>(structure), appender);
@@ -36,7 +36,7 @@ template<> struct InlineCellVisit<CellVisitKind::CompactTable> : CellFieldsVisit
 template<> struct InlineCellVisit<CellVisitKind::CompiledClosure> : ObjectFieldsVisit<AOT::Closure, JSCallee, JSFunction, AOT::Closure> { };
 
 template<> struct InlineCellVisit<CellVisitKind::SlimClosure> {
-    ALWAYS_INLINE static bool tryVisit(FastMarkAppender& appender, JSCell* cell, Structure* structure)
+    ALWAYS_INLINE static bool tryVisit(auto& appender, JSCell* cell, Structure* structure)
     {
         appender.appendStructure(structure);
         SUPPRESS_MEMORY_UNSAFE_CAST return AOT::SlimClosure::tryVisitFields(static_cast<AOT::SlimClosure*>(cell), appender);

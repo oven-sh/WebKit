@@ -26,6 +26,8 @@ constexpr StubKey checkProofOfClosure() { return StubKey(StubFamily::CheckProofO
 inline constexpr uint32_t noClosureNumber = UINT32_MAX;
 
 void loadSlimClosureWord(StubAssembler&, GPRReg closure, GPRReg word);
+// Behind a test of its type or structure, which another thread can outdate.
+void loadWordOfClosureFoundSlim(StubAssembler&, GPRReg closure, GPRReg word);
 
 static_assert(exists(newClosure(0)) && exists(newClosure(ClosureRequest::maxNumberOfCaptures)) && !exists(newClosure(ClosureRequest::maxNumberOfCaptures + 1)));
 static_assert(exists(newSlimClosure(0, 0)) && exists(newSlimClosure(numberOfSlimClosureKinds - 1, ClosureRequest::maxSlimClosureCaptures)));

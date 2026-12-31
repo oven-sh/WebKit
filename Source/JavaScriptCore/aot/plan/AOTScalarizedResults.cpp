@@ -360,6 +360,9 @@ ScalarizedParameters planScalarizedParameters(const Program& program, const Fact
         const Function& function = program.at(inspected.function);
         if (!convention.has(CodeRole::Body) || convention.takesArgumentsInBuffer || conventions.hasParameterGuard(inspected.function) || !function.captures.isEmpty())
             continue;
+        auto holdsShared = [&](const LinkedInspectedField& field) { return field.held && facts.sharing().ofLayout(field.held) == Sharing::Shared; };
+        if (facts.sharing().ofCall(inspected.function) == Sharing::Shared && (facts.sharing().ofLayout(inspected.layout) == Sharing::Shared || std::ranges::any_of(inspected.inspectedFields, holdsShared)))
+            continue;
         if (parameters.isEmpty() || parameters.last().function != inspected.function)
             numberOfScalars = 0;
         ScalarizedParameter parameter { inspected.function, inspected.entryParameter, convention.numberOfEntryParameters + numberOfScalars, inspected.layout, { }, { }, { } };

@@ -35,6 +35,7 @@
 #include "DFGInPlaceAbstractState.h"
 #include "DFGInsertionSet.h"
 #include "DFGPhase.h"
+#include "DFGSharedElements.h"
 #include "JSCInlines.h"
 #include "StructureID.h"
 #include <wtf/CommaPrinter.h>
@@ -176,6 +177,9 @@ private:
         }
         
         m_currentEpoch = Epoch::first();
+        // The block before may have been left in a write, at a node that always exits.
+        m_objectOfWrite = nullptr;
+        m_writeNeedsBarrier = false;
         
         if (mode == PhaseMode::Global) {
             if (!block->cfaHasVisited)
@@ -271,6 +275,13 @@ private:
                 break;
             }
 
+            case AccessSharedElements: {
+                auto access = SharedElementAccess::of(m_node);
+                if (access.hasValue() && (access.shape == ContiguousShape || access.isOfArrayStorage))
+                    considerBarrier(m_node->child1(), access.hasIndex() ? m_node->child3() : m_node->child2());
+                break;
+            }
+
             case ArrayPush: {
                 switch (m_node->arrayMode().type()) {
                 case Array::Contiguous:
@@ -347,6 +358,21 @@ private:
                 break;
             }
 
+            case MapIterationNext: {
+                // The ForEachCursor gets the key and the value.
+                if (threadsEnabled())
+                    considerBarrier(m_node->child1());
+                break;
+            }
+
+            case AtomicsCompareExchange:
+            case AtomicsExchange:
+            case AtomicsStore:
+                if (Edge base = m_graph.child(m_node, 0); base.useKind() == FinalObjectUse)
+                    considerBarrier(base, m_graph.child(m_node, 1 + numExtraAtomicsArgs(m_node->op())));
+                break;
+
+            case ReleaseGenerator:
             case RegExpTestInline: {
                 considerBarrier(m_node->child1());
                 break;
@@ -415,6 +441,16 @@ private:
                 considerBarrier(m_node->child1(), m_node->child2());
                 break;
             }
+
+            case BeginWrite:
+                m_objectOfWrite = m_node->child1().node();
+                break;
+
+            case EndWrite:
+                m_objectOfWrite = nullptr;
+                if (std::exchange(m_writeNeedsBarrier, false))
+                    m_node->setRunsBarrier();
+                break;
 
             case NukeStructureAndSetButterfly: {
                 considerBarrier(m_node->child1());
@@ -703,6 +739,16 @@ private:
         // If we're in global mode, we should only insert the barriers once we have converged.
         if (!reallyInsertBarriers())
             return;
+
+        if (m_graph.usesThreads()) [[unlikely]] {
+            // What the cell has been given comes before the pointer to it, and a value before its structure.
+            if (hasWeakMemoryOrder && !clobbersHeap(m_graph, m_node))
+                m_insertionSet.insertNode(m_nodeIndex, SpecNone, PublicationFence, m_node->origin);
+            if (base.node() == m_objectOfWrite) {
+                m_writeNeedsBarrier = true;
+                return;
+            }
+        }
         
         // FIXME: We could support StoreBarrier(UntypedUse:). That would be sort of cool.
         // But right now we don't need it.
@@ -730,6 +776,8 @@ private:
     Epoch m_currentEpoch;
     unsigned m_nodeIndex;
     Node* m_node;
+    Node* m_objectOfWrite { nullptr };
+    bool m_writeNeedsBarrier { false };
     
     // Things we only use in Global mode.
     std::unique_ptr<InPlaceAbstractState> m_state;

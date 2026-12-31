@@ -87,6 +87,13 @@ public:
     // Whether the table has an atom of this length or longer. Walks the whole table, a shard at a time: an atom that the
     // caller holds is seen, one that another thread adds or drops meanwhile may or may not be.
     WTF_EXPORT_PRIVATE static bool hasAtomOfLengthAtLeast(unsigned length);
+    // For threads that share their objects, and so all of their names. Any atom can outlive whoever asked for it then,
+    // so from here on add() also copies the characters of a string of createWithoutCopying().
+    WTF_EXPORT_PRIVATE static void willBeShared();
+    // When the second of them starts. From here on the first atoms of the process and those that are looked up most
+    // become immortal, even if no two threads meet at their count.
+    WTF_EXPORT_PRIVATE static void willBeUsedInParallel();
+    static bool isUsedInParallel();
 #endif
     ALWAYS_INLINE static Ref<AtomStringImpl> add(ASCIILiteral);
 

@@ -113,6 +113,7 @@ public:
 
     // Find a value in the table.
     std::tuple<PropertyOffset, unsigned> get(const KeyType&);
+    std::tuple<PropertyOffset, unsigned> getInline(const KeyType&);
     // Looks at the address of the key alone, which may have been freed.
     std::tuple<PropertyOffset, unsigned> getWithoutReadingKey(const KeyType&, unsigned hash);
     // Add a value to the table
@@ -153,6 +154,13 @@ public:
     bool hasDeletedOffset();
     PropertyOffset takeDeletedOffset();
     void addDeletedOffset(PropertyOffset);
+
+    // With threadsUseJIT(), an offset that code may know is not given to another property, nor to another kind of property.
+    bool retires(PropertyOffset) const;
+    unsigned numberOfRetiredOffsets() const { return m_deletedOffsets ? m_deletedOffsets->numberOfRetired : 0; }
+    void reuseOffsetsAfter(PropertyOffset);
+    void stopReusingOffsets();
+    bool moveIfKindChanges(VM&, const KeyType&, unsigned attributes, PropertyOffset inlineCapacity);
     
     PropertyOffset nextOffset(PropertyOffset inlineCapacity);
 
@@ -304,7 +312,18 @@ private:
     uintptr_t m_indexVector;
     unsigned m_keyCount;
     unsigned m_deletedCount;
-    std::unique_ptr<Vector<PropertyOffset>> m_deletedOffsets;
+
+    // With threadsUseJIT() the base never gets a capacity, so that only the slow paths have to ask.
+    struct DeletedOffsets : Vector<PropertyOffset> {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(DeletedOffsets);
+        Vector<PropertyOffset> reusable;
+        PropertyOffset firstReusable { std::numeric_limits<PropertyOffset>::max() };
+        unsigned numberOfRetired { 0 };
+    };
+    std::unique_ptr<DeletedOffsets> m_deletedOffsets;
+    DeletedOffsets& ensureDeletedOffsets();
+    JS_EXPORT_PRIVATE void addDeletedOffsetSlow(PropertyOffset);
+    JS_EXPORT_PRIVATE PropertyOffset nextOffsetWithThreads(PropertyOffset inlineCapacity);
 
     static constexpr unsigned MinimumTableSize = 16;
     static_assert(MinimumTableSize >= 16, "compact index is uint8_t and we should keep 16 byte aligned entries after this array");
@@ -356,6 +375,11 @@ inline PropertyTable::FindResult PropertyTable::find(const KeyType& key)
 
 inline std::tuple<PropertyOffset, unsigned> PropertyTable::get(const KeyType& key)
 {
+    return getInline(key);
+}
+
+ALWAYS_INLINE std::tuple<PropertyOffset, unsigned> PropertyTable::getInline(const KeyType& key)
+{
     ASSERT(key);
     ASSERT(key->isAtom() || key->isSymbol());
     ASSERT(key != PROPERTY_MAP_DELETED_ENTRY_KEY);
@@ -363,7 +387,9 @@ inline std::tuple<PropertyOffset, unsigned> PropertyTable::get(const KeyType& ke
     if (!m_keyCount)
         return std::tuple { invalidOffset, 0 };
 
-    FindResult result = find(key);
+    FindResult result = withIndexVector([&](auto* vector) ALWAYS_INLINE_LAMBDA {
+        return findImpl(vector, tableFromIndexVector(vector), key, IdentifierRepHash::hash(key));
+    });
     return std::tuple { result.offset, result.attributes };
 }
 
@@ -478,7 +504,7 @@ inline bool PropertyTable::isEmpty() const
 
 inline unsigned PropertyTable::propertyStorageSize() const
 {
-    return size() + (m_deletedOffsets ? m_deletedOffsets->size() : 0);
+    return size() + (m_deletedOffsets ? m_deletedOffsets->size() + m_deletedOffsets->reusable.size() + m_deletedOffsets->numberOfRetired : 0);
 }
 
 inline void PropertyTable::clearDeletedOffsets()
@@ -498,8 +524,8 @@ inline PropertyOffset PropertyTable::takeDeletedOffset()
 
 inline void PropertyTable::addDeletedOffset(PropertyOffset offset)
 {
-    if (!m_deletedOffsets)
-        m_deletedOffsets = makeUnique<Vector<PropertyOffset>>();
+    if (!m_deletedOffsets || m_deletedOffsets->size() == m_deletedOffsets->capacity()) [[unlikely]]
+        return addDeletedOffsetSlow(offset);
     ASSERT(!m_deletedOffsets->contains(offset));
     m_deletedOffsets->append(offset);
 }
@@ -508,6 +534,8 @@ inline PropertyOffset PropertyTable::nextOffset(PropertyOffset inlineCapacity)
 {
     if (hasDeletedOffset())
         return takeDeletedOffset();
+    if (m_deletedOffsets && !m_deletedOffsets->capacity()) [[unlikely]]
+        return nextOffsetWithThreads(inlineCapacity);
 
     ASSERT(offsetForPropertyNumber(size(), inlineCapacity) <= maxPropertyOffset);
     return offsetForPropertyNumber(size(), inlineCapacity);

@@ -261,6 +261,21 @@ static NEVER_INLINE const Block* findBlockThatFixesHead(const Allocator& allocat
     return startsOutsideFramedPart && firstFromOutsideFramedPart ? firstFromOutsideFramedPart : place.predecessors.front();
 }
 
+static bool blockFixesHead(const Allocator& allocator, const Block* from, const Block* target, const BlockPlace& place)
+{
+    // Without this, each of many rare edges into one block goes through all of them.
+    const Block* first = place.predecessors.front();
+    if (from != first && from != place.sourceOfUnsplitEdgeThatCountsLast) {
+        bool startsOutsideFramedPart = allocator.startsOutsideFramedPart(target);
+        if (startsOutsideFramedPart && !allocator.isOutsideFramedPart(from))
+            return false;
+        bool firstCounts = !startsOutsideFramedPart || allocator.isOutsideFramedPart(first);
+        if (firstCounts && from->numSuccessors() <= 2 && isRareEdgeBetweenRegions(allocator.m_order.of(from).rareRegion, place.rareRegion, from, target))
+            return false;
+    }
+    return findBlockThatFixesHead(allocator, target, place) == from;
+}
+
 static bool someLoopHasSideEntrance(const Order& order)
 {
     for (const Loop& loop : order.loops()) {
@@ -1993,7 +2008,7 @@ void Allocator::leaveBlock(Block* from)
             }
             const bool isFirstEdgeThatCounts = !hasFramedPart && placeOfTarget.predecessors.data()[0] == from && from != placeOfTarget.sourceOfUnsplitEdgeThatCountsLast
                 && numberOfSuccessors <= 2 && !edge.isRare() && (!isInRareRegion() || m_rareRegion == placeOfTarget.rareRegion) && m_headOfBlock < placeOfTarget.head;
-            if (!isFirstEdgeThatCounts && findBlockThatFixesHead(*this, target, placeOfTarget) != from) {
+            if (!isFirstEdgeThatCounts && !blockFixesHead(*this, from, target, placeOfTarget)) {
                 if (!end.isSet())
                     takeSnapshotBetweenBlocks(*this, end);
                 letEdgeWaitForHead(from, successorIndex, target, positionOfEdges);

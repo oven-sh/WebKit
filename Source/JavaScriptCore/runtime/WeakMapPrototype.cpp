@@ -122,6 +122,18 @@ JSC_DEFINE_HOST_FUNCTION(protoFuncWeakMapSet, (JSGlobalObject* globalObject, Cal
     return JSValue::encode(callFrame->thisValue());
 }
 
+static NEVER_INLINE JSValue getOrInsertInWeakMapWithThreads(VM& vm, JSWeakMap* map, JSCell* key, JSValue value)
+{
+    // Threads that find their keys do not take turns.
+    if (JSValue existing = map->findWithThreads(key))
+        return existing;
+    CellLocker threadLocker { map };
+    if (JSValue existing = map->findWithThreads(key))
+        return existing;
+    map->add(vm, key, value);
+    return value;
+}
+
 JSC_DEFINE_HOST_FUNCTION(protoFuncWeakMapGetOrInsert, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
@@ -137,6 +149,9 @@ JSC_DEFINE_HOST_FUNCTION(protoFuncWeakMapGetOrInsert, (JSGlobalObject* globalObj
         return throwVMTypeError(globalObject, scope, WeakMapInvalidKeyError);
 
     JSCell* keyCell = key.asCell();
+
+    if (threadsEnabled()) [[unlikely]]
+        return JSValue::encode(getOrInsertInWeakMapWithThreads(vm, map, keyCell, callFrame->argument(1)));
 
     auto hash = jsWeakMapHash(keyCell);
 
@@ -181,6 +196,7 @@ JSC_DEFINE_HOST_FUNCTION(protoFuncWeakMapGetOrInsertComputed, (JSGlobalObject* g
     auto hash = jsWeakMapHash(keyCell);
     {
         AssertNoGC assertNoGC;
+        SharedCellLocker threadLocker { map };
         auto [index, exists] = map->findBucketIndex(keyCell, hash);
         if (exists)
             return JSValue::encode(map->getBucket(keyCell, hash, index));

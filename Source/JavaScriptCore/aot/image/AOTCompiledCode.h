@@ -167,6 +167,8 @@ struct FrameDescription {
     unsigned bytesDeadAtSuspensions { 0 };
     bool hasFrameRecord { true };
     bool spillsArgumentRegisters { false };
+    bool mayChangeVM { false };
+    bool mayChangeAddress { false };
     SavedRegisters calleeSaveRegisters;
     ListOfUnit<CodeRange, 1> frameRanges;
     uint32_t stackUsedAtCalls { 0 };

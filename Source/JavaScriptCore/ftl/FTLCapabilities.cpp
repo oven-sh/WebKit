@@ -73,6 +73,8 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case Arrayify:
     case ArrayifyToStructure:
     case PutStructure:
+    case CheckButterfly:
+    case GetValidatedButterfly:
     case GetButterfly:
     case NewObject:
     case NewStringObject:
@@ -236,6 +238,12 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case CheckArrayOrEmpty:
     case CheckDetached:
     case CountExecution:
+    case BeginWrite:
+    case EndWrite:
+    case PublicationFence:
+    case ReleaseHolds:
+    case BeginStrip:
+    case StripGoesOn:
     case SuperSamplerBegin:
     case SuperSamplerEnd:
     case GetExecutable:
@@ -311,9 +319,18 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case GetRegExpFlag:
     case MapStorage:
     case MapStorageOrSentinel:
+    case ClaimGenerator:
+    case ReleaseGenerator:
+    case BeginHold:
+    case EndHold:
+    case GetAsyncContextOfThread:
+    case GetThreadLocal:
+    case PutThreadLocal:
+    case MapIteratorStep:
     case MapIteratorNext:
     case MapIteratorKey:
     case MapIteratorValue:
+    case SelectValue:
     case ExtractValueFromWeakMapGet:
     case SetAdd:
     case MapSet:
@@ -431,6 +448,7 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case SetRegExpObjectLastIndex:
     case RecordRegExpCachedResult:
     case SetFunctionName:
+    case AsyncIteratorNext:
     case EnqueueAsyncGeneratorDriver:
     case LogShadowChickenPrologue:
     case LogShadowChickenTail:
@@ -472,6 +490,7 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case ArrayIncludes:
     case ArrayIndexOf:
     case ArrayJoin:
+    case AccessSharedElements:
     case ArrayPop:
     case ArrayPush:
     case ArrayShift:
@@ -518,6 +537,9 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case FilterPutByStatus:
     case FilterInByStatus:
     case FilterDeleteByStatus:
+    case RetestStructure:
+    case ExpectAccess:
+    case CheckReload:
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
     case CreateThis:

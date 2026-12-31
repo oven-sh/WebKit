@@ -98,10 +98,16 @@ public:
     // worklist->waitUntilAllPlansForVMAreReady(vm);
     // worklist->completeAllReadyPlansForVM(vm);
     void completeAllPlansForVM(VM&);
+    // If it has run out of patience, either something was being compiled until lately, or a Thread has not installed its code: it was slow, or defers collections.
+    enum class Installation : uint8_t { IsDone, IsCompiling, IsBlocked };
+    // While no Thread of the group runs: each is woken to install its own. The root's own only become ready.
+    Installation waitUntilThreadsHaveInstalledAllPlans(VMGroup&, Seconds patience);
 
     void cancelAllPlansForVM(VM&);
 
     void removeDeadPlans(VM&);
+    // It waits only until the compilers are at safepoints.
+    void cancelOptimizingPlans(VM&);
 
     unsigned setMaximumNumberOfConcurrentDFGCompilations(unsigned);
     unsigned setMaximumNumberOfConcurrentFTLCompilations(unsigned);
@@ -127,6 +133,11 @@ private:
     unsigned threadsForCurrentLoad() const;
     unsigned planLoad(JITPlan&);
 
+    unsigned limitOfTier(unsigned tier) const
+    {
+        unsigned limit = m_maximumNumberOfConcurrentCompilationsPerTier[tier];
+        return limit ? limit + m_numberOfOtherBusyCarriers : 0;
+    }
     bool canDequeueFromTier(unsigned tier) const;
     bool hasDequeueablePlan() const;
     bool dequeuePlan(const AbstractLocker&, JITWorkerSlot&);
@@ -140,6 +151,8 @@ private:
 
     void waitUntilAllPlansForVMAreReady(VM&);
 
+    static void forEachPlanOf(const AbstractLocker&, VM&, NOESCAPE const Invocable<void(JITPlan&)> auto&);
+
     template<typename MatchFunction>
     void removeMatchingPlansForVM(VM&, NOESCAPE const MatchFunction&);
 
@@ -151,6 +164,8 @@ private:
     unsigned m_totalLoad { 0 }; // Total load of the queues and ongoing compilations
     std::array<unsigned, static_cast<size_t>(JITPlan::Tier::Count)> m_ongoingCompilationsPerTier { 0, 0, 0 };
     std::array<unsigned, static_cast<size_t>(JITPlan::Tier::Count)> m_maximumNumberOfConcurrentCompilationsPerTier;
+    // Those limits are meant for one thread that waits for its code. Each further one may use another slot.
+    unsigned m_numberOfOtherBusyCarriers { 0 };
     std::array<unsigned, static_cast<size_t>(JITPlan::Tier::Count)> m_loadWeightsPerTier;
 
     bool m_isSuspended { false };
@@ -166,14 +181,11 @@ private:
     // compiled?
     HashMap<JITCompilationKey, RefPtr<JITPlan>> m_plans;
 
-    // Used to quickly find which plans have been compiled and are ready to
-    // be completed.
-    Vector<Ref<JITPlan>, 16> m_readyPlans;
-
     Lock m_suspensionLock;
     mutable Lock m_lock;
 
     Condition m_planCompiledOrCancelled;
+    std::atomic<unsigned> m_numberOfWaitersForInstallation { 0 };
 };
 
 } // namespace JSC

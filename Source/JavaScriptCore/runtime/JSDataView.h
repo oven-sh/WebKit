@@ -46,6 +46,7 @@ public:
     }
 
     JS_EXPORT_PRIVATE static JSDataView* create(JSGlobalObject*, Structure*, RefPtr<ArrayBuffer>&&, size_t byteOffset, std::optional<size_t> byteLength);
+    JS_EXPORT_PRIVATE static JSDataView* createOnLiveBuffer(JSGlobalObject*, Structure*, ArrayBuffer*, size_t byteOffset, std::optional<size_t> byteLength);
     
     // Dummy methods, which don't actually work; these are just in place to
     // placate some template specialization we do elsewhere.
@@ -66,7 +67,7 @@ public:
         if (canUseRawFieldsDirectly()) [[likely]]
             return byteLengthRaw();
 
-        RefPtr<ArrayBuffer> buffer = possiblySharedBuffer();
+        SUPPRESS_UNCOUNTED_LOCAL ArrayBuffer* buffer = possiblySharedBuffer();
         if (!buffer)
             return 0;
 

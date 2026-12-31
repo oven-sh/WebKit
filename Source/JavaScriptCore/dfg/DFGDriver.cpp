@@ -134,6 +134,14 @@ static CompilationResult compileImpl(
         break;
     }
     
+    auto advice = SharedCode::takeOrClaim(*codeBlock, mode, osrEntryBytecodeIndex);
+    if (advice == SharedCode::Advice::Wait)
+        return CompilationResult::CompilationDeferred;
+    if (advice == SharedCode::Advice::Take) {
+        callback->compilationDidComplete(codeBlock, profiledDFGCodeBlock, CompilationResult::CompilationSuccessful, CountReoptimization);
+        return CompilationResult::CompilationSuccessful;
+    }
+
     numCompilations++;
     
     ASSERT(codeBlock);
@@ -151,6 +159,8 @@ static CompilationResult compileImpl(
     Ref<Plan> plan = adoptRef(*new Plan(codeBlock, profiledDFGCodeBlock, mode, osrEntryBytecodeIndex, WTF::move(mustHandleValues)));
 
     plan->setCallback(WTF::move(callback));
+    if (advice == SharedCode::Advice::CompileForAll)
+        plan->compileForAllVMs();
     JITWorklist& worklist = JITWorklist::ensureGlobalWorklist();
     dataLogLnIf(Options::useConcurrentJIT() && logCompilationChanges(mode), "Deferring DFG compilation of ", *codeBlock, " with queue length ", worklist.queueLength(), ".\n");
     return worklist.enqueue(WTF::move(plan));

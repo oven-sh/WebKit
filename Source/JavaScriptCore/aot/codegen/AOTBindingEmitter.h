@@ -25,6 +25,9 @@ public:
     void generateParameter(const ValueContext&);
 
 private:
+    bool mayLoseRaceForFirstObject(const ValueContext&);
+    void storeFirstObject(const ValueContext&, TypedPointer, SlotRepresentation);
+    void storeFirstObject(const ValueContext&, VariableID);
     void failAndDefineZero(const ValueContext&, InternalErrorKind);
     bool endsWayAtEnvironmentThatIsNeverMade(LayoutID);
     CellPointer singletonClosureOf(const ValueContext&, FunctionID);

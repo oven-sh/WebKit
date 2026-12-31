@@ -128,6 +128,14 @@ void StrongSet::installCurrentBlock(StrongBlock* block)
     block->setFreeNotifyThreshold(0);
 }
 
+NEVER_INLINE HandleSlot StrongSet::allocateWithThreads()
+{
+    SharedStateLocker locker { m_threadLock };
+    if (HandleSlot slot = tryAllocateFromCurrent()) [[likely]]
+        return slot;
+    return allocateSlow();
+}
+
 HandleSlot StrongSet::allocateSlow()
 {
     if (m_currentBlock)

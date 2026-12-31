@@ -47,6 +47,7 @@
 #include <wtf/CompactPointerTuple.h>
 #include <wtf/CompactPtr.h>
 #include <wtf/CompactRefPtr.h>
+#include <wtf/CompilationThread.h>
 
 namespace WTF {
 
@@ -279,10 +280,17 @@ public:
         return m_keyedAddsPastTransitionLimit < std::numeric_limits<uint8_t>::max() && 4 * static_cast<int>(m_keyedAddsPastTransitionLimit) < transitionCountEstimate();
     }
 
-    inline bool shouldDoCacheableDictionaryTransitionForRemoveAndAttributeChange()
+    inline bool shouldDoCacheableDictionaryTransitionForRemoveAndAttributeChange(bool isAttributeChange = false)
     {
+        if (threadsUseJIT() && numberOfRetiredOffsets() >= (isAttributeChange && hasBeenFlattenedBefore() ? mostRetiredOffsets : s_maxTransitionLength)) [[unlikely]]
+            return true;
         return transitionCountEstimate() > s_maxTransitionLengthForRemove || transitionCountHasOverflowed();
     }
+
+    // See PropertyTable::retires().
+    static constexpr unsigned mostRetiredOffsets = 1024;
+    JS_EXPORT_PRIVATE unsigned numberOfRetiredOffsets();
+    bool retires(PropertyOffset);
 
     ALWAYS_INLINE bool transitionCountHasOverflowed() const
     {
@@ -312,6 +320,7 @@ public:
     JS_EXPORT_PRIVATE static Structure* attributeChangeTransitionToExistingStructure(Structure*, PropertyName, unsigned attributes, PropertyOffset&);
     JS_EXPORT_PRIVATE static Structure* toCacheableDictionaryTransition(VM&, Structure*, DeferredStructureTransitionWatchpointFire* = nullptr);
     static Structure* toUncacheableDictionaryTransition(VM&, Structure*, DeferredStructureTransitionWatchpointFire* = nullptr);
+    static Structure* restrictToThreadTransition(VM&, Structure*, const ClassInfo*, const TypeInfo&, DeferredStructureTransitionWatchpointFire*);
     JS_EXPORT_PRIVATE static Structure* sealTransition(VM&, Structure*, DeferredStructureTransitionWatchpointFire* = nullptr);
     JS_EXPORT_PRIVATE static Structure* freezeTransition(VM&, Structure*, DeferredStructureTransitionWatchpointFire* = nullptr);
     bool canFreezeToCopyOnWrite() const;
@@ -479,7 +488,7 @@ public:
     bool isPristine() const { return typeInfo().hasPristineNames(); }
     JS_EXPORT_PRIVATE bool tryMarkPristine(VM&);
     bool clearsPristineBitsOf(const Structure& previous) const { return (previous.isPristine() && !isPristine()) || (previous.hasPristineElements() && !hasPristineElements()); }
-    static bool isSymbolThatNothingProbes(UniquedStringImpl* uid) { return uid->isSymbol() && !uid->isStatic() && !static_cast<SymbolImpl*>(uid)->isRegistered() && !static_cast<SymbolImpl*>(uid)->isPrivate(); }
+    static bool isSymbolThatNothingProbes(UniquedStringImpl* uid) { return uid->isSymbol() && !static_cast<SymbolImpl*>(uid)->isStaticSymbol() && !static_cast<SymbolImpl*>(uid)->isRegistered() && !static_cast<SymbolImpl*>(uid)->isPrivate(); }
 
     bool hasFrozenElementsInPlace() const { return transitionKind() == TransitionKind::FreezeElementsInPlace; }
 
@@ -700,6 +709,9 @@ public:
 
     PropertyOffset get(VM&, PropertyName);
     PropertyOffset get(VM&, PropertyName, unsigned& attributes);
+    bool lacksPropertyInline(VM&, PropertyName); // As get(), with the probe of the table inline.
+    // Quicker than get() with threads. If this is a dictionary, the caller holds the lock of its object.
+    PropertyOffset getForLockedObject(VM&, PropertyName, unsigned& attributes);
     PropertyOffset getWithoutReadingName(VM&, UniquedStringImpl*, unsigned hash, unsigned& attributes);
     JS_EXPORT_PRIVATE std::optional<PropertyOffset> getWithoutMaterializing(UniquedStringImpl*, unsigned& attributes) const;
 
@@ -731,6 +743,9 @@ public:
     PropertyOffset getConcurrently(UniquedStringImpl* uid, unsigned& attributes);
     
     Vector<PropertyTableEntry> getPropertiesConcurrently();
+#if ASSERT_ENABLED
+    std::optional<HashMap<UniquedStringImpl*, PropertyTableEntry>> tryGetPropertiesWithoutWaiting(); // Defined in StableSlots.cpp
+#endif
     
     void setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(bool is__proto__)
     {
@@ -874,14 +889,39 @@ public:
         return dfgMayWatchIfPossible() && transitionWatchpointSetIsStillValid();
     }
 
+    // With threads a transition takes EngineLock::Watchpoints only once this has been called. So it comes before the test of the set.
+    void prepareToWatchTransitions() const
+    {
+        // For a compiler thread this is done when its watchpoints are added.
+        if (threadsEnabled() && transitionWatchpointSetIsStillValid() && !isCompilationThread()) [[unlikely]]
+            m_transitionWatchpointSet.inflate();
+    }
+
     bool propertyNameEnumeratorMayWatch() const
     {
+        prepareToWatchTransitions();
         return dfgMayWatch() && !hasPolyProto();
     }
         
     inline void addTransitionWatchpoint(Watchpoint* watchpoint) const; // Defined in StructureInlinesLight.h
     
     NODELETE void didTransitionFromThisStructureWithoutFiringWatchpoint() const;
+    // With threads this comes before an object leaves this structure, and before anything of the object changes. So no thread finds the change
+    // while optimized code still has what was before it. Without an object, whatever depends on this structure is taken to end.
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL void fireTransitionWatchpoints(VM&, JSObject* = nullptr, Structure* next = nullptr) const;
+    // For a transition that has been found: the thread that made it may not have got that far.
+    inline void ensureTransitionWatchpointsHaveFired() const; // Defined in StructureInlines.h
+    // Whoever finds a transition without calling that must not apply it before this is true.
+    ALWAYS_INLINE bool haveTransitionWatchpointsFired() const { return !threadsEnabled() || m_transitionWatchpointSet.state() == IsInvalidated; }
+    // The structure that an adaptive watchpoint goes by: while those of a structure fire, the one that the object is about to get.
+    static ALWAYS_INLINE Structure* ofObjectInTransition(JSCell* object)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return ofObjectInTransitionWithThreads(object);
+        return object->structure();
+    }
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL static Structure* ofObjectInTransitionWithThreads(JSCell*);
+
     void fireStructureTransitionWatchpoint(DeferredStructureTransitionWatchpointFire*) const;
 
     InlineWatchpointSet& transitionWatchpointSet() const LIFETIME_BOUND
@@ -895,6 +935,7 @@ public:
     WatchpointSet* propertyReplacementWatchpointSet(PropertyOffset);
     WatchpointSet* firePropertyReplacementWatchpointSet(VM&, PropertyOffset, const char* reason);
 
+    // Comes before the store, so that no thread sees the new value while optimized code still has the old one.
     void didReplaceProperty(PropertyOffset offset)
     {
         if (!isWatchingReplacement()) [[likely]]
@@ -902,6 +943,8 @@ public:
         didReplacePropertySlow(offset);
     }
     void didCachePropertyReplacement(VM&, PropertyOffset);
+    // With threads: whether didReplaceProperty() has a set to fire for one of these.
+    bool isWatchingAnyReplacement(std::span<const PropertyOffset>);
     
     inline void startWatchingInternalPropertiesIfNecessary(VM& vm); // Defined in StructureInlines.h
     
@@ -947,6 +990,8 @@ public:
         Uncacheable = 3, // Prototype chain isn't covered by the watchpoint; always recompute.
     };
 
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL void setBitsAtomically(uint32_t mask, uint32_t bits);
+
 #define DEFINE_BITFIELD(type, lowerName, upperName, width, offset) \
     static constexpr uint32_t s_##lowerName##Shift = offset;\
     static constexpr uint32_t s_##lowerName##Mask = ((1 << (width - 1)) | ((1 << (width - 1)) - 1));\
@@ -954,6 +999,12 @@ public:
     static constexpr uint32_t s_bitWidthOf##upperName = width;\
     type lowerName() const { return static_cast<type>((m_bitField >> offset) & s_##lowerName##Mask); }\
     void set##upperName(type newValue) \
+    {\
+        if (threadsEnabled()) [[unlikely]]\
+            return setBitsAtomically(s_##lowerName##Bits, (static_cast<uint32_t>(newValue) & s_##lowerName##Mask) << offset);\
+        initialize##upperName(newValue);\
+    }\
+    void initialize##upperName(type newValue) \
     {\
         m_bitField &= ~(s_##lowerName##Mask << offset);\
         m_bitField |= (static_cast<uint32_t>(newValue) & s_##lowerName##Mask) << offset;\
@@ -1095,7 +1146,10 @@ private:
     enum class ShouldPin : bool { No, Yes };
     template<ShouldPin, typename Func>
     PropertyOffset add(VM&, PropertyName, unsigned attributes, NOESCAPE const Func&);
+    template<ShouldPin, typename Func>
+    ALWAYS_INLINE PropertyOffset addImpl(VM&, PropertyName, unsigned attributes, NOESCAPE const Func&);
     PropertyOffset add(VM&, PropertyName, unsigned attributes);
+    WatchpointSet* ensurePropertyReplacementWatchpointSetImpl(VM&, PropertyOffset);
     void didAddProperty(VM&, PropertyName, unsigned attributes);
     template<ShouldPin, typename Func>
     PropertyOffset remove(VM&, PropertyName, NOESCAPE const Func&);
@@ -1103,9 +1157,12 @@ private:
     template<ShouldPin, typename Func>
     PropertyOffset attributeChange(VM&, PropertyName, unsigned attributes, NOESCAPE const Func&);
     PropertyOffset attributeChange(VM&, PropertyName, unsigned attributes);
+    // Returns the new maxOffset().
+    JS_EXPORT_PRIVATE PropertyOffset willChangeAttributesWithThreads(VM&, PropertyTable&, PropertyName, unsigned attributes);
 
 #if ASSERT_ENABLED
     JS_EXPORT_PRIVATE void checkConsistency();
+    JS_EXPORT_PRIVATE bool currentThreadMayAddInPlace(VM&) const;
 #else
     ALWAYS_INLINE void checkConsistency() { }
 #endif
@@ -1142,6 +1199,17 @@ private:
     PropertyTable* copyPropertyTableForPinning(VM&);
 
     void setPreviousID(VM&, Structure*);
+
+    // The table of any other structure stays as it is once an object that other threads can reach has the structure.
+    bool tableMayChangeConcurrently() const
+    {
+        if (!threadsEnabled()) [[likely]]
+            return false;
+        bool result = isDictionary();
+        subscriptionFence();
+        return result;
+    }
+    JS_EXPORT_PRIVATE NEVER_INLINE std::tuple<PropertyOffset, unsigned> getFromDictionaryWithLock(UniquedStringImpl*) const;
 
     void clearPreviousID()
     {

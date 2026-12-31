@@ -64,6 +64,7 @@ enum class LinkTimeConstant : int32_t;
     macro(getWrapForValidIteratorInternalField) \
     macro(getDisposableStackInternalField) \
     macro(idWithProfile) \
+    macro(withThreadsOrElse) \
     macro(isAsyncDisposableStack) \
     macro(isObject) \
     macro(isCallable) \

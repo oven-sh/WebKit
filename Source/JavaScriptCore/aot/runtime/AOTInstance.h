@@ -25,6 +25,7 @@
 #include "JSCJSValue.h"
 #include "JSGlobalObject.h"
 #include "LinkTimeConstant.h"
+#include "OwnershipWords.h"
 #include "RememberedSlot.h"
 #include "StackManager.h"
 #include "TypedArrayType.h"
@@ -40,7 +41,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
+class RecentThreadLocals;
+
 struct ClassInfo;
+class LoopHolds;
 class MarkStackArray;
 class MicrotaskQueue;
 class StoredCellLog;
@@ -349,6 +353,28 @@ struct NumberWords {
     v(effectsNet, EffectsNetWords)
 #define FOR_EACH_AOT_INSTANCE_PART(v) FOR_EACH_AOT_INSTANCE_PART_BY_KIND(v, v)
 
+// Read only by the code of a program that uses threads. They come last so that they move no other word.
+struct ThreadWords {
+    InternalFieldTuple* asyncContextData;
+    RegExpGlobalData* regExpGlobalData;
+    WeakRandom* weakRandom;
+    void* recentLastIndices;
+    RecentThreadLocals* recentThreadLocals;
+    uint32_t indexInGroup;
+};
+
+// AOTOwnership.h. All zero in a program without threads.
+// A slot in the cell that takes every int32 which it can hold, and whose objects are frozen only with the other threads stopped.
+struct AtomicField {
+    static constexpr size_t numberInTable = 128;
+    // With the offset of an OptionalInt32. The other slots are boxed.
+    static constexpr uint32_t isNarrow = 1u << 31;
+
+    JSCell* key;
+    uint32_t structureID;
+    uint32_t offset;
+};
+
 struct Instance : InstanceHeader {
 #define AOT_DECLARE_INSTANCE_PART(member, Type) Type member;
 #if defined(BUN_HARDENED)
@@ -358,7 +384,9 @@ struct Instance : InstanceHeader {
     State* state;
     uintptr_t pollIsDue;
     const Image* program;
-    uint8_t unusedBelowWordsWrittenOnce[InstanceLayout::offsetOfWordsWrittenOnce - (sizeof(InstanceHeader) + sizeof(State*) + sizeof(uintptr_t) + sizeof(const Image*) FOR_EACH_AOT_INSTANCE_PART_BY_KIND(AOT_ADD_SIZE_OF_INSTANCE_PART, AOT_SKIP_INSTANCE_PART))];
+    ThreadWords thread;
+    OwnershipWords ownership;
+    uint8_t unusedBelowWordsWrittenOnce[InstanceLayout::offsetOfWordsWrittenOnce - (sizeof(InstanceHeader) + sizeof(State*) + sizeof(uintptr_t) + sizeof(const Image*) + sizeof(ThreadWords) + sizeof(OwnershipWords) FOR_EACH_AOT_INSTANCE_PART_BY_KIND(AOT_ADD_SIZE_OF_INSTANCE_PART, AOT_SKIP_INSTANCE_PART))];
     void** runtimeTable;
     SlotHandlers handlers;
     FOR_EACH_AOT_INSTANCE_PART_BY_KIND(AOT_SKIP_INSTANCE_PART, AOT_DECLARE_INSTANCE_PART)
@@ -369,6 +397,8 @@ struct Instance : InstanceHeader {
     State* state;
     uintptr_t pollIsDue;
     const Image* program;
+    ThreadWords thread;
+    OwnershipWords ownership;
 #endif
 #undef AOT_DECLARE_INSTANCE_PART
 
@@ -378,6 +408,7 @@ struct Instance : InstanceHeader {
     }
     JS_EXPORT_PRIVATE static Instance* owning(const JSCell*);
     static Instance* create(JSGlobalObject* realm);
+    static Instance* createView(VM&, Instance& home);
     JS_EXPORT_PRIVATE static void destroy(Instance*);
     JS_EXPORT_PRIVATE static void destroyDeadInstances(VM&);
     JS_EXPORT_PRIVATE static void destroyAll(VM&);

@@ -31,6 +31,14 @@ namespace JSC {
 
 #if ENABLE(JIT)
 
+void JITWorklist::forEachPlanOf(const AbstractLocker&, VM& vm, NOESCAPE const Invocable<void(JITPlan&)> auto& function)
+{
+    for (JITPlan* plan : { vm.pendingJITPlans.head(), vm.readyJITPlans.head() }) {
+        for (; plan; plan = plan->next())
+            function(*plan);
+    }
+}
+
 template<typename Visitor>
 void JITWorklist::iterateCodeBlocksForGC(Visitor& visitor, VM& vm, NOESCAPE const Function<void(CodeBlock*)>& func)
 {
@@ -38,11 +46,9 @@ void JITWorklist::iterateCodeBlocksForGC(Visitor& visitor, VM& vm, NOESCAPE cons
         return;
 
     Locker locker { m_lock };
-    for (auto& entry : m_plans) {
-        if (entry.value->vm() != &vm)
-            continue;
-        entry.value->iterateCodeBlocksForGC(visitor, func);
-    }
+    forEachPlanOf(locker, vm, [&](JITPlan& plan) {
+        plan.iterateCodeBlocksForGC(visitor, func);
+    });
 }
 
 #endif // ENABLE(JIT)

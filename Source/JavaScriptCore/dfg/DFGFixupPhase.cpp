@@ -34,6 +34,7 @@
 #include "DFGGraph.h"
 #include "DFGInsertionSet.h"
 #include "DFGPhase.h"
+#include "DFGSharedElements.h"
 #include "DOMJITCallDOMGetterSnippet.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
@@ -57,6 +58,9 @@ public:
         ASSERT(m_graph.m_fixpointState == BeforeFixpoint);
         ASSERT(m_graph.m_form == ThreadedCPS);
         
+        auto originOfFold = [this] { return m_currentNode->origin.semantic; };
+        DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
+
         m_profitabilityChanged = false;
         for (BlockIndex blockIndex = 0; blockIndex < m_graph.numBlocks(); ++blockIndex)
             fixupBlock(m_graph.block(blockIndex));
@@ -1569,8 +1573,16 @@ private:
         case AtomicsXor: {
             Edge& base = m_graph.child(node, 0);
             Edge& index = m_graph.child(node, 1);
+
+            if (threadsEnabled() && base->shouldSpeculateFinalObject() && index->shouldSpeculateString()) {
+                node->setArrayMode(ArrayMode(Array::Generic, node->arrayMode().action()));
+                fixEdge<FinalObjectUse>(base);
+                fixEdge<StringUse>(index);
+                break;
+            }
             
-            bool badNews = false;
+            // The DFG's own code would wait for a store-exclusive, which another thread can make fail every time.
+            bool badNews = isARM64() && m_graph.usesThreads() && !m_graph.m_plan.isFTL();
             for (unsigned i = numExtraAtomicsArgs(node->op()); i--;) {
                 Edge& child = m_graph.child(node, 2 + i);
                 // NOTE: DFG is not smart enough to handle double->int conversions in atomics. So, we
@@ -2403,8 +2415,8 @@ private:
 
                 if (uid == Identifiers::lastIndexAtom().impl()
                     && node->child1()->shouldSpeculateRegExpObject()) {
-                    node->setOp(GetRegExpObjectLastIndex);
-                    node->clearFlags(NodeMustGenerate);
+                    checkRegExpIsNotRestricted(node);
+                    node->convertToGetRegExpObjectLastIndex();
                     fixEdge<RegExpObjectUse>(node->child1());
                     break;
                 }
@@ -2471,6 +2483,7 @@ private:
                 
                 if (uid == Identifiers::lastIndexAtom().impl()
                     && node->child1()->shouldSpeculateRegExpObject()) {
+                    checkRegExpIsNotRestricted(node);
                     node->convertToSetRegExpObjectLastIndex();
                     fixEdge<RegExpObjectUse>(node->child1());
                     speculateForBarrier(node->child2());
@@ -2849,6 +2862,8 @@ private:
         case CheckTierUpAtReturn:
         case CheckTierUpAndOSREnter:
         case AssertInBounds:
+        case CheckButterfly:
+        case GetValidatedButterfly:
         case CheckInBounds:
         case CheckInBoundsInt52:
         case ConstantStoragePointer:
@@ -3120,6 +3135,7 @@ private:
             break;
         }
 
+        case AsyncIteratorNext:
         case EnqueueAsyncGeneratorDriver: {
             fixEdge<KnownCellUse>(node->child1());
             fixEdge<KnownCellUse>(node->child2());
@@ -3204,6 +3220,12 @@ private:
         case MapIterationEntryKey:
         case MapIterationEntryValue:
             fixEdge<CellUse>(node->child1());
+            break;
+
+        case MapIteratorStep:
+            m_graph.m_tupleData.at(node->tupleOffset()).resultFlags = NodeResultJS;
+            m_graph.m_tupleData.at(node->tupleOffset() + 1).resultFlags = NodeResultJS;
+            m_graph.m_tupleData.at(node->tupleOffset() + 2).resultFlags = NodeResultBoolean;
             break;
 
         case MapIteratorNext:
@@ -3850,6 +3872,7 @@ private:
         case DirectTailCallInlinedCaller:
         case Construct:
         case DirectConstruct:
+        case AccessSharedElements:
         case CallVarargs:
         case CallDirectEval:
         case TailCallVarargsInlinedCaller:
@@ -3887,12 +3910,25 @@ private:
         case TailCallVarargs:
         case Throw:
         case CountExecution:
+        case BeginWrite:
+        case EndWrite:
+        case PublicationFence:
+        case ReleaseHolds:
+        case BeginStrip:
+        case StripGoesOn:
         case SuperSamplerBegin:
         case SuperSamplerEnd:
         case ForceOSRExit:
         case CheckBadValue:
         case CheckNotEmpty:
         case AssertNotEmpty:
+        case ClaimGenerator:
+        case ReleaseGenerator:
+        case BeginHold:
+        case EndHold:
+        case GetAsyncContextOfThread:
+        case GetThreadLocal:
+        case PutThreadLocal:
         case CheckTraps:
         case Unreachable:
         case ExtractOSREntryLocal:
@@ -3909,6 +3945,7 @@ private:
         case PutByValWithThis:
         case CompareEqPtr:
         case GetGlobalThis:
+        case SelectValue:
         case ExtractValueFromWeakMapGet:
         case CPUIntrinsic:
         case FilterCallLinkStatus:
@@ -3916,6 +3953,9 @@ private:
         case FilterPutByStatus:
         case FilterInByStatus:
         case FilterDeleteByStatus:
+        case RetestStructure:
+        case ExpectAccess:
+        case CheckReload:
         case FilterCheckPrivateBrandStatus:
         case FilterSetPrivateBrandStatus:
         case InvalidationPoint:
@@ -4175,6 +4215,10 @@ private:
                 return;
             }
         }
+
+        // A restricted object keeps its type.
+        if (threadsEnabled() && !node->child1()->shouldSpeculateFunction())
+            return;
 
         if (node->child1()->shouldSpeculateFinalObject()) {
             fixEdge<FinalObjectUse>(node->child1());
@@ -4714,11 +4758,20 @@ private:
             return;
 
         Node* lastIndexProperty = m_insertionSet.insertNode(
-            m_indexInBlock, SpecNone, GetRegExpObjectLastIndex, node->origin,
+            m_indexInBlock, SpecNone, GetRegExpObjectLastIndex, node->origin, OpInfo(m_graph.usesThreads()),
             Edge(regExp, RegExpObjectUse));
         m_insertionSet.insertNode(
             m_indexInBlock, SpecNone, Check, node->origin,
             Edge(lastIndexProperty, NumberUse));
+    }
+
+    // Thread.restrict() leaves its type as it is.
+    void checkRegExpIsNotRestricted(Node* node)
+    {
+        if (!m_graph.usesThreads())
+            return;
+        Structure* structure = m_graph.globalObjectFor(node->origin.semantic)->regExpStructure();
+        m_insertionSet.insertNode(m_indexInBlock, SpecNone, CheckStructure, node->origin, OpInfo(m_graph.addStructureSet(structure)), Edge(node->child1().node(), CellUse));
     }
 
     Node* checkArray(ArrayMode arrayMode, const NodeOrigin& origin, Node* array, Node* index, bool (*storageCheck)(const ArrayMode&) = canCSEStorage)
@@ -4749,7 +4802,7 @@ private:
                 if (!structures.isEmpty()) {
                     m_insertionSet.insertNode(
                         m_indexInBlock, SpecNone, CheckStructure, origin,
-                        OpInfo(m_graph.addStructureSet(structures)), Edge(array, CellUse));
+                        OpInfo(m_graph.addStructureSet(structures)), Edge(array, CellUse))->mergeFlags(index && arrayMode.isSomeTypedArrayView() ? NodeNeedsNoRetest : SharedHeap::flagsOfTestForElements());
                 } else {
                     m_insertionSet.insertNode(
                         m_indexInBlock, SpecNone, CheckArray, origin,
@@ -4838,6 +4891,10 @@ private:
                 break;
             }
         }
+
+        // No hole has been seen. With threads it would take an invalidation point to allow for one.
+        if (m_graph.usesThreads() && saneChainSpeculation == Array::InBoundsSaneChain && !m_graph.hasExitSite(node, LoadFromHole)) [[unlikely]]
+            return;
 
         if (saneChainSpeculation)
             setSaneChainIfPossible(node, *saneChainSpeculation);
@@ -4935,7 +4992,7 @@ private:
 
         // NonArray IndexingMode includes various subtle array-like objects, including DirectArguments, String, etc.
         // We do not support them in Multi-ByVal ops.
-        if (~supportedArrays & arrayModes)
+        if (~supportedArrays & arrayModes || !threadsAllowMultiAccess(node, arrayModes))
             return { };
 
         // Unify CoW ArrayModes into non-CoW ones.
@@ -4974,7 +5031,14 @@ private:
         return std::tuple { arrayModes, flags };
     }
 
-    NODELETE static std::optional<ArrayModes> refineArrayModesForMultiPutByVal(Node*, ArrayModes arrayModes)
+    bool threadsAllowMultiAccess(Node* node, ArrayModes arrayModes)
+    {
+        if (!m_graph.usesThreads() || !(arrayModes & ~ALL_TYPED_ARRAY_MODES))
+            return true;
+        return m_graph.m_plan.isFTL() && !m_graph.hasExitSite(node, LoadFromHole) && !m_graph.hasExitSite(node, NegativeIndex);
+    }
+
+    std::optional<ArrayModes> refineArrayModesForMultiPutByVal(Node* node, ArrayModes arrayModes)
     {
         constexpr ArrayModes supportedArrays = 0
             | asArrayModesIgnoringTypedArrays(ArrayWithInt32)
@@ -5002,7 +5066,7 @@ private:
 
         // NonArray IndexingMode includes various subtle array-like objects, including DirectArguments, String, etc.
         // We do not support them in Multi-ByVal ops.
-        if (~supportedArrays & arrayModes)
+        if (~supportedArrays & arrayModes || !threadsAllowMultiAccess(node, arrayModes))
             return std::nullopt;
 
         unsigned count = std::popcount(arrayModes);
@@ -5109,6 +5173,10 @@ private:
         // we do an expensive compile.
 
         if (m_graph.hasExitSite(m_currentNode->origin.semantic, BadType))
+            return;
+
+        // The check would go in front of the step.
+        if (value->op() == ExtractFromTuple && value->child1()->op() == MapIteratorStep && !m_currentNode->origin.exitOK) [[unlikely]]
             return;
 
         if (value->shouldSpeculateInt32()) {
@@ -5601,6 +5669,9 @@ private:
         switch (node->arrayMode().type()) {
         case Array::Double:
         case Array::Int32: {
+            // Another thread may have converted the array since it was tested.
+            if (m_graph.usesThreads())
+                break;
             Node* searchElementNode = searchElement.node();
 
             if (searchElement->shouldSpeculateCell()) {
@@ -6111,7 +6182,10 @@ private:
     
 bool performFixup(Graph& graph)
 {
-    return runPhase<FixupPhase>(graph);
+    bool changed = runPhase<FixupPhase>(graph);
+    if (graph.usesThreads()) [[unlikely]]
+        changed |= performSharedElementsLowering(graph);
+    return changed;
 }
 
 } // namespace JSC::DFG

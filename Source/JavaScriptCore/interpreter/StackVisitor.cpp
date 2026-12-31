@@ -542,7 +542,7 @@ void StackVisitor::readInlinedFrame(CallFrame* callFrame, CodeOrigin* codeOrigin
             m_frame.m_argumentCountIncludingThis = callFrame->r(inlineCallFrame->argumentCountRegister).unboxedInt32();
         else
             m_frame.m_argumentCountIncludingThis = inlineCallFrame->argumentCountIncludingThis;
-        m_frame.m_codeBlock = inlineCallFrame->baselineCodeBlock.get();
+        m_frame.m_codeBlock = baselineCodeBlockForInlineCallFrame(inlineCallFrame);
         m_frame.m_bytecodeIndex = codeOrigin->bytecodeIndex();
 
         JSFunction* callee = inlineCallFrame->calleeForCallFrame(callFrame);
@@ -650,7 +650,7 @@ const RegisterAtOffsetList* StackVisitor::Frame::calleeSaveRegistersForUnwinding
     }
 
     if (CodeBlock* codeBlock = this->codeBlock())
-        return codeBlock->jitCode()->calleeSaveRegisters();
+        return codeBlock->borrowJITCode()->calleeSaveRegisters();
 
     return nullptr;
 }

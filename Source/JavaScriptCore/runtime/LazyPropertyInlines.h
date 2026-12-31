@@ -56,9 +56,7 @@ void LazyProperty<OwnerType, ElementType>::initLater(const Func&)
 template<typename OwnerType, typename ElementType>
 void LazyProperty<OwnerType, ElementType>::setMayBeNull(VM& vm, const OwnerType* owner, ElementType* value)
 {
-    m_pointer = std::bit_cast<uintptr_t>(value);
-    RELEASE_ASSERT(!(m_pointer & lazyTag));
-    vm.writeBarrier(owner, value);
+    setLazyProperty(vm, owner, m_pointer, value);
 }
 
 template<typename OwnerType, typename ElementType>
@@ -94,17 +92,9 @@ void LazyProperty<OwnerType, ElementType>::dump(PrintStream& out) const
 
 template<typename OwnerType, typename ElementType>
 template<typename Func>
-ElementType* LazyProperty<OwnerType, ElementType>::callFunc(const Initializer& initializer)
+void LazyProperty<OwnerType, ElementType>::callFunc(const void* initializer)
 {
-    if (initializer.property.m_pointer & initializingTag)
-        return nullptr;
-
-    DeferTerminationForAWhile deferTerminationForAWhile { initializer.vm };
-    initializer.property.m_pointer |= initializingTag;
-    callStatelessLambda<void, Func>(initializer);
-    RELEASE_ASSERT(!(initializer.property.m_pointer & lazyTag));
-    RELEASE_ASSERT(!(initializer.property.m_pointer & initializingTag));
-    return std::bit_cast<ElementType*>(initializer.property.m_pointer);
+    callStatelessLambda<void, Func>(*static_cast<const Initializer*>(initializer));
 }
 
 } // namespace JSC

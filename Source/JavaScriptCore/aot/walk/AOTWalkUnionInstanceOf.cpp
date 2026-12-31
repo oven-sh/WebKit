@@ -920,7 +920,8 @@ static bool buildInstanceOfClassOfProgram(Walker& walker, const BodyValue& test,
     }
 
     auto verifyAgainstChainWalk = [&](bool shapeBasedResult) {
-        if (!walker.checksProofs() || !prototypeObjectIsInTable || walker.isUnreachable())
+        // Behind the guard another thread may have changed the constructor or the chain.
+        if (!walker.checksProofs() || walker.accessesSharedState() || !prototypeObjectIsInTable || walker.isUnreachable())
             return;
         WalkState believed = walker.state();
         Draft read(Opcode::GetClassPrototype, origin);

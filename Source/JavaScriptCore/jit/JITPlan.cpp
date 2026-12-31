@@ -35,6 +35,8 @@
 #include "JITWorklist.h"
 #include "JSCellInlines.h"
 #include "ProfilerSupport.h"
+#include "ThreadsEnabled.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include <wtf/CompilationThread.h>
 #include <wtf/StringPrintStream.h>
@@ -56,6 +58,10 @@ JITPlan::JITPlan(JITCompilationMode mode, CodeBlock* codeBlock)
     , m_signpostMessage(signpostMessage())
 {
     ASSERT(!isCompilationThread());
+    if (threadsEnabled()) [[unlikely]] {
+        RELEASE_ASSERT(threadsUseJIT() && codeBlock->isRunBy(*m_vm));
+        m_vm->prepareForJITWithThreads();
+    }
     // Every plan is created on the mutator; the block it will read on a compiler thread is completed here at the latest.
     codeBlock->baselineAlternative()->prepareLazyStateForConcurrentCompilation();
     m_vm->changeNumberOfActiveJITPlans(1);
@@ -121,7 +127,7 @@ JITCompilationKey JITPlan::key()
         codeBlock = m_codeBlock->unlinkedCodeBlock();
     else
         codeBlock = m_codeBlock->baselineAlternative();
-    return JITCompilationKey(codeBlock, m_mode);
+    return JITCompilationKey(*m_vm, codeBlock, m_mode);
 }
 
 bool JITPlan::isKnownToBeLiveAfterGC()
@@ -276,6 +282,7 @@ void JITPlan::compileInThread(JITWorkerSlot* workerSlot)
     }
 
     CompilationScope compilationScope;
+    VMGroup::CompilationForScope compilationForScope { *m_vm };
 
 #if ENABLE(DFG_JIT)
     if (DFG::logCompilationChanges(m_mode) || Options::logPhaseTimes()) [[unlikely]]

@@ -17,6 +17,10 @@ namespace JSC { namespace AOT {
 
 class LinkedFunctions;
 
+namespace Typed {
+class CallingConventions;
+}
+
 struct ObfuscatedSites {
     Vector<Wire::ObfuscatedSiteRecord> records;
     Vector<uint8_t> names;

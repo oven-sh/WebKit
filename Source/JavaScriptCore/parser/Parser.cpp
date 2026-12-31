@@ -115,7 +115,7 @@ void Parser<LexerType>::logError(bool)
 }
 
 template <typename LexerType> template <typename... Args>
-void Parser<LexerType>::logError(bool shouldPrintToken, Args&&... args)
+void Parser<LexerType>::logErrorOutOfLine(bool shouldPrintToken, Args... args)
 {
     if (hasError())
         return;
@@ -124,7 +124,7 @@ void Parser<LexerType>::logError(bool shouldPrintToken, Args&&... args)
         printUnexpectedTokenText(stream);
         stream.print(". ");
     }
-    stream.print(std::forward<Args>(args)..., ".");
+    stream.print(args..., ".");
     setErrorMessage(stream.toStringWithLatin1Fallback());
 }
 

@@ -153,6 +153,10 @@ public:
     MacroAssemblerCodeRef<JITStubRoutinePtrTag> getStatelessCode(StatelessCacheKey) const;
     void setStatelessCode(StatelessCacheKey, MacroAssemblerCodeRef<JITStubRoutinePtrTag>);
 
+    // By InlineCacheCompiler::shapeOfHandlerWithThreads(). Every thread uses the set of the root VM for these.
+    MacroAssemblerCodeRef<JITStubRoutinePtrTag> getCodeWithThreads(uint64_t shape);
+    void addCodeWithThreads(uint64_t shape, MacroAssemblerCodeRef<JITStubRoutinePtrTag>);
+
     MacroAssemblerCodeRef<JITStubRoutinePtrTag> getDOMJITCode(DOMJITCacheKey) const;
     void setDOMJITCode(DOMJITCacheKey, MacroAssemblerCodeRef<JITStubRoutinePtrTag>);
 
@@ -162,6 +166,8 @@ public:
 private:
     HashSet<Hash::Key, Hash, Hash::KeyTraits> m_stubs;
     HashMap<StatelessCacheKey, MacroAssemblerCodeRef<JITStubRoutinePtrTag>> m_statelessCodes;
+    Lock m_lockOfCodesWithThreads;
+    HashMap<uint64_t, MacroAssemblerCodeRef<JITStubRoutinePtrTag>> m_codesWithThreads WTF_GUARDED_BY_LOCK(m_lockOfCodesWithThreads);
     HashMap<DOMJITCacheKey, MacroAssemblerCodeRef<JITStubRoutinePtrTag>> m_domJITCodes;
     std::array<RefPtr<InlineCacheHandler>, numberOfAccessTypes> m_slowPathHandlers { };
 };

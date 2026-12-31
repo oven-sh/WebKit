@@ -217,6 +217,8 @@ private:
     void cacheTrapForStructure(JSObject* handler, HandlerTrap);
 #endif
     NODELETE void clearHandlerTrapsOffsetsCache();
+    JSObject* getHandlerTrapWithThreads(JSGlobalObject*, JSObject* handler, CallData&, const Identifier&, HandlerTrap);
+    void tryCacheAbsenceOfTrap(VM&, Structure* handlerStructure, const Identifier&, HandlerTrap);
 
     static bool getOwnPropertySlot(JSObject*, JSGlobalObject*, PropertyName, PropertySlot&);
     static bool getOwnPropertySlotByIndex(JSObject*, JSGlobalObject*, unsigned propertyName, PropertySlot&);
@@ -259,8 +261,7 @@ ALWAYS_INLINE bool ProxyObject::isHandlerTrapsCacheValid(JSObject* handler)
 {
     if (handler->structureID() != m_handlerStructureID.value())
         return false;
-    ASSERT(handler->structure()->hasMonoProto());
-    return asObject(handler->getPrototypeDirect())->structureID() == m_handlerPrototypeStructureID.value();
+    return asObject(m_handlerStructureID.value().decode()->storedPrototype())->structureID() == m_handlerPrototypeStructureID.value();
 }
 
 template<typename... Traps>
@@ -299,5 +300,35 @@ inline bool ProxyObject::forwardsOwnPropertyDefinitionToTarget()
 #endif
     return isKnownToHaveNoHandlerTraps(HandlerTrap::GetOwnPropertyDescriptor, HandlerTrap::DefineProperty);
 }
+
+JSObject* objectBehindProxies(JSObject*);
+
+// For a locker around several internal methods of an object. Other threads still get in between them wherever that lock is let go:
+// for a trap or other JavaScript, a stop or a back-off.
+ALWAYS_INLINE JSObject* targetToLock(JSObject* object)
+{
+    if (threadsEnabled() && object->isProxy()) [[unlikely]]
+        return objectBehindProxies(object);
+    return object;
+}
+
+// A SharedCellLocker for a read of each property. It is exclusive if the read may create some, which would let go of a shared lock.
+class AllPropertiesLocker : public ThreadLocker {
+public:
+    ALWAYS_INLINE explicit AllPropertiesLocker(const JSCell* cell)
+    {
+        if (threadsEnabled()) [[unlikely]] {
+            if (!cell)
+                return;
+            if (TypeInfo::hasStaticPropertyTable(cell->inlineTypeFlags()) && hasPropertyToCreate(asObject(const_cast<JSCell*>(cell))))
+                lockCellWith<ThreadLocks::lockCellUnlessHeld>(cell);
+            else
+                lockCellWith<ThreadLocks::lockCellSharedUnlessHeld>(cell);
+        }
+    }
+
+private:
+    JSC_THREADS_CALL static bool hasPropertyToCreate(JSObject*);
+};
 
 } // namespace JSC

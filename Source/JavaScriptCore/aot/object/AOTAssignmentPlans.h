@@ -428,8 +428,11 @@ void describeMovesForStub(MappedCopy&);
 bool clearFieldsMovedInVain(const MappedCopy&, const MappedCopy::Move* end, JSCell* target);
 bool tryCopyFollowingPlanWithoutFrame(Instance&, JSCell* target, EncodedJSValue source, uint32_t excludedRunNumberPlusOne);
 bool tryAssignFollowingPlanWithoutFrame(Instance&, JSCell* target, EncodedJSValue source);
+// The caller has locked the source, and no other thread can look at the target.
+bool tryAssignFollowingPlanUnderLocks(Instance&, JSCell* target, EncodedJSValue source);
 bool tryDefinePropertiesOf(VM&, Object& target, JSObject* source, std::span<UniquedStringImpl* const> excludedNames);
 bool tryAssignPropertiesOf(VM&, Object& target, JSObject* source);
+bool tryAssignPropertiesToOpenObject(VM&, Object& target, JSObject* source);
 bool tryDefineFieldsLeavingElementsOut(VM&, Object& target, Object& source);
 bool tryAssignFieldsLeavingElementsOut(VM&, Object& target, Object& source);
 bool tryAssignOrdinaryObjectAsBefore(VM&, State&, Object& target, JSObject* source);

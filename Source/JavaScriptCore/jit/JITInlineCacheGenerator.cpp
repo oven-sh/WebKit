@@ -33,12 +33,14 @@
 #include "CacheableIdentifierInlines.h"
 #include "CodeBlock.h"
 #include "DFGJITCompiler.h"
+#include "ElementAssembler.h"
 #include "ICStats.h"
 #include "InlineAccess.h"
 #include "JITInlines.h"
 #include "LinkBuffer.h"
 #include "MacroAssemblerPrinter.h"
 #include "PropertyInlineCache.h"
+#include "ThreadsAccessAssembler.h"
 
 namespace JSC {
 
@@ -131,6 +133,8 @@ void JITByIdGenerator::generateFastCommon(CCallHelpers& jit, size_t inlineICSize
 void JITByIdGenerator::emitDataICSlowPath(CCallHelpers& jit, GPRReg propertyCacheGPR)
 {
     ASSERT(!m_dataICHandlerCases.empty());
+    if (m_linkFailuresOfWrite) [[unlikely]]
+        m_linkFailuresOfWrite->run();
     m_dataICHandlerCases.link(&jit);
     emitDataICHandlerDispatch(jit, propertyCacheGPR);
     jit.jump(m_done);
@@ -142,15 +146,62 @@ JITGetByIdGenerator::JITGetByIdGenerator(
     : JITByIdGenerator(codeBlock, propertyCache, jitType, codeOrigin, accessType, base, value)
     , m_isLengthAccess(codeBlock && propertyName.uid() == Identifiers::lengthAtom().impl())
     , m_cacheType(cacheType)
+    , m_uid(propertyName.uid())
 {
     RELEASE_ASSERT(base != InvalidGPRReg);
     WTF::visit([&](auto* propertyCache) {
         setUpPropertyInlineCache(*propertyCache, codeBlock, accessType, cacheType, codeOrigin, callSite, usedRegisters, propertyName, base, value, propertyCacheGPR);
+        propertyCache->canBeMegamorphic |= cacheType == CacheType::MegamorphicWithThreads;
     }, propertyCache);
 }
 
-static void generateGetByIdInlineAccessBaselineDataIC(CCallHelpers& jit, GPRReg propertyCacheGPR, GPRReg baseGPR, GPRReg scratch1GPR, GPRReg resultGPR, CacheType cacheType, CCallHelpers::JumpList& outSlowCases)
+// Like a handler, this may change any temporary register, and keeps the operands if it fails.
+static void generateGetByIdInlineAccessWithThreads(CCallHelpers& jit, GPRReg propertyCacheGPR, GPRReg baseGPR, GPRReg resultGPR, CacheType cacheType, UniquedStringImpl* uid, CCallHelpers::JumpList& outSlowCases)
 {
+    using Address = CCallHelpers::Address;
+    RegisterSet taken { propertyCacheGPR, baseGPR, resultGPR, BaselineJITRegisters::GetByIdWithThis::thisGPR };
+    auto takeRegister = [&] {
+        GPRReg gpr = CCallHelpers::selectScratchGPR(taken);
+        taken.add(gpr, IgnoreVectors);
+        return gpr;
+    };
+    GPRReg structureIDGPR = takeRegister();
+    GPRReg scratchGPR = takeRegister();
+    GPRReg valueGPR = resultGPR == baseGPR ? takeRegister() : resultGPR;
+
+    if (cacheType == CacheType::MegamorphicWithThreads) {
+        RELEASE_ASSERT(baseGPR == MegamorphicLoad::baseGPR && propertyCacheGPR == GPRInfo::argumentGPR1);
+        MegamorphicLoad::emitCall(jit, uid);
+        outSlowCases.append(jit.branchIfEmpty(MegamorphicLoad::resultGPR));
+        jit.move(MegamorphicLoad::resultGPR, resultGPR);
+        return;
+    }
+    if (cacheType == CacheType::ArrayLength) {
+        outSlowCases.append(jit.branchTest8(CCallHelpers::Zero, Address(baseGPR, JSCell::indexingTypeAndMiscOffset()), CCallHelpers::TrustedImm32(IsArray)));
+        outSlowCases.append(ElementAssembler::loadLength(jit, baseGPR, valueGPR, scratchGPR));
+        jit.boxInt32(valueGPR, resultGPR);
+        return;
+    }
+
+    jit.load32(Address(baseGPR, JSCell::structureIDOffset()), structureIDGPR);
+    outSlowCases.append(jit.branch32(CCallHelpers::NotEqual, structureIDGPR, Address(propertyCacheGPR, PropertyInlineCache::offsetOfInlineAccessBaseStructureID())));
+    GPRReg holderGPR = baseGPR;
+    if (cacheType == CacheType::GetByIdPrototype) {
+        holderGPR = takeRegister();
+        jit.loadPtr(Address(propertyCacheGPR, PropertyInlineCache::offsetOfInlineHolder()), scratchGPR);
+        Ordering::makeDependent32(jit, scratchGPR, structureIDGPR);
+        outSlowCases.append(ThreadsAccess::checkPrototype(jit, Address(scratchGPR), holderGPR, structureIDGPR));
+    }
+    jit.load32SignedExtendTo64(Address(propertyCacheGPR, PropertyInlineCache::offsetOfByIdSelfEncodedOffset()), scratchGPR);
+    outSlowCases.append(ThreadsAccess::loadPropertyWithEncodedOffset(jit, holderGPR, structureIDGPR, scratchGPR, valueGPR));
+    jit.move(valueGPR, resultGPR);
+}
+
+static void generateGetByIdInlineAccessBaselineDataIC(CCallHelpers& jit, GPRReg propertyCacheGPR, GPRReg baseGPR, GPRReg scratch1GPR, GPRReg resultGPR, CacheType cacheType, CCallHelpers::JumpList& outSlowCases, UniquedStringImpl* uid = nullptr)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return generateGetByIdInlineAccessWithThreads(jit, propertyCacheGPR, baseGPR, resultGPR, cacheType, uid, outSlowCases);
+
     switch (cacheType) {
     case CacheType::GetByIdSelf: {
         jit.load32(CCallHelpers::Address(baseGPR, JSCell::structureIDOffset()), scratch1GPR);
@@ -199,7 +250,7 @@ void JITGetByIdGenerator::generateDataICFastPath(CCallHelpers& jit)
     using BaselineJITRegisters::GetById::propertyCacheGPR;
     using BaselineJITRegisters::GetById::scratch1GPR;
 
-    generateGetByIdInlineAccessBaselineDataIC(jit, propertyCacheGPR, baseGPR, scratch1GPR, resultGPR, m_cacheType, m_dataICHandlerCases);
+    generateGetByIdInlineAccessBaselineDataIC(jit, propertyCacheGPR, baseGPR, scratch1GPR, resultGPR, m_cacheType, m_dataICHandlerCases, m_uid);
 
     m_done = jit.label();
 }
@@ -274,6 +325,22 @@ void JITPutByIdGenerator::generateDataICFastPath(CCallHelpers& jit)
     using BaselineJITRegisters::PutById::scratch1GPR;
 
     m_start = jit.label();
+    if (threadsEnabled()) [[unlikely]] {
+        namespace Registers = BaselineJITRegisters::PutById;
+        CCallHelpers::Address structureID(Registers::propertyCacheGPR, PropertyInlineCache::offsetOfInlineAccessBaseStructureID());
+        jit.load32(CCallHelpers::Address(Registers::baseGPR, JSCell::structureIDOffset()), Registers::scratch1GPR);
+        m_dataICHandlerCases.append(jit.branch32(CCallHelpers::NotEqual, Registers::scratch1GPR, structureID));
+        auto write = Box<ThreadsAccess::Write>::create(jit, Registers::baseGPR, structureID, GPRInfo::handlerGPR, Registers::scratch1GPR);
+        jit.load32SignedExtendTo64(CCallHelpers::Address(Registers::propertyCacheGPR, PropertyInlineCache::offsetOfByIdSelfEncodedOffset()), Registers::scratch1GPR);
+        jit.storePropertyWithEncodedOffset(Registers::valueGPR, Registers::baseGPR, Registers::scratch1GPR, Registers::scratch2GPR);
+        write->end();
+        m_linkFailuresOfWrite = createSharedTask<void()>([write] {
+            write->linkFailures();
+        });
+        m_done = jit.label();
+        return;
+    }
+
     // The second scratch can be the same to baseGPR. In Baseline JIT, we clobber the baseGPR to save registers.
     generatePutByIdInlineAccessBaselineDataIC(jit, propertyCacheGPR, baseGPR, valueGPR, scratch1GPR, baseGPR, m_dataICHandlerCases);
     m_done = jit.label();

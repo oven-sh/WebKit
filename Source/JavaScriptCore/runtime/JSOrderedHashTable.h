@@ -29,6 +29,7 @@
 
 namespace JSC {
 
+// With useJSThreads, the lock of this object guards its storage, and the obsolete ones that iterators still point to.
 template<typename Traits>
 class JSOrderedHashTable : public JSNonFinalObject {
     using Base = JSNonFinalObject;
@@ -57,12 +58,15 @@ public:
     static ptrdiff_t offsetOfDeletedPrefix() { return OBJECT_OFFSETOF(JSOrderedHashTable, m_deletedPrefix); }
 #endif
 
+    void copyWithThreads(JSGlobalObject*, HashTable* base);
     void finishCreation(VM& vm) { Base::finishCreation(vm); }
     void finishCreation(JSGlobalObject* globalObject, VM& vm, HashTable* base)
     {
         auto scope = DECLARE_THROW_SCOPE(vm);
         Base::finishCreation(vm);
 
+        if (threadsEnabled()) [[unlikely]]
+            RELEASE_AND_RETURN(scope, copyWithThreads(globalObject, base));
         if (base->m_storage) {
 #if ENABLE(AOT)
             if (Helper::isCompact(*base->m_storage.get())) [[unlikely]] {
@@ -87,12 +91,23 @@ public:
     ALWAYS_INLINE JSValue* getKeySlot(JSGlobalObject* globalObject, JSValue key, uint32_t hash)
     {
         if (m_storage)
-            return Helper::find(globalObject, storageRef(), key, hash).entryKeySlot;
+            return threadsEnabled() ? findKeySlotWithThreads(globalObject, key, hash) : Helper::find(globalObject, storageRef(), key, hash).entryKeySlot;
         return nullptr;
     }
 
+    // Empty if the key is not there. Otherwise, in a map, its value.
+    JS_EXPORT_PRIVATE JSValue findWithThreads(JSGlobalObject*, JSValue key);
+    // Only for an ordinary storage. The entry can be deleted at any time.
+    JSValue* findKeySlotWithThreads(JSGlobalObject*, JSValue normalizedKey, uint32_t hash);
+    JS_EXPORT_PRIVATE void addWithThreads(JSGlobalObject*, JSValue key, JSValue value);
+    JS_EXPORT_PRIVATE bool removeWithThreads(JSGlobalObject*, JSValue key);
+    JS_EXPORT_PRIVATE void clearWithThreads(JSGlobalObject*);
+    JS_EXPORT_PRIVATE JSValue findOrAddWithThreads(JSGlobalObject*, JSValue key, JSValue value);
+
     ALWAYS_INLINE bool has(JSGlobalObject* globalObject, JSValue key)
     {
+        if (threadsEnabled()) [[unlikely]]
+            return !!findWithThreads(globalObject, key);
         if (m_storage) {
 #if ENABLE(AOT)
             if (Helper::isCompact(*m_storage.get())) [[unlikely]]
@@ -105,6 +120,12 @@ public:
     }
 
     ALWAYS_INLINE void add(JSGlobalObject* globalObject, JSValue key, JSValue value = { })
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return addWithThreads(globalObject, key, value);
+        addWithoutLocking(globalObject, key, value);
+    }
+    ALWAYS_INLINE void addWithoutLocking(JSGlobalObject* globalObject, JSValue key, JSValue value)
     {
         VM& vm = getVM(globalObject);
         auto scope = DECLARE_THROW_SCOPE(vm);
@@ -128,6 +149,8 @@ public:
     }
     ALWAYS_INLINE void addNormalized(JSGlobalObject* globalObject, JSValue key, JSValue value, uint32_t hash)
     {
+        if (threadsEnabled()) [[unlikely]]
+            return addWithThreads(globalObject, key, value);
         VM& vm = getVM(globalObject);
         auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -138,6 +161,12 @@ public:
     }
 
     ALWAYS_INLINE bool remove(JSGlobalObject* globalObject, JSValue key)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return removeWithThreads(globalObject, key);
+        return removeWithoutLocking(globalObject, key);
+    }
+    ALWAYS_INLINE bool removeWithoutLocking(JSGlobalObject* globalObject, JSValue key)
     {
         if (m_storage) {
 #if ENABLE(AOT)
@@ -150,6 +179,8 @@ public:
     }
     ALWAYS_INLINE bool removeNormalized(JSGlobalObject* globalObject, JSValue key, uint32_t hash)
     {
+        if (threadsEnabled()) [[unlikely]]
+            return removeWithThreads(globalObject, key);
         if (m_storage)
             return Helper::removeNormalized(globalObject, this, storageRef(), key, hash);
         return false;
@@ -157,6 +188,7 @@ public:
 
     ALWAYS_INLINE uint32_t size()
     {
+        SharedCellLocker threadLocker { this };
         if (m_storage) {
 #if ENABLE(AOT)
             if (Helper::isCompact(*m_storage.get())) [[unlikely]]
@@ -169,6 +201,12 @@ public:
 
     ALWAYS_INLINE void clear(JSGlobalObject* globalObject)
     {
+        if (threadsEnabled()) [[unlikely]]
+            return clearWithThreads(globalObject);
+        clearWithoutLocking(globalObject);
+    }
+    ALWAYS_INLINE void clearWithoutLocking(JSGlobalObject* globalObject)
+    {
         if (m_storage) {
 #if ENABLE(AOT)
             if (Helper::isCompact(*m_storage.get())) [[unlikely]] {
@@ -180,6 +218,8 @@ public:
         }
     }
 
+protected:
+    // If other threads can reach the table, this has to be called inside stepOnSharedTable(), which locks and fences.
     ALWAYS_INLINE void materializeIfNeeded(JSGlobalObject* globalObject)
     {
         VM& vm = getVM(globalObject);
@@ -199,15 +239,11 @@ public:
 #endif
         Storage* storage = Helper::tryCreate(globalObject);
         RETURN_IF_EXCEPTION(scope, void());
+        publicationFence();
         m_storage.set(vm, this, storage);
     }
 
-    ALWAYS_INLINE JSCell* tryGetStorage(JSGlobalObject* globalObject)
-    {
-        materializeIfNeeded(globalObject);
-        return m_storage.get();
-    }
-
+public:
     ALWAYS_INLINE JSCell* storage()
     {
         return m_storage.get();
@@ -220,9 +256,18 @@ public:
         return vm.orderedHashTableSentinel();
     }
 
+    // One step of an iteration, from a storage that this table has or has had.
+    template<typename StorageType>
+    ALWAYS_INLINE auto transitAndNext(VM& vm, StorageType& storage, typename Helper::Entry from)
+    {
+        SharedCellLocker threadLocker { this };
+        return Helper::transitAndNext(vm, storage, from);
+    }
+
     ALWAYS_INLINE Storage& storageRef()
     {
         ASSERT(m_storage && !hasCompactStorage());
+        ASSERT(!threadsEnabled() || ThreadLocks::holds(ThreadLocks::wordOf(this)));
         return *uncheckedDowncast<Storage>(m_storage.get());
     }
 
@@ -260,6 +305,10 @@ public:
     }
     ALWAYS_INLINE JSValue get(JSGlobalObject* globalObject, JSValue key)
     {
+        if (threadsEnabled()) [[unlikely]] {
+            JSValue result = findWithThreads(globalObject, key);
+            return result.isEmpty() ? jsUndefined() : result;
+        }
 #if ENABLE(AOT)
         if (hasCompactStorage()) [[unlikely]] {
             JSValue result = AOT::CompactStorage::find(globalObject, m_storage.get(), key);
@@ -284,11 +333,26 @@ public:
         return Helper::get(storageRef(), keyIndex + 1);
     }
 
-    template<typename GetValueFunctor>
+    template<bool functorRunsCode = true, typename GetValueFunctor>
     ALWAYS_INLINE JSValue getOrInsert(JSGlobalObject* globalObject, JSValue key, NOESCAPE const GetValueFunctor& getValueFunctor)
     {
         VM& vm = getVM(globalObject);
         auto scope = DECLARE_THROW_SCOPE(vm);
+
+        // Threads that find their keys do not take turns.
+        if (threadsEnabled()) [[unlikely]] {
+            JSValue value = findWithThreads(globalObject, key);
+            RETURN_IF_EXCEPTION(scope, { });
+            if (value)
+                return value;
+            value = getValueFunctor();
+            RETURN_IF_EXCEPTION(scope, { });
+            scope.release();
+            if (!functorRunsCode)
+                return findOrAddWithThreads(globalObject, key, value);
+            addWithThreads(globalObject, key, value);
+            return value;
+        }
 
         materializeIfNeeded(globalObject);
         RETURN_IF_EXCEPTION(scope, { });

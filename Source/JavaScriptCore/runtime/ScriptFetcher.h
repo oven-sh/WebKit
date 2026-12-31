@@ -25,11 +25,11 @@
 
 #pragma once
 
-#include <wtf/RefCounted.h>
+#include <wtf/ThreadSafeRefCounted.h>
 
 namespace JSC {
 
-class ScriptFetcher : public RefCounted<ScriptFetcher> {
+class ScriptFetcher : public ThreadSafeRefCounted<ScriptFetcher> {
 public:
     virtual ~ScriptFetcher() { }
 

@@ -304,7 +304,7 @@ static bool mayBeNamedByNumber(const Typed::Program& program, const Typed::Modul
     case ModuleKind::CommonJs:
         return true;
     case ModuleKind::Data:
-        return !module.typeAttribute && !std::ranges::contains(program.string(module.path), '?');
+        return !std::ranges::contains(program.string(module.path), '?');
     case ModuleKind::RuntimeSource:
     case ModuleKind::Runtime:
     case ModuleKind::External:
@@ -658,9 +658,12 @@ static ModuleData createRecordForModuleLists(const TableInputs& inputs, const An
         { module.kind == ModuleKind::SourceText && module.flags.contains(ModuleFlags::MayBeReevaluated), Flag::BodyMayRunAgain },
         { module.kind == ModuleKind::Data && module.flags.contains(ModuleFlags::IsFoundByName), Flag::IsDataFoundByName },
         { isEntered && entry.bodyFunction() && entryOfModuleBodyLeadsToStart(inputs, module.body), Flag::EvaluatesItself },
+        // require.cache lists a module by its status, also one that has nothing to run. With threads no start stores that.
+        { inputs.program.usesThreads && module.kind == ModuleKind::SourceText && module.flags.contains(ModuleFlags::IsListedInCache), Flag::NeedsEvaluation },
         { hasValue, Flag::HasValue },
         { isBundlerHelper, Flag::IsLibraryCodeWithFilePath },
         { module.kind == ModuleKind::SourceText && module.typeAttribute && !isOfLibrary, Flag::HasTypeInPath },
+        { module.kind == ModuleKind::Data && module.typeAttribute && equalSpans(program.string(module.typeAttribute), "napi"_span8), Flag::IsNativeAddon },
         { isOfLibrary, Flag::IsOfLibrary },
     };
     for (auto [holds, flag] : flags) {
@@ -676,7 +679,7 @@ static bool isAnsweredByCode(const TableInputs& inputs, const Numbers& numbers, 
     switch (inputs.program.at(request.target).kind) {
     case ModuleKind::SourceText:
     case ModuleKind::CommonJs:
-        return inputs.plan.moduleEvaluation().isCalledWhereRequired(request.target) && !numbers.hasRequireEdge(requester, request.target);
+        return (inputs.plan.moduleEvaluation().isCalledWhereRequired(request.target) || Typed::ModuleEvaluationPlan::hasStartInRunTime(inputs.program, request.target)) && !numbers.hasRequireEdge(requester, request.target);
     case ModuleKind::Data:
     case ModuleKind::RuntimeSource:
     case ModuleKind::Runtime:
@@ -716,6 +719,13 @@ Vector<WriterOfExportData> listWritersOfExports(const TableInputs& inputs)
     return writers;
 }
 
+static bool isStoredOnceForModuleLists(const Typed::Program& program, const Typed::Variable& variable)
+{
+    using enum Typed::ModuleFlags;
+    const Typed::Module& module = program.at(variable.module);
+    return variable.flags.contains(Typed::VariableFlags::IsImmutable) && module.kind == ModuleKind::SourceText && !module.flags.containsAny({ MayBeReevaluated, MayBeMocked, MayBeEvicted, IsLoadedByLoader });
+}
+
 template<typename Numbers>
 static void appendExportsToModuleLists(const TableInputs& inputs, const AnswersAboutModules& answers, ModuleID id, const Numbers& numbers, ModuleLists& lists)
 {
@@ -738,7 +748,10 @@ static void appendExportsToModuleLists(const TableInputs& inputs, const AnswersA
         case ModuleExportKind::Variable:
             entry.variable = numbers.slotOfVariable(moduleExport.variable);
             entry.isReplaceable = program.at(moduleExport.variable).flags.contains(Typed::VariableFlags::IsReplaceable);
-            entry.isDeferred = !entry.isReplaceable && program.at(moduleExport.variable).module == id && program.at(moduleExport.variable).flags.contains(Typed::VariableFlags::IsImmutable);
+            if (program.usesThreads)
+                entry.setIsStoredOnce(isStoredOnceForModuleLists(program, program.at(moduleExport.variable)));
+            else
+                entry.isDeferred = !entry.isReplaceable && program.at(moduleExport.variable).module == id && program.at(moduleExport.variable).flags.contains(Typed::VariableFlags::IsImmutable);
             break;
         case ModuleExportKind::Namespace:
             entry.module = moduleExport.module.index();

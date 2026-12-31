@@ -39,6 +39,7 @@
 #include "DFGPhase.h"
 #include "DFGPromotedHeapLocation.h"
 #include "DFGSSACalculator.h"
+#include "DFGSharedElements.h"
 #include "DFGValidate.h"
 #include "JSArrayIterator.h"
 #include "JSAsyncFromSyncIterator.h"
@@ -1155,6 +1156,7 @@ private:
                 goto escapeChildren;
             break;
 
+        case GetValidatedButterfly:
         case GetButterfly: {
             Node* base = node->child1().node();
             target = m_heap.onlyLocalAllocation(base);
@@ -1515,7 +1517,8 @@ private:
 
         case SetRegExpObjectLastIndex:
             target = m_heap.onlyLocalAllocation(node->child1().node());
-            if (target && target->isRegExpObjectAllocation()) {
+            // With threads it also makes an entry in OwnLastIndices.
+            if (target && target->isRegExpObjectAllocation() && !m_graph.usesThreads()) {
                 writes.add(
                     PromotedLocationDescriptor(RegExpObjectLastIndexPLoc),
                     LazyNode(node->child2().node()));
@@ -1533,6 +1536,14 @@ private:
                 m_heap.escape(node->child1().node());
             break;
         }
+
+        case AccessSharedElements:
+            // Only another thread can make this fail.
+            target = m_heap.onlyLocalAllocation(node->child1().node());
+            if (SharedElementAccess::of(node).kind != SharedElementAccess::Kind::Advance || !target || !target->isInternalFieldObjectAllocation() || m_heap.follow(node->child2().node()) || m_heap.follow(node->child3().node()))
+                goto escapeChildren;
+            writes.add(PromotedLocationDescriptor(InternalFieldObjectPLoc, static_cast<unsigned>(JSArrayIterator::Field::Index)), LazyNode(node->child3().node()));
+            break;
 
         case PutInternalField: {
             target = m_heap.onlyLocalAllocation(node->child1().node());
@@ -1570,6 +1581,8 @@ private:
         case FilterPutByStatus:
         case FilterInByStatus:
         case FilterDeleteByStatus:
+        case RetestStructure:
+        case ExpectAccess:
         case FilterCheckPrivateBrandStatus:
         case FilterSetPrivateBrandStatus:
             break;
@@ -3026,6 +3039,7 @@ escapeChildren:
                 RELEASE_ASSERT(isInlineOffset(firstOffset));
 
                 StorageAccessData* data = m_graph.m_storageAccessData.add();
+                data->initializes = true;
                 data->offset = firstOffset;
                 data->identifierNumber = identifierNumber;
 
@@ -3039,6 +3053,7 @@ escapeChildren:
             }
 
             MultiPutByOffsetData* data = m_graph.m_multiPutByOffsetData.add();
+            data->initializes = true;
             data->identifierNumber = identifierNumber;
 
             {
@@ -3167,6 +3182,8 @@ escapeChildren:
                 case FilterPutByStatus:
                 case FilterInByStatus:
                 case FilterDeleteByStatus:
+                case RetestStructure:
+                case ExpectAccess:
                 case FilterCheckPrivateBrandStatus:
                 case FilterSetPrivateBrandStatus:
                     if (node->child1()->isPhantomAllocation())

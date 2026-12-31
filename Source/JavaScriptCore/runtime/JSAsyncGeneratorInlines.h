@@ -79,7 +79,7 @@ ALWAYS_INLINE void JSAsyncGenerator::enqueue(VM& vm, JSValue value, int32_t mode
     }
 }
 
-ALWAYS_INLINE JSObject* JSAsyncGenerator::dequeue(VM& vm)
+ALWAYS_INLINE JSObject* JSAsyncGenerator::dequeueImpl(VM& vm)
 {
     ASSERT(!isQueueEmpty());
 
@@ -107,6 +107,28 @@ ALWAYS_INLINE JSObject* JSAsyncGenerator::dequeue(VM& vm)
     }
 
     return asObject(settlementTarget);
+}
+
+ALWAYS_INLINE JSObject* JSAsyncGenerator::dequeue(VM& vm)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return dequeueUnderLock(vm);
+    return dequeueImpl(vm);
+}
+
+ALWAYS_INLINE bool JSAsyncGenerator::tryBecomeIdleImpl(int32_t state)
+{
+    if (!isQueueEmpty())
+        return false;
+    setState(state);
+    return true;
+}
+
+ALWAYS_INLINE bool JSAsyncGenerator::tryBecomeIdle(int32_t state)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return tryBecomeIdleUnderLock(state);
+    return tryBecomeIdleImpl(state);
 }
 
 } // namespace JSC

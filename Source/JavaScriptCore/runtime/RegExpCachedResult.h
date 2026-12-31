@@ -76,6 +76,8 @@ public:
     MatchResult result() const { return m_result; }
 
 private:
+    friend class ThreadCarrier;
+
     void resolveSubstringInput(JSGlobalObject*, JSObject* owner);
     // False for LazyWithSubstringInput: m_lastInput is not the input until resolveSubstringInput() has run.
     bool hasLazyMatch() const { return m_state == State::Lazy && m_lastRegExp; }

@@ -344,6 +344,8 @@ public:
 
 private:
     void didContendForRefCount();
+    size_t sizeIfCanBecomeImmortal() const;
+    bool becomeImmortal();
     static std::atomic<size_t> s_numberOfThreadsThatCreatedVM;
 #endif
 
@@ -525,6 +527,8 @@ public:
     template<IsStringStorageCharacter CharacterType> std::span<const CharacterType> span() const LIFETIME_BOUND;
 
     size_t cost() const;
+    // For a caller that has a reference of its own, through which no other thread uses the string.
+    size_t costForHolder() const;
     size_t costDuringGC();
 
     NODELETE WTF_EXPORT_PRIVATE size_t sizeInBytes() const;
@@ -552,6 +556,9 @@ public:
     // For a string over characters that live as long as the process, while only its maker has it. From here on it is a
     // static string: it is never counted and never destroyed.
     void setIsImmortal() { m_state.exchangeOr(State { s_refCountFlagIsStaticString, 0 }.bits()); }
+    // For an atom or a symbol. Takes one from the budget. Fails if that is used up, and for a name that holds on to much
+    // memory or is being destroyed.
+    WTF_EXPORT_PRIVATE bool tryMakeImmortal(std::atomic<int>& budget);
     // Once two threads have called this, an atom or a registered symbol whose count they contend for may become immortal.
     WTF_EXPORT_PRIVATE static void didCreateVMOnThisThread();
     static bool haveSeveralThreadsCreatedVM() { return s_numberOfThreadsThatCreatedVM.load(std::memory_order_relaxed) > 1; }
@@ -1351,6 +1358,22 @@ inline size_t StringImpl::cost() const
     if (!currentState.is8Bit())
         result <<= 1;
     return result;
+}
+
+ALWAYS_INLINE size_t StringImpl::costForHolder() const
+{
+    auto currentState = state<MemoryOrder::Acquire>();
+    if (currentState.bufferOwnership() == BufferSubstring)
+        return substringBuffer()->cost();
+    if (currentState.didReportCost())
+        return 0;
+
+    // As in derefSlowCase(): no other thread can come to write the state of such a string.
+    if (currentState.hasOneRef() && !(currentState.hashAndFlags & s_hashMaskStringKind)) [[likely]]
+        m_state.store<MemoryOrder::Relaxed>(currentState.bits() | State(0, s_hashFlagDidReportCost).bits());
+    else if (setMutableFlags(s_hashFlagDidReportCost) & s_hashFlagDidReportCost)
+        return 0;
+    return static_cast<size_t>(m_length) << !currentState.is8Bit();
 }
 
 inline size_t StringImpl::costDuringGC()

@@ -211,12 +211,11 @@ NEVER_INLINE void StringImpl::didContendForRefCount()
     if (!haveSeveralThreadsCreatedVM() || bytesLeftForImmortalNames.load(std::memory_order_relaxed) <= 0)
         return;
 
-    // Any other symbol is of one VM.
-    if (isSymbol() && !uncheckedDowncast<SymbolImpl>(*this).isRegistered())
+    // Any other symbol is of one VM, unless threads share their objects.
+    if (isSymbol() && !uncheckedDowncast<SymbolImpl>(*this).isRegistered() && !AtomStringImpl::isUsedInParallel())
         return;
-    // A buffer that a string owns can be much larger than its length.
-    SUPPRESS_UNCOUNTED_LOCAL const StringImpl* holder = bufferOwnership() == BufferSubstring ? substringBuffer() : this;
-    if (holder->bufferOwnership() != BufferInternal || holder->length() > maxLengthOfImmortalName)
+    size_t size = sizeIfCanBecomeImmortal();
+    if (!size)
         return;
 
     // Threads also meet by chance, at a key of the data that they were all given. The first sample is only noted.
@@ -225,12 +224,41 @@ NEVER_INLINE void StringImpl::didContendForRefCount()
     if (sampledNames[sample % sampledNames.size()].exchange(sample, std::memory_order_relaxed) != sample)
         return;
 
+    if (becomeImmortal())
+        bytesLeftForImmortalNames.fetch_sub(static_cast<int>(size), std::memory_order_relaxed);
+}
+
+bool StringImpl::tryMakeImmortal(std::atomic<int>& budget)
+{
+    ASSERT(isAtom() || isSymbol());
+    if (budget.load(std::memory_order_relaxed) > 0 && sizeIfCanBecomeImmortal() && becomeImmortal())
+        budget.fetch_sub(1, std::memory_order_relaxed);
+    return isStatic();
+}
+
+size_t StringImpl::sizeIfCanBecomeImmortal() const
+{
+    // A buffer that a string owns can be much larger than its length.
+    SUPPRESS_UNCOUNTED_LOCAL const StringImpl* holder = bufferOwnership() == BufferSubstring ? substringBuffer() : this;
+    if (holder->bufferOwnership() != BufferInternal || holder->length() > maxLengthOfImmortalName)
+        return 0;
+    return (holder != this ? sizeof(RegisteredSymbolImpl) : 0) + sizeof(StringImpl) + (holder->length() << !holder->is8Bit());
+}
+
+// False if it is immortal already, or is an entry of a table whose last reference has been dropped.
+bool StringImpl::becomeImmortal()
+{
+    // A static string has its hash. A symbol that is not registered may have none yet.
+    hash();
+
     // The flag is in the word of the count, and with it the count is neither one nor zero. So a ref(), tryRef() or deref()
     // that has not seen it yet may still write the count, but cannot take the string for dead.
-    if (State::fromBits(m_state.exchangeOr<MemoryOrder::Relaxed>(State { s_refCountFlagIsStaticString, 0 }.bits())).isStatic())
-        return;
-    size_t size = (holder != this ? sizeof(RegisteredSymbolImpl) : 0) + sizeof(StringImpl) + (holder->length() << !holder->is8Bit());
-    bytesLeftForImmortalNames.fetch_sub(static_cast<int>(size), std::memory_order_relaxed);
+    if (!m_state.transaction<MemoryOrder::Relaxed>([](uint64_t& bits) {
+        auto state = State::fromBits(bits);
+        bits |= State { s_refCountFlagIsStaticString, 0 }.bits();
+        return state.hasAtLeastOneRef() && !state.isStatic();
+    }))
+        return false;
 
 #if ASAN_ENABLED
     // LeakSanitizer cannot read the packed pointers of the tables.
@@ -239,6 +267,7 @@ NEVER_INLINE void StringImpl::didContendForRefCount()
     Locker locker { lock };
     names->append(this);
 #endif
+    return true;
 }
 
 // deref() comes here with the caller's reference still counted. Either it loaded a count of one, or another thread wrote
@@ -275,7 +304,8 @@ Ref<StringImpl> StringImpl::createWithoutCopyingNonEmpty(std::span<const char16_
     return adoptRef(*new StringImpl(characters, ConstructWithoutCopying));
 }
 
-Ref<StringImpl> StringImpl::createWithoutCopyingNonEmpty(std::span<const Latin1Character> characters)
+// Link-time optimization would copy this to every place that makes a String from a literal.
+NEVER_INLINE Ref<StringImpl> StringImpl::createWithoutCopyingNonEmpty(std::span<const Latin1Character> characters)
 {
     ASSERT(!characters.empty());
     return adoptRef(*new StringImpl(characters, ConstructWithoutCopying));

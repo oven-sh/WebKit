@@ -43,16 +43,19 @@ namespace JSC::Wasm {
 
 typedef MacroAssemblerCodeRef<JITThunkPtrTag> (*ThunkGenerator)(const AbstractLocker&);
 
-// What three of the thunks below consist of. An image has its own copies (ImageStub).
+// What four of the thunks below consist of. An image has its own copies (ImageStub).
 void emitThrowExceptionFromWasm(CCallHelpers&);
 void emitThrowStackOverflowFromWasmPrologue(CCallHelpers&);
 void emitCatchInWasm(CCallHelpers&);
+// Called from code that has a frame when a trap of the VM has fired. Keeps all registers.
+void emitPollSlowPath(CCallHelpers&);
 
 MacroAssemblerCodeRef<JITThunkPtrTag> throwExceptionFromWasmThunkGenerator(const AbstractLocker&);
 MacroAssemblerCodeRef<JITThunkPtrTag> throwStackOverflowFromWasmPrologueThunkGenerator(const AbstractLocker&);
 MacroAssemblerCodeRef<JITThunkPtrTag> throwExceptionFromOMGThunkGenerator(const AbstractLocker&);
 
 MacroAssemblerCodeRef<JITThunkPtrTag> catchInWasmThunkGenerator(const AbstractLocker&);
+MacroAssemblerCodeRef<JITThunkPtrTag> pollThunkGenerator(const AbstractLocker&);
 MacroAssemblerCodeRef<JITThunkPtrTag> crashDueToBBQStackOverflowGenerator(const AbstractLocker&);
 MacroAssemblerCodeRef<JITThunkPtrTag> crashDueToOMGStackOverflowGenerator(const AbstractLocker&);
 #if ENABLE(WEBASSEMBLY_BBQJIT)

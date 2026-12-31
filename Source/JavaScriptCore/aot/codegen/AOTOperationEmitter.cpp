@@ -195,6 +195,8 @@ void OperationEmitter::finishInlineCall(const InlineCall& call, Operand result)
     std::span<const Operand> declaredResults;
     if (resultParameterOfInlineCall(m_code, terminator))
         declaredResults = singleElementSpan(result);
+    if (!isX86_64() && terminator.isShared() && resultTypeOf(call).hasObjects())
+        emitter<BarrierEmitter>().fenceAfterSubscription();
     m_generator.jumpTo(terminator, doneTargetOfInlineCall, declaredResults);
 }
 

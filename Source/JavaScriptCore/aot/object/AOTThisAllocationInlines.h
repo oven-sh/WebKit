@@ -34,7 +34,7 @@ inline constexpr ptrdiff_t offsetOfDefaultFinalObjectAllocator = OBJECT_OFFSETOF
 
 } // namespace Interpreter
 
-ALWAYS_INLINE Structure* rememberedStructureOfThis(VM&, JSCell* constructor, JSCell* newTarget)
+ALWAYS_INLINE Structure* rememberedStructureOfThisWithoutLock(JSCell* constructor, JSCell* newTarget)
 {
     auto* function = dynamicDowncast<JSFunction>(*newTarget);
     FunctionRareData* rareData = function ? function->rareData() : nullptr;
@@ -45,6 +45,15 @@ ALWAYS_INLINE Structure* rememberedStructureOfThis(VM&, JSCell* constructor, JSC
     if (constructor == newTarget)
         return isConstructorThatIsNewTarget(rememberedConstructor) ? remembered : nullptr;
     return closureNumberOf(constructor) == rememberedConstructor && constructor->structure()->realm() == remembered->realm() ? remembered : nullptr;
+}
+
+JSC_THREADS_CALL Structure* rememberedStructureOfThisWithThreads(JSCell* constructor, JSCell* newTarget);
+
+ALWAYS_INLINE Structure* rememberedStructureOfThis(VM&, JSCell* constructor, JSCell* newTarget)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return rememberedStructureOfThisWithThreads(constructor, newTarget);
+    return rememberedStructureOfThisWithoutLock(constructor, newTarget);
 }
 
 static constexpr size_t cellChunkSize = 2 * sizeof(uint64_t);

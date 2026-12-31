@@ -86,7 +86,7 @@ void clearSlot(SlotRepresentation representation, void* slot)
 JSValue readSlot(SlotRepresentation representation, const void* slot, const Instance& instance)
 {
     auto as = [&]<typename T>(T) {
-        return *static_cast<const T*>(slot);
+        return *static_cast<const volatile T*>(slot);
     };
     auto decode = [&](uint32_t word) {
         return JSValue(MarkedBlockCage::decode(instance.cellCageBase, word));
@@ -134,7 +134,7 @@ JSValue readSlot(SlotRepresentation representation, const void* slot, const Inst
             return jsNumber(static_cast<double>(integer));
         }
     case SlotRepresentation::OptionalDouble:
-        switch (as(uint64_t())) {
+        switch (uint64_t bits = as(uint64_t())) {
         case undefinedDouble:
             return jsUndefined();
         case nullDouble:
@@ -142,7 +142,7 @@ JSValue readSlot(SlotRepresentation representation, const void* slot, const Inst
         case absentDouble:
             return { };
         default:
-            return jsNumber(withoutPayload(as(double())));
+            return jsNumber(withoutPayload(std::bit_cast<double>(bits)));
         }
     case SlotRepresentation::OptionalInt32:
         switch (int32_t word = as(int32_t())) {

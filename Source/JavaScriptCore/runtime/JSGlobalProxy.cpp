@@ -28,6 +28,7 @@
 
 #include "JSCInlines.h"
 #include "JSGlobalObject.h"
+#include "VMGroup.h"
 
 namespace JSC {
 
@@ -48,11 +49,14 @@ DEFINE_VISIT_CHILDREN_WITH_MODIFIER(JS_EXPORT_PRIVATE, JSGlobalProxy);
 
 void JSGlobalProxy::setTarget(VM& vm, JSGlobalObject* globalObject)
 {
-    m_target.set(vm, this, globalObject);
+    // What forwards to the target takes no lock.
+    StopOtherThreadsScope stopOtherThreads { vm };
     setPrototypeDirect(vm, globalObject->getPrototypeDirect());
     Structure* oldStructure = structure();
     DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
     Structure* newStructure = Structure::changeGlobalProxyTargetTransition(vm, oldStructure, globalObject, deferred);
+    willTransition(vm, newStructure);
+    m_target.set(vm, this, globalObject);
     setStructure(vm, newStructure);
     if (mayBePrototype())
         globalObject->didBecomePrototype(vm);

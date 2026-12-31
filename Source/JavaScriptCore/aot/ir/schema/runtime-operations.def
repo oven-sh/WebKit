@@ -98,6 +98,7 @@ runtime NewTypedArray : JSCell* (uint32_t type, double length) ; reads(all) writ
 runtime CopyByteLiteral : JSCell* (const uint8_t* bytes, uint32_t size, uint32_t isBuffer) ; reads(all) writes(AllocatorState, RuntimeState) throws collects
 runtime TypedArrayPut : void (JSCell* view, uint64_t position, double value) ; reads(all) writes(TypedArrayElements)
 runtime TypedArrayLength : uint64_t (JSCell* view) ; reads(all) ; leaf
+runtime ViewFindsBuiltinLength : size_t (JSCell* view) ; reads(all) ; leaf
 runtime RefreshViewMirror : uint64_t (uint64_t variable, void* instance) ; reads(all) writes(TypedArrayStorage) ; leaf
 runtime PrefetchElements : uint64_t (JSCell* array, uint64_t position, uint32_t request, void* instance) ; reads(ArrayStorage, RuntimeState) writes(RuntimeState) ; leaf
 runtime ThrowIfTypedArrayIsDetached : void (JSCell* view) ; reads(all) throws
@@ -219,6 +220,7 @@ runtime CheckFreshResult : void (EncodedJSValue result, uint64_t collectionsBefo
 runtime PoisonCell : void (JSCell* cell, uint32_t function) ; reads(all) writes(ShapeWords, OrderWords, NamedProperties, ObjectFields, ArrayStorage, Elements, AllocatorState, RuntimeState)
 runtime StopAtFalseProof : void (EncodedJSValue found, uint32_t function, uint32_t position, uint32_t source) ; reads(all) writes(ExternalState)
 runtime StopAtStaleLoad : void (uint32_t function, uint32_t position) ; reads(all) writes(ExternalState)
+runtime StopOffMainThread, StopIfThreadHasStarted : void (uint32_t function) ; reads(RuntimeState) writes(ExternalState)
 runtime StopUnlessValueHasType : void (uint32_t kindsAndSource, uint32_t type, EncodedJSValue value) ; reads(all) writes(AllocatorState, RuntimeState, ExternalState)
 runtime StopAtFalseEffects : void (uint32_t function, uint32_t position, uint32_t part, uint32_t rows, uint64_t differs) ; reads(all) writes(ExternalState)
 runtime DigestForEffectsNet : uint64_t (EncodedJSValue value, uint64_t lanes) ; reads(all) ; leaf
@@ -279,3 +281,5 @@ runtime ImportDynamic : EncodedJSValue (EncodedJSValue specifier, EncodedJSValue
 runtime RequireDynamic : EncodedJSValue (EncodedJSValue specifier, uint32_t referrer) ; unknownCode
 runtime RequireDynamicWithRequirer : EncodedJSValue (EncodedJSValue specifier, uint32_t referrer, EncodedJSValue requirerObject) ; unknownCode
 runtime ResolveDynamic : EncodedJSValue (EncodedJSValue specifier, uint32_t referrer, uint32_t isURL, uint32_t isForRequire) ; unknownCode
+runtime InstantiateModules : void (EncodedJSValue instantiation) ; unknownCode
+runtime StoreFirstObject : void (uint64_t place, EncodedJSValue object) ; reads(ModuleVariables, EnvironmentFields) writes(ModuleVariables, EnvironmentFields)

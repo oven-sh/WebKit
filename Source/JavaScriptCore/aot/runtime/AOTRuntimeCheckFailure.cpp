@@ -107,13 +107,15 @@ static bool isTestRun()
     return image && hasFlag(image->header().options.admitted(), AdmittedCode::ReplacedBuiltins);
 }
 
-void RuntimeCheckFailure::report() const
+void RuntimeCheckFailure::report(ASCIILiteral workaround) const
 {
+    if (workaround.isNull())
+        workaround = isTestRun() ? "Run your tests without --aot"_s : "Build with --no-aot"_s;
     StringPrintStream out;
     out.print("bun: ", headline(), "\n");
     if (String detail = m_detail.toString(); !detail.isEmpty())
         out.print("  ", detail, "\n");
-    out.print("  This is a bug in Bun, not in your code. ", isTestRun() ? "Run your tests without --aot"_s : "Build with --no-aot"_s, " to work around it,\n");
+    out.print("  This is a bug in Bun, not in your code. ", workaround, " to work around it,\n");
     out.print("  and please report it: https://github.com/oven-sh/bun/issues\n");
     dataLog(out.toUTF8CString());
 }

@@ -27,6 +27,7 @@
 
 #if ENABLE(DFG_JIT)
 
+#include "CodeOrigin.h"
 #include "DFGCommonData.h"
 #include "DFGDesiredGlobalProperties.h"
 #include "FunctionExecutable.h"
@@ -36,6 +37,7 @@
 #include "Watchpoint.h"
 #include <wtf/CommaPrinter.h>
 #include <wtf/HashSet.h>
+#include <wtf/ScopedLambda.h>
 
 namespace JSC::DFG {
 
@@ -119,6 +121,11 @@ struct SetPointerAdaptor {
     static bool add(CodeBlock* codeBlock, T set, WatchpointCollector& collector)
     {
         return collector.addWatchpoint([&](CodeBlockJettisoningWatchpoint& watchpoint) {
+            if constexpr (requires { set->inflate(); }) {
+                // See InlineWatchpointSet::tryInvalidateWithoutLock().
+                if (threadsEnabled())
+                    set->inflate();
+            }
             if (hasBeenInvalidated(set, collector.concurrency()))
                 return false;
 
@@ -249,13 +256,41 @@ private:
     bool m_reallyAdded;
 };
 
+// With threads, a bytecode that rests on a watchpoint gets an invalidation point. See "Three kinds of facts" in docs/ThreadsJIT.md.
+enum class NeedsPoint : bool { No, Yes };
+
 class DesiredWatchpoints {
 public:
     DesiredWatchpoints();
     ~DesiredWatchpoints();
     
-    void addLazily(WatchpointSet&);
-    void addLazily(InlineWatchpointSet&);
+    // Says which bytecode a phase is at. Without one, a fold counts for all of them.
+    class OriginScope {
+        WTF_MAKE_NONCOPYABLE(OriginScope);
+        WTF_FORBID_HEAP_ALLOCATION;
+    public:
+        OriginScope(DesiredWatchpoints& watchpoints, auto& currentOrigin)
+            : m_watchpoints(watchpoints)
+            , m_currentOrigin(currentOrigin)
+        {
+            ASSERT(!m_watchpoints.m_currentOrigin);
+            m_watchpoints.m_currentOrigin = &m_currentOrigin;
+        }
+        ~OriginScope() { m_watchpoints.m_currentOrigin = nullptr; }
+
+    private:
+        DesiredWatchpoints& m_watchpoints;
+        ScopedLambda<CodeOrigin()> m_currentOrigin;
+    };
+    void didFold(const CodeOrigin* = nullptr);
+    bool hasFoldAnywhere() const { return m_hasFoldAnywhere; }
+    bool hasFoldAt(const CodeOrigin&) const;
+    const HashSet<CodeOrigin>& originsOfFolds() const LIFETIME_BOUND { return m_originsOfFolds; }
+    void didInsertPoints() { m_hasPoints = true; }
+    bool isTooLateToFold(const CodeOrigin* origin) const { return m_hasPoints && !(origin ? hasFoldAt(*origin) : m_hasFoldAnywhere); }
+
+    void addLazily(WatchpointSet&, NeedsPoint = NeedsPoint::Yes);
+    void addLazily(InlineWatchpointSet&, NeedsPoint = NeedsPoint::Yes);
     void addLazily(Graph&, SymbolTable*);
     void addLazily(Graph&, FunctionExecutable*);
     void addLazily(JSArrayBufferView*);
@@ -327,6 +362,10 @@ private:
     DesiredGlobalProperties m_globalProperties;
     HashSet<std::tuple<JSObject*, Structure*, PropertyOffset, EncodedJSValue>> m_loadedProperties;
     HashSet<Structure*> m_registeredNotWatchedStructures;
+    const ScopedLambda<CodeOrigin()>* m_currentOrigin { nullptr };
+    HashSet<CodeOrigin> m_originsOfFolds;
+    bool m_hasFoldAnywhere { false };
+    bool m_hasPoints { false };
 };
 
 } // namespace JSC::DFG

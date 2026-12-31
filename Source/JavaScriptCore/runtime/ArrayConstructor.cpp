@@ -34,6 +34,7 @@
 #include "ExecutableBaseInlines.h"
 #include "IndexingTypeInlines.h"
 #include "JSCInlines.h"
+#include "JSMapInlines.h"
 #include "JSMapIterator.h"
 #include "JSSet.h"
 #include "JSSetInlines.h"
@@ -283,7 +284,8 @@ NODELETE static ALWAYS_INLINE unsigned getArgumentsLength(DirectArguments* argum
 
 NODELETE static ALWAYS_INLINE unsigned getArgumentsLength(ClonedArguments* arguments)
 {
-    ASSERT(arguments->isIteratorProtocolFastAndNonObservable());
+    // Another thread can have changed the protocol since the caller looked.
+    ASSERT(threadsEnabled() || arguments->isIteratorProtocolFastAndNonObservable());
     JSValue lengthValue = arguments->getDirect(clonedArgumentsLengthPropertyOffset);
     ASSERT(lengthValue.isInt32() && lengthValue.asInt32() >= 0);
     return lengthValue.asInt32();
@@ -321,7 +323,8 @@ static ALWAYS_INLINE JSArray* tryCreateArrayFromArguments(JSGlobalObject* global
     if (length > MAX_STORAGE_VECTOR_LENGTH) [[unlikely]]
         return nullptr;
 
-    IndexingType indexingType = IsArray;
+    // Another thread can assign to a mapped argument between the two passes, with no lock.
+    IndexingType indexingType = threadsEnabled() ? ArrayWithContiguous : IsArray;
     forEachArgumentsElement(globalObject, arguments, length, [&](JSValue value, unsigned) {
         indexingType = leastUpperBoundOfIndexingTypeAndValue(indexingType, value);
     });
@@ -379,15 +382,22 @@ static JSArray* tryCreateArrayFromClonedArguments(JSGlobalObject* globalObject, 
     return tryCreateArrayFromArguments(globalObject, arguments);
 }
 
-#if ENABLE(AOT)
+// For any kind of storage. It writes nothing to it, so threads can do it at the same time.
 template<typename Helper>
-static NEVER_INLINE JSArray* tryCreateArrayFromCompactStorage(JSGlobalObject* globalObject, JSCell* storageCell, typename Helper::Entry startEntry, IterationKind kind)
+static NEVER_INLINE JSArray* tryCreateArrayFromTableStorage(JSGlobalObject* globalObject, JSCell* storageCell, typename Helper::Entry startEntry, IterationKind kind)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     auto forEachElement = [&](const auto& functor) ALWAYS_INLINE_LAMBDA {
-        AOT::CompactTable::forEachInColumn(vm, storageCell, startEntry, kind == IterationKind::Keys, functor);
+#if ENABLE(AOT)
+        if (Helper::isCompact(*storageCell)) [[likely]] {
+            AOT::CompactTable::forEachInColumn(vm, storageCell, startEntry, kind == IterationKind::Keys, functor);
+            return;
+        }
+#endif
+        for (auto next = Helper::transitAndNext(vm, Helper::ordinary(*storageCell), startEntry); next.storage; next = Helper::transitAndNext(vm, *next.storage, next.entry + 1))
+            functor(kind == IterationKind::Keys ? next.key : next.value);
     };
 
     IndexingType indexingType = IsArray;
@@ -438,10 +448,10 @@ static NEVER_INLINE JSArray* tryCreateArrayFromCompactStorage(JSGlobalObject* gl
     Butterfly::clearRange(resultIndexingType, resultButterfly, length, vectorLength);
     return JSArray::createWithButterfly(vm, nullptr, resultStructure, resultButterfly);
 }
-#endif
 
 static JSArray* tryCreateArrayFromSet(JSGlobalObject* globalObject, JSSet* set)
 {
+    SharedCellLocker threadLocker { set };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -454,10 +464,8 @@ static JSArray* tryCreateArrayFromSet(JSGlobalObject* globalObject, JSSet* set)
     if (storageCell == vm.orderedHashTableSentinel())
         RELEASE_AND_RETURN(scope, constructEmptyArray(globalObject, nullptr));
 
-#if ENABLE(AOT)
-    if (JSSet::Helper::isCompact(*storageCell)) [[unlikely]]
-        RELEASE_AND_RETURN(scope, tryCreateArrayFromCompactStorage<JSSet::Helper>(globalObject, storageCell, 0, IterationKind::Keys));
-#endif
+    if (JSSet::Helper::isCompact(*storageCell) || threadsEnabled()) [[unlikely]]
+        RELEASE_AND_RETURN(scope, tryCreateArrayFromTableStorage<JSSet::Helper>(globalObject, storageCell, 0, IterationKind::Keys));
 
     auto* storage = uncheckedDowncast<JSSet::Storage>(storageCell);
 
@@ -542,6 +550,33 @@ static JSArray* tryCreateArrayFromSet(JSGlobalObject* globalObject, JSSet* set)
     return JSArray::createWithButterfly(vm, nullptr, resultStructure, resultButterfly);
 }
 
+// Each step of its iterator would take two locks.
+static NEVER_INLINE JSArray* tryCreateArrayFromMapWithThreads(JSGlobalObject* globalObject, JSMap* map)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    MarkedArgumentBuffer words;
+    {
+        SharedCellLocker locker { map };
+        if (!map->storage() || map->realm() != globalObject || !map->isIteratorProtocolFastAndNonObservable())
+            return nullptr;
+        for (auto next = JSMap::Helper::transitAndNext(vm, *map->storage(), 0); next.storage; next = JSMap::Helper::transitAndNext(vm, *next.storage, next.entry + 1)) {
+            words.append(next.key);
+            words.append(next.value);
+        }
+    }
+    if (words.hasOverflowed()) [[unlikely]]
+        return nullptr;
+
+    MarkedArgumentBuffer pairs;
+    for (size_t index = 0; index < words.size() && !scope.exception(); index += 2)
+        pairs.append(constructArrayPair(globalObject, words.at(index), words.at(index + 1)));
+    if (pairs.hasOverflowed() || scope.exception()) [[unlikely]]
+        return nullptr;
+    RELEASE_AND_RETURN(scope, constructArray(globalObject, static_cast<ArrayAllocationProfile*>(nullptr), pairs));
+}
+
 static JSArray* tryCreateArrayFromMapIterator(JSGlobalObject* globalObject, JSMapIterator* mapIterator)
 {
     VM& vm = globalObject->vm();
@@ -554,6 +589,8 @@ static JSArray* tryCreateArrayFromMapIterator(JSGlobalObject* globalObject, JSMa
     IterationKind kind = mapIterator->kind();
     ASSERT(kind == IterationKind::Keys || kind == IterationKind::Values);
 
+    CellLocker threadLocker { mapIterator };
+    SharedCellLocker collectionLocker { map };
     JSCell* storageCell = mapIterator->tryGetStorage();
     if (storageCell == vm.orderedHashTableSentinel())
         RELEASE_AND_RETURN(scope, constructEmptyArray(globalObject, nullptr));
@@ -565,15 +602,13 @@ static JSArray* tryCreateArrayFromMapIterator(JSGlobalObject* globalObject, JSMa
 
     JSMap::Helper::Entry startEntry = mapIterator->entry();
 
-#if ENABLE(AOT)
-    if (JSMap::Helper::isCompact(*storageCell)) [[unlikely]] {
-        JSArray* result = tryCreateArrayFromCompactStorage<JSMap::Helper>(globalObject, storageCell, startEntry, kind);
+    if (JSMap::Helper::isCompact(*storageCell) || threadsEnabled()) [[unlikely]] {
+        JSArray* result = tryCreateArrayFromTableStorage<JSMap::Helper>(globalObject, storageCell, startEntry, kind);
         RETURN_IF_EXCEPTION(scope, nullptr);
         if (result && result->length())
             mapIterator->close(vm);
         return result;
     }
-#endif
 
     auto* storage = uncheckedDowncast<JSMap::Storage>(storageCell);
 
@@ -689,6 +724,8 @@ static JSArray* tryCreateArrayFromSetIterator(JSGlobalObject* globalObject, JSSe
 
     ASSERT(setIterator->kind() == IterationKind::Keys || setIterator->kind() == IterationKind::Values);
 
+    CellLocker threadLocker { setIterator };
+    SharedCellLocker collectionLocker { set };
     JSCell* storageCell = setIterator->tryGetStorage();
     if (storageCell == vm.orderedHashTableSentinel())
         RELEASE_AND_RETURN(scope, constructEmptyArray(globalObject, nullptr));
@@ -700,15 +737,13 @@ static JSArray* tryCreateArrayFromSetIterator(JSGlobalObject* globalObject, JSSe
 
     JSSet::Helper::Entry startEntry = setIterator->entry();
 
-#if ENABLE(AOT)
-    if (JSSet::Helper::isCompact(*storageCell)) [[unlikely]] {
-        JSArray* result = tryCreateArrayFromCompactStorage<JSSet::Helper>(globalObject, storageCell, startEntry, IterationKind::Keys);
+    if (JSSet::Helper::isCompact(*storageCell) || threadsEnabled()) [[unlikely]] {
+        JSArray* result = tryCreateArrayFromTableStorage<JSSet::Helper>(globalObject, storageCell, startEntry, IterationKind::Keys);
         RETURN_IF_EXCEPTION(scope, nullptr);
         if (result && result->length())
             setIterator->close(vm);
         return result;
     }
-#endif
 
     auto* storage = uncheckedDowncast<JSSet::Storage>(storageCell);
 
@@ -835,6 +870,7 @@ static ALWAYS_INLINE JSArray* tryCreateArrayFromIterableFastInline(JSGlobalObjec
         RETURN_IF_EXCEPTION(scope, { });
     } else if (items && items.isCell() && TypeInfo::isArgumentsType(items.asCell()->type())) {
         // For `Array.from(arguments)`
+        CellLocker threadLocker { items.asCell() };
         switch (items.asCell()->type()) {
         case DirectArgumentsType: {
             auto* arguments = uncheckedDowncast<DirectArguments>(items.asCell());
@@ -885,6 +921,9 @@ static ALWAYS_INLINE JSArray* tryCreateArrayFromIterableFastInline(JSGlobalObjec
             result = tryCreateArrayFromSetIterator(globalObject, setIterator);
             RETURN_IF_EXCEPTION(scope, { });
         }
+    } else if (threadsEnabled() && !vm.hasCompiledCode() && items && is<JSMap>(items)) [[unlikely]] {
+        result = tryCreateArrayFromMapWithThreads(globalObject, uncheckedDowncast<JSMap>(items));
+        RETURN_IF_EXCEPTION(scope, { });
     }
 #if ENABLE(AOT)
     // For `Array.from(map)`, `Array.from(map.entries())`

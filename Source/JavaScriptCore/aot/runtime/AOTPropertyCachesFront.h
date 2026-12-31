@@ -31,7 +31,7 @@ class StructureRows {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(StructureRows);
     WTF_MAKE_NONCOPYABLE(StructureRows);
 public:
-    static StructureRows& singleton();
+    static StructureRows& of(VM&);
 
     uint32_t rowOf(StructureID id) const { return *wordFor(id); }
     void setRowOf(StructureID id, uint32_t row) { *wordFor(id) = row; }

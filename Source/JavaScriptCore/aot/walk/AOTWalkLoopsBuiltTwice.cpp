@@ -23,6 +23,7 @@
 #include "AOTWalkListReadsInLoops.h"
 #include "AOTWalkLoopsOverGenerators.h"
 #include "AOTWalkNumberGuesses.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkStrings.h"
 #include "AOTWalkTextBuilders.h"
 #include <algorithm>
@@ -563,7 +564,7 @@ void Walker::saveModuleVariablesAtHeader(BlockID inputHead)
         return;
     for (BlockID member : index.membersOf(index.loopOf(inputHead))) {
         for (BodyValue operation : index.block(member).values()) {
-            if (operation.opcode() != Opcode::PutModuleVariable)
+            if (operation.opcode() != Opcode::PutModuleVariable || isSharedOperation(*this, operation.id()))
                 continue;
             VariableID variable = operation.variable();
             bool isHeld = m_versionedLoops.last().moduleVariablesAtHeader.containsIf([&](const SavedModuleVariable& saved) {
@@ -2298,6 +2299,9 @@ bool Walker::turnHoldsInnerLoops() const
 
 bool Walker::isInvariantInSpecializedVersion(Reference reference, IterationPurity purity) const
 {
+    // What a shared access by name asks of its holder, it asks in each turn.
+    if (accessesShared(AbstractHeap::ObjectFields) && !accessesShared(AbstractHeap::Elements) && !isInBurst(*this))
+        return false;
     std::optional<uint32_t> loop = specializedOpenLoop(purity);
     return loop && reference && reference.isRecord() && isInvariantInLoop(*loop, reference) && typeOf(reference) == ownTypeOf(reference);
 }
@@ -2310,6 +2314,9 @@ bool Walker::isInvariantObjectInSpecializedVersion(Reference reference, Iteratio
 
 bool Walker::iterationsPreservePrototypeChains() const
 {
+    // The loop does not count what other threads do to these. See SharedAccessScope::recordInterference().
+    if (accessesSharedState() && !isInBurst(*this)) [[unlikely]]
+        return false;
     std::optional<uint32_t> loop = specializedOpenLoop();
     if (!loop)
         return false;
@@ -4065,7 +4072,7 @@ bool Walker::mayBuildLoopSeveralTimes(BlockID inputHead)
     const BodyIndex& index = *m_frames[frameIndex].index;
     if (!has(Mechanism::Guesses) || !m_opensGuesses || !index.isLoopHead(inputHead) || index.hasIrreducibleFlow() || index.isEnteredByHandlerEdge(inputHead))
         return false;
-    if (movesElementsBeforeLoop(*this, inputHead))
+    if (movesElementsBeforeLoop(*this, inputHead) || (hasThreads() && !SharedAccesses::mayBuildLoopSeveralTimes(*this, inputHead)))
         return false;
     if (isInCopyCallingParameters(inputHead) && !hasDirectElementStore(index, index.loopOf(inputHead))) {
         if (!isBinarySearch(*this, inputHead))
@@ -5504,6 +5511,8 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
 {
     if (!m_buysTwoBuilds && !m_isVersioningDryRun)
         return false;
+    if (std::optional<bool> isBuilt = hasThreads() ? SharedAccesses::tryVersionLoopAsBurst(*this, inputHead, preview, entering) : std::nullopt) [[unlikely]]
+        return *isBuilt;
     size_t frameIndex = m_frames.size() - 1;
     const BodyIndex& index = *m_frames[frameIndex].index;
     LoopID loop = index.loopOf(inputHead);
@@ -5673,6 +5682,8 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
                 hoistedVariableChecks.append({ variable, held, StatisticID::ImportedFunctionReadsHoisted }), hoistedImportedFunctionGuards.append(variable);
         }
     }
+    if (hasThreads()) [[unlikely]]
+        hoistedVariableChecks.removeAllMatching([&](const HoistedVariableCheck& check) { return mustReadBindingInEachTurn(*this, check.variable, check.field); });
     for (const auto& [place, entered] : steppedAtHead.asTheyEntered) {
         bool isStepOfText = entered.contents == IndexedIteration::Contents::Text;
         bool isAskedInFront = entered.hasProtocolFallback && (isStepOfText || entered.contents == IndexedIteration::Contents::View) && entered.isDeadAfterLoop;
@@ -6244,7 +6255,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
                 return (isUnderCounter.get(stored.index()) || accessesNearCounter.operations.contains(stored)) && !index.isParameter(stored) && index.opcodeOf(stored) == Opcode::ElemGet;
             });
             Reference preheaderBound = m_operationsThatRanOtherCodeOfRow.isEmpty() && heldBelowRoom.bound ? referenceOf(heldBelowRoom.bound) : Reference();
-            bool boundMayBeNonInteger = m_operationsThatRanOtherCodeOfRow.isEmpty() && !heldBelowRoom.viewWhoseLengthIsBound && !heldBelowRoom.boundElement && !heldBelowRoom.isBoundByVariable && !(preheaderBound && preheaderBound.isRecord() && m_types.at(typeOf(preheaderBound)).isInteger());
+            bool boundMayBeNonInteger = m_operationsThatRanOtherCodeOfRow.isEmpty() && !heldBelowRoom.viewWhoseLengthIsBound && !heldBelowRoom.textWhoseLengthIsBound && !heldBelowRoom.boundElement && !heldBelowRoom.isBoundByVariable && !(preheaderBound && preheaderBound.isRecord() && m_types.at(typeOf(preheaderBound)).isInteger());
             boundMayBeNonInteger |= m_operationsThatRanOtherCodeOfRow.contains(heldBelowRoom.relation);
             bool isBoundRounded = storesUnderCounterAloneRanOtherCode && boundMayBeNonInteger && boundValueOfViews.relation == heldBelowRoom.relation;
             if (isBoundRounded) {
@@ -6338,6 +6349,8 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
     };
     bool isVersionedOnlyForCallee = !hasTestInFront && hasNoCheckedBinding && !specializedPreview && genericVersionHasEntry && !preview.effects.mayRunOtherCode() && steppedAtHead.asTheyEntered.isEmpty() && checksCalleeInEveryIteration();
     hasTestInFront |= isVersionedOnlyForCallee;
+    if (!hasTestInFront && hasThreads() && genericVersionHasEntry && !preview.effects.mayRunOtherCode() && SharedAccesses::burstPaysByItself(*this)) [[unlikely]]
+        hasTestInFront = asksAtHead = true;
     bool hasNothingToAskInFront = !hasTestInFront && !guardsFilledSlots && hasNoCheckedBinding && !specializedPreview && !holdsCounterBelowRoom && !guardsSecondCounters;
     bool turnAroundHoldsLists = isIterationEffectFree() && m_versionedLoops.last().frameIndex == frameIndex && m_versionedLoops.last().inputHead != inputHead && everyElementReadIsGuarded(*this, inputHead);
     bool isBoughtForListsFoundFromInFront = hasNothingToAskInFront && !turnAroundHoldsLists && genericVersionHasEntry && !preview.effects.mayRunOtherCode() && (turnsReadListsFoundFromInFront(program(), index, inputHead) || m_turnsOfRowTakeApartListsFromInFront || (m_turnsOfRowAskLengthsOfViewsFromInFrontForWrittenPlaces && !preview.effects.writes.overlaps(LocationMasks(AbstractHeapSet { AbstractHeap::TypedArrayStorage }))));
@@ -6530,6 +6543,12 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
 
     if (unswitches && !specializedPreview && preview.effects.mayRunOtherCode())
         return false;
+    if (hasThreads()) [[unlikely]] {
+        // Resolving a rope may collect, which nothing in a burst does.
+        if (holdsCounterBelowRoom && heldBelowRoom.textWhoseLengthIsBound)
+            flattenStringsReadByLoop(*this, inputHead, entering, m_origin);
+        SharedAccesses::beginFrontOfBurst(*this);
+    }
     Origin origin = m_origin;
     BlockID genericStart = unswitches ? addBlock() : sharedStart;
     bool checksVariableInFront = false;
@@ -6560,6 +6579,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         return build(WTF::move(narrowed));
     };
     for (VariableID variable : variablesCheckedInTurns) {
+        TestOfFirstStore testOfFirstStore(*this);
         Draft read(Opcode::GetModuleVariable, origin);
         read.setVariable(variable);
         bool isDeferred = !!plan().deferredDefinitions().findDeferred(variable);
@@ -6606,6 +6626,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         return false;
     hasTestInFront |= hasGuardedSlot;
     for (const CheckedInstanceField& checked : checkedInstanceFields) {
+        TestOfFirstStore testOfFirstStore(*this);
         Draft read(Opcode::GetEnvironmentField, origin);
         read.setEnvironmentOperand(checked.instance);
         read.setLayout(checked.field.layout);
@@ -6923,6 +6944,9 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
     bool holdsCounterBelowLengthsOfLists = heldBelowRoom.accesses.containsIf([](const AccessUnderCounterOfLoop& access) { return access.isOfList; });
     std::optional<WalkState> knownInFrontOfTestsOfLists;
     std::optional<LengthThatBoundsLoop> lengthThatBoundsLoop = findLengthThatBoundsLoop(program(), index, inputHead);
+    // The length would be read where the test of the list has failed, and so has not held it.
+    if (lengthThatBoundsLoop && (isInBurst(*this) || isSharedOperation(*this, lengthThatBoundsLoop->readOfLength)))
+        lengthThatBoundsLoop = std::nullopt;
     auto buildTestsOfLists = [&] {
         if (listsRead.lists.containsIf([](const HoistedArrayGuard& list) { return list.hasAlternateStorage; }) && !listsRead.lists.containsIf(isConvertedInPreheader))
             knownInFrontOfTestsOfLists = m_state;
@@ -7069,10 +7093,18 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             boundElement = element;
             return element;
         };
+        auto readLengthOfText = [&]() -> Reference {
+            Reference text = builtInFront(heldBelowRoom.textWhoseLengthIsBound);
+            if (!text || !text.isRecord() || isStringInBuilder(*this, text) || !m_types.at(typeOf(text)).isAnyString())
+                return { };
+            Draft length(Opcode::GetStringLength, origin);
+            length.setStringOperand(text);
+            return build(WTF::move(length));
+        };
         Reference enters = specializedEntryValues[heldBelowRoom.position];
         if (heldBelowRoom.isBoundByVariable && !isUnreachable() && !lesserOfBoundAndGreatestInt32)
             askBoundOfCounter();
-        Reference bound = heldBelowRoom.isBoundByVariable ? lesserOfBoundAndGreatestInt32 : heldBelowRoom.boundElement ? readBoundElement() : heldBelowRoom.viewWhoseLengthIsBound ? lengthInFrontOfLoop(builtInFront(heldBelowRoom.viewWhoseLengthIsBound)) : builtInFront(heldBelowRoom.bound);
+        Reference bound = heldBelowRoom.isBoundByVariable ? lesserOfBoundAndGreatestInt32 : heldBelowRoom.boundElement ? readBoundElement() : heldBelowRoom.textWhoseLengthIsBound ? readLengthOfText() : heldBelowRoom.viewWhoseLengthIsBound ? lengthInFrontOfLoop(builtInFront(heldBelowRoom.viewWhoseLengthIsBound)) : builtInFront(heldBelowRoom.bound);
         std::optional<PassedTest> stepsUp = !isInteger(enters) || !isInteger(bound) ? std::nullopt : heldBelowRoom.stepThatMayBeNegative ? continueIfNonNegative(builtInFront(heldBelowRoom.stepThatMayBeNegative)) : std::optional(PassedTest());
         struct AddendsAskedOfView {
             Reference view;
@@ -7726,7 +7758,10 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
                     listsMadeHere.append(underlyingCellOf(m_code, list.name.id()).index());
             }
             SetForScope listsOverLists(m_listsMadeHereOfTypedBuildOverListsTestedInFront, WTF::move(listsMadeHere));
-            walkCopyOfLoop(inputHead, specializedEntryValues.span());
+            if (hasThreads()) [[unlikely]]
+                SharedAccesses::walkTypedCopyOfLoop(*this, inputHead, specializedEntryValues.span());
+            else
+                walkCopyOfLoop(inputHead, specializedEntryValues.span());
         }
         noteEffectsOfCopy(!isCopyBeside && !walksOtherKindOf(inputHead));
         m_typedBuildTestsNothing = (!hasTestInFront || (isGuardedByCalleeAlone && !counters.containsIf(isCheckedOnBackEdge))) && hasNoCheckedBinding && m_speculationCount == guessesOpenedInFront;

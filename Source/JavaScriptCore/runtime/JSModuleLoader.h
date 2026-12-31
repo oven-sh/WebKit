@@ -32,6 +32,7 @@
 #include "ModuleGraphLoadingState.h"
 #include "ModuleLoaderPayload.h"
 #include "ModuleMap.h"
+#include "ModuleThreads.h"
 #include "Weak.h"
 #include <wtf/BitVector.h>
 #include <wtf/OptionSet.h>
@@ -95,8 +96,18 @@ public:
     // Whether a lazy export that a module imports still has no value.
     bool someModuleLacksLazyExport() { return !m_missingLazyExports.isEmpty() && findMissingLazyExport(); }
     void didLinkWithoutLazyExport(AbstractModuleRecord* importer, AbstractModuleRecord* exporter, const Identifier& name);
-    AbstractModuleRecord::LinkPreparation* innermostLinkPreparation() const { return m_innermostLinkPreparation; }
-    void setInnermostLinkPreparation(AbstractModuleRecord::LinkPreparation* preparation) { m_innermostLinkPreparation = preparation; }
+    AbstractModuleRecord::LinkPreparation* innermostLinkPreparation() const
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return innermostLinkPreparationOfThread();
+        return m_innermostLinkPreparation;
+    }
+    void setInnermostLinkPreparation(AbstractModuleRecord::LinkPreparation* preparation)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return setInnermostLinkPreparationOfThread(preparation);
+        m_innermostLinkPreparation = preparation;
+    }
 #endif
 
 #if USE(BUN_JSC_ADDITIONS)
@@ -206,6 +217,7 @@ public:
     static ErrorInstance* maybeDuplicateFetchError(JSGlobalObject*, ErrorInstance*);
     static ModuleFailure getErrorInfo(JSGlobalObject*, ErrorInstance*);
     static bool isFetchError(JSGlobalObject*, ErrorInstance*);
+    static bool isAllowedType(JSGlobalObject*, ScriptFetchParameters::Type);
     static bool attachErrorInfo(JSGlobalObject*, Exception*, AbstractModuleRecord* source, const Identifier& key, ScriptFetchParameters::Type, ModuleFailure::Kind);
     static bool attachErrorInfo(JSGlobalObject*, ThrowScope&, AbstractModuleRecord* source, const Identifier& key, ScriptFetchParameters::Type, ModuleFailure::Kind);
     static void attachErrorInfo(JSGlobalObject*, ErrorInstance*, AbstractModuleRecord* source, const Identifier& key, ScriptFetchParameters::Type, ModuleFailure::Kind);
@@ -215,6 +227,7 @@ public:
 #if USE(BUN_JSC_ADDITIONS)
     ModuleRegistryEntry* registryEntry(const Identifier& key)
     {
+        ModuleLocker moduleLocker;
         // Bun's old JS loader keyed the registry by specifier alone. Almost
         // every entry uses the JavaScript type, so try that O(1) bucket first
         // before falling back to a full scan for json/HostDefined variants.
@@ -240,6 +253,7 @@ public:
     const ModuleMap<WriteBarrier<ModuleRegistryEntry>>& moduleMap() const { return m_moduleMap; }
     bool removeEntry(const Identifier& key)
     {
+        ModuleLocker moduleLocker;
         // Bun's registry is conceptually flat (one entry per specifier), so
         // delete every (specifier, type) variant — text/json/HostDefined etc.
         auto* impl = key.impl();
@@ -257,6 +271,7 @@ public:
     }
     void clearAll()
     {
+        ModuleLocker moduleLocker;
         Locker locker { cellLock() };
         forgetPrelinkedRecordsWithKey(nullptr);
         m_loadedModules.clear();
@@ -266,7 +281,15 @@ public:
     }
     JS_EXPORT_PRIVATE JSPromise* loadModuleSync(JSGlobalObject*, const Identifier& moduleName, RefPtr<ScriptFetchParameters>&&, RefPtr<ScriptFetcher>&&);
 #if ENABLE(AOT)
-    bool isMakingModuleInline(const Identifier& key) const { return m_moduleBeingMadeInline && m_moduleBeingMadeInline == key.impl(); }
+    // Of the modules that the current thread is making in this loader, only the innermost counts.
+    bool isMakingModuleInline(VM& vm, const Identifier& key) const
+    {
+        for (auto* each = vm.m_moduleBeingMadeInline; each; each = each->outer) {
+            if (each->loader == this)
+                return each->key == key.impl();
+        }
+        return false;
+    }
     bool hasResolutionFailure(const ResolutionMapKey& key) const { return m_resolutionFailures.contains(key); }
     void setRealmWithLoadsWithoutCells(JSGlobalObject* realm) { m_realmWithLoadsWithoutCells = realm; }
     JS_EXPORT_PRIVATE ModuleRegistryEntry* addEntryIfLoadedWithoutCells(const Identifier& key);
@@ -307,7 +330,15 @@ public:
 
     void addResolutionFailure(VM&, const ResolutionMapKey&, JSValue error);
 
+#if ENABLE(AOT)
+    // Only tracked with threads.
+    void didImportCompiledModuleFromUncompiledCode() { m_hasUncompiledImporterOfCompiledModule = true; }
+    bool hasUncompiledImporterOfCompiledModule() const { return m_hasUncompiledImporterOfCompiledModule; }
+#endif
+
 private:
+    bool mustFinishFetch(VM&, AbstractModuleRecord* loaded, ScriptFetchParameters::Type);
+
     JSModuleLoader(VM&, Structure*, JSScope* moduleScope);
     void finishCreation(JSGlobalObject*, VM&);
 
@@ -342,7 +373,6 @@ private:
     // Corresponds to RealmRecord.[[LoadedModules]].
     ModuleMap<AbstractModuleRecord::LoadedModuleRequest> m_loadedModules;
 #if USE(BUN_JSC_ADDITIONS)
-    UniquedStringImpl* m_rootBeingReloaded { nullptr };
     unsigned m_modulesBeingMade { 0 };
     bool m_hasReexportedLazyExports { false };
     struct MissingLazyExport {
@@ -353,11 +383,15 @@ private:
     bool findMissingLazyExport();
     Vector<MissingLazyExport> m_missingLazyExports; // some may have their value by now
     AbstractModuleRecord::LinkPreparation* m_innermostLinkPreparation { nullptr };
+    // A preparation runs JavaScript, so those of different threads overlap and end in any order.
+    JSC_THREADS_CALL AbstractModuleRecord::LinkPreparation* innermostLinkPreparationOfThread() const;
+    JSC_THREADS_CALL void setInnermostLinkPreparationOfThread(AbstractModuleRecord::LinkPreparation*);
+    Vector<std::pair<const void*, AbstractModuleRecord::LinkPreparation*>> m_innermostLinkPreparationsOfThreads;
 #endif
 #if ENABLE(AOT)
     bool m_hasAliasedLoadedModules { false };
+    bool m_hasUncompiledImporterOfCompiledModule { false };
     JSGlobalObject* m_realmWithLoadsWithoutCells { nullptr };
-    UniquedStringImpl* m_moduleBeingMadeInline { nullptr };
 #endif
 
     WriteBarrier<JSScope> m_moduleScope;

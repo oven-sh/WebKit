@@ -25,6 +25,7 @@
 #include "AOTStubRegisters.h"
 #include "FFIStubs.h"
 #include "StructureRareDataInlines.h"
+#include "ThreadSynchronization.h"
 #include "VMEntryRecord.h"
 #include "YarrInterpreter.h"
 #include <bit>

@@ -35,6 +35,7 @@
 #include "DFGControlEquivalenceAnalysis.h"
 #include "DFGEdgeDominates.h"
 #include "DFGGraph.h"
+#include "DFGInsertionSet.h"
 #include "DFGMayExit.h"
 #include "DFGNaturalLoops.h"
 #include "DFGPhase.h"
@@ -50,6 +51,10 @@ class LICMPhase : public Phase {
 
     struct LoopData {
         ClobberSet writes;
+        // With threads. See SharedHeap::heapsObservedBy().
+        ClobberSet observed;
+        ClobberSet observedTwice;
+        bool callsMathFunction { false };
         ClobberSet arrayifyWrites;
         HashSet<Node*> arrayifiedCells;
         BasicBlock* preHeader { nullptr };
@@ -108,6 +113,8 @@ public:
                 }
 
                 addWrites(m_graph, node, data.writes);
+                if (m_graph.usesThreads()) [[unlikely]]
+                    addObservations(node, loop);
             }
         }
         
@@ -227,6 +234,7 @@ public:
             
             for (unsigned nodeIndex = 0; nodeIndex < block->size(); ++nodeIndex) {
                 Node*& nodeRef = block->at(nodeIndex);
+                m_nodeIndex = nodeIndex;
                 if (nodeRef->op() == ForceOSRExit)
                     break;
                 for (unsigned stackIndex = loopStack.size(); stackIndex--;) {
@@ -238,6 +246,10 @@ public:
 
                     changed |= attemptHoist(block, nodeRef, loopStack[stackIndex]);
                 }
+            }
+            if (m_reloads.execute(block)) [[unlikely]] {
+                for (Node* node : *block)
+                    node->owner = block;
             }
         }
 
@@ -284,6 +296,21 @@ private:
             result &= m_graph.watchpoints().isWatched(structure->transitionWatchpointSet());
         });
         return result;
+    }
+
+    void addObservations(Node* node, const NaturalLoop* innermostLoop)
+    {
+        auto heaps = SharedHeap::heapsObservedBy(m_graph, node);
+        for (auto* loop = innermostLoop; loop; loop = m_graph.m_ssaNaturalLoops->innerMostOuterLoop(*loop)) {
+            LoopData& data = m_data[loop->index()];
+            data.callsMathFunction |= node->op() == ArithUnary || node->op() == ArithPow;
+            for (AbstractHeap heap : heaps) {
+                if (heap != JSCell_structureID && data.observed.overlaps(heap))
+                    data.observedTwice.add(heap);
+            }
+            for (AbstractHeap heap : heaps)
+                data.observed.add(heap);
+        }
     }
 
     bool attemptHoist(BasicBlock* fromBlock, Node*& nodeRef, const NaturalLoop* loop)
@@ -468,6 +495,17 @@ private:
             return tryHoistChecks();
         }
         
+        bool needsReload = false;
+        if (m_graph.usesThreads() && node->op() != CheckStructure) [[unlikely]] {
+            needsReload = node->flags() & NodeIsReload || readsOverlap(m_graph, node, data.observedTwice);
+            // The value takes a register for the whole loop, so it has to save more than a test.
+            bool savesEnough = node->hasDoubleResult() ? data.callsMathFunction : node->op() != GetByVal && node->prediction() & SpecTypedArrayView;
+            if (needsReload ? !savesEnough || !SharedHeap::mayCompareWithOlderValue(m_graph, node) : SharedHeap::needsRetest(m_graph, node, m_graph.numChildren(node) ? m_graph.child(node, 0) : Edge())) {
+                dataLogLnIf(verbose, "    Not hoisting ", node, " because another thread can change what it reads.");
+                return tryHoistChecks();
+            }
+        }
+
         if (addsBlindSpeculation && !canSpeculateBlindly) {
             dataLogLnIf(verbose,
                 "    Not hoisting ", node, " because it may exit and the pre-header (",
@@ -499,10 +537,15 @@ private:
         
         dataLogLnIf(verbose, "    Hoisting ", node, " from ", *fromBlock, " to ", *data.preHeader);
 
+        if (needsReload) [[unlikely]]
+            SharedHeap::insertReload(m_graph, m_reloads, m_nodeIndex, originalOrigin, node, node);
         insertHoistedNode(node);
         updateAbstractState();
 
-        if (node->flags() & NodeHasVarArgs)
+        if (m_graph.usesThreads() && node->op() == CheckStructure && SharedHeap::needsRetest(m_graph, node, node->child1())) [[unlikely]] {
+            nodeRef = SharedHeap::createRetest(m_graph, originalOrigin, node->child1().node(), node->structureSet(), node->child1().useKind());
+            nodeRef->mergeFlags(node->flags() & NodeIsTestOfCondition);
+        } else if (node->flags() & NodeHasVarArgs)
             nodeRef = m_graph.addNode(CheckVarargs, originalOrigin, m_graph.copyVarargChildren(node));
         else
             nodeRef = m_graph.addNode(Check, originalOrigin, node->children);
@@ -513,6 +556,8 @@ private:
     AtTailAbstractState m_state;
     AbstractInterpreter<AtTailAbstractState> m_interpreter;
     Vector<LoopData> m_data;
+    InsertionSet m_reloads { m_graph };
+    unsigned m_nodeIndex { 0 };
 };
 
 bool performLICM(Graph& graph)
