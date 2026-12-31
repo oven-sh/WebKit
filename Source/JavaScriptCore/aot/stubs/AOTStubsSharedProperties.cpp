@@ -1424,7 +1424,7 @@ void generateTryAtomicOnField(StubAssembler& jit)
         auto failIfMarker = [&](GPRReg integer) { failed.append(jit.branch32(CCallHelpers::LessThan, integer, TrustedImm32(minInlineInt32))); };
         jit.addPtr(object, slot);
         auto loadBehindFence = [&](GPRReg result) {
-            jit.memoryFence();
+            Ordering::fenceFully(jit);
 #if CPU(X86_64)
             isNarrow ? jit.load32(word, result) : jit.load64(word, result);
 #else

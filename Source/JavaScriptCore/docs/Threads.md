@@ -870,7 +870,7 @@ acquires and let go by a store that releases, so nobody wakes a waiter: that spi
 
 ## Memory order
 
-Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing fence. Generated code says which order it needs with `OrderingAssembler.h`, which adds nothing on x86.
+Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing fence. Generated code says which order it needs with `OrderingAssembler.h`, which on x86 only adds something between a store and a load.
 
 - **No loop waits for a store-exclusive** where the processor has LSE: a thread that keeps storing to the same cache line can make it fail every time. Compiled code asks at run time (`withLSEOrElse()`),
   as the engine's C++ does, or makes one attempt and leaves the rest to C++. On ARMv8.0 there are only the loops, and progress is up to the processor.

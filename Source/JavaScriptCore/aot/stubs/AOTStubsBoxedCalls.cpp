@@ -3064,15 +3064,8 @@ static void emitAddToWeakTable(StubAssembler& jit, bool isMap)
     };
     // As WeakMapImpl::addWithThreads().
     auto fenceBehindChange = [&] {
-        if (!isShared)
-            return;
-#if CPU(X86_64)
-        // memoryFence() would write the return address, which holds up the return. This changes no value, so it needs no red zone.
-        constexpr int32_t cacheLineBelow = -64;
-        jit.atomicOr32(TrustedImm32(0), Address(CCallHelpers::stackPointerRegister, cacheLineBelow));
-#else
-        jit.memoryFence();
-#endif
+        if (isShared)
+            Ordering::fenceFully(jit);
     };
     emitHashOfBits(jit, key, hash, other, bucket);
     jit.loadPtr(Address(map, JSWeakMap::offsetOfBuffer()), buffer);

@@ -11,7 +11,7 @@
 #include "ThreadLocks.h"
 
 // The order of two accesses, for generated code that other threads race with ("Memory order" in docs/Threads.md).
-// On x86-64 each of these is the plain access, or nothing. A branch on a loaded value orders later stores, but no later load.
+// On x86-64 each of these is the plain access, or nothing, except under "Store, then load". A branch on a loaded value orders later stores, but no later load.
 namespace JSC::Ordering {
 
 using RegisterID = MacroAssembler::RegisterID;
@@ -189,6 +189,18 @@ inline void fenceStores(MacroAssembler& jit)
 }
 
 // Store, then load.
+
+// It may change the flags.
+inline void fenceFully(MacroAssembler& jit)
+{
+#if CPU(X86_64)
+    // In a stub memoryFence() would write the return address, which holds up the return. This changes no value, so it needs no red zone.
+    constexpr int32_t cacheLineBelow = -64;
+    jit.atomicOr32(MacroAssembler::TrustedImm32(0), MacroAssembler::Address(MacroAssembler::stackPointerRegister, cacheLineBelow));
+#else
+    jit.memoryFence();
+#endif
+}
 
 inline void store64ThenLoad8SignedExtendTo32(MacroAssembler& jit, RegisterID value, MacroAssembler::Address stored, MacroAssembler::Address loaded, RegisterID result)
 {
