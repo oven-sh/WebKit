@@ -1,6 +1,7 @@
-//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--maxJSThreads=3", "--jsThreadCarriers=8")
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--maxJSThreads=3", "--jsThreadCarriers=8", "--jsThreadTimeSlice=100000")
 load("./resources/harness.js", "caller relative");
 
+// With a short time slice, a Thread that waits while the only VM has no core would get a second one.
 for (let i = 0; i < 100; i++)
     shouldBe(new Thread(() => i).join(), i);
 shouldBe($vm.numberOfThreadVMs(), 1);
