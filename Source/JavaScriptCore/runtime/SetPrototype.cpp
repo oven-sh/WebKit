@@ -287,7 +287,7 @@ static EncodedJSValue fastSetIntersection(JSGlobalObject* globalObject, JSSet* t
         bool targetHasEntry = lockedSetHas(globalObject, targetSet, entryKey);
         RETURN_IF_EXCEPTION(scope, void());
         if (targetHasEntry) {
-            result->addWithoutLocking(globalObject, entryKey, { });
+            result->addWithoutLocking(globalObject, entryKey, { }, MayHaveReaders::No);
             RETURN_IF_EXCEPTION(scope, void());
         }
     });
@@ -406,7 +406,7 @@ static EncodedJSValue fastSetUnion(JSGlobalObject* globalObject, JSSet* thisSet,
     scope.release();
     CellLocker resultLocker { result };
     forEachInLockedSet(vm, globalObject, otherStorageCell, [&](VM&, JSGlobalObject* globalObject, JSValue entryKey) {
-        result->addWithoutLocking(globalObject, entryKey, { });
+        result->addWithoutLocking(globalObject, entryKey, { }, MayHaveReaders::No);
     });
     return JSValue::encode(result);
 }
@@ -518,7 +518,7 @@ static EncodedJSValue fastSetDifference(JSGlobalObject* globalObject, JSSet* thi
         bool otherHasEntry = lockedSetHas(globalObject, otherSet, entryKey);
         RETURN_IF_EXCEPTION(scope, void());
         if (!otherHasEntry) {
-            result->addWithoutLocking(globalObject, entryKey, { });
+            result->addWithoutLocking(globalObject, entryKey, { }, MayHaveReaders::No);
             RETURN_IF_EXCEPTION(scope, void());
         }
     });
@@ -681,7 +681,7 @@ static EncodedJSValue fastSetSymmetricDifference(JSGlobalObject* globalObject, J
             result->removeWithoutLocking(globalObject, entryKey);
             RETURN_IF_EXCEPTION(scope, void());
         } else {
-            result->addWithoutLocking(globalObject, entryKey, { });
+            result->addWithoutLocking(globalObject, entryKey, { }, MayHaveReaders::No);
             RETURN_IF_EXCEPTION(scope, void());
         }
     });

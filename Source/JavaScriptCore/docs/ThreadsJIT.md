@@ -505,7 +505,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 
 - **Strings.** A rope can be resolved between two loads of its first word. So code tests the word that it goes on to use, and does not take the per-cell bit as proof that a `StringImpl` which it has loaded before is an atom.
   A flat string stays flat and keeps its width, and the other words of a rope never change, so all else is as without threads.
-- **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. An entry stays where it was found, also in a storage that becomes obsolete, so its address can be kept. Its value is compared with the deleted mark.
+- **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. Otherwise it calls C++, where a lookup does not need the lock to be free ("Collections" in `Threads.md`). An entry stays where it was found, also in a storage that becomes obsolete, so its address can be kept. Its value is compared with the deleted mark.
   A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `next()` uses it too. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
 - **`Object.defineProperty()`** reads a descriptor in one step. So only a literal that has not escaped is taken apart.
 - **Weak tables** are searched as in C++, with a look at the version for each bucket.

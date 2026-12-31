@@ -122,9 +122,9 @@ public:
     {
         if (threadsEnabled()) [[unlikely]]
             return addWithThreads(globalObject, key, value);
-        addWithoutLocking(globalObject, key, value);
+        addWithoutLocking(globalObject, key, value, MayHaveReaders::No);
     }
-    ALWAYS_INLINE void addWithoutLocking(JSGlobalObject* globalObject, JSValue key, JSValue value)
+    ALWAYS_INLINE void addWithoutLocking(JSGlobalObject* globalObject, JSValue key, JSValue value, MayHaveReaders mayHaveReaders)
     {
         VM& vm = getVM(globalObject);
         auto scope = DECLARE_THROW_SCOPE(vm);
@@ -144,7 +144,7 @@ public:
             RELEASE_AND_RETURN(scope, AOT::CompactStorage::add(globalObject, this, m_storage.get(), key, value));
 #endif
 
-        RELEASE_AND_RETURN(scope, Helper::add(globalObject, this, storageRef(), key, value));
+        RELEASE_AND_RETURN(scope, Helper::add(globalObject, this, storageRef(), key, value, mayHaveReaders));
     }
     ALWAYS_INLINE void addNormalized(JSGlobalObject* globalObject, JSValue key, JSValue value, uint32_t hash)
     {

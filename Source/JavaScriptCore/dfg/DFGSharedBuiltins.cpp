@@ -1212,17 +1212,17 @@ static ALWAYS_INLINE bool tryAddAsOwner([[maybe_unused]] VM& vm, [[maybe_unused]
         if (entry >= Helper::dataCapacity(capacity))
             return false;
 
-        // Readers see no section, so they get the held bit.
+        // Those who read the size or iterate see no section, so they get the held bit.
         auto& word = ThreadLocks::wordOf(table);
         const uint8_t bits = word.load(std::memory_order_relaxed);
         word.store(bits | ThreadLocks::heldBit, std::memory_order_relaxed);
         WTF::storeStoreFence();
         const auto index = Helper::entryDataStartIndex(Helper::dataTableStartIndex(capacity), entry);
         Helper::incrementAliveEntryCount(*storage);
-        Helper::addToChain(*storage, bucket, index);
         Helper::set(*storage, index, key);
         if constexpr (std::is_same_v<Collection, JSMap>)
             Helper::set(*storage, index + 1, value);
+        Helper::publishEntry(*storage, bucket, index);
         word.store(bits, std::memory_order_release);
         return true;
     }();

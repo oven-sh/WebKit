@@ -54,6 +54,9 @@ struct SetTraits {
 template<typename Traits>
 class JSOrderedHashTable;
 
+// Whether other threads can be looking up keys, which they do whoever has the lock.
+enum class MayHaveReaders : bool { No, Yes };
+
 // ################ NonObsolete Table ################
 //
 //                          Count                                      Value(s)                           ValueType                  WriteBarrier
@@ -211,6 +214,13 @@ public:
         set(storage, newChainStartKeyIndex + ChainOffset, prevChainStartKeyIndex);
     }
 
+    // addToChain() for a table that may have readers. The entry has its key and its value.
+    ALWAYS_INLINE static void publishEntry(Storage& storage, TableIndex bucketIndex, TableIndex keyIndex)
+    {
+        set(storage, keyIndex + ChainOffset, get(storage, bucketIndex));
+        WTF::atomicStore<MemoryOrder::Release>(std::bit_cast<EncodedJSValue*>(slot(storage, bucketIndex)), JSValue::encode(toJSValue(keyIndex)));
+    }
+
     /* -------------------------------- JSOrderedHashTable -------------------------------- */
     // One trailing zero-initialized JSValue is allocated past the DataTable so the iterator
     // can safely read one slot past the last entry when the table is fully packed.
@@ -226,6 +236,7 @@ public:
         return result;
     }
     ALWAYS_INLINE static constexpr TableSize tableSizeSlow(TableSize capacity) { return dataTableEndIndex(capacity) + 1 + iterationSentinelSlots; }
+    ALWAYS_INLINE static constexpr TableSize capacityForTableSize(TableSize size) { return std::bit_floor(size) / 2; }
 
     /* -------------------------------- Obsolete table -------------------------------- */
     ALWAYS_INLINE static constexpr bool isObsolete(Storage& storage) { return !!nextTable(storage); }
@@ -439,7 +450,7 @@ public:
         return rehash(globalObject, base, newCapacity);
     }
     template<typename FindKeyFunctor>
-    ALWAYS_INLINE static void addImpl(JSGlobalObject* globalObject, HashTable* owner, Storage& base, JSValue key, JSValue value, NOESCAPE const FindKeyFunctor& findKeyFunctor)
+    ALWAYS_INLINE static void addImpl(JSGlobalObject* globalObject, HashTable* owner, Storage& base, JSValue key, JSValue value, NOESCAPE const FindKeyFunctor& findKeyFunctor, MayHaveReaders mayHaveReaders)
     {
         VM& vm = getVM(globalObject);
         auto scope = DECLARE_THROW_SCOPE(vm);
@@ -455,9 +466,9 @@ public:
         }
 
         scope.release();
-        addImpl(globalObject, owner, base, key, value, result);
+        addImpl(globalObject, owner, base, key, value, result, mayHaveReaders);
     }
-    ALWAYS_INLINE static void addImpl(JSGlobalObject* globalObject, HashTable* owner, Storage& base, JSValue key, JSValue value, FindResult& result)
+    ALWAYS_INLINE static void addImpl(JSGlobalObject* globalObject, HashTable* owner, Storage& base, JSValue key, JSValue value, FindResult& result, MayHaveReaders mayHaveReaders)
     {
         VM& vm = getVM(globalObject);
         // We're transitioning between states here, if a termination comes in we could leave the storage
@@ -488,10 +499,13 @@ public:
         if (rehashed || firstAliveEntry) [[unlikely]]
             result.bucketIndex = bucketIndex(capacity, result.hash);
 
-        addToChain(storage, result.bucketIndex, newEntryKeyIndex);
+        if (mayHaveReaders == MayHaveReaders::No)
+            addToChain(storage, result.bucketIndex, newEntryKeyIndex);
         setKeyOrValueData(vm, storage, newEntryKeyIndex, result.normalizedKey);
         if constexpr (Traits::hasValueData)
             setKeyOrValueData(vm, storage, newEntryKeyIndex + 1, value);
+        if (mayHaveReaders == MayHaveReaders::Yes)
+            publishEntry(storage, result.bucketIndex, newEntryKeyIndex);
 
         if (rehashed) [[unlikely]] {
             // Only commit the new buffer once everything is set up. This way if things change and we end up throwing an exception in the middle we're not left in an inconsistent state.
@@ -500,18 +514,19 @@ public:
             owner->m_storage.set(vm, owner, newBuffer);
         }
     }
-    ALWAYS_INLINE static void add(JSGlobalObject* globalObject, HashTable* owner, Storage& storage, JSValue key, JSValue value)
+    ALWAYS_INLINE static void add(JSGlobalObject* globalObject, HashTable* owner, Storage& storage, JSValue key, JSValue value, MayHaveReaders mayHaveReaders)
     {
         addImpl(globalObject, owner, storage, key, value, [&]() ALWAYS_INLINE_LAMBDA {
             return find(globalObject, storage, key);
-        });
+        }, mayHaveReaders);
     }
     ALWAYS_INLINE static void addNormalized(JSGlobalObject* globalObject, HashTable* owner, Storage& storage, JSValue normalizedKey, JSValue value, TableSize hash)
     {
         ASSERT(normalizeMapKey(normalizedKey) == normalizedKey);
+        ASSERT(!threadsEnabled());
         addImpl(globalObject, owner, storage, normalizedKey, value, [&]() ALWAYS_INLINE_LAMBDA {
             return find(globalObject, storage, normalizedKey, hash);
-        });
+        }, MayHaveReaders::No);
     }
 
     ALWAYS_INLINE static void shrinkIfNeeded(JSGlobalObject* globalObject, HashTable* owner, Storage& base)
@@ -549,8 +564,12 @@ public:
             return false;
 
         deleteData(vm, storage, result.entryKeyIndex);
-        if constexpr (Traits::hasValueData)
+        if constexpr (Traits::hasValueData) {
+            // A has() that looks only at the key must agree with an earlier get().
+            if (threadsEnabled()) [[unlikely]]
+                WTF::storeStoreFence();
             deleteData(vm, storage, result.entryKeyIndex + 1);
+        }
         incrementDeletedEntryCount(storage);
         decrementAliveEntryCount(storage);
 

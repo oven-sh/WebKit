@@ -493,9 +493,19 @@ Threads add this:
 
 The lock of a `Map`, `Set`, `WeakMap` or `WeakSet` guards its table, and the obsolete tables that iterators still point to. An
 iterator is locked before its collection. Each step of an iteration shares the lock and writes nothing to the table, so another
-thread's changes look like those of the loop's body. `get()` and `has()` of an ordinary `Map` or `Set` take no lock.
+thread's changes look like those of the loop's body. `get()` and `has()` of an ordinary `Map` or `Set` take no lock, and go ahead while another
+thread has it (`findKeySlotWithThreads()`). To them each change is one store:
 
-Nor do those of a `WeakMap` or `WeakSet`. An entry gets its value before its key, and is not used again once it is deleted. A rehash changes a
+- **An insertion** fills in the key, the value and the link to the rest of the chain, and then stores the bucket (`publishEntry()`). A link never changes, and an entry is not used twice.
+- **A deletion** marks the key and leaves the entry in its chain. It marks the value next, so a reader that has found the key loads the value once and compares it with the mark.
+- **A rehash** builds another storage and then stores the pointer. It leaves the old entries as they are, but lists the numbers of the deleted ones in place of the capacity and the first buckets.
+  So a reader takes the capacity from the length of the storage, and tells such a number from a link by its being smaller. Only a reader that meets one, or finds the storage obsolete, tries again and then waits for the lock.
+- **`clear()`** stores the pointer to an empty storage, and changes only the two counts of the old one.
+
+A reader that is still in a storage when it is replaced finds what the table had at that moment, which is within its call. `size` and iterators wait for the lock, so they agree with an earlier lookup.
+Two tables have no such order, on any processor: if each of two threads adds to one and then looks in the other, both can miss, as with plain properties in optimized code.
+
+The lookups of a `WeakMap` or `WeakSet` take no lock either. An entry gets its value before its key, and is not used again once it is deleted. A rehash changes a
 version before and after it moves anything, which a reader compares at each bucket. Until the next pause of the collector the capacity only grows
 and outgrown buffers stay, so a reader that loads the capacity first stays inside its buffer.
 
@@ -892,6 +902,9 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
 - **The copy that `sort()` takes** is made while others may overwrite elements, and is read as the thread's own. So there is a fence that acquires behind it.
 - **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing. One that has become read-only gets its value first, and has a load fence behind the test of the flag.
 - **The `RegExp` of another thread** has its code of the image before it is published, and keeps it. Its atom is stored once, behind a fence, and reached by an address dependency. Its minimum size is zero or right.
+- **An ordinary `Map` or `Set`.** An insertion releases the bucket and a reader acquires it. That covers the older entries of the chain, since their writers had the lock or the tag before. A new storage has a store fence in front
+  of its pointer and a load fence behind it. What a rehash writes to the old one needs no order: each bucket is one word, and the length never changes. A deletion has a store fence between the marks of the key and the value.
+  The held bit is stored in front of all these, so `size` after a lookup that saw one finds the bit or the finished change.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.
 - **A copy in line** has a load fence behind its test of the order word. A plan of `Object.assign()` for a shared target has a store fence in front of each field and of the order word.
   An added key order is fenced when it is made, so any store of an order word may name it.

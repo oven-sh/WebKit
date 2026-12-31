@@ -257,7 +257,7 @@ static NEVER_INLINE JSCell* tryNewMapFromPairsThatMayChange(JSGlobalObject* glob
     JSMap* map = JSMap::create(vm, structure);
     for (unsigned i = 0; i < length; ++i) {
         reserveForAdditionsIfFull(globalObject, map, length - i, i);
-        map->addWithoutLocking(globalObject, copy.at(2 * i), copy.at(2 * i + 1));
+        map->addWithoutLocking(globalObject, copy.at(2 * i), copy.at(2 * i + 1), MayHaveReaders::No);
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
     return map;

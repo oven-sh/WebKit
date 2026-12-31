@@ -76,31 +76,31 @@ void JSOrderedHashTable<Traits>::visitChildrenImpl(JSCell* cell, Visitor& visito
 
 DEFINE_VISIT_CHILDREN_WITH_MODIFIER(template<typename Traits>, JSOrderedHashTable<Traits>);
 
-// Readers of a table that is written now and then would take turns at its lock, so they do without. An entry that is in a
-// chain stays there, also in an obsolete storage, and changes only by single stores of a value or of the deleted mark.
+// Readers of a table that is written now and then would queue at its lock, so they go ahead whoever has it. An entry that is in a
+// chain is complete and stays there, also in an obsolete storage, and changes only by single stores of a value or of the deleted mark.
 template<typename Traits>
 NEVER_INLINE JSValue* JSOrderedHashTable<Traits>::findKeySlotWithThreads(JSGlobalObject* globalObject, JSValue key, uint32_t hash)
 {
     auto load = [](Storage& storage, TableIndex index) {
         return JSValue::decode(WTF::atomicLoad<MemoryOrder::Acquire>(std::bit_cast<EncodedJSValue*>(Helper::slot(storage, index))));
     };
-    auto isLocked = [&] {
-        return ThreadLocks::wordOf(this).load(std::memory_order_acquire) & ThreadLocks::heldBit;
-    };
 
-    // A writer links an entry before it fills it in, and a rehash overwrites the capacity and the buckets of the old storage.
+    // A rehash lists the deleted entries of the old storage in place of its capacity and its first buckets. Their numbers are below any link.
+    static_assert([] {
+        for (uint32_t capacity = Helper::InitialCapacity; Helper::tableSizeSlow(capacity) <= IndexingHeader::maximumLength; capacity *= 2) {
+            if (Helper::capacityForTableSize(Helper::tableSizeSlow(capacity)) != capacity || Helper::deletedEntriesStartIndex() + Helper::dataCapacity(capacity) > Helper::dataTableStartIndex(capacity))
+                return false;
+        }
+        return true;
+    }());
     auto [storage, link] = [&] -> std::pair<Storage&, JSValue> {
         for (unsigned pause = 1; pause <= 32; pause *= 2) {
             Storage& storage = Helper::ordinary(*m_storage.get());
             WTF::loadLoadFence();
-            if (!isLocked()) [[likely]] {
-                TableIndex bucket = Helper::bucketIndex(Helper::toNumber(load(storage, Helper::capacityIndex())), hash);
-                JSValue link = bucket < storage.length() ? load(storage, bucket) : JSValue();
-                if (!isLocked() && !Helper::isObsolete(storage)) [[likely]]
-                    return { storage, link };
-            }
-            if (ThreadLocks::holds(ThreadLocks::wordOf(this)))
-                break;
+            const uint32_t capacity = Helper::capacityForTableSize(storage.length());
+            JSValue link = load(storage, Helper::bucketIndex(capacity, hash));
+            if ((!link || Helper::toNumber(link) >= Helper::dataTableStartIndex(capacity)) && !Helper::isObsolete(storage)) [[likely]]
+                return { storage, link };
             spinLoopPause(pause);
         }
         SharedCellLocker threadLocker { this };
@@ -156,7 +156,7 @@ NEVER_INLINE void JSOrderedHashTable<Traits>::addWithThreads(JSGlobalObject* glo
 {
     auto inStripes = [&]<typename Stripes>(Stripes& stripes) { return stripes.tryAdd(globalObject, key, Traits::hasValueData ? value : jsUndefined(), Stripes::IfPresent::Replace); };
     stepOnSharedTable(globalObject->vm(), this, ThreadLocks::Kind::Cell, inStripes, [&] {
-        addWithoutLocking(globalObject, key, value);
+        addWithoutLocking(globalObject, key, value, MayHaveReaders::Yes);
         return value;
     });
 }
@@ -173,7 +173,7 @@ NEVER_INLINE JSValue JSOrderedHashTable<Traits>::findOrAddWithThreads(JSGlobalOb
         if (found)
             return found;
         scope.release();
-        addWithoutLocking(globalObject, key, value);
+        addWithoutLocking(globalObject, key, value, MayHaveReaders::Yes);
         return value;
     });
 }
