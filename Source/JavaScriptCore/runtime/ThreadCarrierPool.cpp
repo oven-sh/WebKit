@@ -1201,6 +1201,7 @@ void ThreadCarrierPool::runMonitor()
     MonotonicTime timeToDoze;
     MonotonicTime timeOfLastBusyLook;
     bool wasAnyLongRunning = false;
+    ThreadCarrier::Sighting sightingOfSwitches;
     for (bool wasBusy = true; m_hasMonitor.load();) {
         if (m_scheduler.deferredErrors().timeToLook() <= MonotonicTime::now()) {
             DropLockForScope dropLock { locker };
@@ -1250,6 +1251,11 @@ void ThreadCarrierPool::runMonitor()
         updateCarriersInUse(now);
         Survey found = survey(m_root, now);
         isNeeded |= std::exchange(startedAtLastLook, started) != started || found.numberOfUnstarted || found.numberOfOffers || !m_keepsThreadsApart || isTerminating();
+        bool isRootBlocked = m_root.isIdle() && m_root.mayBeToldOfDeadlock();
+        // A root that is not blocked hears of a deadlock only after a look that is not busy, and a doze may have none.
+        isNeeded |= sightingOfSwitches.age(numberOfSwitchesOfThreads() + m_root.numberOfSwitches(), now) >= timeBetweenLooksWhileDozing && !isRootBlocked
+            && std::ranges::none_of(carriers(), [](ThreadCarrier* carrier) { return carrier->m_hasVM && (carrier->numberOfOpenWaits || (!carrier->isRoot() && !carrier->isIdle())); })
+            && (findDormantThreadWithBlockedJoiner() || m_scheduler.deferredErrors().findThreadWithStuckError());
         if (isNeeded) {
             timeToDoze = now + timeUntilMonitorDozes;
             if (std::exchange(dozes, false))
@@ -1335,7 +1341,7 @@ void ThreadCarrierPool::runMonitor()
         deactivateIfNoThreadIsLeft();
         // Between two looks of a doze, some carrier may always wake to sweep or for an old deadline, which counts as busy.
         // Only a blocked root is asked despite that. Otherwise a sweep could still wake a Thread.
-        if ((!isBusy || (dozes && !mayAnyGoOn && m_root.isIdle() && m_root.mayBeToldOfDeadlock())) && !isAnyStuckOutsideLoop)
+        if ((!isBusy || (dozes && !mayAnyGoOn && isRootBlocked)) && !isAnyStuckOutsideLoop)
             next = std::min(next, askRootToLookForDeadlock(now));
 
         if (isBusy && !dozes)

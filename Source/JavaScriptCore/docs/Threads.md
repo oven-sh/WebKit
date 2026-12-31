@@ -98,7 +98,7 @@ Outside of this section and the one above, "thread" means a carrier.
   waited long although every core is busy, first on spare carriers.
   It looks every 2 ms while Threads run, but *dozes* once Threads are kept apart and for 10 ms none has been started, queued, on offer or sharing a carrier. It then looks every 50 ms, or 100 if all have run for long, and an idle carrier ends its timed wait by itself.
   New work ends the doze. So does the last Thread to end or become dormant, and one that is woken while cores are short or carriers are many.
-  What only the monitor notices can take one or two such looks longer: a deadlock, a long run, and that a carrier has been idle for long enough to sweep. A root that is not blocked hears of a deadlock only once no carrier has woken between two looks.
+  What only the monitor notices can take one or two such looks longer: a deadlock, a long run, and that a carrier has been idle for long enough to sweep. The doze also ends once Threads have seemed to be in a deadlock for 50 ms while the root is not blocked.
   A carrier that blocks during a doze is replaced about 1 ms later than otherwise. With every core busy, a Thread that works and then sleeps can wake a few milliseconds late, like a native thread.
 
 ### Moving Threads
