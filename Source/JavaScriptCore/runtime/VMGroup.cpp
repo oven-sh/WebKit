@@ -148,6 +148,33 @@ extern "C" CodeBlock* SYSV_ABI llint_code_block_of_current_thread(CallFrame* cal
     return codeBlock->createCopyForThread(vm, uncheckedDowncast<JSCallee>(callFrame->jsCallee())->scope());
 }
 
+#if ENABLE(JIT)
+// For the root while it waits in its event loop. A task would keep the loop running, and could make a program end twice.
+// For a Thread so would a timer: whatever wakes one that only waits for others makes the root wait for it again.
+class CodeInstaller final : public JSRunLoopTimer {
+public:
+    explicit CodeInstaller(VM& vm)
+        : JSRunLoopTimer(vm)
+    {
+    }
+
+    void ask()
+    {
+        if (!m_isAsked.exchange(true))
+            setTimeUntilFire(1_ms);
+    }
+
+private:
+    void doWork(VM& vm) final
+    {
+        m_isAsked.store(false);
+        vm.group()->tryInstallCodeWhileIdle(vm);
+    }
+
+    std::atomic<bool> m_isAsked { false };
+};
+#endif
+
 VMGroupMember::VMGroupMember(VM& vm, Ref<VMGroup>&& group)
     : ownLastIndices(makeUnique<OwnLastIndices>(&vm == &group->rootVM() ? StripedLastIndices::create() : group->rootVM().groupMember()->ownLastIndices->striped.copyRef()))
     , m_vm(vm)
@@ -215,6 +242,10 @@ bool VMGroup::tryPrepareForFirstThread()
     m_rootVM.createCellsThatThreadsShare();
     AtomStringImpl::willBeUsedInParallel();
     m_hasThreads = true;
+#if ENABLE(JIT)
+    if (m_rootVM.numberOfActiveJITPlans())
+        askToInstallCode(m_rootVM);
+#endif
     m_edenIsSmall = heapIsSmall();
     // A stop is slow while threads are starting, and how many will is not known yet.
     if (!m_numberOfCollections.load())
@@ -259,6 +290,9 @@ void VMGroup::didConstruct(VM& vm)
             m_noThreadsWatchpointIsValid = Options::useDFGJIT() && !Options::fireNoThreadsWatchpointAtStart() && !Options::forceSharedOptimizedCode() && !Options::validateCellLocks();
             m_noThreadsWatchpointSet = WatchpointSet::create(IsWatched);
             m_constantExportsWatchpointSet = WatchpointSet::create(IsWatched);
+#if ENABLE(JIT)
+            m_codeInstaller = adoptRef(*new CodeInstaller(vm));
+#endif
         }
         vm.groupMember()->retiredSlots = makeUnique<RetiredSlots>();
         AOT::Ownership::didCreateVM(vm);
@@ -697,6 +731,33 @@ void VMGroup::sweepForAWhile(VM& vm)
     });
 }
 
+#if ENABLE(JIT)
+void VMGroup::askToInstallCode(VM& vm)
+{
+    // Whoever starts the first Thread asks for the code from before that.
+    if (!m_hasThreads.load())
+        return;
+    vm.groupMember()->carrier->requestInstallation();
+    if (!vm.isThreadVM())
+        installCodeInEventLoopOfRoot();
+}
+
+void VMGroup::installCodeInEventLoopOfRoot()
+{
+    m_codeInstaller->ask();
+}
+
+// Until then a compilation can keep alive what the thread has let go of: see DFG::Plan::refersWeakly().
+bool VMGroup::tryInstallCodeWhileIdle(VM& vm)
+{
+    SuspendLocksScope suspendLocks;
+    if (!whatMayBeDoneHere(vm, WhileBlocked::Collect))
+        return false;
+    JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm);
+    return true;
+}
+#endif
+
 void VMGroup::sweepWhileIdle(VM& vm, const ScopedLambda<bool()>& hasOtherWork)
 {
     SuspendLocksScope suspendLocks;
@@ -717,9 +778,8 @@ void VMGroup::sweepWhileIdle(VM& vm, const ScopedLambda<bool()>& hasOtherWork)
     if (!whatMayBeDoneHere(vm, WhileBlocked::Collect) || !member.m_hasGarbage.exchange(false))
         return;
 #if ENABLE(JIT)
-    // Until a compilation is installed, it can keep alive what its code refers to weakly: see DFG::Plan::refersWeakly().
     if (Options::useJIT())
-        JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm);
+        tryInstallCodeWhileIdle(vm);
 #endif
     IncrementalSweeper& sweeper = vm.heap.sweeper();
     sweeper.startSweeping(vm.heap);

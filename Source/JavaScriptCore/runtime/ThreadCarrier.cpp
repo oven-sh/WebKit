@@ -1509,6 +1509,14 @@ void ThreadCarrier::request(uint32_t requests)
         ParkingLot::unparkAll(&m_inbox);
 }
 
+// One that is not idle looks at its next switch. A signal would keep it from spinning for locks until then, as if it had other work.
+void ThreadCarrier::requestInstallation()
+{
+    m_requests.fetch_or(InstallCode);
+    if (m_inbox.load() & isIdleBit)
+        m_pool.wakeMonitorIfAsleep();
+}
+
 void ThreadCarrier::requestThread()
 {
     ++m_requestedThreads;
@@ -1571,7 +1579,10 @@ NEVER_INLINE void ThreadCarrier::idle()
     m_isStoppedForIdling = true;
     group.didStop(*m_member, isPlain ? VMGroup::stoppedBits : group.whatMayBeDoneHere(vm, WhileBlocked::ChangeAnything));
 
-    if (!hasNews(m_inbox.fetch_add(isIdleBit)))
+    bool hasNewsAlready = hasNews(m_inbox.fetch_add(isIdleBit));
+    if (m_requests.load() & InstallCode) [[unlikely]]
+        m_pool.wakeMonitorIfAsleep();
+    if (!hasNewsAlready)
         m_pool.waitForWork(*this);
     else
         endIdling();
@@ -1814,7 +1825,7 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::findNext()
         takeInbox();
         if (m_isPrivate) [[unlikely]]
             updatePrivacy();
-        if (m_requests.load() || m_requestsToResume.load()) [[unlikely]] {
+        if (m_requests.load() || m_requestsToResume.load() || m_hasCodeToInstall) [[unlikely]] {
             m_hasJustLookedAtHost = false;
             if (ThreadFiber* fiber = handleRequests(); fiber ? tryPrepareStack(*fiber) : m_isEnding)
                 return fiber;
@@ -1882,6 +1893,14 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
         m_isEnding = true;
         return nullptr;
     }
+#if ENABLE(JIT)
+    // If it cannot yet, it tries again at the next switch, or the root once it is back in its event loop.
+    if ((requests & InstallCode) || m_hasCodeToInstall) {
+        m_hasCodeToInstall = !m_pool.m_group.tryInstallCodeWhileIdle(*m_vm);
+        if (m_hasCodeToInstall && isRoot())
+            m_pool.m_group.installCodeInEventLoopOfRoot();
+    }
+#endif
     if (requests & Tidy)
         tidy();
     if ((requests & (StartRequested | CheckTimers)) && m_requestedThreads.load())

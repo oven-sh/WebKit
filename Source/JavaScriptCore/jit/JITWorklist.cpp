@@ -38,6 +38,7 @@
 #include "ThreadCarrier.h"
 #include "VMGroup.h"
 #include "VMInlines.h"
+#include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Threading.h>
 
@@ -313,8 +314,12 @@ void JITWorklist::compileOnSlot(JITWorkerSlot& slot)
 
         Ref plan = slot.m_plan.releaseNonNull();
         plan->vm()->pendingJITPlans.remove(plan.ptr());
-        plan->vm()->readyJITPlans.append(plan.ptr());
+        VM& vm = *plan->vm();
+        vm.readyJITPlans.append(plan.ptr());
         m_planCompiledOrCancelled.notifyAll();
+        // Only its own thread can install it, and that may be asleep. The lock keeps the VM alive.
+        if (threadsEnabled()) [[unlikely]]
+            vm.group()->askToInstallCode(vm);
     }
 }
 
@@ -452,6 +457,15 @@ auto JITWorklist::completeAllReadyPlansForVM(VM& vm, JITCompilationKey requested
             plan->finalize();
             plan->endSignpost();
         }
+        if (threadsEnabled() && !myReadyPlans.isEmpty()) [[unlikely]] {
+            myReadyPlans.clear();
+            // Either this sees the waiter, or that sees that the plans are gone.
+            WTF::storeLoadFence();
+            if (m_numberOfWaitersForInstallation.load(std::memory_order_relaxed)) {
+                Locker locker { m_lock };
+                m_planCompiledOrCancelled.notifyAll();
+            }
+        }
     }
 
 #if OS(DARWIN)
@@ -504,18 +518,30 @@ void JITWorklist::waitUntilAllPlansForVMAreReady(VM& vm)
         m_planCompiledOrCancelled.wait(m_lock);
 }
 
-void JITWorklist::waitUntilAllPlansOfGroupAreReady(VMGroup& group, Seconds patience)
+auto JITWorklist::waitUntilThreadsHaveInstalledAllPlans(VMGroup& group, Seconds patience) -> Installation
 {
     MonotonicTime deadline = MonotonicTime::now() + patience;
+    auto vms = group.vms();
     BlockingScope blockingScope;
     Locker locker { m_lock };
-    auto isPending = [&](auto& entry) {
-        return entry.value->stage() < JITPlanStage::Ready && entry.value->vm()->group() == &group;
+    ++m_numberOfWaitersForInstallation;
+    auto stopWaiting = makeScopeExit([&] {
+        --m_numberOfWaitersForInstallation;
+    });
+    WTF::storeLoadFence();
+    auto isCompiling = [](VM* vm) {
+        return !vm->pendingJITPlans.isEmpty();
     };
-    while (std::ranges::any_of(m_plans, isPending)) {
+    auto isUnfinished = [&](VM* vm) {
+        return isCompiling(vm) || (vm->isThreadVM() && vm->numberOfActiveJITPlans());
+    };
+    // What has become ready shortly before the deadline has had no time to be installed.
+    bool wasCompiling = std::ranges::any_of(vms, isCompiling);
+    while (std::ranges::any_of(vms, isUnfinished)) {
         if (!m_planCompiledOrCancelled.waitUntil(m_lock, deadline))
-            return;
+            return wasCompiling || std::ranges::any_of(vms, isCompiling) ? Installation::IsCompiling : Installation::IsBlocked;
     }
+    return Installation::IsDone;
 }
 
 NEVER_INLINE void JITWorklist::completeAllPlansForVM(VM& vm)

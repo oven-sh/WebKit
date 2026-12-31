@@ -49,6 +49,15 @@ function asyncTest(func) {
     });
 }
 
+// Nothing shows when a single compilation is done. It needs --useDollarVM=1.
+function letCompilersFinish() {
+    for (let looks = 0; looks < 10;) {
+        sleepSeconds(0.01);
+        const { JIT } = $vm.helperThreadPoolStatistics();
+        looks = JIT.running || JIT.demand ? 0 : looks + 1;
+    }
+}
+
 var Latch = class {
     isOpen = false;
 

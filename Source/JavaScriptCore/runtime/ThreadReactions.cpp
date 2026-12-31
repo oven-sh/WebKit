@@ -14,6 +14,7 @@
 #include "ThreadCarrierInlines.h"
 #include "TopExceptionScope.h"
 #include "VMEntryScope.h"
+#include <wtf/Scope.h>
 #include <wtf/text/MakeString.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -578,25 +579,39 @@ COLD void ThreadCarrierPool::reportIfIdleRootIsInDeadlock(VM& vm)
 {
     ThreadScheduler& scheduler = vm.group()->scheduler();
     ThreadCarrierPool& pool = scheduler.pool();
-    pool.m_hasTaskToLookForDeadlock.store(false);
+    // The next one would count as work that is left, and a look can take longer than the time between two.
+    auto letMonitorAskAgain = makeScopeExit([&] {
+        pool.m_hasTaskToLookForDeadlock.store(false);
+    });
     // In this order, since a Thread posts to the root before it blocks.
     auto isStuck = [&] { return !vm.entryScope && pool.canNoThreadGoOn() && scheduler.client().onlyWaitsForThreads(vm); };
     if (!isStuck())
         return pool.m_wasStuckAtLastLook.store(false);
     // An idle collection could still make a FinalizationRegistry call back.
     if (!pool.m_wasStuckAtLastLook.load()) {
+        bool areAllInstalled = true;
 #if ENABLE(JIT)
-        // A compilation keeps cells alive, and the thread that is to install it may be blocked.
+        // A compilation keeps cells alive until it is installed.
         if (mayCompileJavaScript()) {
-            JITWorklist::ensureGlobalWorklist().waitUntilAllPlansOfGroupAreReady(*vm.group(), 1_s);
+            using enum JITWorklist::Installation;
+            auto installation = JITWorklist::ensureGlobalWorklist().waitUntilThreadsHaveInstalledAllPlans(*vm.group(), 1_s);
+            if (installation == IsCompiling)
+                return;
+            areAllInstalled = installation == IsDone;
+            // A Thread that has just installed its code may have the CodeBlock in a frame, and may go on.
+            if (!isStuck())
+                return;
             JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm);
         }
 #endif
         vm.heap.collectNow(Sync, CollectionScope::Full);
+        bool wasStuck = isStuck();
         // The collection that cancels a plan still keeps what that inlines: see DFG::Plan::refersWeakly().
-        if (threadsUseJIT() && isStuck())
+        if (wasStuck && !areAllInstalled) {
             vm.heap.collectNow(Sync, CollectionScope::Full);
-        return pool.m_wasStuckAtLastLook.store(isStuck());
+            wasStuck = isStuck();
+        }
+        return pool.m_wasStuckAtLastLook.store(wasStuck);
     }
     uint64_t joined = pool.findDormantThreadWithBlockedJoiner();
     uint64_t id = joined ?: scheduler.deferredErrors().findThreadWithStuckError().value_or(0);

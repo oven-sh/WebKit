@@ -22,6 +22,7 @@
 namespace JSC {
 
 class BlockDirectory;
+class CodeInstaller;
 class Heap;
 class JSThread;
 class MarkedBlock;
@@ -276,7 +277,7 @@ public:
     SharedStateLock& engineLock(EngineLock which) { return m_engineLocks[static_cast<unsigned>(which)]; }
 
     // Once true, stays true. Only the root's thread can see it change.
-    bool hasThreads() const { return m_hasThreads; }
+    bool hasThreads() const { return m_hasThreads.load(std::memory_order_relaxed); }
 
     // Whether optimized code may still assume that there is one Thread. See "Before the first Thread" in docs/ThreadsJIT.md.
     bool noThreadsWatchpointIsValid() const { return m_noThreadsWatchpointIsValid.load(std::memory_order_relaxed); }
@@ -328,6 +329,12 @@ public:
 
     // Destroys the dead cells of the caller's heap and frees its empty blocks, until that is done or the function returns true.
     JS_EXPORT_PRIVATE void sweepWhileIdle(VM&, const ScopedLambda<bool()>& hasOtherWork);
+#if ENABLE(JIT)
+    bool tryInstallCodeWhileIdle(VM&);
+    // From a compiler thread that has finished a plan of the VM.
+    void askToInstallCode(VM&);
+    void installCodeInEventLoopOfRoot();
+#endif
 
     // For Heap.
     void acquireAccess(VM&);
@@ -470,7 +477,10 @@ private:
 
     VM& m_rootVM;
     const std::unique_ptr<ThreadScheduler> m_scheduler;
-    bool m_hasThreads { false };
+#if ENABLE(JIT)
+    RefPtr<CodeInstaller> m_codeInstaller;
+#endif
+    std::atomic<bool> m_hasThreads { false };
     bool m_isBeingDestroyed { false };
 
     std::atomic<bool> m_didRequestCollection { false };
