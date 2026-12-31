@@ -1871,13 +1871,13 @@ inline EncodedJSValue genericTypedArrayViewPrivateFuncFromFast(VM& vm, JSGlobalO
         if (!isJSArray(array))
             return JSValue::encode(jsUndefined());
 
-        if (!array->isIteratorProtocolFastAndNonObservable())
-            return JSValue::encode(jsUndefined());
-
         bool isResizableOrGrowableShared = false;
         Structure* structure = globalObject->typedArrayStructure(ViewClass::TypedArrayStorageType, isResizableOrGrowableShared);
 
         SharedCellLocker threadLocker { array };
+        if (!array->isIteratorProtocolFastAndNonObservable())
+            return JSValue::encode(jsUndefined());
+
         IndexingType indexingType = array->indexingType() & IndexingShapeMask;
         if (indexingType != Int32Shape && indexingType != DoubleShape)
             return JSValue::encode(jsUndefined());

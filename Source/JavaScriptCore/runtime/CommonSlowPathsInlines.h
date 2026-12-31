@@ -205,6 +205,7 @@ ALWAYS_INLINE JSCellButterfly* trySpreadFast(JSGlobalObject* globalObject, JSCel
 {
     if (isJSArray(iterable)) {
         JSArray* array = uncheckedDowncast<JSArray>(iterable);
+        SharedCellLocker threadLocker { array };
         if (array->isIteratorProtocolFastAndNonObservable()) {
             // JSCellButterfly::createFromArray does not consult the prototype chain,
             // so we must be sure that not consulting the prototype chain would

@@ -1947,7 +1947,7 @@ static ALWAYS_INLINE JSArray* tryConcatMultipleArraysFast(JSGlobalObject* global
         if (wasJSArray(argumentValue)) [[likely]] {
             JSArray* array = asArray(argumentValue);
             SharedCellLocker threadLocker { array };
-            if (threadsEnabled() && (indexingTypeOfConcatenation(vm, type, array->indexingType()) != type || array->length() > resultSize - offset)) [[unlikely]]
+            if (threadsEnabled() && (array->holesMustForwardToPrototype() || indexingTypeOfConcatenation(vm, type, array->indexingType()) != type || array->length() > resultSize - offset)) [[unlikely]]
                 return nullptr;
             copySource(array);
             continue;
