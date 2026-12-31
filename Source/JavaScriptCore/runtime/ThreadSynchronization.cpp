@@ -954,7 +954,7 @@ void JSThreadLocal::setValueSlow(VM& vm, JSValue value)
     }
     JSWeakMap* map = thread->locals(vm);
     uint64_t version = map->version();
-    map->set(vm, this, value);
+    map->addWithoutFence(vm, this, value, jsWeakMapHash(this));
     if (map->version() != version)
         recent.clear();
     recent.add(this, map, *map->findPlaceOfValue(this));

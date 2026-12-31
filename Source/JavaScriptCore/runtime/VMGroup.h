@@ -279,6 +279,13 @@ public:
     // Once true, stays true. Only the root's thread can see it change.
     bool hasThreads() const { return m_hasThreads.load(std::memory_order_relaxed); }
 
+    // For a table whose lookups take no lock. Keeps its change in front of the thread's next lookup in another one.
+    void fenceBehindChangeOfTable() const
+    {
+        if (m_hasThreads)
+            WTF::storeLoadFence();
+    }
+
     // Whether optimized code may still assume that there is one Thread. See "Before the first Thread" in docs/ThreadsJIT.md.
     bool noThreadsWatchpointIsValid() const { return m_noThreadsWatchpointIsValid.load(std::memory_order_relaxed); }
     WatchpointSet& noThreadsWatchpointSet() const { return *m_noThreadsWatchpointSet; }

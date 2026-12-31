@@ -3062,6 +3062,11 @@ static void emitAddToWeakTable(StubAssembler& jit, bool isMap)
         if (isShared)
             Ownership::leaveOrUnlock(jit, map, other);
     };
+    // As WeakMapImpl::addWithThreads().
+    auto fenceBehindChange = [&] {
+        if (isShared)
+            jit.memoryFence();
+    };
     emitHashOfBits(jit, key, hash, other, bucket);
     jit.loadPtr(Address(map, JSWeakMap::offsetOfBuffer()), buffer);
     jit.load32(Address(map, JSWeakMap::offsetOfCapacity()), mask);
@@ -3090,6 +3095,7 @@ static void emitAddToWeakTable(StubAssembler& jit, bool isMap)
     jit.storePtr(key, BaseIndex(buffer, bucket, CCallHelpers::TimesEight, MapBucket::offsetOfKey()));
     jit.store32(hash, Address(map, JSWeakMap::offsetOfKeyCount()));
     unlock();
+    fenceBehindChange();
     JumpList needsBarrier;
     needsBarrier.append(branchIfBarrierIsNeeded(jit, map, other));
     Label returnsTable = jit.label();
@@ -3101,6 +3107,7 @@ static void emitAddToWeakTable(StubAssembler& jit, bool isMap)
         jit.store64(value, BaseIndex(buffer, bucket, CCallHelpers::TimesEight, MapBucket::offsetOfValue()));
     unlock();
     if (isMap) {
+        fenceBehindChange();
         jit.branchIfNotCell(value).linkTo(returnsTable, &jit);
         needsBarrier.append(branchIfBarrierIsNeeded(jit, map, other));
     }

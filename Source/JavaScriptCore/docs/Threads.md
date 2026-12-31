@@ -504,6 +504,9 @@ Nor do those of a `WeakMap` or `WeakSet`. An entry gets its value before its key
 version before and after it moves anything, which a reader compares at each bucket. Until the next pause of the collector the capacity only grows
 and outgrown buffers stay, so a reader that loads the capacity first stays inside its buffer.
 
+If each of two threads changes one of these tables and then looks in the other's, at least one finds the change. For that a change has a full fence behind it (`fenceBehindChangeOfTable()`).
+The `Map`s and `Set`s of a compiled program need none ("Memory order").
+
 Compiled code finds a short substring by its characters, and `map.get(text.slice(a, b))` makes no string. The stub returns the value, since a
 place in the table means nothing once it has let go. A substring cannot count its own hits, so a thread resolves the key of one hit in 127.
 Any other short rope is written to the stack first, so that the search alone is in the section, and resolved afterwards.
@@ -904,6 +907,8 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
   The definition of a private name fences before each store of a structure or an order word, and reads its record in the class token by a dependency.
   A step that finds the end of a table or a deleted entry loads the count, the lock and the status in that order. C++ replaces a table with the held bit set, and a section
   stores a count of zero, a capacity of zero, the status and then a pointer in place of the count. So a count other than zero, of a table that is unlocked and live afterwards, was true when it was loaded.
+- **Two `Map`s or `Set`s of a compiled program.** A writer takes the lock or a segment with a compare-and-swap that releases. A reader begins with one that acquires, or with `ldar`, which cannot pass that. Where one side
+  uses a tag, the other fences it to take the tag off. The lookup of a weak table begins with a plain load, which cannot pass `casal`. On ARMv8.0 it can pass the thread's change of a `Map` or a `Set`.
 - **A substring as a key** is read through words that never change, and its characters through pointers loaded from them. The table is locked meanwhile, or striped.
 - **Striped tables.** A segment is a sequence lock. The writer has a store fence behind taking it, fills an entry with a release and lets go with one. The reader acquires the version and has a load fence before
   it looks again. That first load is sequentially consistent, so it does not pass the thread's own insertion into another segment. An overwrite and the taking of its key are atomic operations on the same bytes.

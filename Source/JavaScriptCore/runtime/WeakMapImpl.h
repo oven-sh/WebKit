@@ -324,6 +324,9 @@ public:
         return !bucket ? JSValue() : isWeakMap() ? bucket->value() : JSValue(key);
     }
 
+    // With threads, for a map that only the calling thread uses.
+    ALWAYS_INLINE void addWithoutFence(VM&, JSCell* key, JSValue, uint32_t hash);
+
     // For a map that only the calling thread uses. The place is good until the version changes, or a collection ends.
     uint64_t version() const { return m_version; }
     template<typename T = WeakMapBucketType>
@@ -340,7 +343,13 @@ public:
 
     ALWAYS_INLINE bool remove(JSCell* key)
     {
-        CellLocker threadLocker { this };
+        if (threadsEnabled()) [[unlikely]]
+            return removeWithThreads(key);
+        return removeWithoutLocking(key);
+    }
+
+    ALWAYS_INLINE bool removeWithoutLocking(JSCell* key)
+    {
         AssertNoGC assertNoGC;
         WeakMapBucketType* bucket = findBucket(key);
         if (!bucket)
@@ -473,7 +482,8 @@ private:
         return !bucket->isDeleted() && key == bucket->key();
     }
 
-    void addWithThreads(VM&, JSCell* key, JSValue, uint32_t hash);
+    JS_EXPORT_PRIVATE void addWithThreads(VM&, JSCell* key, JSValue, uint32_t hash);
+    JS_EXPORT_PRIVATE bool removeWithThreads(JSCell* key);
     ALWAYS_INLINE void addWithoutLocking(VM&, JSCell* key, JSValue, uint32_t hash);
 
     ALWAYS_INLINE void addInternal(VM& vm, JSCell* key, JSValue value, uint32_t hash)
