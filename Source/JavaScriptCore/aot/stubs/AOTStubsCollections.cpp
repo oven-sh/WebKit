@@ -1186,6 +1186,9 @@ void generateNewCompactTable(StubAssembler& jit)
     jit.store32(TrustedImm32(0), reservedCapacity);
     fenceAfterAllocation(jit);
     jit.storePtr(registers.table, Address(registers.owner, offsetOfHashTableStorage()));
+    // Other threads read without the lock that a table has no storage.
+    if (writesUnderLock(jit))
+        Ordering::fenceFully(jit);
     emitBarrierAndReturnOwner(jit, registers, registers.owner);
 
     slowPath.link(&jit);

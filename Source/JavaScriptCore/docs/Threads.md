@@ -505,7 +505,8 @@ version before and after it moves anything, which a reader compares at each buck
 and outgrown buffers stay, so a reader that loads the capacity first stays inside its buffer.
 
 If each of two threads changes one of these tables and then calls `get()` or `has()` on the other's, at least one finds the change. For that a change has a full fence behind it (`fenceBehindChangeOfTable()`).
-The `Map`s and `Set`s of a compiled program get none ("Memory order"). There both threads can miss if they iterate instead, and on ARMv8.0 if only one of the tables is weak.
+The `Map`s and `Set`s of a compiled program get one only at their first insertion ("Memory order"). There both threads can miss if either iterates instead, unless both changes are first insertions,
+and on ARMv8.0 if only one of the tables is weak.
 
 Compiled code finds a short substring by its characters, and `map.get(text.slice(a, b))` makes no string. The stub returns the value, since a
 place in the table means nothing once it has let go. A substring cannot count its own hits, so a thread resolves the key of one hit in 127.
@@ -909,6 +910,7 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
   stores a count of zero, a capacity of zero, the status and then a pointer in place of the count. So a count other than zero, of a table that is unlocked and live afterwards, was true when it was loaded.
 - **Two `Map`s or `Set`s of a compiled program.** A writer takes the lock or a segment with a compare-and-swap that releases. A reader begins with one that acquires, or with `ldar`, which cannot pass that. Where one side
   uses a tag, the other fences it to take the tag off. The lookup of a weak table begins with a plain load, which cannot pass `casal`. On ARMv8.0 it can pass the thread's change of a `Map` or a `Set`.
+  C++ and iterators find that a table has no storage without its lock, and leave its tag on. That is why the first insertion has a full fence behind it.
 - **A substring as a key** is read through words that never change, and its characters through pointers loaded from them. The table is locked meanwhile, or striped.
 - **Striped tables.** A segment is a sequence lock. The writer has a store fence behind taking it, fills an entry with a release and lets go with one. The reader acquires the version and has a load fence before
   it looks again. That first load is sequentially consistent, so it does not pass the thread's own insertion into another segment. An overwrite and the taking of its key are atomic operations on the same bytes.

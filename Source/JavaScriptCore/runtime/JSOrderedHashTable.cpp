@@ -33,16 +33,16 @@
 
 namespace JSC {
 
-// The tables of compiled programs are read under a lock, a tag or a version, which orders them already.
-static ALWAYS_INLINE void fenceBehindChangeOfMapOrSet(VM& vm)
+// The tables of compiled programs are read under a lock, a tag or a version, which orders them already. That a table has no storage is read without.
+static ALWAYS_INLINE void fenceBehindChangeOfMapOrSet(VM& vm, bool madeStorage = false)
 {
-    if (!vm.hasCompiledCode())
+    if (!vm.hasCompiledCode() || madeStorage)
         vm.group()->fenceBehindChangeOfTable();
 }
 
 // One step on one key: in the stripes, if the table has any and they answer, and otherwise under the lock.
-template<typename InStripes, typename UnderLock>
-static ALWAYS_INLINE auto stepOnSharedTable(VM& vm, JSCell* owner, ThreadLocks::Kind kind, [[maybe_unused]] const InStripes& inStripes, const UnderLock& underLock) -> decltype(underLock())
+template<typename Traits, typename InStripes, typename UnderLock>
+static ALWAYS_INLINE auto stepOnSharedTable(VM& vm, JSOrderedHashTable<Traits>* owner, ThreadLocks::Kind kind, [[maybe_unused]] const InStripes& inStripes, const UnderLock& underLock) -> decltype(underLock())
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
     for (;;) {
@@ -59,10 +59,12 @@ static ALWAYS_INLINE auto stepOnSharedTable(VM& vm, JSCell* owner, ThreadLocks::
         else
 #endif
             ThreadLocks::lockTableAsItIs(owner, kind);
+        const bool hadStorage = owner->storage();
         auto unlock = makeScopeExit([&] ALWAYS_INLINE_LAMBDA {
+            const bool madeStorage = !hadStorage && owner->storage();
             ThreadLocks::unlock(ThreadLocks::wordOf(owner));
             if (kind == ThreadLocks::Kind::Cell)
-                fenceBehindChangeOfMapOrSet(vm);
+                fenceBehindChangeOfMapOrSet(vm, madeStorage);
         });
 #if ENABLE(AOT)
         // Those who were waiting for the lock while the table was striped do not undo that.
@@ -135,12 +137,9 @@ NEVER_INLINE JSValue JSOrderedHashTable<Traits>::findWithThreads(JSGlobalObject*
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (!m_storage) {
-        // In a compiled program the first insertion has no fence behind it either.
-        SharedCellLocker threadLocker { vm.hasCompiledCode() ? this : nullptr };
-        if (!m_storage)
-            return { };
-    }
+    // The second load cannot pass the taking of another table's lock.
+    if (!m_storage && !WTF::atomicLoad<MemoryOrder::SeqCst>(std::bit_cast<JSCell**>(&m_storage)))
+        return { };
 
 #if ENABLE(AOT)
     if (hasCompactStorage()) {
