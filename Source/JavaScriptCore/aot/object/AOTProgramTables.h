@@ -416,6 +416,15 @@ struct ProgramTables {
             return std::nullopt;
         return functionNames()[group[1] + std::popcount(group[0] & ((1u << source % 32) - 1))];
     }
+    std::optional<uint32_t> declaringClassNameOfFunction(uint32_t function) const
+    {
+        if (declaringClassNames().empty())
+            return std::nullopt;
+        uint32_t entry = SparseNumberTable(declaringClassNames()).at(sourceFunctionOf(function));
+        if (!entry)
+            return std::nullopt;
+        return entry - 1;
+    }
     std::optional<uint32_t> builtinImplementedBy(uint32_t function) const
     {
         if (!traceOfFunction(function).implementsBuiltin)

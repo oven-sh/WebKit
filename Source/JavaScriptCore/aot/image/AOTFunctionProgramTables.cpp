@@ -9,6 +9,7 @@
 #if ENABLE(AOT)
 
 #include "AOTBuiltinTable.h"
+#include "AOTFacts.h"
 #include "AOTFunctionKinds.h"
 #include "AOTIRProgram.h"
 #include "AOTPhaseTimes.h"
@@ -122,6 +123,7 @@ private:
     Vector<FunctionRecordData> m_records;
     Vector<UnsharedFunctionRecordData> m_unsharedRecords;
     Vector<uint32_t> m_groupsOfNames;
+    Vector<uint32_t> m_declaringClassNames;
     Vector<uint32_t> m_sources;
     Vector<ClosureFacts> m_factsOfClosures;
     Vector<uint16_t> m_closureFactNumbers;
@@ -200,6 +202,28 @@ static bool hidesNameOfFunction(const TableInputs& inputs, FunctionID id)
     return inputs.options.hidesFunctionNames() && !Typed::functionObjectsLieInRuntimeModule(inputs.program, inputs.program.at(id));
 }
 
+// A method may have only direct calls and no closure in the image. Record its class by source function,
+// which also covers the entry points and coroutine bodies that share its name.
+static void forEachDeclaredMethodName(const TableInputs& inputs, NOESCAPE const Invocable<void(FunctionID, StringID)> auto& visit)
+{
+    if (inputs.options.obfuscates())
+        return;
+    for (size_t index = 0; index < inputs.program.layouts.size(); ++index) {
+        LayoutID id(index);
+        const auto& layout = inputs.program.at(id);
+        if (!Typed::isDefinedByClass(layout))
+            continue;
+        // Unlike the layout, the constructor also carries the inferred name of an assigned class expression.
+        StringID name = inputs.program.at(layout.constructor).name;
+        if (!name || name == inputs.program.strings.emptyString())
+            continue;
+        for (const auto& member : inputs.facts.membersOf(id)) {
+            if (member.function && !member.isAssignedByProgram && isShownByName(inputs, member.function))
+                visit(member.function, name);
+        }
+    }
+}
+
 static StringID nameShownForFunction(const Typed::Program& program, FunctionID id, std::optional<BuiltinID> implemented)
 {
     const Typed::Function& function = program.at(id);
@@ -231,6 +255,9 @@ void nameWhatFunctionTablesName(const TableInputs& inputs, const GatheredMention
 {
     const Typed::Program& program = inputs.program;
     names.strings.set(program.strings.emptyString().index());
+    forEachDeclaredMethodName(inputs, [&](FunctionID, StringID name) {
+        names.strings.set(name.index());
+    });
     const Typed::CallingConventions& conventions = inputs.plan.conventions();
 
     auto nameFunctions = [&](size_t first, size_t end, Vector<StringID>& named) {
@@ -591,6 +618,7 @@ void FunctionTablesByRange::forEachTable(const auto& functor) const
 {
     functor(ProgramTableIndex::functionNames, m_names.rows);
     functor(ProgramTableIndex::functionNameGroups, m_groupsOfNames);
+    functor(ProgramTableIndex::declaringClassNames, m_declaringClassNames);
     functor(ProgramTableIndex::functionRecordNumbers, m_recordNumbers);
     functor(ProgramTableIndex::functionRecords, m_records);
     functor(ProgramTableIndex::unsharedFunctionRecords, m_unsharedRecords);
@@ -609,6 +637,12 @@ void FunctionTablesByRange::appendTo(TablePart& part)
     m_bytesOfNamedCaptures = encodeVarintBytes(encodeNamedCaptures(m_namedCaptures.rows.span()).span());
     m_sources = AscendingNumberTable::create(m_sources.span());
     m_cells = SparseNumberTable::create(m_cells.span());
+    forEachDeclaredMethodName(m_encoder.inputs, [&](FunctionID function, StringID name) {
+        if (m_declaringClassNames.isEmpty())
+            m_declaringClassNames.fill(0, m_firstDerived);
+        m_declaringClassNames[function.index()] = m_encoder.stringNumber(name) + 1;
+    });
+    m_declaringClassNames = SparseNumberTable::create(m_declaringClassNames.span());
     uint64_t room = 0;
     forEachTable([&](ProgramTableIndex, const auto& rows) {
         room += rows.sizeInBytes() + sizeof(uint64_t);

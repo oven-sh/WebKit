@@ -418,6 +418,7 @@ bool forEachNamedCapture(std::span<const uint8_t> bytes, const auto& visit)
 #define FOR_EACH_AOT_FUNCTION_PROGRAM_TABLE(v) \
     v(functionNames, Number24) \
     v(functionNameGroups, uint32_t) \
+    v(declaringClassNames, uint32_t) \
     v(functionRecordNumbers, uint8_t) \
     v(functionRecords, FunctionRecordData) \
     v(unsharedFunctionRecords, UnsharedFunctionRecordData) \
