@@ -776,7 +776,6 @@ public:
     }
     void releaseFailedESModules(std::optional<ModuleID> patched);
     void clearFailedCommonJSFiles();
-    void willFetchESModules(ModuleID root);
     void evictFailedRecords();
     bool hasFailedESModule(ModuleID module) const { return isFailedESModule(module) || errorOfModuleThatRanBesideMock(module); }
     void releaseFailedESModule(ModuleID module)
@@ -4366,7 +4365,6 @@ private:
     BitVector m_keysWithoutEntryBehindMock;
     BitVector m_rootsOfImportsThatFailedUnderMocks;
     BitVector m_loadRoots;
-    BitVector m_fetchedESModules;
     BitVector m_modulesWithUnevictableFailure;
     BitVector m_mocksWhoseEntryProgramDeleted;
     BitVector m_keysWithFalsyEntryOfProgram;

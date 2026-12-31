@@ -1613,9 +1613,10 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
         intermediatePromise->pipeFrom(vm, combinedPromise);
     } else {
         // onFetchRejected logic
+        JSValue errorValue = argument1;
+#if !USE(BUN_JSC_ADDITIONS)
         const Identifier& specifier = context->moduleRequest().m_specifier;
         auto type = context->moduleRequest().type();
-        JSValue errorValue = argument1;
         if (auto* error = dynamicDowncast<ErrorInstance>(errorValue)) {
             auto failure = JSModuleLoader::getErrorInfo(globalObject, error);
             // https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-module-script step 13.1
@@ -1629,6 +1630,12 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
                 entry->setEvaluationError(globalObject, error);
             }
         }
+#else
+        // Bun's fetch hook runs code (a plugin's onLoad, the factory of a module mock), so it can fail with the error of
+        // another module. An entry made here would have no fetch, module or load promise: hostLoadImportedModule() would
+        // wait for a fetch that nothing started. With no entry, the next load of the key asks the hook again.
+        // ModuleLoadTopRejected stores the error in an entry that another load has made.
+#endif
         intermediatePromise->reject(vm, errorValue);
     }
 }

@@ -6420,8 +6420,6 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         recordVariantRequest(module);
     if (!m_momentsOfImportersOfMockedForms.isEmpty()) [[unlikely]]
         tellOfKeptImportersOfMockedForms(module);
-    if (m_loadsModulesIndividually) [[unlikely]]
-        willFetchESModules(module);
     if (m_mocks) [[unlikely]]
         recordEntryRequest(module, m_currentImportCallerModule, LoadKind::Import);
     if (!m_modulesWithRunningFactory.isEmpty()) [[unlikely]]
