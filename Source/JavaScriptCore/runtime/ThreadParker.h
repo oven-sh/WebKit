@@ -36,8 +36,7 @@ protected:
     ThreadParker() = default;
 };
 
-// Around one call of JavaScript, by native code that has put nothing in the VM and no address of its frames anywhere,
-// except in innermostHold, which is set aside with the Thread.
+// Around one call of JavaScript, by native code that has put nothing in the VM and no address of its frames anywhere.
 class MovableCallScope {
     WTF_MAKE_NONCOPYABLE(MovableCallScope);
     WTF_FORBID_HEAP_ALLOCATION;

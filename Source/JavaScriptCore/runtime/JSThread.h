@@ -57,7 +57,6 @@ public:
 
     void* eventLoop { nullptr };
     uint64_t registrant { 0 };
-    RefPtr<AsyncHolds> asyncHolds;
     // While it is dormant. That may be what it awaits.
     std::atomic<ThreadScheduler::UnrefedWork> unrefedWork { };
 

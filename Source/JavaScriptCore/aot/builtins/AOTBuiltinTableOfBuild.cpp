@@ -150,15 +150,10 @@ void BuiltinTableOfBuild::addThreads()
         if (entry.marks & bitOfMark(BuiltinMark::NeedsThreads))
             entry.marks &= ~bitOfMark(BuiltinMark::MayBeAbsent);
     }
-    m_overloads = Vector<BuiltinOverload>(m_table.overloadCount(), [&](size_t index) {
-        return m_table.at(BuiltinOverloadID(index));
-    });
-    m_data.overloadsOfBuild = m_overloads.span().data();
-    for (BuiltinOverload& overload : m_overloads) {
+    for (uint32_t index = 0; index < m_table.overloadCount(); ++index) {
+        const BuiltinOverload& overload = m_table.at(BuiltinOverloadID(index));
         if (overload.flags.contains(BuiltinOverloadFlag::NeedsThreads))
             ++m_builtins[overload.builtin.index()].overloadCount;
-        if (overload.flags.contains(BuiltinOverloadFlag::RunsAnyCodeWithThreads))
-            overload.effects.capability = BuiltinCapability::JS;
     }
 }
 

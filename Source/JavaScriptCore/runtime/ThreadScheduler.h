@@ -278,8 +278,6 @@ public:
         virtual void didJoinRejectedPromise(VM&, JSPromise*) { }
         // Whether the client drops the work of a ticket that the current thread has taken in this async context.
         virtual bool dropsWorkOf(JSGlobalObject*, JSValue /* asyncContext */) { return false; }
-        // On the thread that has ended it. See JSThreadLock::isAnyHeldByCurrentThread(). It must not call script, and an exception may be pending.
-        virtual void didEndAsyncHold(VM&) { }
     };
 
     explicit ThreadScheduler(VMGroup&);

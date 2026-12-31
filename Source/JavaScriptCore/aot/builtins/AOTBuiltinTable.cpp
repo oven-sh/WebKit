@@ -188,11 +188,10 @@ static NEVER_INLINE const BuiltinOverload* unpackOverloads(std::span<const Built
     return overloads;
 }
 
-static ALWAYS_INLINE std::span<const BuiltinOverload> unpacked(const BuiltinTableData& data)
+static ALWAYS_INLINE std::span<const BuiltinOverload> unpacked(std::span<const BuiltinPackedOverload> packedOverloads)
 {
-    std::span<const BuiltinPackedOverload> packedOverloads = keptByThisReader(data.overloads, builtinTableOverloads);
     ASSERT(packedOverloads.data() == builtinTableOverloads);
-    const BuiltinOverload* overloads = data.overloadsOfBuild ? data.overloadsOfBuild : unpackedOverloads.load(std::memory_order_acquire);
+    const BuiltinOverload* overloads = unpackedOverloads.load(std::memory_order_acquire);
     if (!overloads) [[unlikely]]
         overloads = unpackOverloads(packedOverloads);
     return unsafeMakeSpan(overloads, packedOverloads.size());
@@ -200,7 +199,7 @@ static ALWAYS_INLINE std::span<const BuiltinOverload> unpacked(const BuiltinTabl
 
 const BuiltinOverload& BuiltinTable::at(BuiltinOverloadID id) const
 {
-    return checkedAt(unpacked(m_data), id.index());
+    return checkedAt(unpacked(keptByThisReader(m_data.overloads, builtinTableOverloads)), id.index());
 }
 
 const BuiltinSlot& BuiltinTable::at(BuiltinSlotID id) const
@@ -245,7 +244,7 @@ std::span<const BuiltinOverload> BuiltinTable::overloadsOf(BuiltinID id) const
     const Builtin& builtin = at(id);
     if (!builtin.overloadCount)
         return { };
-    return unpacked(m_data).subspan(builtin.firstOverload.index(), builtin.overloadCount);
+    return unpacked(keptByThisReader(m_data.overloads, builtinTableOverloads)).subspan(builtin.firstOverload.index(), builtin.overloadCount);
 }
 
 BuiltinTableIDRange<BuiltinOverloadID> BuiltinTable::overloadIDsOf(BuiltinID id) const

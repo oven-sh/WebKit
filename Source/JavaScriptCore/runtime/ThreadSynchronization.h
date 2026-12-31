@@ -52,9 +52,6 @@ public:
     // The function may be undefined.
     JSPromise* asyncHold(JSGlobalObject*, JSValue function);
 
-    // For an embedder that is about to call script at a time of its own choosing, which may take a lock too.
-    JS_EXPORT_PRIVATE static bool isAnyHeldByCurrentThread(VM&);
-
     // For compiled code. The first has the lock unless it throws.
     // If it leaves the waiting to a ThreadWait, that ends with the lock in the innermost CompiledHold.
     void acquireAfterFailedAttempt(JSGlobalObject*, ThreadWait* = nullptr);
@@ -104,7 +101,6 @@ private:
     bool tryAcquireEvenIfReserved(Holder thread, Holder);
     bool passOn(Holder);
     void didFinishWaking();
-    void didGrant(VM&, Holder, Ref<AsyncHolds>&&);
 
     bool isHeldByCurrentThread(VM&);
     bool tryAcquire(Holder);
@@ -114,7 +110,6 @@ private:
     bool watchForMissedRelease(VM&);
     void giveUp(VM&, Holder);
     bool release(VM&, Holder);
-    bool releaseAsync(VM&, Holder);
     bool wakeWaiters(VM&, Holder toRelease = nobody);
     void enqueue(VM&, const AsyncRequest&);
     void awaitTurn(VM&, Holder thread, JSPromise*);

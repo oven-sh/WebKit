@@ -565,28 +565,11 @@ function checkResults(model: TableModel, problems: Problems): void {
   }
 }
 
-// Only the table of a build changes the capability, so nothing that is generated may rely on it, as quiet calls and direct entries do.
-const canRunAnyCodeWithThreads = ({ receiver, effects, flags, code }: ModelOverload): boolean =>
-  receiver !== null &&
-  effects.capability === "heap" &&
-  effects.reads.includes("ExternalState") &&
-  flags.includes("Throws") &&
-  !flags.includes("OnlyPropagatesErrors") &&
-  code.implementation.how === "Generic" &&
-  code.directEntry === null;
-
 function checkEffects(model: TableModel, problems: Problems): void {
   for (const overload of model.overloads) {
     const { capability, reads, writes } = overload.effects;
     if (reads.includes(allocatorHeap) || writes.includes(allocatorHeap)) {
       report(problems, overload, `the capability says whether it allocates, so ${allocatorHeap} is not listed`);
-    }
-    if (overload.flags.includes("RunsAnyCodeWithThreads") && !canRunAnyCodeWithThreads(overload)) {
-      report(
-        problems,
-        overload,
-        'runsAnyCodeWithThreads goes with a receiver, the capability "heap", throws: true, b.generic and a read of ExternalState',
-      );
     }
     if (capability === "js") continue;
     if (overload.flags.includes("RunsOnlyOperandCode")) {

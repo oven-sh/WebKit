@@ -75,7 +75,6 @@ export const overloadFlags = [
   "ResultIsDeclaredOnly",
   "ResultIsHeld",
   "NeedsThreads",
-  "RunsAnyCodeWithThreads",
 ] as const;
 export type OverloadFlag = (typeof overloadFlags)[number];
 

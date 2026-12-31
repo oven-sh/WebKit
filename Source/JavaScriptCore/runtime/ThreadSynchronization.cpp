@@ -158,7 +158,6 @@ public:
         Holder lastHolder { reserved };
         Holder lastGrant { nobody };
         Holder threadOfLastGrant { nobody };
-        RefPtr<AsyncHolds> holdsOfLastGrant;
         Holder reservedFor { nobody };
         // Set while a hold that began before needsFence may still end without seeing it.
         std::optional<MonotonicTime> timeToFenceOthers;
@@ -493,51 +492,6 @@ ALWAYS_INLINE bool JSThreadLock::isHeldByCurrentThread(VM& vm)
     return m_holder.load() == waiters()->async->lastGrant && waiters()->async->threadOfLastGrant == holderFor(vm);
 }
 
-static AsyncHolds& ensureAsyncHolds(VM& vm)
-{
-    JSThread* thread = vm.groupMember()->thread;
-    RefPtr<AsyncHolds>& holds = thread ? thread->ensureMailbox().asyncHolds : vm.groupMember()->asyncHolds;
-    if (!holds)
-        holds = adoptRef(*new AsyncHolds);
-    return *holds;
-}
-
-bool JSThreadLock::isAnyHeldByCurrentThread(VM& vm)
-{
-    if (!vm.groupMember())
-        return false;
-    for (CompiledHold* hold = vm.synchronizationState().innermostHold; hold; hold = hold->previous) {
-        if (hold->lock)
-            return true;
-    }
-    JSThread* thread = vm.groupMember()->thread;
-    if (thread && !thread->mailbox())
-        return false;
-    const RefPtr<AsyncHolds>& holds = thread ? thread->mailbox()->asyncHolds : vm.groupMember()->asyncHolds;
-    return holds && !holds->hasOneRef();
-}
-
-void JSThreadLock::didGrant(VM& vm, Holder holder, Ref<AsyncHolds>&& holds)
-{
-    auto& async = *waiters()->async;
-    async.lastGrant = holder;
-    async.threadOfLastGrant = holderFor(vm);
-    async.holdsOfLastGrant = WTF::move(holds);
-}
-
-// Also for a hold that has lost the lock in a wait.
-NEVER_INLINE bool JSThreadLock::releaseAsync(VM& vm, Holder holder)
-{
-    bool wasHeld = release(vm, holder);
-    {
-        Locker locker { waiters()->sleepers };
-        if (auto& async = *waiters()->async; m_holder.load() != async.lastGrant && async.lastGrant == holder)
-            async.holdsOfLastGrant = nullptr;
-    }
-    vm.group()->scheduler().client().didEndAsyncHold(vm);
-    return wasHeld;
-}
-
 void JSThreadLock::acquireAfterFailedAttempt(JSGlobalObject* globalObject, ThreadWait* wait)
 {
     VM& vm = globalObject->vm();
@@ -587,8 +541,7 @@ void JSThreadLock::endBuiltinHoldsOfTopEntry(VM& vm)
         endBuiltinHold(vm);
 }
 
-// The record has to be on the real stack, for endCompiledHoldsBelow().
-SUPPRESS_ASAN NEVER_INLINE JSValue JSThreadLock::hold(JSGlobalObject* globalObject, JSValue function, const CallData& callData)
+JSValue JSThreadLock::hold(JSGlobalObject* globalObject, JSValue function, const CallData& callData)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -602,10 +555,7 @@ SUPPRESS_ASAN NEVER_INLINE JSValue JSThreadLock::hold(JSGlobalObject* globalObje
     vm.didSynchronizeWithOtherThreads();
     vm.didReachSynchronizationPoint();
     MovableCallScope movable { vm, function, 0 };
-    BuiltinHold record { { vm.synchronizationState().innermostHold, this }, nullptr };
-    vm.synchronizationState().innermostHold = &record;
     JSValue result = call(globalObject, function, callData, jsUndefined(), ArgList { });
-    vm.synchronizationState().innermostHold = record.previous;
     release(vm, holder);
     vm.didReachSynchronizationPoint();
     return result;
@@ -709,7 +659,6 @@ void JSThreadLock::takeTurn(JSGlobalObject* globalObject, Holder thread)
     VM& vm = globalObject->vm();
     std::optional<AsyncRequest> granted;
     JSPromise* next = nullptr;
-    AsyncHolds& holds = ensureAsyncHolds(vm);
     {
         Locker locker { waiters()->sleepers };
         auto& async = *waiters()->async;
@@ -717,7 +666,8 @@ void JSThreadLock::takeTurn(JSGlobalObject* globalObject, Holder thread)
         auto& requests = async.queues[index].requests;
         if (tryAcquireEvenIfReserved(thread, requests.first().holder)) {
             granted = requests.takeFirst();
-            didGrant(vm, granted->holder, holds);
+            async.lastGrant = granted->holder;
+            async.threadOfLastGrant = holderFor(vm);
             async.queues[index].since = MonotonicTime::now();
         }
         if (requests.isEmpty())
@@ -743,7 +693,7 @@ void JSThreadLock::didAcquireAsync(JSGlobalObject* globalObject, const AsyncRequ
     Holder holder = request.holder;
 
     if (isLockRequestDropped(globalObject, request.asyncContext)) [[unlikely]] {
-        releaseAsync(vm, holder);
+        release(vm, holder);
         if (request.notifiedBy)
             uncheckedDowncast<JSThreadCondition>(request.notifiedBy)->notify(vm, 1);
         return;
@@ -752,7 +702,7 @@ void JSThreadLock::didAcquireAsync(JSGlobalObject* globalObject, const AsyncRequ
     if (request.function.isUndefined()) {
         auto* releaseFunction = JSNativeStdFunction::create(vm, globalObject, 0, "release"_s, [this, holder](JSGlobalObject* globalObject, CallFrame*) {
             auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
-            if (!releaseAsync(globalObject->vm(), holder))
+            if (!release(globalObject->vm(), holder))
                 return throwVMError(globalObject, scope, "Lock has already been released"_s);
             globalObject->vm().didReachSynchronizationPoint();
             return encodedJSUndefined();
@@ -766,13 +716,13 @@ void JSThreadLock::didAcquireAsync(JSGlobalObject* globalObject, const AsyncRequ
 #endif
     JSValue result = call(globalObject, request.function, JSC::getCallData(request.function), jsUndefined(), ArgList { });
     if (Exception* exception = scope.exception()) {
-        releaseAsync(vm, holder);
+        release(vm, holder);
         if (scope.clearExceptionExceptTermination())
             request.promise->reject(vm, exception);
         return;
     }
     resolveOnCurrentThread(globalObject, request.promise, result, this, [this, holder] {
-        releaseAsync(this->vm(), holder);
+        release(this->vm(), holder);
     });
     scope.assertNoExceptionExceptTermination();
 }
@@ -835,8 +785,6 @@ uintptr_t JSThreadCondition::endWait(VM& vm, ThreadWait& wait)
     ThreadParker& parker = *wait.parker;
     if (scope.exception()) [[unlikely]] {
         condition->giveUp(vm, lock, holder);
-        if (JSThreadLock::isAsync(holder))
-            lock->releaseAsync(vm, holder);
         return std::bit_cast<uintptr_t>(scope.exception());
     }
 
@@ -848,19 +796,15 @@ uintptr_t JSThreadCondition::endWait(VM& vm, ThreadWait& wait)
         if (scope.exception()) [[unlikely]] {
             didLoseLockInsideOfHold(vm, lock);
             condition->notify(vm, 1);
-            if (JSThreadLock::isAsync(holder))
-                lock->releaseAsync(vm, holder);
             return std::bit_cast<uintptr_t>(scope.exception());
         }
     }
     vm.didSynchronizeWithOtherThreads();
     vm.didReachSynchronizationPoint();
     if (JSThreadLock::isAsync(holder)) [[unlikely]] {
-        AsyncHolds& holds = ensureAsyncHolds(vm);
         Locker locker { lock->waiters()->sleepers };
-        // Another thread can have the function that releases it.
-        if (lock->m_holder.load() == holder)
-            lock->didGrant(vm, holder, holds);
+        lock->waiters()->async->lastGrant = holder;
+        lock->waiters()->async->threadOfLastGrant = JSThreadLock::holderFor(vm);
     }
     return 0;
 }
@@ -907,10 +851,7 @@ JSPromise* JSThreadCondition::asyncWait(JSGlobalObject* globalObject, JSThreadLo
         m_waiters.append(*entry);
     }
     didLoseLockInsideOfHold(vm, lock);
-    if (JSThreadLock::isAsync(holder))
-        lock->releaseAsync(vm, holder);
-    else
-        lock->release(vm, holder);
+    lock->release(vm, holder);
     vm.didReachSynchronizationPoint();
     return promise;
 }

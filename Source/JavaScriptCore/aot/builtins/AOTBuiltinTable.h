@@ -932,7 +932,6 @@ struct BuiltinTableData {
     BuiltinTableRuntime runtime { };
     std::span<const OptionSet<AnswerAboutBuiltinClass>> answersAboutClasses { };
     ThreadsOfBuiltinTable threads { ThreadsOfBuiltinTable::Unknown };
-    const BuiltinOverload* overloadsOfBuild { nullptr };
 };
 
 extern const BuiltinTableData builtinTableData;
@@ -1181,7 +1180,6 @@ private:
 
     BuiltinTableData m_data;
     Vector<Builtin> m_builtins;
-    Vector<BuiltinOverload> m_overloads;
     Vector<BuiltinID> m_lockedMembers;
     Vector<BuiltinID> m_lockedObjects;
     Vector<BuiltinClosedKeys> m_closedKeys;
