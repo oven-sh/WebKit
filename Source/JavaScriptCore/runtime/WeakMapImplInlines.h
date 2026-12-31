@@ -73,7 +73,7 @@ ALWAYS_INLINE void WeakMapImpl<WeakMapBucket>::add(VM& vm, JSCell* key, JSValue 
 }
 
 template <typename WeakMapBucket>
-NEVER_INLINE void WeakMapImpl<WeakMapBucket>::addWithThreads(VM& vm, JSCell* key, JSValue value, uint32_t hash)
+ALWAYS_INLINE void WeakMapImpl<WeakMapBucket>::addWithoutFence(VM& vm, JSCell* key, JSValue value, uint32_t hash)
 {
     CellLocker threadLocker { this };
     if (m_buffer == emptyBuffer()) [[unlikely]]
@@ -114,8 +114,8 @@ ALWAYS_INLINE void WeakMapImpl<WeakMapBucket>::addBucket(VM& vm, JSCell* key, JS
     ASSERT(newEntry);
     ASSERT(newEntry->isEmpty());
 
+    ASSERT(!threadsEnabled());
     newEntry->setValue(vm, this, value);
-    publicationFence();
     newEntry->setKey(vm, this, key);
     ++m_keyCount;
 

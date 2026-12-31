@@ -28,9 +28,17 @@
 
 #include "AOTStripedTable.h"
 #include "JSCInlines.h"
+#include "VMGroup.h"
 #include <wtf/Scope.h>
 
 namespace JSC {
+
+// The tables of compiled programs are read under a lock, a tag or a version, which orders them already.
+static ALWAYS_INLINE void fenceBehindChangeOfMapOrSet(VM& vm)
+{
+    if (!vm.hasCompiledCode())
+        vm.group()->fenceBehindChangeOfTable();
+}
 
 // One step on one key: in the stripes, if the table has any and they answer, and otherwise under the lock.
 template<typename InStripes, typename UnderLock>
@@ -51,7 +59,11 @@ static ALWAYS_INLINE auto stepOnSharedTable(VM& vm, JSCell* owner, ThreadLocks::
         else
 #endif
             ThreadLocks::lockTableAsItIs(owner, kind);
-        auto unlock = makeScopeExit([owner] { ThreadLocks::unlock(ThreadLocks::wordOf(owner)); });
+        auto unlock = makeScopeExit([&] ALWAYS_INLINE_LAMBDA {
+            ThreadLocks::unlock(ThreadLocks::wordOf(owner));
+            if (kind == ThreadLocks::Kind::Cell)
+                fenceBehindChangeOfMapOrSet(vm);
+        });
 #if ENABLE(AOT)
         // Those who were waiting for the lock while the table was striped do not undo that.
         if (stripes)
@@ -123,8 +135,12 @@ NEVER_INLINE JSValue JSOrderedHashTable<Traits>::findWithThreads(JSGlobalObject*
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (!m_storage)
-        return { };
+    if (!m_storage) {
+        // In a compiled program the first insertion has no fence behind it either.
+        SharedCellLocker threadLocker { vm.hasCompiledCode() ? this : nullptr };
+        if (!m_storage)
+            return { };
+    }
 
 #if ENABLE(AOT)
     if (hasCompactStorage()) {
@@ -184,6 +200,16 @@ NEVER_INLINE bool JSOrderedHashTable<Traits>::removeWithThreads(JSGlobalObject* 
     return stepOnSharedTable(globalObject->vm(), this, ThreadLocks::Kind::Cell, [&](auto& stripes) { return stripes.tryRemove(globalObject, key); }, [&] {
         return removeWithoutLocking(globalObject, key);
     });
+}
+
+template<typename Traits>
+NEVER_INLINE void JSOrderedHashTable<Traits>::clearWithThreads(JSGlobalObject* globalObject)
+{
+    {
+        CellLocker threadLocker { this };
+        clearWithoutLocking(globalObject);
+    }
+    fenceBehindChangeOfMapOrSet(globalObject->vm());
 }
 
 // A table that has been striped is large however few entries it has. Its copies are not.
