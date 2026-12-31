@@ -1137,7 +1137,7 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
         auto all = carriersInUse(m_root);
         ThreadCarrier* host = *std::ranges::min_element(all, { }, load);
         // An empty carrier that is not idle, or has been asked already, is sweeping or waits for a collection or a core. So would a new one.
-        if (m_keepsThreadsApart && survey.numberOfEmpty >= waiting && load(host) > UINT32_MAX) {
+        if (survey.numberOfEmpty >= waiting && load(host) > UINT32_MAX) {
             if (load(host) == UINT64_MAX || host->m_numberOfFibers)
                 break;
             host->request(ThreadCarrier::StartOverdue);
