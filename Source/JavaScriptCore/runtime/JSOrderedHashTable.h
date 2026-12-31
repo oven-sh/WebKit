@@ -101,6 +101,7 @@ public:
     JSValue* findKeySlotWithThreads(JSGlobalObject*, JSValue normalizedKey, uint32_t hash);
     JS_EXPORT_PRIVATE void addWithThreads(JSGlobalObject*, JSValue key, JSValue value);
     JS_EXPORT_PRIVATE bool removeWithThreads(JSGlobalObject*, JSValue key);
+    JS_EXPORT_PRIVATE void clearWithThreads(JSGlobalObject*);
     JS_EXPORT_PRIVATE JSValue findOrAddWithThreads(JSGlobalObject*, JSValue key, JSValue value);
 
     ALWAYS_INLINE bool has(JSGlobalObject* globalObject, JSValue key)
@@ -200,7 +201,12 @@ public:
 
     ALWAYS_INLINE void clear(JSGlobalObject* globalObject)
     {
-        CellLocker threadLocker { this };
+        if (threadsEnabled()) [[unlikely]]
+            return clearWithThreads(globalObject);
+        clearWithoutLocking(globalObject);
+    }
+    ALWAYS_INLINE void clearWithoutLocking(JSGlobalObject* globalObject)
+    {
         if (m_storage) {
 #if ENABLE(AOT)
             if (Helper::isCompact(*m_storage.get())) [[unlikely]] {

@@ -30,6 +30,7 @@
 #include "AuxiliaryBarrierInlines.h"
 #include "JSCJSValueInlines.h"
 #include "SlotVisitorInlines.h"
+#include "VMGroup.h"
 #include "WeakMapImplInlines.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -137,6 +138,22 @@ void WeakMapImpl<WeakMapBucket<WeakMapBucketDataKeyValue>>::takeSnapshot(MarkedA
         buffer.append(key);
         buffer.append(value);
     });
+}
+
+template <typename WeakMapBucket>
+NEVER_INLINE void WeakMapImpl<WeakMapBucket>::addWithThreads(VM& vm, JSCell* key, JSValue value, uint32_t hash)
+{
+    addWithoutFence(vm, key, value, hash);
+    vm.group()->fenceBehindChangeOfTable();
+}
+
+template <typename WeakMapBucket>
+NEVER_INLINE bool WeakMapImpl<WeakMapBucket>::removeWithThreads(JSCell* key)
+{
+    if (CellLocker threadLocker { this }; !removeWithoutLocking(key))
+        return false;
+    vm().group()->fenceBehindChangeOfTable();
+    return true;
 }
 
 template class WeakMapImpl<WeakMapBucket<WeakMapBucketDataKeyValue>>;

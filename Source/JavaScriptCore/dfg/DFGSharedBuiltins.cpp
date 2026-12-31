@@ -1195,6 +1195,7 @@ static ALWAYS_INLINE bool tryAddAsOwner([[maybe_unused]] VM& vm, [[maybe_unused]
         return false;
     }
     auto* storage = table->storage() ? &Helper::ordinary(*table->storage()) : nullptr;
+    bool hasChanged = false;
     const bool isDone = storage && [&] ALWAYS_INLINE_LAMBDA {
         const auto capacity = Helper::capacity(*storage);
         const auto bucket = Helper::bucketIndex(capacity, hash);
@@ -1204,8 +1205,10 @@ static ALWAYS_INLINE bool tryAddAsOwner([[maybe_unused]] VM& vm, [[maybe_unused]
             if (other != key && !(key.isCell() && !key.isObject() && other.isCell() && areKeysEqual(globalObject, key, other)))
                 continue;
             publicationFence();
-            if constexpr (std::is_same_v<Collection, JSMap>)
+            if constexpr (std::is_same_v<Collection, JSMap>) {
                 Helper::set(*storage, Helper::toNumber(link) + 1, value);
+                hasChanged = true;
+            }
             return true;
         }
         const auto entry = Helper::usedCapacity(*storage);
@@ -1224,9 +1227,13 @@ static ALWAYS_INLINE bool tryAddAsOwner([[maybe_unused]] VM& vm, [[maybe_unused]
             Helper::set(*storage, index + 1, value);
         Helper::publishEntry(*storage, bucket, index);
         word.store(bits, std::memory_order_release);
+        hasChanged = true;
         return true;
     }();
     AOT::Ownership::endSection(vm.ownership());
+    // Readers leave the tag on, so an owner cannot tell that it has none.
+    if (hasChanged)
+        vm.group()->fenceBehindChangeOfTable();
     if (isDone && (key.isCell() || value.isCell()))
         vm.writeBarrier(storage);
     return isDone;

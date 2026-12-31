@@ -157,7 +157,10 @@ JSC_DEFINE_HOST_FUNCTION(protoFuncWeakMapGetOrInsert, (JSGlobalObject* globalObj
             value = map->getBucket(keyCell, hash, index);
         else {
             value = callFrame->argument(1);
-            map->addBucket(vm, keyCell, value, hash, index);
+            if (threadsEnabled()) [[unlikely]]
+                map->add(vm, keyCell, value, hash);
+            else
+                map->addBucket(vm, keyCell, value, hash, index);
         }
     }
 
