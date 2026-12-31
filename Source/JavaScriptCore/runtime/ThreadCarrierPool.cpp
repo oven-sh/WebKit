@@ -1128,6 +1128,8 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
 
     unsigned limit = mostOpenCarriers();
     unsigned waiting = victim->m_unstarted.size() + std::max<unsigned>(victim->m_released.numberOfOffers, stalledOffers);
+    // An empty carrier may only wait for a core, as a new one would. But it can also be in a finalizer that waits for the Thread.
+    bool mayGrow = m_keepsThreadsApart || survey.numberOfEmpty < waiting || isStalled(victim) || longestWait >= slicesUntilOverdueIfLeftBehind * slice;
     for (unsigned count = std::min(m_numberOfOverdueStarts, waiting); count--;) {
         auto load = [&](ThreadCarrier* carrier) -> uint64_t {
             if (!carrier->takesThreads() || carrier->m_isStuck || isStalled(carrier) || (carrier->m_requests.load() & ThreadCarrier::StartOverdue))
@@ -1137,7 +1139,7 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
         auto all = carriersInUse(m_root);
         ThreadCarrier* host = *std::ranges::min_element(all, { }, load);
         // An empty carrier that is not idle, or has been asked already, is sweeping or waits for a collection or a core. So would a new one.
-        if (survey.numberOfEmpty >= waiting && load(host) > UINT32_MAX) {
+        if (m_keepsThreadsApart && survey.numberOfEmpty >= waiting && load(host) > UINT32_MAX) {
             if (load(host) == UINT64_MAX || host->m_numberOfFibers)
                 break;
             host->request(ThreadCarrier::StartOverdue);
@@ -1145,7 +1147,7 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
         }
         if (load(host) > UINT32_MAX && tryTakeCarrierIntoUse(ThreadCarrier::StartOverdue))
             continue;
-        if (load(host) && !(m_keepsThreadsApart && load(host) <= UINT32_MAX) && survey.numberOfOpen + m_numberOfStartingCarriers < limit) {
+        if (load(host) && mayGrow && !(m_keepsThreadsApart && load(host) <= UINT32_MAX) && survey.numberOfOpen + m_numberOfStartingCarriers < limit) {
             if (m_keepsThreadsApart && m_numberOfStartingCarriers >= maxStartingCarriers)
                 break;
             if (tryAddCarrier(ThreadCarrier::StartOverdue))

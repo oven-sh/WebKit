@@ -95,7 +95,7 @@ Outside of this section and the one above, "thread" means a carrier.
   A call keeps the carrier if it is given WebAssembly memory that moves when it grows, which is any that is neither shared nor a fast memory.
 - **The monitor** is a thread without a VM. It makes carriers, also in place of those that are in their event loop or in a `BlockingScope`, and ends timed waits.
   It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
-  waited long although every core is busy, first on spare carriers.
+  waited long although every core is busy, first on spare carriers. While there are empty ones, which can be waiting for a core, it makes no further one for a Thread until that has waited for 500 time slices.
   It looks every 2 ms while Threads run, but *dozes* once Threads are kept apart and for 10 ms none has been started, queued, on offer or sharing a carrier. It then looks every 50 ms, or 100 if all have run for long, and an idle carrier ends its timed wait by itself.
   New work ends the doze. So does the last Thread to end or become dormant, and one that is woken while cores are short or carriers are many.
   What only the monitor notices can take one or two such looks longer: a deadlock, a long run, and that a carrier has been idle for long enough to sweep. The doze also ends once Threads have seemed to be in a deadlock for 50 ms while the root is not blocked.
