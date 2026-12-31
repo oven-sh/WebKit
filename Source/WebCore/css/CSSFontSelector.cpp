@@ -41,6 +41,7 @@
 #include "DocumentSettingsValues.h"
 #include "Font.h"
 #include "FontCache.h"
+#include "FontCascadeCache.h"
 #include "FontCascadeDescription.h"
 #include "FontFace.h"
 #include "FontFaceSet.h"
@@ -81,17 +82,7 @@ CSSFontSelector::CSSFontSelector(ScriptExecutionContext& context)
     , m_uniqueId(++fontSelectorId)
     , m_version(0)
 {
-    if (is<Document>(context)) {
-        m_fontFamilyNames.reserveInitialCapacity(familyNames->size());
-        for (auto& familyName : familyNames.get())
-            m_fontFamilyNames.constructAndAppend(familyName);
-    } else {
-        m_fontFamilyNames.appendContainerWithMapping(familyNamesData.get(), [](auto& familyName) {
-            return AtomString { *familyName };
-        });
-    }
-
-    protect(FontCache::forCurrentThread())->addClient(*this);
+    protect(FontCascadeCache::forCurrentThread())->addFontSelector(*this);
     m_cssFontFaceSet->addFontModifiedObserver(m_fontModifiedObserver);
     LOG(Fonts, "CSSFontSelector %p ctor", this);
 }
@@ -102,8 +93,8 @@ CSSFontSelector::~CSSFontSelector()
 
     clearFonts();
 
-    if (CheckedPtr fontCache = FontCache::forCurrentThreadIfNotDestroyed())
-        fontCache->removeClient(*this);
+    if (CheckedPtr fontCascadeCache = FontCascadeCache::forCurrentThreadIfNotDestroyed())
+        fontCascadeCache->removeFontSelector(*this);
 }
 
 FontFaceSet* CSSFontSelector::fontFaceSetIfExists()
@@ -157,7 +148,7 @@ void CSSFontSelector::buildCompleted()
     m_buildIsUnderway = false;
 
     // Some font faces weren't re-added during the build process.
-    for (auto& face : m_cssConnectionsPossiblyToRemove) {
+    for (Ref face : m_cssConnectionsPossiblyToRemove) {
         RefPtr connection = face->cssConnection();
         ASSERT(connection);
         if (!m_cssConnectionsEncounteredDuringBuild.contains(*connection))
@@ -165,7 +156,7 @@ void CSSFontSelector::buildCompleted()
     }
 
     for (auto& item : m_stagingArea)
-        addFontFaceRule(item.styleRuleFontFace, item.isInitiatingElementInUserAgentShadowTree);
+        addFontFaceRule(protect(item.styleRuleFontFace), item.isInitiatingElementInUserAgentShadowTree);
     m_cssConnectionsEncounteredDuringBuild.clear();
     m_stagingArea.clear();
     m_cssConnectionsPossiblyToRemove.clear();
@@ -353,7 +344,7 @@ std::optional<AtomString> CSSFontSelector::resolveGenericFamily(const FontDescri
     const auto& settings = protect(scriptExecutionContext())->settingsValues();
 
     UScriptCode script = fontDescription.script();
-    auto familyNameIndex = m_fontFamilyNames.find(familyName);
+    auto familyNameIndex = familyNames->find(familyName.impl());
     if (familyNameIndex != notFound) {
         if (auto familyString = settings.fontGenericFamilies.fontFamily(static_cast<FamilyNamesIndex>(familyNameIndex), script))
             return AtomString(*familyString);
@@ -445,7 +436,7 @@ FontRanges CSSFontSelector::fontRangesForFamily(const FontDescription& fontDescr
     const auto& familyName = fontFamily.name;
 
     // FIXME: The spec (and Firefox) says user specified generic families (sans-serif etc.) should be resolved before the @font-face lookup too.
-    bool resolveGenericFamilyFirst = familyName == m_fontFamilyNames.at(FamilyNamesIndex::StandardFamily);
+    bool resolveGenericFamilyFirst = familyName == standardFamily.get();
 
     AtomString familyForLookup = familyName;
     auto isGenericFontFamily = IsGenericFontFamily::No;
@@ -463,7 +454,7 @@ FontRanges CSSFontSelector::fontRangesForFamily(const FontDescription& fontDescr
     auto fontFeatureValues = lookupFontFeatureValues(familyName);
 
     // Handle the generic math font family a bit differently.
-    if (fontFamily.isGeneric() && familyName == m_fontFamilyNames.at(FamilyNamesIndex::MathFamily)) {
+    if (fontFamily.isGeneric() && familyName == mathFamily.get()) {
         // First check if the user has defined a preference.
         const auto& settings = protect(scriptExecutionContext())->settingsValues();
         const String& preferredMathFamily = settings.fontGenericFamilies.mathFontFamily(fontDescription.script());

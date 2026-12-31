@@ -31,7 +31,10 @@
 
 namespace WebCore {
 
+class Document;
 class RegistrableDomain;
+
+enum class UserContentMatchParentFrame : uint8_t;
 
 class UserContentURLPattern {
 public:
@@ -86,6 +89,9 @@ public:
 
     static bool matchesPatterns(const URL&, const Vector<String>& allowlist, const Vector<String>& blocklist);
 
+    // The URL to match user content patterns against for the document, which is the parent frame's URL for some documents.
+    static URL urlForMatching(const Document&, UserContentMatchParentFrame);
+
     WEBCORE_EXPORT static std::optional<RegistrableDomain> siteMatchedByPatterns(const Vector<UserContentURLPattern>&);
 
 private:
@@ -103,6 +109,6 @@ private:
     bool m_matchSubdomains { false };
 };
 
-NODELETE WEBCORE_EXPORT bool matchesWildcardPattern(const String& pattern, const String& testString);
+NODELETE WEBCORE_EXPORT bool matchesWildcardPattern(StringView pattern, StringView testString);
 
 } // namespace WebCore

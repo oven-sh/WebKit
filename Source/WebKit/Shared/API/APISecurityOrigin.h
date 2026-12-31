@@ -35,7 +35,7 @@ class SecurityOrigin : public API::ObjectImpl<API::Object::Type::SecurityOrigin>
 public:
     static Ref<SecurityOrigin> createFromString(const WTF::String& string)
     {
-        return adoptRef(*new SecurityOrigin(WebCore::SecurityOriginData::fromURLWithoutStrictOpaqueness(WTF::URL { string })));
+        return adoptRef(*new SecurityOrigin(WebCore::SecurityOriginData::fromURLWithoutStrictOpaqueness(WTF::URL { string.impl() })));
     }
 
     static Ref<SecurityOrigin> create(const WTF::String& protocol, const WTF::String& host, std::optional<uint16_t> port)
@@ -45,12 +45,12 @@ public:
 
     static Ref<SecurityOrigin> create(const WebCore::SecurityOrigin& securityOrigin)
     {
-        return adoptRef(*new SecurityOrigin(securityOrigin.data().isolatedCopy()));
+        return adoptRef(*new SecurityOrigin(WebCore::SecurityOriginData { securityOrigin.data() }));
     }
 
     static Ref<SecurityOrigin> create(const WebCore::SecurityOriginData& securityOriginData)
     {
-        return adoptRef(*new SecurityOrigin(securityOriginData.isolatedCopy()));
+        return adoptRef(*new SecurityOrigin(WebCore::SecurityOriginData { securityOriginData }));
     }
 
     const WebCore::SecurityOriginData& securityOrigin() const LIFETIME_BOUND { return m_securityOrigin; }

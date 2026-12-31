@@ -4,12 +4,11 @@
 // found in the LICENSE file.
 //
 
-#ifdef UNSAFE_BUFFERS_BUILD
-#    pragma allow_unsafe_buffers
-#endif
-
 #include <array>
+#include <map>
+#include <sstream>
 
+#include "common/span.h"
 #include "test_utils/ANGLETest.h"
 #include "test_utils/gl_raii.h"
 #include "util/random_utils.h"
@@ -171,9 +170,10 @@ void main()
                 glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(float) * 4, floatData2);
                 break;
             case BufferUpdateMethod::MAP_BUFFER:
-                void *mappedBuffer =
-                    glMapBufferRange(GL_UNIFORM_BUFFER, 0, sizeof(float) * 4, GL_MAP_WRITE_BIT);
-                memcpy(mappedBuffer, floatData2, sizeof(floatData2));
+                Span<float> mappedBuffer = MapBufferRange<float>(
+                    GL_UNIFORM_BUFFER, 0, sizeof(floatData2), GL_MAP_WRITE_BIT);
+                ASSERT_FALSE(mappedBuffer.empty());
+                mappedBuffer.copy_from(Span(floatData2));
                 glUnmapBuffer(GL_UNIFORM_BUFFER);
                 break;
         }
@@ -215,19 +215,21 @@ TEST_P(UniformBufferTest, UniformBufferRange)
         stride += alignment;
     } while (stride < vec4Size);
 
-    std::vector<char> v(2 * stride);
-    float *first  = reinterpret_cast<float *>(v.data());
-    float *second = reinterpret_cast<float *>(v.data() + stride);
-
-    first[0] = 10.f / 255.f;
-    first[1] = 20.f / 255.f;
-    first[2] = 30.f / 255.f;
-    first[3] = 40.f / 255.f;
-
-    second[0] = 110.f / 255.f;
-    second[1] = 120.f / 255.f;
-    second[2] = 130.f / 255.f;
-    second[3] = 140.f / 255.f;
+    std::vector<float> v(2 * stride / sizeof(float));
+    constexpr std::array kFirst = {
+        10.f / 255.f,
+        20.f / 255.f,
+        30.f / 255.f,
+        40.f / 255.f,
+    };
+    constexpr std::array kSecond = {
+        110.f / 255.f,
+        120.f / 255.f,
+        130.f / 255.f,
+        140.f / 255.f,
+    };
+    Span(v).copy_prefix_from(Span(kFirst));
+    Span(v).subspan(stride / sizeof(float)).copy_prefix_from(Span(kSecond));
 
     glBindBuffer(GL_UNIFORM_BUFFER, mUniformBuffer);
     // We use on purpose a size which is not a multiple of the alignment.
@@ -264,17 +266,15 @@ TEST_P(UniformBufferTest, UniformBufferBindings)
     ASSERT_GL_NO_ERROR();
 
     // Let's create a buffer which contains one vec4.
-    GLuint vec4Size = 4 * sizeof(float);
-    std::vector<char> v(vec4Size);
-    float *first = reinterpret_cast<float *>(v.data());
-
-    first[0] = 10.f / 255.f;
-    first[1] = 20.f / 255.f;
-    first[2] = 30.f / 255.f;
-    first[3] = 40.f / 255.f;
+    constexpr std::array kColor = {
+        10.f / 255.f,
+        20.f / 255.f,
+        30.f / 255.f,
+        40.f / 255.f,
+    };
 
     glBindBuffer(GL_UNIFORM_BUFFER, mUniformBuffer);
-    glBufferData(GL_UNIFORM_BUFFER, vec4Size, v.data(), GL_STATIC_DRAW);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(kColor), kColor.data(), GL_STATIC_DRAW);
 
     EXPECT_GL_NO_ERROR();
 
@@ -474,20 +474,21 @@ TEST_P(UniformBufferTest, ManyUniformBufferRange)
         stride += alignment;
     } while (stride < vec4Size);
 
-    std::vector<char> v(8 * stride);
+    std::vector<float> v(8 * stride / sizeof(float));
 
     for (size_t i = 0; i < 8; ++i)
     {
-        float *data = reinterpret_cast<float *>(v.data() + i * stride);
-
-        data[0] = (i + 10.f) / 255.f;
-        data[1] = (i + 20.f) / 255.f;
-        data[2] = (i + 30.f) / 255.f;
-        data[3] = (i + 40.f) / 255.f;
+        const std::array data = {
+            (i + 10.f) / 255.f,
+            (i + 20.f) / 255.f,
+            (i + 30.f) / 255.f,
+            (i + 40.f) / 255.f,
+        };
+        Span(v).subspan(i * stride / sizeof(float)).copy_prefix_from(Span(data));
     }
 
     glBindBuffer(GL_UNIFORM_BUFFER, mUniformBuffer);
-    glBufferData(GL_UNIFORM_BUFFER, v.size(), v.data(), GL_STATIC_DRAW);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(float) * v.size(), v.data(), GL_STATIC_DRAW);
 
     glUniformBlockBinding(mProgram, mUniformBufferIndex, 0);
 
@@ -782,10 +783,10 @@ TEST_P(UniformBufferTest, VeryLargeReadback)
 
     // Generate some random data.
     GLsizei bigSize = 4096 * 64;
-    std::vector<GLubyte> expectedData(bigSize);
-    for (GLsizei index = 0; index < bigSize; ++index)
+    std::vector<float> expectedData(bigSize / sizeof(float));
+    for (size_t index = 0; index < expectedData.size(); ++index)
     {
-        expectedData[index] = static_cast<GLubyte>(index);
+        expectedData[index] = static_cast<float>(index);
     }
 
     // Initialize the GL buffer.
@@ -793,11 +794,10 @@ TEST_P(UniformBufferTest, VeryLargeReadback)
     glBufferData(GL_UNIFORM_BUFFER, bigSize, expectedData.data(), GL_STATIC_DRAW);
 
     // Do a small update.
-    GLsizei smallSize              = sizeof(float) * 4;
     std::array<float, 4> floatData = {{0.5f, 0.75f, 0.25f, 1.0f}};
-    memcpy(expectedData.data(), floatData.data(), smallSize);
+    Span(expectedData).copy_prefix_from(Span(floatData));
 
-    glBufferSubData(GL_UNIFORM_BUFFER, 0, smallSize, expectedData.data());
+    glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(floatData), expectedData.data());
 
     // Draw with the buffer.
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, mUniformBuffer);
@@ -808,11 +808,10 @@ TEST_P(UniformBufferTest, VeryLargeReadback)
     EXPECT_PIXEL_NEAR(0, 0, 128, 191, 64, 255, 1);
 
     // Read back the large buffer data.
-    const void *mapPtr = glMapBufferRange(GL_UNIFORM_BUFFER, 0, bigSize, GL_MAP_READ_BIT);
+    Span<const float> actualData =
+        MapBufferRange<const float>(GL_UNIFORM_BUFFER, 0, bigSize, GL_MAP_READ_BIT);
     ASSERT_GL_NO_ERROR();
-    const GLubyte *bytePtr = reinterpret_cast<const GLubyte *>(mapPtr);
-    std::vector<GLubyte> actualData(bytePtr, bytePtr + bigSize);
-    EXPECT_EQ(expectedData, actualData);
+    EXPECT_EQ(Span(expectedData), actualData);
 
     glUnmapBuffer(GL_UNIFORM_BUFFER);
 }
@@ -929,6 +928,21 @@ class UniformBufferTest31 : public ANGLETest<>
         setConfigBlueBits(8);
         setConfigAlphaBits(8);
     }
+
+    void verifyStorageBufferContents(GLuint ssbo, Span<const GLuint> expected)
+    {
+        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo);
+        Span<const GLuint> actual = MapBufferRange<const GLuint>(
+            GL_SHADER_STORAGE_BUFFER, 0, expected.size_bytes(), GL_MAP_READ_BIT);
+        ASSERT_GL_NO_ERROR();
+        ASSERT_FALSE(actual.empty());
+        for (size_t i = 0; i < expected.size(); ++i)
+        {
+            EXPECT_EQ(expected[i], actual[i]) << " at index " << i;
+        }
+        glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+    }
 };
 
 // Test uniform block bindings greater than GL_MAX_UNIFORM_BUFFER_BINDINGS cause compile error.
@@ -987,17 +1001,15 @@ TEST_P(UniformBufferTest31, UniformBufferBindings)
     ASSERT_GL_NO_ERROR();
 
     // Let's create a buffer which contains one vec4.
-    GLuint vec4Size = 4 * sizeof(float);
-    std::vector<char> v(vec4Size);
-    float *first = reinterpret_cast<float *>(v.data());
-
-    first[0] = 10.f / 255.f;
-    first[1] = 20.f / 255.f;
-    first[2] = 30.f / 255.f;
-    first[3] = 40.f / 255.f;
+    constexpr std::array kColor = {
+        10.f / 255.f,
+        20.f / 255.f,
+        30.f / 255.f,
+        40.f / 255.f,
+    };
 
     glBindBuffer(GL_UNIFORM_BUFFER, uniformBuffer);
-    glBufferData(GL_UNIFORM_BUFFER, vec4Size, v.data(), GL_STATIC_DRAW);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(kColor), kColor.data(), GL_STATIC_DRAW);
 
     EXPECT_GL_NO_ERROR();
 
@@ -1043,22 +1055,20 @@ TEST_P(UniformBufferTest31, ConsecutiveBindingsForBlockArray)
     ASSERT_GL_NO_ERROR();
 
     // Let's create a buffer which contains one vec4.
-    GLuint vec4Size = 4 * sizeof(float);
-    std::vector<char> v(vec4Size);
-    float *first = reinterpret_cast<float *>(v.data());
-
-    first[0] = 10.f / 255.f;
-    first[1] = 20.f / 255.f;
-    first[2] = 30.f / 255.f;
-    first[3] = 40.f / 255.f;
+    constexpr std::array kColor = {
+        10.f / 255.f,
+        20.f / 255.f,
+        30.f / 255.f,
+        40.f / 255.f,
+    };
 
     glBindBuffer(GL_UNIFORM_BUFFER, uniformBuffers[0]);
-    glBufferData(GL_UNIFORM_BUFFER, vec4Size, v.data(), GL_STATIC_DRAW);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(kColor), kColor.data(), GL_STATIC_DRAW);
     EXPECT_GL_NO_ERROR();
     glBindBufferBase(GL_UNIFORM_BUFFER, 2, uniformBuffers[0]);
     ASSERT_GL_NO_ERROR();
     glBindBuffer(GL_UNIFORM_BUFFER, uniformBuffers[1]);
-    glBufferData(GL_UNIFORM_BUFFER, vec4Size, v.data(), GL_STATIC_DRAW);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(kColor), kColor.data(), GL_STATIC_DRAW);
     EXPECT_GL_NO_ERROR();
     glBindBufferBase(GL_UNIFORM_BUFFER, 3, uniformBuffers[1]);
 
@@ -1219,6 +1229,137 @@ void main() {
 
     // Four {0, 0.25, 0, 0.25} pixels should sum to green.
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+}
+
+// Test that dispatching with a uniform buffer that has no data store does not crash, and that the
+// buffer is used once its data store is allocated.
+TEST_P(UniformBufferTest31, UniformBufferWithoutStorage)
+{
+    // Using a uniform buffer without a data store does not guarantee valid data, but the Vulkan
+    // backend has a workaround to prevent crashes in this case.
+    ANGLE_SKIP_TEST_IF(!IsVulkan());
+
+    constexpr char kCS[] = R"(#version 310 es
+layout(local_size_x=1) in;
+
+layout(std140, binding = 0) uniform Input {
+    uvec4 value;
+} ubo;
+
+layout(std430, binding = 1) buffer Output {
+    uvec4 result;
+} ssbo;
+
+void main()
+{
+    ssbo.result = ubo.value;
+})";
+
+    constexpr std::array<GLuint, 4> kUboData = {1, 2, 3, 4};
+
+    GLBuffer ssbo;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(kUboData), nullptr, GL_STATIC_DRAW);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, ssbo);
+
+    // Setup program for dispatch
+    ANGLE_GL_COMPUTE_PROGRAM(program, kCS);
+    glUseProgram(program);
+
+    // Specifying the data store fails because no buffer is bound to GL_UNIFORM_BUFFER.
+    GLBuffer ubo;
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(kUboData), nullptr, GL_STATIC_DRAW);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(kUboData), kUboData.data());
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Bind the buffer without a data store and dispatch.  Do not check the result, as reading from
+    // the buffer is undefined.
+    glBindBufferRange(GL_UNIFORM_BUFFER, 0, ubo, 0, sizeof(kUboData));
+    ASSERT_GL_NO_ERROR();
+    glDispatchCompute(1, 1, 1);
+    EXPECT_GL_NO_ERROR();
+
+    // Specify the data store and dispatch again.  The buffer should now be used.
+    glBindBuffer(GL_UNIFORM_BUFFER, ubo);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(kUboData), kUboData.data(), GL_STATIC_DRAW);
+    ASSERT_GL_NO_ERROR();
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_UNIFORM_BARRIER_BIT);
+    glDispatchCompute(1, 1, 1);
+    EXPECT_GL_NO_ERROR();
+
+    verifyStorageBufferContents(ssbo, kUboData);
+}
+
+// Test that changing only the offset of a uniform buffer without a data store does not crash, and
+// that the correct offset is used once storage is allocated.
+TEST_P(UniformBufferTest31, UniformBufferWithoutStorageOffsetChange)
+{
+    // Using a uniform buffer without a data store does not guarantee valid data, but the Vulkan
+    // backend has a workaround to prevent crashes in this case.
+    ANGLE_SKIP_TEST_IF(!IsVulkan());
+
+    constexpr char kCS[] = R"(#version 310 es
+layout(local_size_x=1) in;
+
+layout(std140, binding = 0) uniform Input {
+    uvec4 value;
+} ubo;
+
+layout(std430, binding = 1) buffer Output {
+    uvec4 result;
+} ssbo;
+
+void main()
+{
+    ssbo.result = ubo.value;
+})";
+
+    constexpr std::array<GLuint, 4> kExpected = {5, 6, 7, 8};
+
+    GLint alignment = 0;
+    glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
+    if (alignment < static_cast<GLint>(sizeof(kExpected)))
+    {
+        alignment = sizeof(kExpected);
+    }
+
+    GLBuffer ssbo;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(kExpected), nullptr, GL_STATIC_DRAW);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, ssbo);
+
+    // Setup program for dispatch
+    ANGLE_GL_COMPUTE_PROGRAM(program, kCS);
+    glUseProgram(program);
+
+    // Bind a buffer without a data store and dispatch.
+    GLBuffer ubo;
+    glBindBufferRange(GL_UNIFORM_BUFFER, 0, ubo, 0, sizeof(kExpected));
+    ASSERT_GL_NO_ERROR();
+    glDispatchCompute(1, 1, 1);
+    EXPECT_GL_NO_ERROR();
+
+    // Change only the offset of the binding and dispatch again.
+    glBindBufferRange(GL_UNIFORM_BUFFER, 0, ubo, alignment, sizeof(kExpected));
+    ASSERT_GL_NO_ERROR();
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_UNIFORM_BARRIER_BIT);
+    glDispatchCompute(1, 1, 1);
+    EXPECT_GL_NO_ERROR();
+
+    // Specify the data store with the expected data at the bound offset, then dispatch again.  Use
+    // non-zero values before the offset to distinguish an incorrect offset from the empty buffer.
+    std::vector<GLuint> uboData((alignment + sizeof(kExpected)) / sizeof(GLuint), 1);
+    Span(uboData).subspan(alignment / sizeof(GLuint)).copy_from(Span(kExpected));
+    glBindBuffer(GL_UNIFORM_BUFFER, ubo);
+    glBufferData(GL_UNIFORM_BUFFER, uboData.size() * sizeof(GLuint), uboData.data(),
+                 GL_STATIC_DRAW);
+    ASSERT_GL_NO_ERROR();
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_UNIFORM_BARRIER_BIT);
+    glDispatchCompute(1, 1, 1);
+    EXPECT_GL_NO_ERROR();
+
+    verifyStorageBufferContents(ssbo, kExpected);
 }
 
 // Test that buffer updates between uniform buffer range change works.
@@ -2158,15 +2299,13 @@ TEST_P(UniformBufferTest, BlockContainingArrayOfStructs)
     glBindBuffer(GL_UNIFORM_BUFFER, mUniformBuffer);
     const GLsizei kStructCount        = 2;
     const GLsizei kVectorElementCount = 4;
-    const GLsizei kBytesPerElement    = 4;
-    const GLsizei kDataSize           = kStructCount * kVectorElementCount * kBytesPerElement;
-    std::vector<GLubyte> v(kDataSize, 0);
-    float *vAsFloat = reinterpret_cast<float *>(v.data());
 
-    vAsFloat[1]                       = 0.5f;
-    vAsFloat[kVectorElementCount + 1] = 0.5f;
+    std::array<float, kStructCount * kVectorElementCount> v = {};
 
-    glBufferData(GL_UNIFORM_BUFFER, kDataSize, v.data(), GL_STATIC_DRAW);
+    v[1]                       = 0.5f;
+    v[kVectorElementCount + 1] = 0.5f;
+
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(v), v.data(), GL_STATIC_DRAW);
 
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, mUniformBuffer);
     glUniformBlockBinding(program, uniformBufferIndex, 0);
@@ -2208,23 +2347,21 @@ TEST_P(UniformBufferTest, BlockArrayContainingArrayOfStructs)
     glBindBuffer(GL_UNIFORM_BUFFER, mUniformBuffer);
     const GLsizei kStructCount        = 2;
     const GLsizei kVectorElementCount = 4;
-    const GLsizei kBytesPerElement    = 4;
-    const GLsizei kDataSize           = kStructCount * kVectorElementCount * kBytesPerElement;
-    std::vector<GLubyte> v(kDataSize, 0);
-    float *vAsFloat = reinterpret_cast<float *>(v.data());
+
+    std::array<float, kStructCount * kVectorElementCount> v = {};
 
     // In the first struct/vector of the first block
-    vAsFloat[1] = 0.5f;
+    v[1] = 0.5f;
 
-    glBufferData(GL_UNIFORM_BUFFER, kDataSize, v.data(), GL_STATIC_DRAW);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(v), v.data(), GL_STATIC_DRAW);
 
     GLBuffer uniformBuffer2;
     glBindBuffer(GL_UNIFORM_BUFFER, uniformBuffer2);
 
-    vAsFloat[1] = 0.0f;
+    v[1] = 0.0f;
     // In the second struct/vector of the second block
-    vAsFloat[kVectorElementCount + 1] = 0.5f;
-    glBufferData(GL_UNIFORM_BUFFER, kDataSize, v.data(), GL_STATIC_DRAW);
+    v[kVectorElementCount + 1] = 0.5f;
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(v), v.data(), GL_STATIC_DRAW);
 
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, mUniformBuffer);
     glBindBufferBase(GL_UNIFORM_BUFFER, 1, uniformBuffer2);
@@ -2266,16 +2403,13 @@ TEST_P(UniformBufferTest, BlockContainingArrayOfStructsContainingArrays)
     const GLsizei kStructCount       = 2;
     const GLsizei kVectorsPerStruct  = 3;
     const GLsizei kElementsPerVector = 4;
-    const GLsizei kBytesPerElement   = 4;
-    const GLsizei kDataSize =
-        kStructCount * kVectorsPerStruct * kElementsPerVector * kBytesPerElement;
-    std::vector<GLubyte> v(kDataSize, 0);
-    float *vAsFloat = reinterpret_cast<float *>(v.data());
 
-    vAsFloat[kElementsPerVector + 1]                                          = 0.5f;
-    vAsFloat[kVectorsPerStruct * kElementsPerVector + kElementsPerVector + 1] = 0.5f;
+    std::array<float, kStructCount * kVectorsPerStruct * kElementsPerVector> v = {};
 
-    glBufferData(GL_UNIFORM_BUFFER, kDataSize, v.data(), GL_STATIC_DRAW);
+    v[kElementsPerVector + 1]                                          = 0.5f;
+    v[kVectorsPerStruct * kElementsPerVector + kElementsPerVector + 1] = 0.5f;
+
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(v), v.data(), GL_STATIC_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, mUniformBuffer);
     glUniformBlockBinding(program, uniformBufferIndex, 0);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
@@ -2317,14 +2451,12 @@ TEST_P(UniformBufferTest, BlockContainingNestedStructs)
     glBindBuffer(GL_UNIFORM_BUFFER, mUniformBuffer);
     const GLsizei kVectorsPerStruct  = 3;
     const GLsizei kElementsPerVector = 4;
-    const GLsizei kBytesPerElement   = 4;
-    const GLsizei kDataSize          = kVectorsPerStruct * kElementsPerVector * kBytesPerElement;
-    std::vector<GLubyte> v(kDataSize, 0);
-    float *vAsFloat = reinterpret_cast<float *>(v.data());
 
-    vAsFloat[1] = 1.0f;
+    std::array<float, kVectorsPerStruct * kElementsPerVector> v = {};
 
-    glBufferData(GL_UNIFORM_BUFFER, kDataSize, v.data(), GL_STATIC_DRAW);
+    v[1] = 1.0f;
+
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(v), v.data(), GL_STATIC_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, mUniformBuffer);
     glUniformBlockBinding(program, uniformBufferIndex, 0);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
@@ -2356,16 +2488,7 @@ TEST_P(UniformBufferTest, UniformBlockReservedOpenGLName)
     GLint uniformBufferIndex = glGetUniformBlockIndex(program, "buffer");
 
     glBindBuffer(GL_UNIFORM_BUFFER, mUniformBuffer);
-    const GLsizei kElementsPerVector = 4;
-    const GLsizei kBytesPerElement   = 4;
-    const GLsizei kDataSize          = kElementsPerVector * kBytesPerElement;
-    std::vector<GLubyte> v(kDataSize, 0);
-    float *vAsFloat = reinterpret_cast<float *>(v.data());
-
-    vAsFloat[1] = 1.0f;
-    vAsFloat[3] = 1.0f;
-
-    glBufferData(GL_UNIFORM_BUFFER, kDataSize, v.data(), GL_STATIC_DRAW);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(kFloatGreen), &kFloatGreen, GL_STATIC_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, mUniformBuffer);
     glUniformBlockBinding(program, uniformBufferIndex, 0);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
@@ -2389,16 +2512,7 @@ TEST_P(UniformBufferTest, UniformBlockInstanceReservedOpenGLName)
     GLint uniformBufferIndex = glGetUniformBlockIndex(program, "dmat2");
 
     glBindBuffer(GL_UNIFORM_BUFFER, mUniformBuffer);
-    const GLsizei kElementsPerVector = 4;
-    const GLsizei kBytesPerElement   = 4;
-    const GLsizei kDataSize          = kElementsPerVector * kBytesPerElement;
-    std::vector<GLubyte> v(kDataSize, 0);
-    float *vAsFloat = reinterpret_cast<float *>(v.data());
-
-    vAsFloat[1] = 1.0f;
-    vAsFloat[3] = 1.0f;
-
-    glBufferData(GL_UNIFORM_BUFFER, kDataSize, v.data(), GL_STATIC_DRAW);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(kFloatGreen), &kFloatGreen, GL_STATIC_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, mUniformBuffer);
     glUniformBlockBinding(program, uniformBufferIndex, 0);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
@@ -2448,16 +2562,14 @@ TEST_P(UniformBufferTest, Std140UniformBlockInstanceWithNestedStructsContainingV
     glBindBuffer(GL_UNIFORM_BUFFER, mUniformBuffer);
     const GLsizei kVectorsPerBlock         = 2;
     const GLsizei kElementsPerPaddedVector = 4;
-    const GLsizei kBytesPerElement         = 4;
-    const GLsizei kDataSize = kVectorsPerBlock * kElementsPerPaddedVector * kBytesPerElement;
-    std::vector<GLubyte> v(kDataSize, 0);
-    float *vAsFloat = reinterpret_cast<float *>(v.data());
+
+    std::array<float, kVectorsPerBlock * kElementsPerPaddedVector> v = {};
 
     // Set second value in each vec3.
-    vAsFloat[1u]      = 1.0f;
-    vAsFloat[4u + 1u] = 1.0f;
+    v[1u]                           = 1.0f;
+    v[kElementsPerPaddedVector + 1] = 1.0f;
 
-    glBufferData(GL_UNIFORM_BUFFER, kDataSize, v.data(), GL_STATIC_DRAW);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(v), v.data(), GL_STATIC_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, mUniformBuffer);
     glUniformBlockBinding(program, uniformBufferIndex, 0);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
@@ -2533,17 +2645,15 @@ TEST_P(UniformBufferTest, Std140UniformBlockWithRowMajorQualifier)
 
     glBindBuffer(GL_UNIFORM_BUFFER, mUniformBuffer);
     const GLsizei kElementsPerMatrix = 8;  // Each mat2 row gets padded into a vec4.
-    const GLsizei kBytesPerElement   = 4;
-    const GLsizei kDataSize          = kElementsPerMatrix * kBytesPerElement;
-    std::vector<GLubyte> v(kDataSize, 0);
-    float *vAsFloat = reinterpret_cast<float *>(v.data());
 
-    vAsFloat[0u] = 1.0f;
-    vAsFloat[1u] = 128.0f / 255.0f;
-    vAsFloat[4u] = 64.0f / 255.0f;
-    vAsFloat[5u] = 32.0f / 255.0f;
+    std::array<float, kElementsPerMatrix> v = {};
 
-    glBufferData(GL_UNIFORM_BUFFER, kDataSize, v.data(), GL_STATIC_DRAW);
+    v[0u] = 1.0f;
+    v[1u] = 128.0f / 255.0f;
+    v[4u] = 64.0f / 255.0f;
+    v[5u] = 32.0f / 255.0f;
+
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(v), v.data(), GL_STATIC_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, mUniformBuffer);
     glUniformBlockBinding(program, uniformBufferIndex, 0);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
@@ -2581,17 +2691,15 @@ TEST_P(UniformBufferTest, Std140UniformBlockWithPerMemberRowMajorQualifier)
 
     glBindBuffer(GL_UNIFORM_BUFFER, mUniformBuffer);
     const GLsizei kElementsPerMatrix = 8;  // Each mat2 row gets padded into a vec4.
-    const GLsizei kBytesPerElement   = 4;
-    const GLsizei kDataSize          = kElementsPerMatrix * kBytesPerElement;
-    std::vector<GLubyte> v(kDataSize, 0);
-    float *vAsFloat = reinterpret_cast<float *>(v.data());
 
-    vAsFloat[0u] = 1.0f;
-    vAsFloat[1u] = 128.0f / 255.0f;
-    vAsFloat[4u] = 64.0f / 255.0f;
-    vAsFloat[5u] = 32.0f / 255.0f;
+    std::array<float, kElementsPerMatrix> v = {};
 
-    glBufferData(GL_UNIFORM_BUFFER, kDataSize, v.data(), GL_STATIC_DRAW);
+    v[0u] = 1.0f;
+    v[1u] = 128.0f / 255.0f;
+    v[4u] = 64.0f / 255.0f;
+    v[5u] = 32.0f / 255.0f;
+
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(v), v.data(), GL_STATIC_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, mUniformBuffer);
     glUniformBlockBinding(program, uniformBufferIndex, 0);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
@@ -2626,19 +2734,17 @@ TEST_P(UniformBufferTest, Std140UniformBlockWithPerMemberColumnMajorQualifier)
 
     glBindBuffer(GL_UNIFORM_BUFFER, mUniformBuffer);
     const GLsizei kElementsPerMatrix = 8;  // Each mat2x3 column gets padded into a vec4.
-    const GLsizei kBytesPerElement   = 4;
-    const GLsizei kDataSize          = kElementsPerMatrix * kBytesPerElement;
-    std::vector<GLubyte> v(kDataSize, 0);
-    float *vAsFloat = reinterpret_cast<float *>(v.data());
 
-    vAsFloat[0u] = 1.0f;
-    vAsFloat[1u] = 192.0f / 255.0f;
-    vAsFloat[2u] = 128.0f / 255.0f;
-    vAsFloat[4u] = 96.0f / 255.0f;
-    vAsFloat[5u] = 64.0f / 255.0f;
-    vAsFloat[6u] = 32.0f / 255.0f;
+    std::array<float, kElementsPerMatrix> v = {};
 
-    glBufferData(GL_UNIFORM_BUFFER, kDataSize, v.data(), GL_STATIC_DRAW);
+    v[0u] = 1.0f;
+    v[1u] = 192.0f / 255.0f;
+    v[2u] = 128.0f / 255.0f;
+    v[4u] = 96.0f / 255.0f;
+    v[5u] = 64.0f / 255.0f;
+    v[6u] = 32.0f / 255.0f;
+
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(v), v.data(), GL_STATIC_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, mUniformBuffer);
     glUniformBlockBinding(program, uniformBufferIndex, 0);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
@@ -2680,17 +2786,15 @@ TEST_P(UniformBufferTest, Std140UniformBlockWithRowMajorQualifierOnStruct)
 
     glBindBuffer(GL_UNIFORM_BUFFER, mUniformBuffer);
     const GLsizei kElementsPerMatrix = 8;  // Each mat2 row gets padded into a vec4.
-    const GLsizei kBytesPerElement   = 4;
-    const GLsizei kDataSize          = kElementsPerMatrix * kBytesPerElement;
-    std::vector<GLubyte> v(kDataSize, 0);
-    float *vAsFloat = reinterpret_cast<float *>(v.data());
 
-    vAsFloat[0u] = 1.0f;
-    vAsFloat[1u] = 128.0f / 255.0f;
-    vAsFloat[4u] = 64.0f / 255.0f;
-    vAsFloat[5u] = 32.0f / 255.0f;
+    std::array<float, kElementsPerMatrix> v = {};
 
-    glBufferData(GL_UNIFORM_BUFFER, kDataSize, v.data(), GL_STATIC_DRAW);
+    v[0u] = 1.0f;
+    v[1u] = 128.0f / 255.0f;
+    v[4u] = 64.0f / 255.0f;
+    v[5u] = 32.0f / 255.0f;
+
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(v), v.data(), GL_STATIC_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, mUniformBuffer);
     glUniformBlockBinding(program, uniformBufferIndex, 0);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
@@ -2996,10 +3100,6 @@ TEST_P(UniformBufferTest, Std140UniformBlockWithDynamicallyIndexedRowMajorArray)
 
     glBindBuffer(GL_UNIFORM_BUFFER, mUniformBuffer);
     const GLsizei kElementsPerMatrix = 16;  // Each mat2 row gets padded into a vec4.
-    const GLsizei kBytesPerElement   = 4;
-    const GLsizei kDataSize          = kElementsPerMatrix * kBytesPerElement;
-    std::vector<GLubyte> v(kDataSize, 0);
-    float *vAsFloat = reinterpret_cast<float *>(v.data());
     // Write out this initializer to make it clearer what the matrix contains.
     static constexpr std::array<float, kElementsPerMatrix> matrixData = {
         // clang-format off
@@ -3009,11 +3109,7 @@ TEST_P(UniformBufferTest, Std140UniformBlockWithDynamicallyIndexedRowMajorArray)
         0.0f, 0.0f, 0.0f, 0.0f,
         // clang-format on
     };
-    for (int ii = 0; ii < kElementsPerMatrix; ++ii)
-    {
-        vAsFloat[ii] = matrixData[ii];
-    }
-    glBufferData(GL_UNIFORM_BUFFER, kDataSize, v.data(), GL_STATIC_DRAW);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(matrixData), matrixData.data(), GL_STATIC_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, mUniformBuffer);
     glUniformBlockBinding(program, uniformBufferIndex, 0);
     GLint indexLoc = glGetUniformLocation(program, "u_zero");
@@ -3072,18 +3168,17 @@ TEST_P(UniformBufferTest, ManyBlocks)
     bufferIndex[10] = glGetUniformBlockIndex(program, "uboBlock[10]");
     bufferIndex[11] = glGetUniformBlockIndex(program, "uboBlock[11]");
 
-    std::vector<GLubyte> v(16, 0);
-    float *vAsFloat = reinterpret_cast<float *>(v.data());
-
     for (int i = 0; i < 12; ++i)
     {
         glBindBuffer(GL_UNIFORM_BUFFER, buffers[i]);
-        vAsFloat[0] = (i + 1) / 255.0f;
-        vAsFloat[1] = (i + 1) / 255.0f;
-        vAsFloat[2] = (i + 1) / 255.0f;
-        vAsFloat[3] = .0f;
+        const std::array v = {
+            (i + 1) / 255.0f,
+            (i + 1) / 255.0f,
+            (i + 1) / 255.0f,
+            .0f,
+        };
 
-        glBufferData(GL_UNIFORM_BUFFER, v.size(), v.data(), GL_STATIC_DRAW);
+        glBufferData(GL_UNIFORM_BUFFER, sizeof(v), v.data(), GL_STATIC_DRAW);
 
         glBindBufferBase(GL_UNIFORM_BUFFER, i, buffers[i]);
         glUniformBlockBinding(program, bufferIndex[i], i);
@@ -3095,12 +3190,15 @@ TEST_P(UniformBufferTest, ManyBlocks)
     // Modify buffer[1]
     glBindBuffer(GL_UNIFORM_BUFFER, buffers[1]);
 
-    vAsFloat[0] = 2 / 255.0f;
-    vAsFloat[1] = 22 / 255.0f;  // green channel increased by 20
-    vAsFloat[2] = 2 / 255.0f;
-    vAsFloat[3] = .0f;
+    // The green channel is increased by 20.
+    const std::array v = {
+        2 / 255.0f,
+        22 / 255.0f,
+        2 / 255.0f,
+        .0f,
+    };
 
-    glBufferData(GL_UNIFORM_BUFFER, v.size(), v.data(), GL_STATIC_DRAW);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(v), v.data(), GL_STATIC_DRAW);
 
     glViewport(getWindowWidth() / 2, 0, getWindowWidth() / 2, getWindowHeight());
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
@@ -4860,6 +4958,10 @@ class UniformBufferMemoryTest : public UniformBufferTest
 // supposedly to issue flush if needed.
 TEST_P(UniformBufferMemoryTest, BufferDataInLoopManyTimes)
 {
+    // This test relies on ANGLE internal performance counters and should only run with ANGLE's EGL
+    // driver.
+    ANGLE_SKIP_TEST_IF(getDriverType() != GLESDriverType::AngleEGL);
+
     GLPerfMonitor monitor;
     glBeginPerfMonitorAMD(monitor);
 
@@ -5144,6 +5246,444 @@ void main()
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(51, 25, 178, 102), 1);
 }
 
+// Test that the members of a std140 block of the types whose std140 layout differs from the
+// default layout of other languages read the values at the offsets and strides that
+// glGetActiveUniformsiv reports (ESSL 3.00 section 4.3.8.3 and the OpenGL ES 3.0 specification,
+// section 2.12.6.4), in a vertex shader and in a fragment shader.
+TEST_P(UniformBufferTest, Std140LayoutOfMembers)
+{
+    constexpr char kBlock[] = R"(
+struct S { vec3 v; float f; };
+layout(std140) uniform Block
+{
+    float a[3];
+    vec3 b;
+    float c;
+    mat2 m2;
+    mat3 m3;
+    vec2 d[2];
+    S s[2];
+    bool e;
+    ivec2 i;
+    uvec3 u;
+} block;
+bool check()
+{
+    return block.a[0] == 1.0 && block.a[2] == 3.0 && block.b == vec3(4.0, 5.0, 6.0) &&
+           block.c == 7.0 && block.m2[1] == vec2(10.0, 11.0) &&
+           block.m3[2] == vec3(18.0, 19.0, 20.0) && block.d[1] == vec2(23.0, 24.0) &&
+           block.s[1].v == vec3(29.0, 30.0, 31.0) && block.s[1].f == 32.0 && block.e &&
+           block.i == ivec2(-3, 4) && block.u == uvec3(5u, 6u, 7u);
+})";
+    const std::string vs    = std::string("#version 300 es\nprecision highp float;\n") + kBlock +
+                              R"(
+in vec4 position;
+out float vOk;
+void main()
+{
+    gl_Position = position;
+    vOk = check() ? 1.0 : 0.0;
+})";
+    const std::string fs    = std::string("#version 300 es\nprecision highp float;\n") + kBlock +
+                              R"(
+in float vOk;
+out vec4 color;
+void main()
+{
+    color = vOk == 1.0 && check() ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+})";
+    ANGLE_GL_PROGRAM(program, vs.c_str(), fs.c_str());
+
+    const GLuint blockIndex = glGetUniformBlockIndex(program, "Block");
+    ASSERT_NE(GL_INVALID_INDEX, blockIndex);
+    GLint blockSize = 0;
+    glGetActiveUniformBlockiv(program, blockIndex, GL_UNIFORM_BLOCK_DATA_SIZE, &blockSize);
+    ASSERT_GT(blockSize, 0);
+    std::vector<uint8_t> data(blockSize, 0);
+
+    // Writes |values| to the member |name| at the offsets and strides that GL reports.
+    auto write = [&](const char *name, const std::vector<GLfloat> &values, int columns, int rows,
+                     int elements, GLenum type) {
+        GLuint index = GL_INVALID_INDEX;
+        glGetUniformIndices(program, 1, &name, &index);
+        ASSERT_NE(GL_INVALID_INDEX, index) << name;
+        GLint offset = 0, arrayStride = 0, matrixStride = 0;
+        glGetActiveUniformsiv(program, 1, &index, GL_UNIFORM_OFFSET, &offset);
+        glGetActiveUniformsiv(program, 1, &index, GL_UNIFORM_ARRAY_STRIDE, &arrayStride);
+        glGetActiveUniformsiv(program, 1, &index, GL_UNIFORM_MATRIX_STRIDE, &matrixStride);
+        size_t value = 0;
+        for (int element = 0; element < elements; ++element)
+        {
+            for (int column = 0; column < columns; ++column)
+            {
+                for (int row = 0; row < rows; ++row, ++value)
+                {
+                    const size_t at =
+                        offset + element * arrayStride + column * matrixStride + row * 4;
+                    ASSERT_LE(at + 4, data.size()) << name;
+                    if (type == GL_FLOAT)
+                    {
+                        memcpy(&data[at], &values[value], 4);
+                    }
+                    else
+                    {
+                        const GLint integer = static_cast<GLint>(values[value]);
+                        memcpy(&data[at], &integer, 4);
+                    }
+                }
+            }
+        }
+    };
+    write("Block.a[0]", {1, 2, 3}, 1, 1, 3, GL_FLOAT);
+    write("Block.b", {4, 5, 6}, 1, 3, 1, GL_FLOAT);
+    write("Block.c", {7}, 1, 1, 1, GL_FLOAT);
+    write("Block.m2", {8, 9, 10, 11}, 2, 2, 1, GL_FLOAT);
+    write("Block.m3", {12, 13, 14, 15, 16, 17, 18, 19, 20}, 3, 3, 1, GL_FLOAT);
+    write("Block.d[0]", {21, 22, 23, 24}, 1, 2, 2, GL_FLOAT);
+    write("Block.s[0].v", {25, 26, 27}, 1, 3, 1, GL_FLOAT);
+    write("Block.s[0].f", {28}, 1, 1, 1, GL_FLOAT);
+    write("Block.s[1].v", {29, 30, 31}, 1, 3, 1, GL_FLOAT);
+    write("Block.s[1].f", {32}, 1, 1, 1, GL_FLOAT);
+    write("Block.e", {1}, 1, 1, 1, GL_INT);
+    write("Block.i", {-3, 4}, 1, 2, 1, GL_INT);
+    write("Block.u", {5, 6, 7}, 1, 3, 1, GL_INT);
+    ASSERT_GL_NO_ERROR();
+
+    GLBuffer buffer;
+    glBindBuffer(GL_UNIFORM_BUFFER, buffer);
+    glBufferData(GL_UNIFORM_BUFFER, data.size(), data.data(), GL_STATIC_DRAW);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 3, buffer);
+    glUniformBlockBinding(program, blockIndex, 3);
+    drawQuad(program, "position", 0.5f);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(getWindowWidth() / 2, getWindowHeight() / 2, GLColor::green);
+}
+
+// Test that the row-major matrices of std140 blocks read the values at the offsets and strides that
+// glGetActiveUniformsiv reports, with each row at the matrix stride (ESSL 3.00 section 4.3.8.3 and
+// the OpenGL ES 3.0 specification, section 2.12.6.4), for each size of matrix, with row_major on
+// the block, on a member, and on a member of a struct type, next to column-major members, for
+// matrices and arrays of matrices, read as a whole, passed to a function, by column and by
+// element, with constant and dynamic indices, in a vertex shader and in a fragment shader.
+TEST_P(UniformBufferTest, Std140RowMajorMatrices)
+{
+    struct Member
+    {
+        // The name of the member in the shader, and the name of its first element in GL.
+        std::string shaderName;
+        std::string glName;
+        int columns;
+        int rows;
+        int elements;
+    };
+    std::vector<Member> members;
+    const char *kBlocks = R"(
+struct S { mat3x2 m; vec2 v; mat2x4 n; };
+layout(std140, row_major) uniform RowMajor
+{
+    mat2 m2;
+    mat3 m3;
+    mat4 m4;
+    mat2x3 m23;
+    mat2x4 m24;
+    mat3x2 m32;
+    mat3x4 m34;
+    mat4x2 m42;
+    mat4x3 m43;
+    layout(column_major) mat2x3 c23;
+    S s;
+    mat3x2 a32[2];
+} rm;
+layout(std140) uniform Mixed
+{
+    layout(row_major) mat4x3 r43;
+    mat4x3 c43;
+    layout(row_major) S s;
+    float f;
+    layout(row_major) mat2x4 a24[3];
+    layout(row_major) mat3 m3;
+} mx;
+uniform highp int ione;
+)";
+    for (int columns = 2; columns <= 4; ++columns)
+    {
+        for (int rows = 2; rows <= 4; ++rows)
+        {
+            std::string name = columns == rows
+                                   ? "m" + std::to_string(columns)
+                                   : "m" + std::to_string(columns) + std::to_string(rows);
+            members.push_back({"rm." + name, "RowMajor." + name, columns, rows, 1});
+        }
+    }
+    members.push_back({"rm.c23", "RowMajor.c23", 2, 3, 1});
+    members.push_back({"rm.s.m", "RowMajor.s.m", 3, 2, 1});
+    members.push_back({"rm.s.n", "RowMajor.s.n", 2, 4, 1});
+    members.push_back({"rm.a32", "RowMajor.a32[0]", 3, 2, 2});
+    members.push_back({"mx.r43", "Mixed.r43", 4, 3, 1});
+    members.push_back({"mx.c43", "Mixed.c43", 4, 3, 1});
+    members.push_back({"mx.s.m", "Mixed.s.m", 3, 2, 1});
+    members.push_back({"mx.s.n", "Mixed.s.n", 2, 4, 1});
+    members.push_back({"mx.a24", "Mixed.a24[0]", 2, 4, 3});
+    members.push_back({"mx.m3", "Mixed.m3", 3, 3, 1});
+
+    // The element (column c, row r) of the element e of the member k is
+    // 1000 * k + 100 * e + 10 * c + r.
+    auto value = [](size_t member, int element, int column, int row) {
+        return static_cast<float>(1000 * member + 100 * element + 10 * column + row);
+    };
+    // A float literal of the value.
+    auto literal = [](float v) { return std::to_string(static_cast<int>(v)) + ".0"; };
+    // Each member is checked by a program of its own, as the shaders that check all of them take
+    // long to compile.
+    std::vector<std::string> programChecks;
+    for (size_t k = 0; k < members.size(); ++k)
+    {
+        const Member &member = members[k];
+        std::stringstream checks;
+        for (int e = 0; e < member.elements; ++e)
+        {
+            std::stringstream m;
+            m << member.shaderName;
+            if (member.elements > 1)
+            {
+                m << "[" << e << "]";
+            }
+            const std::string type =
+                member.columns == member.rows
+                    ? "mat" + std::to_string(member.columns)
+                    : "mat" + std::to_string(member.columns) + "x" + std::to_string(member.rows);
+            // The whole matrix.
+            checks << "    ok = ok && " << m.str() << " == " << type << "(";
+            for (int c = 0; c < member.columns; ++c)
+            {
+                for (int r = 0; r < member.rows; ++r)
+                {
+                    checks << (c == 0 && r == 0 ? "" : ", ") << literal(value(k, e, c, r));
+                }
+            }
+            checks << ");\n";
+            // Passed to a function, which reads each element with dynamic indices.
+            checks << "    ok = ok && check" << member.columns << member.rows << "(" << m.str()
+                   << ", " << literal(value(k, e, 0, 0)) << ");\n";
+            // A column and an element, with constant and dynamic indices.
+            checks << "    ok = ok && " << m.str() << "[1] == vec" << member.rows << "(";
+            for (int r = 0; r < member.rows; ++r)
+            {
+                checks << (r == 0 ? "" : ", ") << literal(value(k, e, 1, r));
+            }
+            checks << ");\n";
+            checks << "    ok = ok && " << m.str() << "[" << member.columns - 1 << "]["
+                   << member.rows - 1
+                   << "] == " << literal(value(k, e, member.columns - 1, member.rows - 1)) << ";\n";
+            checks << "    ok = ok && " << m.str()
+                   << "[ione][ione] == " << literal(value(k, e, 1, 1)) << ";\n";
+            checks << "    ok = ok && " << m.str() << "[ione * " << member.columns - 1 << "] == vec"
+                   << member.rows << "(";
+            for (int r = 0; r < member.rows; ++r)
+            {
+                checks << (r == 0 ? "" : ", ") << literal(value(k, e, member.columns - 1, r));
+            }
+            checks << ");\n";
+        }
+        if (member.elements > 1)
+        {
+            // An element of the array with a dynamic index.
+            checks << "    ok = ok && " << member.shaderName
+                   << "[ione][1][1] == " << literal(value(k, 1, 1, 1)) << ";\n";
+            checks << "    ok = ok && check" << member.columns << member.rows << "("
+                   << member.shaderName << "[ione], " << literal(value(k, 1, 0, 0)) << ");\n";
+        }
+        // The function that checks a matrix of the size of the member, passed by value.
+        const std::string type =
+            member.columns == member.rows
+                ? "mat" + std::to_string(member.columns)
+                : "mat" + std::to_string(member.columns) + "x" + std::to_string(member.rows);
+        std::stringstream function;
+        function << "bool check" << member.columns << member.rows << "(" << type
+                 << " m, float base)\n{\n    bool ok = true;\n"
+                 << "    for (int c = 0; c < " << member.columns << "; ++c)\n"
+                 << "        for (int r = 0; r < " << member.rows << "; ++r)\n"
+                 << "            ok = ok && m[c][r] == base + float(10 * c + r);\n"
+                 << "    return ok;\n}\n";
+        // Each program uses both blocks, which are then active, with members that are 0.
+        programChecks.push_back(
+            std::string(kBlocks) + function.str() +
+            "bool check()\n{\n    bool ok = mx.f == 0.0 && rm.s.v == vec2(0);\n" + checks.str() +
+            "    return ok;\n}\n");
+    }
+    auto makeProgram = [](const std::string &check) {
+        const std::string vs = "#version 300 es\nprecision highp float;\n" + check + R"(
+in vec4 position;
+out float vOk;
+void main()
+{
+    gl_Position = position;
+    vOk = check() ? 1.0 : 0.0;
+})";
+        const std::string fs = "#version 300 es\nprecision highp float;\n" + check + R"(
+in float vOk;
+out vec4 color;
+void main()
+{
+    color = vOk == 1.0 && check() ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+})";
+        return CompileProgram(vs.c_str(), fs.c_str());
+    };
+
+    // The members of std140 blocks are active whether the shaders use them or not, so the layout
+    // of the blocks is the same in each program.
+    GLuint program = makeProgram(programChecks[0]);
+    ASSERT_NE(0u, program);
+
+    std::map<std::string, std::vector<uint8_t>> blockData;
+    for (const char *blockName : {"RowMajor", "Mixed"})
+    {
+        const GLuint blockIndex = glGetUniformBlockIndex(program, blockName);
+        ASSERT_NE(GL_INVALID_INDEX, blockIndex);
+        GLint blockSize = 0;
+        glGetActiveUniformBlockiv(program, blockIndex, GL_UNIFORM_BLOCK_DATA_SIZE, &blockSize);
+        ASSERT_GT(blockSize, 0);
+        blockData[blockName].assign(blockSize, 0);
+    }
+    for (size_t k = 0; k < members.size(); ++k)
+    {
+        const Member &member = members[k];
+        const char *name     = member.glName.c_str();
+        GLuint index         = GL_INVALID_INDEX;
+        glGetUniformIndices(program, 1, &name, &index);
+        ASSERT_NE(GL_INVALID_INDEX, index) << name;
+        GLint offset = 0, arrayStride = 0, matrixStride = 0, isRowMajor = 0;
+        glGetActiveUniformsiv(program, 1, &index, GL_UNIFORM_OFFSET, &offset);
+        glGetActiveUniformsiv(program, 1, &index, GL_UNIFORM_ARRAY_STRIDE, &arrayStride);
+        glGetActiveUniformsiv(program, 1, &index, GL_UNIFORM_MATRIX_STRIDE, &matrixStride);
+        glGetActiveUniformsiv(program, 1, &index, GL_UNIFORM_IS_ROW_MAJOR, &isRowMajor);
+        const bool expectRowMajor = member.shaderName.find(".c") == std::string::npos;
+        EXPECT_EQ(expectRowMajor, isRowMajor != 0) << name;
+        EXPECT_EQ(16, matrixStride) << name;
+        std::vector<uint8_t> &data = blockData[member.glName.substr(0, member.glName.find('.'))];
+        for (int e = 0; e < member.elements; ++e)
+        {
+            for (int c = 0; c < member.columns; ++c)
+            {
+                for (int r = 0; r < member.rows; ++r)
+                {
+                    const size_t at =
+                        offset + e * arrayStride +
+                        (isRowMajor ? r * matrixStride + c * 4 : c * matrixStride + r * 4);
+                    ASSERT_LE(at + 4, data.size()) << name;
+                    const float v = value(k, e, c, r);
+                    memcpy(&data[at], &v, 4);
+                }
+            }
+        }
+    }
+    ASSERT_GL_NO_ERROR();
+
+    GLBuffer buffers[2];
+    GLuint binding = 0;
+    for (const char *blockName : {"RowMajor", "Mixed"})
+    {
+        const std::vector<uint8_t> &data = blockData[blockName];
+        glBindBuffer(GL_UNIFORM_BUFFER, buffers[binding]);
+        glBufferData(GL_UNIFORM_BUFFER, data.size(), data.data(), GL_STATIC_DRAW);
+        glBindBufferBase(GL_UNIFORM_BUFFER, binding, buffers[binding]);
+        ++binding;
+    }
+    for (size_t k = 0; k < members.size(); ++k)
+    {
+        SCOPED_TRACE(members[k].shaderName);
+        if (k != 0)
+        {
+            glDeleteProgram(program);
+            program = makeProgram(programChecks[k]);
+            ASSERT_NE(0u, program);
+        }
+        glUseProgram(program);
+        glUniform1i(glGetUniformLocation(program, "ione"), 1);
+        glUniformBlockBinding(program, glGetUniformBlockIndex(program, "RowMajor"), 0);
+        glUniformBlockBinding(program, glGetUniformBlockIndex(program, "Mixed"), 1);
+        glClearColor(0, 0, 1, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        drawQuad(program, "position", 0.5f);
+        ASSERT_GL_NO_ERROR();
+        EXPECT_PIXEL_COLOR_EQ(getWindowWidth() / 2, getWindowHeight() / 2, GLColor::green);
+    }
+    glDeleteProgram(program);
+}
+
+// Test that a block reads the buffer at the offset of glBindBufferRange, at multiples of
+// GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, and the buffers of the binding points of the program, which
+// change between the draws of a render pass.
+TEST_P(UniformBufferTest, BindingOffsetsAndPoints)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+uniform Block { vec4 color; } block;
+out vec4 fragColor;
+void main()
+{
+    fragColor = block.color;
+})";
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    const GLuint blockIndex = glGetUniformBlockIndex(program, "Block");
+    ASSERT_NE(GL_INVALID_INDEX, blockIndex);
+
+    GLint alignment = 0;
+    glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
+    ASSERT_GT(alignment, 0);
+
+    // Red at 0, green at the alignment, blue at twice the alignment.
+    std::vector<GLfloat> data(alignment * 3 / sizeof(GLfloat), 0);
+    const std::array<std::array<GLfloat, 4>, 3> colors = {
+        {{1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}}};
+    for (size_t i = 0; i < colors.size(); ++i)
+    {
+        memcpy(&data[i * alignment / sizeof(GLfloat)], colors[i].data(), sizeof(colors[i]));
+    }
+    GLBuffer buffer;
+    glBindBuffer(GL_UNIFORM_BUFFER, buffer);
+    glBufferData(GL_UNIFORM_BUFFER, data.size() * sizeof(GLfloat), data.data(), GL_STATIC_DRAW);
+
+    const int w = getWindowWidth();
+    const int h = getWindowHeight();
+    glEnable(GL_SCISSOR_TEST);
+    for (int i = 0; i < 3; ++i)
+    {
+        glBindBufferRange(GL_UNIFORM_BUFFER, 1, buffer, alignment * i, 16);
+        glUniformBlockBinding(program, blockIndex, 1);
+        glScissor(i * w / 3, 0, (i + 1) * w / 3 - i * w / 3, h);
+        drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    }
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    EXPECT_PIXEL_COLOR_EQ(w / 2, 0, GLColor::green);
+    EXPECT_PIXEL_COLOR_EQ(w - 1, 0, GLColor::blue);
+
+    // Another binding point, whose buffer changes after the draw, in the same render pass.
+    glBindBufferRange(GL_UNIFORM_BUFFER, 5, buffer, alignment, 16);
+    glUniformBlockBinding(program, blockIndex, 5);
+    glScissor(0, 0, w / 2, h);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    const std::array<GLfloat, 4> yellow = {1, 1, 0, 1};
+    GLBuffer other;
+    glBindBuffer(GL_UNIFORM_BUFFER, other);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(yellow), yellow.data(), GL_STATIC_DRAW);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 5, other);
+    glScissor(w / 2, 0, w - w / 2, h);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    glDisable(GL_SCISSOR_TEST);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    EXPECT_PIXEL_COLOR_EQ(w - 1, 0, GLColor::yellow);
+
+    // An offset that is not a multiple of the alignment is an error.
+    if (alignment > 4)
+    {
+        glBindBufferRange(GL_UNIFORM_BUFFER, 1, buffer, 4, 16);
+        EXPECT_GL_ERROR(GL_INVALID_VALUE);
+    }
+}
+
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(UniformBufferTest);
 ANGLE_INSTANTIATE_TEST_ES3(UniformBufferTest);
 
@@ -5349,6 +5889,146 @@ TEST_P(UniformBufferTest, OversizedBindBufferRangeDoesNotExposePreviousBuffer)
         ASSERT_GL_NO_ERROR();
         EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
     }
+}
+
+// Verify that a uniform block array and sampler referenced only in side-effect-free arguments of
+// statement-level array constructors do not assert or bind over reserved constant buffer slots
+// (such as default uniforms or driver constants) in the current or another unshared context.
+TEST_P(UniformBufferTest, PrunedUniformBlockArrayDoesNotOverwriteReservedSlots)
+{
+    // Statement-level array constructors whose results are unused: front-end reflection keeps them
+    // because of i++ (marking ubo[0..2] and u_sampler active), while some backends (such as HLSL's
+    // SeparateArrayConstructorStatements) prune the side-effect-free arguments ubo[0].data and
+    // texture(u_sampler, ...), leaving them without backend registers.
+    constexpr char kPrunedVS[]      = R"(#version 300 es
+precision highp float;
+in vec2 a_position;
+uniform vec4 u_scale;
+uniform sampler2D u_sampler;
+layout(std140) uniform UBO {
+    uvec4 data;
+} ubo[3];
+layout(std140) uniform ActiveBlock {
+    vec4 color;
+} activeBlock;
+out vec4 v_color;
+void main() {
+    int i = 0;
+    uvec4[2](ubo[0].data, uvec4(uint(i++)));
+    vec4[2](texture(u_sampler, vec2(0.0)), vec4(float(i++)));
+    v_color = activeBlock.color;
+    gl_Position = vec4(a_position * u_scale.xy, 0.0, float(i - 1));
+})";
+    constexpr char kPassthroughFS[] = R"(#version 300 es
+precision highp float;
+in vec4 v_color;
+out vec4 outColor;
+void main() {
+    outColor = v_color;
+})";
+
+    ANGLE_GL_PROGRAM(prunedProgram, kPrunedVS, kPassthroughFS);
+    glUseProgram(prunedProgram);
+
+    GLuint activeBlockIndex = glGetUniformBlockIndex(prunedProgram, "ActiveBlock");
+    ASSERT_NE(GL_INVALID_INDEX, activeBlockIndex);
+
+    GLint scaleLocation = glGetUniformLocation(prunedProgram, "u_scale");
+    ASSERT_NE(-1, scaleLocation);
+    glUniform4f(scaleLocation, 1.0f, 1.0f, 0.0f, 0.0f);
+
+    // Bind a zero-filled buffer to binding 0 (the default binding of ubo[0..2]) to verify that
+    // pruned uniform block array elements do not overwrite reserved constant buffer slots (such as
+    // default uniforms or driver constants), which would cause this and subsequent draws to be
+    // dropped.
+    const std::array<GLuint, 16> kZeros = {};
+    GLBuffer zeroBuffer;
+    glBindBuffer(GL_UNIFORM_BUFFER, zeroBuffer);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(kZeros), kZeros.data(), GL_DYNAMIC_DRAW);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, zeroBuffer);
+
+    const std::array<GLfloat, 4> kBlue = {0.0f, 0.0f, 1.0f, 1.0f};
+    GLBuffer blueBuffer;
+    glBindBuffer(GL_UNIFORM_BUFFER, blueBuffer);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(kBlue), kBlue.data(), GL_STATIC_DRAW);
+    glUniformBlockBinding(prunedProgram, activeBlockIndex, 1);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 1, blueBuffer);
+
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    drawQuad(prunedProgram, "a_position", 0.5f);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(getWindowWidth() / 2, getWindowHeight() / 2, GLColor::blue);
+
+    // Subsequent draw with an independent program in the same context.
+    {
+        ANGLE_GL_PROGRAM(greenProgram, essl3_shaders::vs::Simple(), essl3_shaders::fs::Green());
+        glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        drawQuad(greenProgram, essl3_shaders::PositionAttrib(), 0.5f);
+        ASSERT_GL_NO_ERROR();
+        EXPECT_PIXEL_COLOR_EQ(getWindowWidth() / 2, getWindowHeight() / 2, GLColor::green);
+    }
+
+    // Subsequent draw in a second, unshared context on the same display.
+    EGLWindow *window = getEGLWindow();
+    if (window->getDisplay() != EGL_NO_DISPLAY)
+    {
+        EGLContext secondUnsharedContext = window->createContext(EGL_NO_CONTEXT, nullptr);
+        ASSERT_NE(EGL_NO_CONTEXT, secondUnsharedContext);
+        ASSERT_TRUE(window->makeCurrent(secondUnsharedContext));
+        {
+            ANGLE_GL_PROGRAM(greenProgram2, essl3_shaders::vs::Simple(),
+                             essl3_shaders::fs::Green());
+            glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            drawQuad(greenProgram2, essl3_shaders::PositionAttrib(), 0.5f);
+            ASSERT_GL_NO_ERROR();
+            EXPECT_PIXEL_COLOR_EQ(getWindowWidth() / 2, getWindowHeight() / 2, GLColor::green);
+        }
+        ASSERT_TRUE(window->makeCurrent());
+        eglDestroyContext(window->getDisplay(), secondUnsharedContext);
+    }
+
+    // Non-regression check: when the array constructor result is actually read, the uniform block
+    // still supplies data to the shader.
+    constexpr char kUsedVS[] = R"(#version 300 es
+precision highp float;
+layout(std140) uniform UBO {
+    uvec4 data;
+} ubo[3];
+flat out uvec4 vData;
+void main() {
+    int i = 0;
+    uvec4 values[2] = uvec4[2](ubo[0].data, uvec4(uint(i++)));
+    vData = values[0];
+    vec2 pos = vec2((gl_VertexID == 1) ? 3.0 : -1.0,
+                    (gl_VertexID == 2) ? 3.0 : -1.0);
+    gl_Position = vec4(pos, 0.0, float(i));
+})";
+    constexpr char kUsedFS[] = R"(#version 300 es
+precision highp float;
+flat in uvec4 vData;
+out vec4 color;
+void main() { color = vec4(vData) / 255.0; })";
+
+    ANGLE_GL_PROGRAM(usedProgram, kUsedVS, kUsedFS);
+    GLuint usedBlockIndex = glGetUniformBlockIndex(usedProgram, "UBO[0]");
+    ASSERT_NE(GL_INVALID_INDEX, usedBlockIndex);
+
+    const std::array<GLuint, 4> kGreenBytes = {0u, 255u, 0u, 255u};
+    GLBuffer colorBuffer;
+    glBindBuffer(GL_UNIFORM_BUFFER, colorBuffer);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(kGreenBytes), kGreenBytes.data(), GL_STATIC_DRAW);
+    glUniformBlockBinding(usedProgram, usedBlockIndex, 0);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, colorBuffer);
+
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUseProgram(usedProgram);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(getWindowWidth() / 2, getWindowHeight() / 2, GLColor::green);
 }
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SimpleUniformBufferTest);

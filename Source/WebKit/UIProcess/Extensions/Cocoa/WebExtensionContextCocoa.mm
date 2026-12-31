@@ -79,6 +79,7 @@
 #import "WebExtensionTab.h"
 #import "WebExtensionURLSchemeHandler.h"
 #import "WebExtensionWindow.h"
+#import "WebFrameProxy.h"
 #import "WebPageProxy.h"
 #import "WebPageProxyIdentifier.h"
 #import "WebPreferences.h"
@@ -234,7 +235,7 @@ WebExtensionContext::WebExtensionContext(Ref<WebExtension>&& extension)
     : WebExtensionContext()
 {
     m_extension = extension.ptr();
-    m_baseURL = URL { makeString("webkit-extension://"_s, uniqueIdentifier(), '/') };
+    m_baseURL = URL { makeString("webkit-extension://"_s, uniqueIdentifier(), '/').releaseImpl() };
     lazyInitialize(m_delegate, adoptNS([[_WKWebExtensionContextDelegate alloc] initWithWebExtensionContext:*this]));
     lazyInitialize(m_tabDelegateToIdentifierMap, retainPtr([NSMapTable weakToStrongObjectsMapTable]));
 }
@@ -295,8 +296,8 @@ std::expected<bool, RefPtr<API::Error>> WebExtensionContext::load(WebExtensionCo
 
     readStateFromStorage();
 
-    auto lastSeenBaseURL = URL { objectForKey<NSString>(m_state, lastSeenBaseURLStateKey) };
-    [m_state setObject:m_baseURL.string().createNSString().get() forKey:lastSeenBaseURLStateKey];
+    auto lastSeenBaseURL = URL { StringImpl::create(objectForKey<NSString>(m_state, lastSeenBaseURLStateKey)) };
+    [m_state setObject:createNSString(m_baseURL.string()).get() forKey:lastSeenBaseURLStateKey];
 
     if (RetainPtr displayName = protect(m_extension)->displayName().createNSString())
         [m_state setObject:displayName.get() forKey:lastSeenDisplayNameStateKey];
@@ -471,7 +472,7 @@ bool WebExtensionContext::readLastBaseURLFromState(const String& filePath, URL& 
     auto *state = readStateFromPath(filePath);
 
     if (auto *baseURL = objectForKey<NSString>(state, lastSeenBaseURLStateKey))
-        outLastBaseURL = URL { baseURL };
+        outLastBaseURL = URL { StringImpl::create(baseURL) };
 
     return outLastBaseURL.isValid();
 }
@@ -565,7 +566,7 @@ void WebExtensionContext::removeStaleExtensionWebsiteData()
         for (auto& record : borrow(records)) {
             WebsiteDataRecord staleRecord;
             for (auto& origin : record.origins) {
-                if (WebExtensionMatchPattern::isWebExtensionURL(origin.toURL()) && !activeExtensionURLs.contains(origin.toURL().protocolHostAndPort().convertToASCIILowercase()))
+                if (WebExtensionMatchPattern::isWebExtensionURL(origin.toURL()) && !activeExtensionURLs.contains(convertToASCIILowercase(origin.toURL().protocolHostAndPort())))
                     staleRecord.origins.add(origin);
             }
             if (!staleRecord.origins.isEmpty()) {
@@ -725,7 +726,7 @@ void WebExtensionContext::permissionsDidChange(PermissionNotification notificati
         // Fire the tab updated event for any tabs that match the changed patterns, now that the extension has / does not have permission to see the URL and title.
         constexpr auto changedProperties = OptionSet { WebExtensionTab::ChangedProperties::URL, WebExtensionTab::ChangedProperties::Title };
         for (Ref tab : openTabs()) {
-            for (auto& matchPattern : matchPatterns) {
+            for (Ref matchPattern : matchPatterns) {
                 if (matchPattern->matchesURL(tab->url()))
                     didChangeTabProperties(tab, changedProperties);
             }
@@ -738,7 +739,7 @@ void WebExtensionContext::permissionsDidChange(PermissionNotification notificati
 void WebExtensionContext::requestPermissionMatchPatterns(const MatchPatternSet& requestedMatchPatterns, RefPtr<WebExtensionTab> tab, CompletionHandler<void(MatchPatternSet&&, MatchPatternSet&&, WallTime expirationDate)>&& completionHandler, GrantOnCompletion grantOnCompletion, OptionSet<PermissionStateOptions> options)
 {
     MatchPatternSet neededMatchPatterns;
-    for (auto& pattern : requestedMatchPatterns) {
+    for (Ref pattern : requestedMatchPatterns) {
         if (needsPermission(pattern, tab.get(), options))
             neededMatchPatterns.addVoid(pattern);
     }
@@ -975,7 +976,7 @@ RefPtr<WebExtensionWindow> WebExtensionContext::getWindow(WebExtensionWindowIden
         if (!result)
             result = frontmostWindow(ignoreExtensionAccess);
     } else
-        result = m_windowMap.get(identifier);
+        result = borrow(m_windowMap)->get(identifier);
 
     if (!result) [[unlikely]] {
         if (isCurrent(identifier)) {
@@ -1149,7 +1150,7 @@ RefPtr<WebExtensionTab> WebExtensionContext::getCurrentTab(WebPageProxyIdentifie
         if (entry.key.identifier() != webPageProxyIdentifier)
             continue;
 
-        result = m_tabMap.get(entry.value);
+        result = borrow(m_tabMap)->get(entry.value);
         goto finish;
     }
 
@@ -1204,7 +1205,7 @@ RefPtr<WebExtensionTab> WebExtensionContext::getCurrentTab(WebPageProxyIdentifie
             if (includeExtensionViews == IncludeExtensionViews::No)
                 return nullptr;
 
-            result = m_tabMap.get(entry.value.tabIdentifier.value());
+            result = borrow(m_tabMap)->get(entry.value.tabIdentifier.value());
             goto finish;
         }
     }
@@ -1580,7 +1581,7 @@ void WebExtensionContext::didSelectOrDeselectTabs(const TabSet& tabs)
     if (!isLoaded() || windowToTabs.isEmpty())
         return;
 
-    for (auto& entry : windowToTabs)
+    for (auto& entry : borrow(windowToTabs))
         fireTabsHighlightedEventIfNeeded(entry.value, entry.key);
 }
 
@@ -1775,9 +1776,10 @@ void WebExtensionContext::didCommitLoadForFrame(WebPageProxyIdentifier pageID, c
         additionsDidCommitLoad(*tab);
 #endif
 
-        // Clear activeTab permissions and user gesture if the site changed.
+        // Clear activeTab permissions and user gesture if the origin changed (match patterns ignore ports).
         auto temporaryPattern = tab->temporaryPermissionMatchPattern();
-        if (temporaryPattern && !temporaryPattern->matchesURL(frameURL))
+        auto& temporaryOrigin = tab->temporaryPermissionOrigin();
+        if (temporaryPattern && (!temporaryPattern->matchesURL(frameURL) || (temporaryOrigin && *temporaryOrigin != WebCore::SecurityOriginData::fromURL(frameURL))))
             clearUserGesture(*tab);
 
         // Clear injected styles tied to this specific page.
@@ -1957,7 +1959,7 @@ void WebExtensionContext::resourceLoadDidCompleteWithError(WebPageProxyIdentifie
     if (error.isAccessControl() && (loadInfo.type == ResourceLoadInfo::Type::Fetch || loadInfo.type == ResourceLoadInfo::Type::XMLHTTPRequest)) {
         RefPtr<WebFrameProxy> originatingFrame = loadInfo.frameID ? WebFrameProxy::webFrame(*loadInfo.frameID) : nullptr;
         if (originatingFrame && isURLForThisExtension(originatingFrame->url())) {
-            RELEASE_LOG_ERROR(Extensions, "Requesting permission to access URL due to CORS failure: %{sensitive}s", makeUTF8CString(loadInfo.originalURL.string()));
+            RELEASE_LOG_ERROR(Extensions, "Requesting permission to access URL due to CORS failure: %{sensitive}s", loadInfo.originalURL);
             requestPermissionToAccessURLs({ loadInfo.originalURL }, getTab(pageID), nullptr, GrantOnCompletion::Yes, { PermissionStateOptions::RequestedWithTabsPermission, PermissionStateOptions::IncludeOptionalPermissions });
         }
     }
@@ -2266,7 +2268,7 @@ WebExtensionCommand* WebExtensionContext::command(NSEvent *event)
         return nullptr;
 
     for (auto& command : borrow(commands())) {
-        if (command->matchesEvent(event))
+        if (protect(command)->matchesEvent(event))
             return command.ptr();
     }
 
@@ -2383,7 +2385,7 @@ void WebExtensionContext::addItemsToContextMenu(WebPageProxy& page, const Contex
     bool isMainFrame = frame && frame->isMainFrame();
 
     contextParameters.frameIdentifier = isMainFrame ? WebExtensionFrameConstants::MainFrameIdentifier : toWebExtensionFrameIdentifier(std::optional(frameInfo.frameID));
-    contextParameters.frameURL = frameInfo.request.url();
+    contextParameters.frameURL = frame ? frame->url() : URL { };
 
     RefPtr tab = getTab(page.identifier());
     if (tab)
@@ -2391,16 +2393,16 @@ void WebExtensionContext::addItemsToContextMenu(WebPageProxy& page, const Contex
 
     // Don't show context menu items unless the extension has permission, or can be granted permission
     // with an activeTab user gesture if the user interacts with one of the menu items.
-    if (!hasPermission(frameInfo.request.url(), tab.get()) && (!tab || !isMainFrame || !hasPermission(WebExtensionPermission::activeTab())))
+    if (!hasPermission(contextParameters.frameURL, tab.get()) && (!tab || !isMainFrame || !hasPermission(WebExtensionPermission::activeTab())))
         return;
 
     if (!hitTestData.absoluteImageURL.isEmpty()) {
         contextParameters.types.add(WebExtensionMenuItemContextType::Image);
-        contextParameters.sourceURL = URL { hitTestData.absoluteImageURL };
+        contextParameters.sourceURL = URL { hitTestData.absoluteImageURL.impl() };
     }
 
     if (!hitTestData.absoluteMediaURL.isEmpty() && hitTestData.elementType != WebHitTestResultData::ElementType::None) {
-        contextParameters.sourceURL = URL { hitTestData.absoluteMediaURL };
+        contextParameters.sourceURL = URL { hitTestData.absoluteMediaURL.impl() };
 
         switch (hitTestData.elementType) {
         case WebHitTestResultData::ElementType::None:
@@ -2433,7 +2435,7 @@ void WebExtensionContext::addItemsToContextMenu(WebPageProxy& page, const Contex
         contextParameters.types.remove(WebExtensionMenuItemContextType::Selection);
 
         contextParameters.types.add(WebExtensionMenuItemContextType::Link);
-        contextParameters.linkURL = URL { hitTestData.absoluteLinkURL };
+        contextParameters.linkURL = URL { hitTestData.absoluteLinkURL.impl() };
         contextParameters.linkText = hitTestData.linkLabel;
     }
 
@@ -2476,6 +2478,10 @@ void WebExtensionContext::userGesturePerformed(WebExtensionTab& tab)
     if (!isLoaded())
         return;
 
+    // A private tab is hidden from the extension while it has no private access, so nothing can be granted for it.
+    if (!tab.extensionHasAccess())
+        return;
+
     tab.setActiveUserGesture(true);
 
     // Nothing else to do if the extension does not have the activeTab permission.
@@ -2513,7 +2519,7 @@ void WebExtensionContext::userGesturePerformed(WebExtensionTab& tab)
     if (!pattern)
         return;
 
-    tab.setTemporaryPermissionMatchPattern(pattern.copyRef());
+    tab.setTemporaryPermissionMatchPattern(pattern.copyRef(), WebCore::SecurityOriginData::fromURL(currentURL));
 
     // Notify the app that a temporary grant was given for the tab.
     temporaryPermissionMatchPatternsDidChange(PermissionNotification::PermissionMatchPatternsWereGranted, MatchPatternSet { *pattern }, tab);
@@ -2744,7 +2750,7 @@ WKWebViewConfiguration *WebExtensionContext::webViewConfiguration(WebViewPurpose
     configuration._requiredWebExtensionBaseURL = baseURL().createNSURL().get();
     configuration._shouldRelaxThirdPartyCookieBlocking = YES;
 
-    if (!configuration.preferences._siteIsolationEnabled) {
+    if (!configuration.siteIsolationEnabled) {
         ALLOW_DEPRECATED_DECLARATIONS_BEGIN
         configuration._relatedWebView = relatedWebView();
         ALLOW_DEPRECATED_DECLARATIONS_END
@@ -3485,7 +3491,7 @@ void WebExtensionContext::loadInspectorBackgroundPage(WebInspectorUIProxy& inspe
         IGNORE_CLANG_WARNINGS_END
     public:
         explicit InspectorExtensionClient(API::InspectorExtension& inspectorExtension, WebExtensionContext& extensionContext)
-            : m_inspectorExtension(&inspectorExtension)
+            : m_inspectorExtension(inspectorExtension)
             , m_extensionContext(extensionContext)
         {
         }
@@ -3494,28 +3500,28 @@ void WebExtensionContext::loadInspectorBackgroundPage(WebInspectorUIProxy& inspe
         void didShowExtensionTab(const Inspector::ExtensionTabID& identifier, WebCore::FrameIdentifier frameIdentifier) override
         {
             if (RefPtr extensionContext = m_extensionContext.get())
-                extensionContext->didShowInspectorExtensionPanel(Ref { *m_inspectorExtension }, identifier, frameIdentifier);
+                extensionContext->didShowInspectorExtensionPanel(Ref { m_inspectorExtension }, identifier, frameIdentifier);
         }
 
         void didHideExtensionTab(const Inspector::ExtensionTabID& identifier) override
         {
             if (RefPtr extensionContext = m_extensionContext.get())
-                extensionContext->didHideInspectorExtensionPanel(Ref { *m_inspectorExtension }, identifier);
+                extensionContext->didHideInspectorExtensionPanel(Ref { m_inspectorExtension }, identifier);
         }
 
         void inspectedPageDidNavigate(const WTF::URL& url) override
         {
             if (RefPtr extensionContext = m_extensionContext.get())
-                extensionContext->inspectedPageDidNavigate(Ref { *m_inspectorExtension }, url);
+                extensionContext->inspectedPageDidNavigate(Ref { m_inspectorExtension }, url);
         }
 
         void effectiveAppearanceDidChange(Inspector::ExtensionAppearance appearance) override
         {
             if (RefPtr extensionContext = m_extensionContext.get())
-                extensionContext->inspectorEffectiveAppearanceDidChange(Ref { *m_inspectorExtension }, appearance);
+                extensionContext->inspectorEffectiveAppearanceDidChange(Ref { m_inspectorExtension }, appearance);
         }
 
-        NakedPtr<API::InspectorExtension> m_inspectorExtension;
+        const WeakRef<API::InspectorExtension> m_inspectorExtension;
         WeakPtr<WebExtensionContext> m_extensionContext;
     };
 
@@ -3528,7 +3534,7 @@ void WebExtensionContext::loadInspectorBackgroundPage(WebInspectorUIProxy& inspe
         auto *inspectorWebView = protect(inspector->inspectorPage())->cocoaView().get();
         auto *configuration = webViewConfiguration(WebViewPurpose::Inspector);
 
-        bool siteIsolationEnabled = configuration.preferences._siteIsolationEnabled;
+        bool siteIsolationEnabled = configuration.siteIsolationEnabled;
         if (!siteIsolationEnabled) {
             // The devtools_page needs to load in the Inspector's process instead of the extension's web process.
             // Force this by relating the web view to the Inspector's web view and sharing the same process pool and data store.
@@ -3736,7 +3742,7 @@ void WebExtensionContext::compileDeclarativeNetRequestRules(NSDictionary *rulesD
         RetainPtr hashOfWebKitRules = computeStringHashForContentBlockerRules(webKitRules);
 
         dispatch_async(mainDispatchQueueSingleton(), makeBlockPtr([this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler), previouslyLoadedHash = WTF::move(previouslyLoadedHash), hashOfWebKitRules = WTF::move(hashOfWebKitRules), webKitRules = String { webKitRules }]() mutable {
-            API::ContentRuleListStore::defaultStoreSingleton().lookupContentRuleListFile(declarativeNetRequestContentRuleListFilePath(), uniqueIdentifier().isolatedCopy(), [this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler), previouslyLoadedHash = WTF::move(previouslyLoadedHash), hashOfWebKitRules = WTF::move(hashOfWebKitRules), webKitRules](RefPtr<API::ContentRuleList> foundRuleList, std::error_code) mutable {
+            API::ContentRuleListStore::defaultStoreSingleton().lookupContentRuleListFile(declarativeNetRequestContentRuleListFilePath(), String { uniqueIdentifier() }, WebCore::ContentExtensions::CSSSelectorsAllowed::No, [this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler), previouslyLoadedHash = WTF::move(previouslyLoadedHash), hashOfWebKitRules = WTF::move(hashOfWebKitRules), webKitRules](RefPtr<API::ContentRuleList> foundRuleList, std::error_code) mutable {
                 // The extension could have been unloaded before this was called.
                 if (!isLoaded()) {
                     completionHandler(false);
@@ -3753,7 +3759,7 @@ void WebExtensionContext::compileDeclarativeNetRequestRules(NSDictionary *rulesD
                     }
                 }
 
-                API::ContentRuleListStore::defaultStoreSingleton().compileContentRuleListFile(declarativeNetRequestContentRuleListFilePath(), uniqueIdentifier().isolatedCopy(), String(webKitRules), WebCore::ContentExtensions::CSSSelectorsAllowed::No, [this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler), hashOfWebKitRules](RefPtr<API::ContentRuleList> ruleList, std::error_code error) mutable {
+                API::ContentRuleListStore::defaultStoreSingleton().compileContentRuleListFile(declarativeNetRequestContentRuleListFilePath(), String { uniqueIdentifier() }, String(webKitRules), WebCore::ContentExtensions::CSSSelectorsAllowed::No, [this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler), hashOfWebKitRules](RefPtr<API::ContentRuleList> ruleList, std::error_code error) mutable {
                     if (error) {
                         RELEASE_LOG_ERROR(Extensions, "Error compiling declarativeNetRequest rules: %{public}s", error.message().c_str());
                         completionHandler(false);
@@ -3835,7 +3841,7 @@ void WebExtensionContext::loadDeclarativeNetRequestRules(CompletionHandler<void(
                 allJSONData.get()[dynamicRulesetID] = dynamicRulesAsData;
 
             HashSet<double> dynamicRuleIDs;
-            for (const auto& rule : *rules)
+            for (Ref rule : *rules)
                 dynamicRuleIDs.add(*(rule->asObject()->getDouble("id"_s)));
 
             m_dynamicRulesIDs = WTF::move(dynamicRuleIDs);
@@ -3859,7 +3865,7 @@ void WebExtensionContext::loadDeclarativeNetRequestRules(CompletionHandler<void(
             allJSONData.get()[sessionRulesetID] = sessionRulesAsData;
 
         HashSet<double> sessionRuleIDs;
-        for (const auto& rule : *rules)
+        for (Ref rule : *rules)
             sessionRuleIDs.add(*(rule->asObject()->getDouble("id"_s)));
 
         m_sessionRulesIDs = WTF::move(sessionRuleIDs);

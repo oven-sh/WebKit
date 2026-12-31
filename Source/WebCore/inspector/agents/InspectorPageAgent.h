@@ -106,7 +106,9 @@ public:
     void domContentEventFired(LocalFrame&);
     void loadEventFired(LocalFrame&);
     void frameNavigated(LocalFrame&);
+    void frameAttached(LocalFrame&);
     void frameDetached(LocalFrame&);
+    void navigatedWithinDocument(LocalFrame&);
     void loaderDetachedFromFrame(DocumentLoader&);
     void accessibilitySettingsDidChange();
     void defaultUserPreferencesDidChange();

@@ -29,6 +29,7 @@
 
 #import "config.h"
 #import "WebExtensionAPIPort.h"
+#import <wtf/Borrow.h>
 
 #if ENABLE(WK_WEB_EXTENSIONS)
 
@@ -60,14 +61,32 @@ WebExtensionAPIPort::PortSet WebExtensionAPIPort::get(WebExtensionPortChannelIde
 {
     PortSet result;
 
-    auto entry = webExtensionPorts().find(identifier);
-    if (entry == webExtensionPorts().end())
+    Borrow ports { webExtensionPorts() };
+    auto entry = ports->find(identifier);
+    if (entry == ports->end())
         return result;
 
     for (auto& port : entry->value)
         result.add(port.get());
 
     return result;
+}
+
+void WebExtensionAPIPort::disconnectPortsForPage(WebPageProxyIdentifier pageProxyIdentifier)
+{
+    // Disconnecting removes the port from the map, so collect them first.
+    Vector<Ref<WebExtensionAPIPort>> portsToDisconnect;
+
+    for (auto& ports : borrow(webExtensionPorts()).values()) {
+        for (auto& weakPort : ports) {
+            Ref port = weakPort;
+            if (port->owningPageProxyIdentifier() == pageProxyIdentifier)
+                portsToDisconnect.append(WTF::move(port));
+        }
+    }
+
+    for (Ref port : portsToDisconnect)
+        port->disconnect();
 }
 
 void WebExtensionAPIPort::add()

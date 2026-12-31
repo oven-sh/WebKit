@@ -242,7 +242,6 @@ WI.contentLoaded = function()
     WI.layoutMeasurementContainer = document.body.appendChild(document.createElement("div"));
     WI.layoutMeasurementContainer.id = "layout-measurement-container";
 
-    WI.settings.clearNetworkOnNavigate.addEventListener(WI.Setting.Event.Changed, WI._clearResourceDataOnNavigateSettingChanged, WI);
     WI.settings.experimentalAllowInspectingInspector.addEventListener(WI.Setting.Event.Changed, WI._allowInspectingInspectorSettingChanged, WI);
 
     function setTabSize() {
@@ -632,24 +631,51 @@ WI.performOneTimeFrontendInitializationsUsingTarget = function(target)
 WI.initializeTarget = function(target)
 {
     if (target.hasDomain("Page")) {
+        // Under Site Isolation, the WebPage target owns Show Rulers across main-frame process swaps.
+        if (WI.networkManager.enabledPageForSiteIsolation && WI.backendTarget?.hasCommand("Page.setShowRulers"))
+            return;
+
         // COMPATIBILITY (iOS 13.4): Page.setShowRulers was removed.
         if (target.hasCommand("Page.setShowRulers") && WI.settings.showRulers.value)
-            target.PageAgent.setShowRulers(true).catch((error) => {
-                // FIXME <rdar://105244623> iOS platforms without a matching legacy protocol definition will fall back to the local macOS protocol definition.
-                console.assert(false, error);
-            });
-    }
-
-    if (target instanceof WI.FrameTarget && !WI._siteIsolationDetected) {
-        WI._siteIsolationDetected = true;
-        WI._updateSiteIsolationBanner();
+            WI._setShowRulersForTarget(target, true);
     }
 };
 
+WI.initializeBackendTargetForSiteIsolation = function(target)
+{
+    // Show Rulers enabled before the first frame target was sent to the page targets only.
+    // COMPATIBILITY (macOS 27.3, iOS 27.3): Page.setShowRulers did not support the WebPage target yet.
+    if (WI.settings.showRulers.value && target?.hasCommand("Page.setShowRulers"))
+        WI._setShowRulersForTarget(target, true);
+};
+
+WI.setShowRulers = function(showRulers)
+{
+    // With frame targets, the WebPage target owns Show Rulers for both the page and cross-site frame highlights.
+    // COMPATIBILITY (macOS 27.3, iOS 27.3): Page.setShowRulers did not support the WebPage target yet.
+    if (WI.networkManager.enabledPageForSiteIsolation && WI.backendTarget?.hasCommand("Page.setShowRulers")) {
+        WI._setShowRulersForTarget(WI.backendTarget, showRulers);
+        return;
+    }
+
+    for (let target of WI.targets) {
+        if (target.hasCommand("Page.setShowRulers"))
+            WI._setShowRulersForTarget(target, showRulers);
+    }
+};
+
+WI._setShowRulersForTarget = function(target, showRulers)
+{
+    target.PageAgent.setShowRulers(showRulers).catch((error) => {
+        // FIXME <rdar://105244623> iOS platforms without a matching legacy protocol definition will fall back to the local macOS protocol definition.
+        console.assert(false, error);
+    });
+};
+
+// FIXME: <https://webkit.org/b/335218> Nothing in the frontend calls InspectorFrontendHost.requestDisableSiteIsolation(). Either add an entry point for it or remove this API.
 WI.setSiteIsolationDisablingAvailable = function(available)
 {
     WI._siteIsolationDisablingAvailable = available;
-    WI._updateSiteIsolationBanner();
 };
 
 WI.targetsAvailable = function()
@@ -2034,48 +2060,6 @@ WI._tabBrowserSizeDidChange = function()
     WI.quickConsole.updateLayout(WI.View.LayoutReason.Resize);
 };
 
-WI._updateSiteIsolationBanner = function()
-{
-    let shouldShowBanner = WI._siteIsolationDetected && !WI._siteIsolationBannerDismissed;
-    let shouldShowActionButton = !!WI._siteIsolationDisablingAvailable && !WI._siteIsolationDisablingRequested;
-
-    // WI.BannerView can't change its action button after creation.
-    if (WI._siteIsolationBanner && (!shouldShowBanner || WI._siteIsolationBannerShowsActionButton !== shouldShowActionButton)) {
-        WI.View.rootView().removeSubview(WI._siteIsolationBanner);
-        WI._siteIsolationBanner = null;
-        WI._tabBrowserSizeDidChange();
-    }
-
-    if (!shouldShowBanner || WI._siteIsolationBanner)
-        return;
-
-    WI._siteIsolationBanner = new WI.BannerView(WI.UIString("Some Web Inspector features don't work with Site Isolation yet"), {
-        actionButtonMessage: shouldShowActionButton ? WI.UIString("Reload Page Without Site Isolation") : null,
-        actionButtonToolTip: shouldShowActionButton ? WI.UIString("Reopens this page with Site Isolation off and closes the pop-ups that can still reach it.") : null,
-        showDismissButton: true,
-    });
-    WI._siteIsolationBannerShowsActionButton = shouldShowActionButton;
-    WI._siteIsolationBanner.addEventListener(WI.BannerView.Event.ActionButtonClicked, (event) => {
-        // Only ask once, since the application reopens the page in response.
-        if (WI._siteIsolationDisablingRequested)
-            return;
-
-        WI._siteIsolationDisablingRequested = true;
-        WI._updateSiteIsolationBanner();
-        InspectorFrontendHost.requestDisableSiteIsolation();
-    });
-    WI._siteIsolationBanner.addEventListener(WI.BannerView.Event.DismissButtonClicked, (event) => {
-        WI._siteIsolationBannerDismissed = true;
-        WI._updateSiteIsolationBanner();
-    });
-
-    // Span the whole window, below the tab bar.
-    let mainElement = document.getElementById("main");
-    mainElement.insertBefore(WI._siteIsolationBanner.element, mainElement.firstChild);
-    WI.View.rootView().addSubview(WI._siteIsolationBanner);
-    WI._tabBrowserSizeDidChange();
-};
-
 WI._consoleDrawerCollapsedStateDidChange = function(event)
 {
     WI._showingSplitConsoleSetting.value = WI.isShowingSplitConsole();
@@ -2689,15 +2673,6 @@ WI._showTabAtIndexFromShortcut = function(i)
         WI.tabBar.selectTabBarItem(i - 1, {
             initiatorHint: WI.TabBrowser.TabNavigationInitiator.KeyboardShortcut,
         });
-    }
-};
-
-WI._clearResourceDataOnNavigateSettingChanged = function(event)
-{
-    for (let target of WI.targets) {
-        // COMPATIBILITY (macOS 26.4, iOS 26.4): Network.setClearResourceDataOnNavigate did not exist yet.
-        if (target.hasCommand("Network.setClearResourceDataOnNavigate"))
-            target.NetworkAgent.setClearResourceDataOnNavigate(WI.settings.clearNetworkOnNavigate.value);
     }
 };
 

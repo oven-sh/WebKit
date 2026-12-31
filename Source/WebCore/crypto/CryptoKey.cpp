@@ -33,6 +33,7 @@
 #include "CryptoKeyOKP.h"
 #include "CryptoKeyRSA.h"
 #include "CryptoKeyRaw.h"
+#include "JSCryptoKeyUsage.h"
 #include "WebCoreOpaqueRoot.h"
 #include <wtf/CryptographicallyRandomNumber.h>
 
@@ -54,25 +55,32 @@ CryptoKey::~CryptoKey() = default;
 
 auto CryptoKey::usages() const -> Vector<CryptoKeyUsage>
 {
-    // The result is ordered alphabetically.
+    // The result is in the specification's order of key usages.
     Vector<CryptoKeyUsage> result;
-    if (m_usages & CryptoKeyUsageDecrypt)
-        result.append(CryptoKeyUsage::Decrypt);
-    if (m_usages & CryptoKeyUsageDeriveBits)
-        result.append(CryptoKeyUsage::DeriveBits);
-    if (m_usages & CryptoKeyUsageDeriveKey)
-        result.append(CryptoKeyUsage::DeriveKey);
     if (m_usages & CryptoKeyUsageEncrypt)
         result.append(CryptoKeyUsage::Encrypt);
+    if (m_usages & CryptoKeyUsageDecrypt)
+        result.append(CryptoKeyUsage::Decrypt);
     if (m_usages & CryptoKeyUsageSign)
         result.append(CryptoKeyUsage::Sign);
-    if (m_usages & CryptoKeyUsageUnwrapKey)
-        result.append(CryptoKeyUsage::UnwrapKey);
     if (m_usages & CryptoKeyUsageVerify)
         result.append(CryptoKeyUsage::Verify);
+    if (m_usages & CryptoKeyUsageDeriveKey)
+        result.append(CryptoKeyUsage::DeriveKey);
+    if (m_usages & CryptoKeyUsageDeriveBits)
+        result.append(CryptoKeyUsage::DeriveBits);
     if (m_usages & CryptoKeyUsageWrapKey)
         result.append(CryptoKeyUsage::WrapKey);
+    if (m_usages & CryptoKeyUsageUnwrapKey)
+        result.append(CryptoKeyUsage::UnwrapKey);
     return result;
+}
+
+Vector<String> CryptoKey::keyOps() const
+{
+    return usages().map([](auto usage) {
+        return convertEnumerationToString(usage);
+    });
 }
 
 WebCoreOpaqueRoot root(CryptoKey* key)

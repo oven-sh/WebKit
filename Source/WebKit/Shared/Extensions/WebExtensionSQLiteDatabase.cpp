@@ -62,6 +62,12 @@ int WebExtensionSQLiteDatabase::close()
 {
     assertQueue();
 
+    // Finalize statements whose queued finalize hasn't run, so sqlite3_close_v2 doesn't leave a zombie connection open.
+    if (m_db) {
+        while (auto* statement = sqlite3_next_stmt(m_db, nullptr))
+            sqlite3_finalize(statement);
+    }
+
     int result = sqlite3_close_v2(m_db);
     if (result != SQLITE_OK) {
         RELEASE_LOG_ERROR(Extensions, "Failed to close database: %s (%d)", m_lastErrorMessage, result);
@@ -78,7 +84,7 @@ void WebExtensionSQLiteDatabase::reportErrorWithCode(int errorCode, const String
     ASSERT(errorCode != SQLITE_OK);
 
     if (!query.isEmpty())
-        RELEASE_LOG_ERROR(Extensions, "SQLite error (%d) occurred with query: %" PRIVATE_LOG_STRING, errorCode, makeUTF8CString(query));
+        RELEASE_LOG_ERROR(Extensions, "SQLite error (%d) occurred with query: %" PRIVATE_LOG_STRING, errorCode, query);
     else
         RELEASE_LOG_ERROR(Extensions, "SQLite error (%d) occurred", errorCode);
 
@@ -164,16 +170,16 @@ bool WebExtensionSQLiteDatabase::openWithAccessType(AccessType accessType, RefPt
 
         databasePath = m_url.fileSystemPath();
 
-        auto directory = m_url.truncatedForUseAsBase().fileSystemPath();
-        if (!FileSystem::makeAllDirectories(directory) || FileSystem::fileType(directory) != FileSystem::FileType::Directory) {
-            RELEASE_LOG_ERROR(Extensions, "Unable to create parent folder for database at path: %s", makeUTF8CString(m_url.fileSystemPath()));
+        String directory = m_url.truncatedForUseAsBase().fileSystemPath();
+        if (!FileSystem::makeAllDirectories(directory.impl()) || FileSystem::fileType(directory.impl()) != FileSystem::FileType::Directory) {
+            RELEASE_LOG_ERROR(Extensions, "Unable to create parent folder for database at path: %s", m_url.fileSystemPath());
             outError = errorWithSQLiteErrorCode(SQLITE_CANTOPEN);
             return false;
         }
     }
 
     auto vfsUTF8 = vfs.isEmpty() ? UTF8CString { } : makeUTF8CString(vfs);
-    int result = WebCore::sqliteOpen(FileSystem::fileSystemRepresentation(databasePath), &m_db, flags, vfsUTF8);
+    int result = WebCore::sqliteOpen(FileSystem::fileSystemRepresentation(databasePath.impl()), &m_db, flags, vfsUTF8);
     if (result == SQLITE_OK)
         return true;
 

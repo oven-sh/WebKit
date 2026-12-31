@@ -53,6 +53,7 @@
 #include <libxslt/xslt.h>
 #include <libxslt/xsltutils.h>
 #include <wtf/Assertions.h>
+#include <wtf/Borrow.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/MallocSpan.h>
 
@@ -112,7 +113,7 @@ static xmlDocPtr docLoaderFunc(const xmlChar* uri,
     case XSLT_LOAD_DOCUMENT: {
         xsltTransformContextPtr context = (xsltTransformContextPtr)ctxt;
         xmlChar* base = xmlNodeGetBase(context->document->doc, context->node);
-        URL url(URL({ }, String::fromLatin1(byteCast<char>(base))), String::fromLatin1(byteCast<char>(uri)));
+        URL url(URL({ }, String::fromLatin1(byteCast<char>(base)).releaseImpl()), String::fromLatin1(byteCast<char>(uri)).releaseImpl());
         xmlFree(base);
         ResourceError error;
         ResourceResponse response;
@@ -217,7 +218,7 @@ static MallocSpan<const char*> xsltParamArrayFromParameterMap(XSLTProcessor::Par
     auto parameterArray = MallocSpan<const char*>::malloc(size);
 
     size_t index = 0;
-    for (auto& parameter : parameters) {
+    for (auto& parameter : borrow(parameters)) {
         parameterArray[index++] = fastStrDup(makeUTF8CString(parameter.key).legacyCStringPointer());
         parameterArray[index++] = fastStrDup(makeUTF8CString(parameter.value).legacyCStringPointer());
     }
@@ -300,7 +301,7 @@ bool XSLTProcessor::transformToString(Node& sourceNode, String& mimeType, String
     Ref<Document> ownerDocument(sourceNode.document());
 
     setXSLTLoadCallBack(docLoaderFunc, this, &protect(ownerDocument->cachedResourceLoader()).get());
-    xsltStylesheetPtr sheet = xsltStylesheetPointer(m_stylesheet, m_stylesheetRootNode.get());
+    xsltStylesheetPtr sheet = xsltStylesheetPointer(m_stylesheet, protect(m_stylesheetRootNode).get());
     if (!sheet) {
         setXSLTLoadCallBack(nullptr, nullptr, nullptr);
         // Clear dangling document pointers in the stylesheet tree. When compilation

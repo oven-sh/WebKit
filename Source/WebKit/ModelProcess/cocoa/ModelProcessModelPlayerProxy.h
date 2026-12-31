@@ -80,9 +80,13 @@ public:
 #include <WebCore/NodeIdentifier.h>
 #include <WebCore/StageModeOperations.h>
 #include <WebCore/TransformationMatrix.h>
+#if ENABLE(SPATIAL_PORTAL)
+#include "ImageBufferSetIdentifier.h"
+#include "RemoteRenderingBackendIdentifier.h"
+#include <wtf/UUID.h>
+#endif
 #include <simd/simd.h>
 #include <wtf/HashMap.h>
-#include <wtf/MachSendRight.h>
 #include <wtf/Markable.h>
 #include <wtf/RefPtr.h>
 #include <wtf/RunLoop.h>
@@ -92,6 +96,7 @@ public:
 #include <wtf/WeakPtr.h>
 
 OBJC_CLASS CALayer;
+OBJC_CLASS CALayerHost;
 OBJC_CLASS WKModelProcessModelLayer;
 OBJC_CLASS WKModelProcessModelPlayerProxyObjCAdapter;
 OBJC_CLASS WKRKEntity;
@@ -184,7 +189,9 @@ public:
     void setPortalAction(WebCore::PortalActionKind) final;
     void setAnchor(WebCore::NodeIdentifier, std::optional<WebCore::NodeIdentifier> anchorNode, const String& placement) final;
     void setPortalHostedLayers(Vector<WebCore::PortalHostedLayer>&&);
-    void setPortalHostedLayerContents(WebCore::NodeIdentifier, MachSendRight&&);
+    void updatePortalHostedLayerContents(WebCore::NodeIdentifier, WebCore::PortalHostedLayerKind, RemoteRenderingBackendIdentifier, ImageBufferSetIdentifier, WTF::UUID externalReadToken, CompletionHandler<void(bool)>&&);
+    void setPortalHostedLayerSelections(Vector<WebCore::PortalHostedLayerSelection>&&);
+    void setPortalInteractionRegionContexts(Vector<std::pair<WebCore::NodeIdentifier, LayerHostingContextID>>&&);
     void setPromotedChildAnchor(WebCore::NodeIdentifier rootNodeID, std::optional<WebCore::NodeIdentifier> anchorNode, const String& placement);
 #endif
     void setStageMode(WebCore::StageModeOperation) final;
@@ -210,10 +217,11 @@ public:
 
     void disableUnloadDelayForTesting() { m_unloadDelayDisabledForTesting = true; }
     void sceneGraphAsTextForTesting(std::optional<WebCore::NodeIdentifier> rootNode, Vector<std::pair<WebCore::NodeIdentifier, String>>&& modelLabels, const WebCore::ModelSceneGraphAsTextOptions&, CompletionHandler<void(String&&)>&&) final;
+    void layerTreeAsTextForTesting(uint64_t options, CompletionHandler<void(String&&)>&&) final;
     static uint64_t objectCountForTesting() { return gObjectCountForTesting; }
 
 #if ENABLE(SPATIAL_PORTAL)
-    static constexpr size_t maximumPortalHostedLayers = 256;
+    static constexpr size_t maximumSelectionHighlightRects = 4096;
 #endif
 
 private:
@@ -280,6 +288,7 @@ private:
     void updateAnchorParenting();
     void updatePortalSceneLayerGeometry();
     void updateDisplayedPortalChildren();
+    void updatePortalSelectionOverlayLayers();
     void updatePortalChildAnchoring();
     void updatePortalSceneLayerHierarchy();
     void updateAnchoredPortalChildTransforms();
@@ -373,9 +382,23 @@ private:
         RetainPtr<CALayer> layer;
         // The front buffer the layer shows, kept in use so that the GPU process paints later frames into another one.
         std::unique_ptr<WebCore::IOSurface, PortalSceneLayerContentsDeleter> contents;
+        RetainPtr<CALayer> videoHostLayer;
+#if ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+        RetainPtr<CALayerHost> interactionRegionsHost;
+#endif
+        Markable<IPC::Connection::UniqueID> gpuConnectionID;
+        Markable<ImageBufferSetIdentifier> bufferSetID;
+        uint64_t bufferIdentifier { 0 };
     };
+    PortalSceneLayer* portalSceneLayer(WebCore::NodeIdentifier, WebCore::PortalHostedLayerKind);
+#if ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+    void updateInteractionRegionsHost(PortalSceneLayer&);
+#endif
     Vector<PortalSceneLayer> m_portalSceneLayers;
     RetainPtr<CALayer> m_portalSceneLayerContainer;
+#if ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+    HashMap<WebCore::NodeIdentifier, LayerHostingContextID> m_portalInteractionRegionContexts;
+#endif
 
     struct AnchoredPortalChild {
         std::optional<WebCore::NodeIdentifier> anchorNode;
@@ -387,6 +410,7 @@ private:
         bool isAttached { false };
     };
     HashMap<WebCore::NodeIdentifier, AnchoredPortalChild> m_anchoredPortalChildren;
+    HashMap<WebCore::NodeIdentifier, WebCore::PortalHostedLayerSelection> m_portalLayerSelections;
     Vector<std::pair<WebCore::NodeIdentifier, WebCore::TransformationMatrix>> m_lastSentAnchoredPortalChildTransforms;
     Vector<WebCore::NodeIdentifier> m_displayedPortalChildren;
 #endif

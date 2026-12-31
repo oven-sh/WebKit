@@ -48,7 +48,7 @@ public:
     {
     }
     
-    GeolocationPositionData(double timestamp, double latitude, double longitude, double accuracy, std::optional<double> altitude, std::optional<double> altitudeAccuracy, std::optional<double> heading, std::optional<double> speed, std::optional<double> floorLevel)
+    GeolocationPositionData(double timestamp, double latitude, double longitude, double accuracy, std::optional<double> altitude, std::optional<double> altitudeAccuracy, std::optional<double> heading, std::optional<double> speed, std::optional<double> floorLevel, bool isCoarsened = false)
         : timestamp(timestamp)
         , latitude(latitude)
         , longitude(longitude)
@@ -58,6 +58,7 @@ public:
         , heading(heading)
         , speed(speed)
         , floorLevel(floorLevel)
+        , isCoarsened(isCoarsened)
     {
     }
 
@@ -77,7 +78,11 @@ public:
     std::optional<double> speed;
     std::optional<double> floorLevel;
 
+    bool isCoarsened { false };
+
     bool isValid() const;
+
+    WEBCORE_EXPORT std::optional<GeolocationPositionData> coarsened() const;
 };
 
 inline bool GeolocationPositionData::isValid() const

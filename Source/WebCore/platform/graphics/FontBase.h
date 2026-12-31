@@ -45,7 +45,9 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 
 namespace WebCore {
 
+class FloatPoint;
 class GlyphBuffer;
+class GraphicsContext;
 
 #if ENABLE(MATHML)
 class OpenTypeMathData;
@@ -107,6 +109,7 @@ public:
     float sizePerUnit() const { return platformData().size() / (fontMetrics().unitsPerEm() ? fontMetrics().unitsPerEm() : 1); }
 
     float syntheticBoldOffset() const { return m_syntheticBoldOffset; }
+    static constexpr float syntheticObliqueAngle() { return 14; }
 
     NODELETE float spaceWidth() const { return m_spaceWidth; }
 
@@ -120,9 +123,7 @@ public:
     bool hasVerticalGlyphs() const { return m_hasVerticalGlyphs; }
     bool isUsedInSystemFallbackFontCache() const { return m_isUsedInSystemFallbackFontCache; }
     void setIsUsedInSystemFallbackFontCache() { m_isUsedInSystemFallbackFontCache = true; }
-#if PLATFORM(IOS_FAMILY)
     bool shouldNotBeUsedForArabic() const { return m_shouldNotBeUsedForArabic; };
-#endif
 
 #if USE(CORE_TEXT)
     CTFontRef ctFont() const { return m_platformData.ctFont(); }
@@ -146,19 +147,18 @@ public:
 
     bool hasAnyComplexColorFormatGlyphs(std::span<const GlyphBufferGlyph>) const;
 
+    void drawGlyphs(GraphicsContext&, std::span<const GlyphBufferGlyph>, std::span<const GlyphBufferAdvance>, const FloatPoint&, FontSmoothingMode) const;
+
+    NODELETE WEBCORE_EXPORT static void setDisableFontSubpixelAntialiasingForTesting(bool);
+    NODELETE WEBCORE_EXPORT static bool shouldDisableFontSubpixelAntialiasingForTesting();
+
 protected:
     struct NoEmojiGlyphs { };
-#if USE(SKIA)
     struct AllEmojiGlyphs { };
-#endif
     struct SomeEmojiGlyphs {
         BitVector colorGlyphs;
     };
-#if USE(SKIA)
     using EmojiType = Variant<NoEmojiGlyphs, AllEmojiGlyphs, SomeEmojiGlyphs>;
-#else
-    using EmojiType = Variant<NoEmojiGlyphs, SomeEmojiGlyphs>;
-#endif
 
     enum class IsSystemFallbackFontPlaceholder : bool { No, Yes };
 
@@ -241,9 +241,7 @@ protected:
     unsigned m_allowsAntialiasing : 1 { true };
     unsigned m_hasVerticalGlyphs : 1 { false };
     unsigned m_isUsedInSystemFallbackFontCache : 1 { false };
-#if PLATFORM(IOS_FAMILY)
     unsigned m_shouldNotBeUsedForArabic : 1 { false };
-#endif
 };
 
 } // namespace WebCore

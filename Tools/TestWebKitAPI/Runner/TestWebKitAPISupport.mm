@@ -30,6 +30,7 @@
 
 #if PLATFORM(MAC)
 #import <AppKit/AppKit.h>
+#import <dlfcn.h>
 #import <objc/runtime.h>
 #import <wtf/RetainPtr.h>
 #endif
@@ -83,7 +84,34 @@ void TestWebKitAPIIsolatePasteboards(void)
     method_setImplementation(class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard)), reinterpret_cast<IMP>(isolatedGeneralPasteboard));
 }
 
+void TestWebKitAPIEnableTextCheckerTestingMode(void)
+{
+    // Keep settings such as spell checking and smart quotes in memory, so that tests that toggle them don't change the
+    // user defaults that other test processes read. Not every test binary links WebKit, so look the function up.
+    using SetTestingModeFunction = void (*)(bool);
+    if (auto setTestingMode = reinterpret_cast<SetTestingModeFunction>(dlsym(RTLD_DEFAULT, "WKTextCheckerSetTestingMode")))
+        setTestingMode(true);
+}
+
 #endif // PLATFORM(MAC)
+
+// Defined in Helpers/cocoa/HostWindowManager.mm (compiled only into TestWebKitAPI).
+@interface TestWebKitAPIHostWindowCleaner : NSObject
++ (void)closeHostWindowsIfNeeded;
+@end
+
+void TestWebKitAPICloseHostWindows(void)
+{
+    // Runner/ is shared with TestWTF, TestIPC, and TestWGSL, which do not link HostWindowManager.mm;
+    // look up the class dynamically so those targets safely no-op.
+    static Class cleanerClass = NSClassFromString(@"TestWebKitAPIHostWindowCleaner");
+    [cleanerClass closeHostWindowsIfNeeded];
+}
+
+void TestWebKitAPIInitializeTestsController(void)
+{
+    TestWebKitAPI::TestsController::singleton();
+}
 
 BOOL TestWebKitAPIRunTests(int argc, char** argv, bool *didRunAnyTest)
 {

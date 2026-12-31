@@ -82,8 +82,6 @@ class AllowedSPI:
         extension_base_depth: Optional[int] = None
 
 class AllowedReason(StrEnum):
-    LEGACY = 'legacy'
-
     # For SPI that we intend to replace with API before the next release.
     TEMPORARY_USAGE = 'temporary-usage'
 
@@ -122,6 +120,7 @@ def _transform_wildcard_version(op: str, version: str) -> tuple[str, str]:
     # Major and minor components must be no more than two digits.
     new_version = min(new_version, Decimal('99.99'))
     return '<', f'{new_version:.2f}'
+
 
 @dataclass
 class AllowList:
@@ -205,10 +204,9 @@ class AllowList:
                     #                      'must have a "requires-sdk" clause '
                     #                      'that specifies which SDK(s) do not '
                     #                      'yet have the API avaiable: {allow}')
-                elif reason != AllowedReason.LEGACY:
-                    if not bugs.request:
-                        raise ValueError('Allowlist entries must have a '
-                                         f'"request" bug: {allow}')
+                elif not bugs.request:
+                    raise ValueError('Allowlist entries must have a '
+                                     f'"request" bug: {allow}')
 
                 if entry:
                     raise ValueError('Unrecognized items in allowlist entry: '
@@ -249,4 +247,7 @@ class AllowList:
             else:
                 error.add_note(f'{config_file}: error: decode failed"')
                 raise
-        return cls.from_dict(doc)
+        try:
+            return cls.from_dict(doc)
+        except ValueError as error:
+            raise ValueError(f'{config_file}: error: {error}') from error

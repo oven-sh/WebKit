@@ -57,10 +57,12 @@ RemoteAnimationStack::RemoteAnimationStack(RemoteAnimations&& animations, WebCor
         m_filtersAffectBackdrop = m_filtersAffectBackdrop || properties.contains(WebCore::AcceleratedEffectProperty::BackdropFilter);
         affectsFilter = affectsFilter || m_filtersAffectBackdrop || properties.contains(WebCore::AcceleratedEffectProperty::Filter);
         affectsOpacity = affectsOpacity || properties.contains(WebCore::AcceleratedEffectProperty::Opacity);
-        affectsTransform = affectsTransform || properties.containsAny(WebCore::transformRelatedAcceleratedProperties);
+        auto animationAffectsTransform = properties.containsAny(WebCore::transformRelatedAcceleratedProperties);
+        affectsTransform = affectsTransform || animationAffectsTransform;
         m_hasProgressBasedAnimations = m_hasProgressBasedAnimations || animation->timeline().isProgressBased();
         m_hasTimeBasedAnimations = m_hasTimeBasedAnimations || animation->timeline().isMonotonic();
-        if (affectsFilter && affectsOpacity && affectsTransform && m_hasProgressBasedAnimations && m_hasTimeBasedAnimations)
+        m_hasTimeBasedTransformAnimations = m_hasTimeBasedTransformAnimations || (animationAffectsTransform && animation->timeline().isMonotonic());
+        if (affectsFilter && affectsOpacity && affectsTransform && m_hasProgressBasedAnimations && m_hasTimeBasedAnimations && m_hasTimeBasedTransformAnimations)
             break;
     }
 
@@ -265,9 +267,59 @@ void RemoteAnimationStack::applyEffectsFromMainThread(PlatformLayer *layer, bool
 WebCore::AcceleratedEffectValues RemoteAnimationStack::computeValues() const
 {
     auto values = m_baseValues;
-    for (auto& animation : borrow(m_animations))
+    for (Ref animation : borrow(m_animations))
         animation->apply(values);
     return values;
+}
+
+auto RemoteAnimationStack::timeBasedTransformMotion(const WebCore::FloatPoint& anchorPoint) const -> std::optional<TimeBasedTransformMotion>
+{
+    if (!m_hasTimeBasedTransformAnimations)
+        return std::nullopt;
+
+    // Rather than estimating the speed from the values applied for successive display refreshes, which
+    // depends on how often the display refreshes, we determine how much the transform changes over a
+    // short interval. Each animation changing values continuously is sampled over such an interval within
+    // its current iteration, while other animations are evaluated at the current time for both samples so
+    // that they don't contribute to the speed. We pick 8ms because it's close to the duration of one frame
+    // when updating animations at 120Hz. For animations changing values in discrete steps we use the number
+    // of steps per second to determine an adequate frame rate instead.
+    static constexpr auto samplingIntervalDuration = 8_ms;
+    TimeBasedTransformMotion motion;
+    auto intervalStartValues = m_baseValues;
+    auto intervalEndValues = m_baseValues;
+    for (Ref animation : borrow(m_animations)) {
+        auto changes = animation->transformRelatedValueChanges(samplingIntervalDuration);
+        if (changes.stepsPerSecond)
+            motion.stepsPerSecond = std::max(motion.stepsPerSecond, *changes.stepsPerSecond);
+        auto intervalStartOffset = changes.samplingIntervalOffset.value_or(0_s);
+        auto intervalEndOffset = changes.samplingIntervalOffset ? intervalStartOffset + samplingIntervalDuration : 0_s;
+        animation->apply(intervalStartValues, intervalStartOffset);
+        animation->apply(intervalEndValues, intervalEndOffset);
+    }
+
+    auto intervalStartTransform = intervalStartValues.computedTransformationMatrix(m_bounds);
+    auto intervalEndTransform = intervalEndValues.computedTransformationMatrix(m_bounds);
+    if (intervalStartTransform == intervalEndTransform)
+        return motion;
+
+    // The transform is applied about the layer's anchor point, so express the layer corners relative
+    // to it. Translations, scales and rotations all move the corners, and the corner furthest from
+    // the anchor point moves fastest for scales and rotations.
+    Vector<WebCore::FloatPoint> corners = {
+        { },
+        { m_bounds.width(), 0 },
+        { 0, m_bounds.height() },
+        { m_bounds.width(), m_bounds.height() }
+    };
+    double maximumDistance = 0;
+    for (auto corner : corners) {
+        auto point = corner - toFloatSize(anchorPoint);
+        auto distance = (intervalEndTransform.mapPoint(point) - intervalStartTransform.mapPoint(point)).diagonalLength();
+        maximumDistance = std::max<double>(maximumDistance, distance);
+    }
+    motion.speed = maximumDistance / samplingIntervalDuration.seconds();
+    return motion;
 }
 
 void RemoteAnimationStack::clear(PlatformLayer *layer)
@@ -308,7 +360,7 @@ Ref<JSON::Object> RemoteAnimationStack::toJSONForTesting() const
     Ref convertedAnimations = JSON::Array::create();
     OptionSet<WebCore::AcceleratedEffectProperty> animatedProperties;
 
-    for (auto& animation : borrow(m_animations)) {
+    for (Ref animation : borrow(m_animations)) {
         animatedProperties.add(animation->animatedProperties());
         convertedAnimations->pushObject(animation->toJSONForTesting());
     }
@@ -316,6 +368,10 @@ Ref<JSON::Object> RemoteAnimationStack::toJSONForTesting() const
     Ref object = JSON::Object::create();
     object->setArray("animations"_s, WTF::move(convertedAnimations));
     object->setObject("baseValues"_s, WebKit::toJSONForTesting(m_baseValues, animatedProperties));
+#if PLATFORM(MAC)
+    if (m_lastAppliedOpacity)
+        object->setDouble("appliedOpacity"_s, *m_lastAppliedOpacity);
+#endif
     return object;
 }
 

@@ -43,6 +43,7 @@
 #include "CSSPropertyParserConsumer+Font.h"
 #include "CSSPropertyParserConsumer+Grid.h"
 #include "CSSPropertyParserConsumer+Ident.h"
+#include "CSSPropertyParserConsumer+Timeline.h"
 #include "CSSSerializationContext.h"
 #include "CSSShorthandSubstitutionValue.h"
 #include "CSSSubstitutionValue.h"
@@ -56,6 +57,7 @@
 #include "StylePropertyShorthand.h"
 #include "StyleSingleAnimationRange.h"
 #include <algorithm>
+#include <wtf/Borrow.h>
 #include <wtf/IndexedRange.h>
 #include <wtf/text/MakeString.h>
 
@@ -157,7 +159,9 @@ private:
     String serializeTextWrap() const;
     String serializeWhiteSpace() const;
     String serializeAnimationRange() const;
-    String serializeSingleAnimationRange(const CSSValue&, Style::SingleAnimationRangeType, CSSValueID = CSSValueID::Invalid) const;
+    String serializeAnimationRangeItem(const CSSValue& start, const CSSValue& end, CSSPropertyID endProperty) const;
+    String serializeSingleAnimationRange(const CSSValue&, Style::SingleAnimationRangeType, CSSValueID startValueID = CSSValueID::Invalid, CSSValueID initialEndValueID = CSSValueID::Normal) const;
+    String serializeTimelineTrigger() const;
 
     const CSS::SerializationContext& m_serializationContext;
     StylePropertyShorthand m_shorthand;
@@ -505,6 +509,8 @@ String ShorthandSerializer::serialize()
     case CSSPropertyID::TimelineTriggerActivationRange:
     case CSSPropertyID::TimelineTriggerActiveRange:
         return serializeAnimationRange();
+    case CSSPropertyID::TimelineTrigger:
+        return serializeTimelineTrigger();
     default:
         ASSERT_NOT_REACHED();
         return String();
@@ -698,7 +704,7 @@ public:
 
     std::optional<CSSValueID> valueID(unsigned index) const
     {
-        return longhandValueID(m_shorthand.properties()[index], m_values[index].get());
+        return longhandValueID(m_shorthand.properties()[index], protect(m_values[index]).get());
     }
 
     CSSValueID valueIDIncludingCustomIdent(unsigned index) const
@@ -743,7 +749,7 @@ public:
             if (longhand == CSSPropertyID::BackgroundSize || longhand == CSSPropertyID::MaskSize)
                 separator = " / "_s;
             if (auto& value = m_values[j])
-                builder.append(separator, serializeLonghandValue(context, longhand, *value));
+                builder.append(separator, serializeLonghandValue(context, longhand, protect(*value)));
             else
                 builder.append(separator, initialValueTextForLonghand(longhand));
             separator = " "_s;
@@ -1729,7 +1735,7 @@ String ShorthandSerializer::serializeTextWrap() const
     return makeString(nameLiteral(mode), ' ', nameLiteral(style));
 }
 
-String ShorthandSerializer::serializeSingleAnimationRange(const CSSValue& value, Style::SingleAnimationRangeType type, CSSValueID startValueID) const
+String ShorthandSerializer::serializeSingleAnimationRange(const CSSValue& value, Style::SingleAnimationRangeType type, CSSValueID startValueID, CSSValueID initialEndValueID) const
 {
     auto isDefault = [](const auto& primitiveValue, auto type) {
         if (!primitiveValue)
@@ -1764,13 +1770,26 @@ String ShorthandSerializer::serializeSingleAnimationRange(const CSSValue& value,
         if (isRangeOffset(*primitiveValue))
             return primitiveValue->cssText(m_serializationContext);
     } else if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
-        bool isNormal = keywordValue->valueID() == CSSValueID::Normal;
-        bool isSameNameAsStart = keywordValue->valueID() == startValueID;
+        // An end is only omitted if it is what an omitted end parses to: the <timeline-range-name> of the start
+        // with its default offset if the start has one, the initial value of the end otherwise.
+        auto impliedEndValueID = CSSPropertyParserHelpers::isTimelineRangeName(startValueID) ? startValueID : initialEndValueID;
         bool isStartValue = type == Style::SingleAnimationRangeType::Start;
-        if (isStartValue || (!isNormal && !isSameNameAsStart))
+        if (isStartValue || keywordValue->valueID() != impliedEndValueID)
             return nameLiteral(keywordValue->valueID());
     }
     return emptyString();
+}
+
+String ShorthandSerializer::serializeAnimationRangeItem(const CSSValue& start, const CSSValue& end, CSSPropertyID endProperty) const
+{
+    RefPtr startPair = dynamicDowncast<const CSSValuePair>(start);
+    auto startID = startPair ? valueID(startPair->first()) : valueID(start);
+
+    auto serializedStart = serializeSingleAnimationRange(start, Style::SingleAnimationRangeType::Start);
+    auto serializedEnd = serializeSingleAnimationRange(end, Style::SingleAnimationRangeType::End, startID, initialValueIDForLonghand(endProperty));
+    if (serializedEnd.isEmpty())
+        return serializedStart;
+    return makeString(serializedStart, ' ', serializedEnd);
 }
 
 String ShorthandSerializer::serializeAnimationRange() const
@@ -1785,28 +1804,70 @@ String ShorthandSerializer::serializeAnimationRange() const
             return emptyString();
 
         for (unsigned i = 0; i < startList->size(); i++) {
-            RefPtr start = startList->item(i);
-            RefPtr startPair = dynamicDowncast<const CSSValuePair>(start);
-            auto startID = startPair ? valueID(startPair->first()) : valueID(start);
-
-            auto serializedStart = serializeSingleAnimationRange(*start, Style::SingleAnimationRangeType::Start);
-            auto serializedEnd = serializeSingleAnimationRange(protect(*endList->item(i)), Style::SingleAnimationRangeType::End, startID);
             builder.append(
-                serializedEnd.isEmpty() ? serializedStart : makeString(serializedStart, ' ', serializedEnd),
+                serializeAnimationRangeItem(protect(*startList->item(i)), protect(*endList->item(i)), longhandProperty(1)),
                 (i < startList->size() - 1) ? ", "_s : emptyString()
             );
         }
         return builder.toString();
     }
 
-    RefPtr startPair = dynamicDowncast<CSSValuePair>(startValue.ptr());
-    auto startID = startPair ? valueID(startPair->first()) : valueID(startValue);
+    return serializeAnimationRangeItem(startValue.get(), endValue.get(), longhandProperty(1));
+}
 
-    auto serializedStart = serializeSingleAnimationRange(startValue.get(), Style::SingleAnimationRangeType::Start);
-    auto serializedEnd = serializeSingleAnimationRange(endValue.get(), Style::SingleAnimationRangeType::End, startID);
-    if (serializedEnd.isEmpty())
-        return serializedStart;
-    return makeString(serializedStart, ' ', serializedEnd);
+String ShorthandSerializer::serializeTimelineTrigger() const
+{
+    // Longhands, in order: name, source, activation range start and end, active range start and end.
+    ASSERT(length() == 6);
+
+    auto numberOfItems = [&](unsigned longhandIndex) -> unsigned {
+        if (RefPtr valueList = dynamicDowncast<CSSValueList>(longhandValue(longhandIndex)))
+            return valueList->length();
+        return 1;
+    };
+
+    // There is no serialization that can round-trip if any longhand has a
+    // different number of items than timeline-trigger-name.
+    auto numberOfTriggers = numberOfItems(0);
+    for (unsigned longhandIndex = 1; longhandIndex < length(); ++longhandIndex) {
+        if (numberOfItems(longhandIndex) != numberOfTriggers)
+            return String();
+    }
+
+    StringBuilder result;
+    for (unsigned triggerIndex = 0; triggerIndex < numberOfTriggers; ++triggerIndex) {
+        auto value = [&](unsigned longhandIndex) -> Ref<const CSSValue> {
+            Ref value = longhandValue(longhandIndex);
+            if (RefPtr valueList = dynamicDowncast<CSSValueList>(value.ptr()))
+                return *valueList->item(triggerIndex);
+            return value;
+        };
+        auto isInitial = [&](unsigned longhandIndex) {
+            return isInitialValueForLonghand(longhandProperty(longhandIndex), value(longhandIndex));
+        };
+
+        Ref source = value(1);
+        bool serializeSource = !isInitial(1);
+        bool serializeActivationRange = !isInitial(2) || !isInitial(3);
+        bool serializeActiveRange = !isInitial(4) || !isInitial(5);
+        bool sourceCouldBeName = isValueID(source.get(), CSSValueID::None) || is<CSSCustomIdentValue>(source);
+        bool serializeName = !isInitial(0) || (serializeSource && sourceCouldBeName) || (!serializeSource && !serializeActivationRange);
+
+        Vector<String, 4> components;
+        if (serializeName)
+            components.append(WebCore::serializeLonghandValue(m_serializationContext, longhandProperty(0), value(0)));
+        if (serializeSource)
+            components.append(WebCore::serializeLonghandValue(m_serializationContext, longhandProperty(1), source));
+        if (serializeActivationRange)
+            components.append(serializeAnimationRangeItem(value(2), value(3), longhandProperty(3)));
+        if (serializeActiveRange)
+            components.append(makeString("/ "_s, serializeAnimationRangeItem(value(4), value(5), longhandProperty(5))));
+
+        if (triggerIndex)
+            result.append(", "_s);
+        result.append(makeStringByJoining(borrow(components)->span(), " "_s));
+    }
+    return result.toString();
 }
 
 String ShorthandSerializer::serializeWhiteSpace() const

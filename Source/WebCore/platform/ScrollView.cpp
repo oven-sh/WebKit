@@ -562,7 +562,10 @@ void ScrollView::setScrollPosition(const ScrollPosition& scrollPosition, const S
 
     if (scrollAnimationStatus() == ScrollAnimationStatus::Animating) {
         scrollAnimator().cancelAnimations();
-        stopAsyncAnimatedScroll();
+        // The scrolling tree retargets an animation running there when the new animated scroll reaches it. Stopping it
+        // would fire scrollend at the intermediate position.
+        if (options.animated == ScrollIsAnimated::No || platformWidget())
+            stopAsyncAnimatedScroll();
     }
 
     if (platformWidget()) {
@@ -570,7 +573,18 @@ void ScrollView::setScrollPosition(const ScrollPosition& scrollPosition, const S
         return;
     }
 
-    auto newScrollPosition = (!delegatesScrollingToNativeView() && options.clamping == ScrollClamping::Clamped) ? adjustScrollPositionWithinRange(scrollPosition) : scrollPosition;
+    // When scrolling is delegated to a native view (iOS), user scrolls may legitimately go out of range (rubber-banding),
+    // but programmatic scrolls must still be clamped, otherwise they leave a persistent out-of-range scroll position (rdar://187094105).
+    auto shouldClamp = [&] {
+        if (options.clamping != ScrollClamping::Clamped)
+            return false;
+
+        if (!delegatesScrollingToNativeView())
+            return true;
+
+        return options.type == ScrollType::Programmatic;
+    };
+    auto newScrollPosition = shouldClamp() ? adjustScrollPositionWithinRange(scrollPosition) : scrollPosition;
     bool scrollPositionChanged = newScrollPosition != this->scrollPosition();
 
     if (currentScrollType() == ScrollType::User && !scrollPositionChanged) {
@@ -1421,13 +1435,13 @@ void ScrollView::frameRectsChanged()
 {
     if (platformWidget())
         return;
-    for (auto& child : m_children)
+    for (Ref child : m_children)
         child->frameRectsChanged();
 }
 
 void ScrollView::clipRectChanged()
 {
-    for (auto& child : m_children)
+    for (Ref child : m_children)
         child->clipRectChanged();
 }
 
@@ -1613,9 +1627,9 @@ void ScrollView::paint(GraphicsContext& context, const IntRect& rect, SecurityOr
 
         bool paintCompositedScrollbars = paintBehavior.contains(ScrollbarPaintBehavior::IncludeComposited);
         if (m_horizontalScrollbar && (paintCompositedScrollbars || !layerForHorizontalScrollbar()))
-            paintScrollbar(context, *m_horizontalScrollbar.get(), scrollViewDirtyRect, paintBehavior);
+            paintScrollbar(context, *protect(m_horizontalScrollbar), scrollViewDirtyRect, paintBehavior);
         if (m_verticalScrollbar && (paintCompositedScrollbars || !layerForVerticalScrollbar()))
-            paintScrollbar(context, *m_verticalScrollbar.get(), scrollViewDirtyRect, paintBehavior);
+            paintScrollbar(context, *protect(m_verticalScrollbar), scrollViewDirtyRect, paintBehavior);
         if (paintCompositedScrollbars || !layerForScrollCorner())
             paintScrollCorner(context, scrollCornerRect());
     }
@@ -1769,7 +1783,7 @@ void ScrollView::setParentVisible(bool visible)
     if (!isSelfVisible())
         return;
         
-    for (auto& child : m_children)
+    for (Ref child : m_children)
         child->setParentVisible(visible);
 }
 
@@ -1778,7 +1792,7 @@ void ScrollView::show()
     if (!isSelfVisible()) {
         setSelfVisible(true);
         if (isParentVisible()) {
-            for (auto& child : m_children)
+            for (Ref child : m_children)
                 child->setParentVisible(true);
         }
     }
@@ -1790,7 +1804,7 @@ void ScrollView::hide()
 {
     if (isSelfVisible()) {
         if (isParentVisible()) {
-            for (auto& child : m_children)
+            for (Ref child : m_children)
                 child->setParentVisible(false);
         }
         setSelfVisible(false);

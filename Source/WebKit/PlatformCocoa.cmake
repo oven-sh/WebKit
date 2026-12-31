@@ -60,20 +60,12 @@ list(APPEND WebKit_COMPILE_OPTIONS
 
 set(MACOSX_FRAMEWORK_IDENTIFIER com.apple.WebKit)
 
-# Used to substitute placeholders in Info.plist, which CMake writes into the
-# bundle. Xcode's $(PLATFORM_NAME) is the lowercase SDK name, and its
-# $(IOS_DEPLOYMENT_TARGET) is only set for the embedded SDKs.
+# Used to substitute placeholders in Info.plist.
 set(BUNDLE_VERSION "${MACOSX_FRAMEWORK_BUNDLE_VERSION}")
 set(SHORT_VERSION_STRING "${MACOSX_FRAMEWORK_SHORT_VERSION_STRING}")
 set(PRODUCT_NAME "WebKit")
 set(PRODUCT_BUNDLE_IDENTIFIER "com.apple.WebKit")
-set(PLATFORM_NAME "${WEBKIT_SDK_NAME}")
-# Xcode only fills this in for iOS (hence the platform-specific variable).
-if (WEBKIT_SDK_IS_IOS_FAMILY)
-    set(IOS_DEPLOYMENT_TARGET "${CMAKE_OSX_DEPLOYMENT_TARGET}")
-endif ()
-set_target_properties(WebKit PROPERTIES
-    MACOSX_FRAMEWORK_INFO_PLIST ${WEBKIT_DIR}/Info.plist)
+WEBKIT_PROCESS_INFO_PLIST(${WEBKIT_DIR}/Info.plist ${CMAKE_CURRENT_BINARY_DIR}/WebKit-Info.plist TARGET WebKit)
 
 include(Headers.cmake)
 
@@ -134,6 +126,8 @@ list(APPEND WebKit_SOURCES
     Platform/IPC/cocoa/SharedFileHandleCocoa.cpp
 
     Platform/cocoa/FloatRectCG.swift
+    Platform/cocoa/FloatSizeCG.swift
+    Platform/cocoa/IntPointCG.swift
     Platform/cocoa/IntRectCG.swift
     Platform/cocoa/WKMaterialHostingSupport.swift
 
@@ -143,6 +137,7 @@ list(APPEND WebKit_SOURCES
     Shared/Cocoa/XPCEndpoint.mm
     Shared/Cocoa/XPCEndpointClient.mm
 
+    Shared/Model/USDStage+Model.swift
     Shared/Model/WKStageModeOrbitSimulator.swift
 
     UIProcess/API/Cocoa/WKContentWorld.mm
@@ -251,6 +246,7 @@ list(APPEND WebKit_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBKIT_DIR}/UIProcess/Authentication/cocoa"
     "${WEBKIT_DIR}/UIProcess/Cocoa"
     "${WEBKIT_DIR}/UIProcess/Cocoa/GroupActivities"
+    "${WEBKIT_DIR}/UIProcess/Cocoa/ImmersiveEnvironment"
     "${WEBKIT_DIR}/UIProcess/Cocoa/SOAuthorization"
     "${WEBKIT_DIR}/UIProcess/Cocoa/Separated"
     "${WEBKIT_DIR}/UIProcess/Cocoa/TextExtraction"
@@ -493,6 +489,7 @@ list(APPEND WebKit_SERIALIZATION_IN_FILES
     Shared/Cocoa/WebCoreArgumentCodersCocoa.serialization.in
 
     Shared/RemoteLayerTree/BufferAndBackendInfo.serialization.in
+    Shared/RemoteLayerTree/PlatformCAAnimationRemoteProperties.serialization.in
     Shared/RemoteLayerTree/RemoteLayerTree.serialization.in
     Shared/RemoteLayerTree/RemoteScrollingCoordinatorTransaction.serialization.in
     Shared/RemoteLayerTree/RemoteScrollingUIState.serialization.in
@@ -511,8 +508,6 @@ list(APPEND WebKit_SERIALIZATION_IN_FILES
     Shared/mac/CoreIPCDDSecureActionContext.serialization.in
     Shared/mac/PDFContextMenuItem.serialization.in
     Shared/mac/WebHitTestResultPlatformData.serialization.in
-
-    WebProcess/WebPage/RemoteLayerTree/PlatformCAAnimationRemoteProperties.serialization.in
 )
 
 
@@ -525,8 +520,6 @@ list(APPEND WebKit_SOURCES
     NetworkProcess/cocoa/DeviceManagementSoftLink.mm
     NetworkProcess/cocoa/NetworkSoftLink.mm
     NetworkProcess/cocoa/SecuritySoftLink.mm
-
-    Platform/cocoa/_WKWebViewTextInputNotifications.mm
 
     Shared/AdditionalFonts.mm
 
@@ -569,6 +562,8 @@ list(APPEND WebKit_SOURCES
     UIProcess/WebAuthentication/fido/CtapCcidDriver.cpp
     UIProcess/WebAuthentication/fido/CtapHidDriver.cpp
 
+    UIProcess/mac/_WKWebViewTextInputNotifications.mm
+
     WebProcess/Inspector/ServiceWorkerDebuggableFrontendChannel.cpp
     WebProcess/Inspector/ServiceWorkerDebuggableProxy.cpp
 
@@ -598,7 +593,17 @@ list(APPEND WebKit_SOURCES
 
     ${WEBKIT_DIR}/UIProcess/mac/_WKCaptionStyleMenuControllerAVKitMac.mm
     ${WEBKIT_DIR}/UIProcess/mac/_WKCaptionStyleMenuControllerMac.mm
+    ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/PositionInformationManager.swift
+    ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKAppKitGestureController+Arbitration.swift
+    ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKAppKitGestureController+Clicks.swift
+    ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKAppKitGestureController+Drag.swift
+    ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKAppKitGestureController+ImageAnalysis.swift
+    ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKAppKitGestureController+PositionInformation.swift
+    ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKAppKitGestureController+Scrolling.swift
+    ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKAppKitGestureController+Tracking.swift
+    ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKAppKitGestureController+Transform.swift
     ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKAppKitGestureController.swift
+    ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKAppKitGestureControllerSupport.swift
     ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKDOMDoubleClickGestureRecognizer.swift
     ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKDirectionalScrollLockTracker.swift
     ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKFastScrollTracker.swift
@@ -915,6 +920,13 @@ if (USE_APPLE_INTERNAL_SDK)
         list(APPEND _additions_swift_sources PhoneNumberPossessionExtras)
     endif ()
 
+    foreach (_panorama_swift_source WKPanoramaEnvironment WKPanoramaEnvironmentView)
+        if (EXISTS "${CMAKE_SOURCE_DIR}/../Internal/WebKit/WebKitAdditions/Additions/${_panorama_swift_source}.swift.in")
+            list(APPEND _additions_swift_sources ${_panorama_swift_source})
+            list(APPEND WebKit_SOURCES ${WebKit_DERIVED_SOURCES_DIR}/${_panorama_swift_source}.swift)
+        endif ()
+    endforeach ()
+
     foreach (_additions_swift_source ${_additions_swift_sources})
         add_custom_command(
             OUTPUT ${WebKit_DERIVED_SOURCES_DIR}/${_additions_swift_source}.swift
@@ -977,57 +989,8 @@ webkit_target_add_swift_options(WebKitSwift
 )
 webkit_target_add_swift_objc_importer_options(WebKitSwift "${CMAKE_CURRENT_BINARY_DIR}/WebKit.platform-swift-args.resp")
 
-# WebKit's custom Swift @available macros, as a response file.
-set(_swift_tba_resp "${CMAKE_CURRENT_BINARY_DIR}/swift-tba-availability-macros.resp")
-if (WEBKIT_PLATFORM_MAC)
-    set(_swift_tba_env
-        IPHONEOS_DEPLOYMENT_TARGET=9999
-        MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}
-        WK_PLATFORM_NAME=macosx
-    )
-else ()
-    if (WEBKIT_SDK_IS_MACCATALYST)
-        set(_swift_tba_platform "maccatalyst")
-    elseif (WEBKIT_SDK_IS_SIMULATOR)
-        set(_swift_tba_platform "iphonesimulator")
-    else ()
-        set(_swift_tba_platform "iphoneos")
-    endif ()
-    set(_swift_tba_env
-        WK_PLATFORM_NAME=${_swift_tba_platform}
-        IPHONEOS_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}
-        # LLVM_TARGET_TRIPLE_OS_VERSION is only used by iOS code (to
-        # disambiguate between iOS and Catalyst).
-        LLVM_TARGET_TRIPLE_OS_VERSION=ios${CMAKE_OSX_DEPLOYMENT_TARGET}
-        MACOSX_DEPLOYMENT_TARGET=9999
-    )
-    unset(_swift_tba_platform)
-endif ()
-execute_process(
-    COMMAND ${CMAKE_COMMAND} -E env
-        ${_swift_tba_env}
-        XROS_DEPLOYMENT_TARGET=9999
-        BUILT_PRODUCTS_DIR=${CMAKE_BINARY_DIR}
-        SDKROOT=${CMAKE_OSX_SYSROOT}
-        SCRIPT_OUTPUT_FILE_0=${_swift_tba_resp}
-        WK_LIBRARY_HEADERS_FOLDER_PATH=/usr/local/include
-        WK_WEBKITADDITIONS_HEADERS_FOLDER_PATH=${CMAKE_OSX_SYSROOT}/usr/local/include/WebKitAdditions
-        bash ${WEBKIT_DIR}/Scripts/generate-swift-availability-macros
-    RESULT_VARIABLE _swift_tba_resp_result
-    OUTPUT_VARIABLE _swift_tba_resp_stdout
-    ERROR_VARIABLE _swift_tba_resp_stderr)
-if (NOT _swift_tba_resp_result EQUAL 0 OR NOT EXISTS "${_swift_tba_resp}")
-    message(FATAL_ERROR "generate-swift-availability-macros failed (exit ${_swift_tba_resp_result}).\nstdout:\n${_swift_tba_resp_stdout}\nstderr:\n${_swift_tba_resp_stderr}")
-endif ()
-unset(_swift_tba_env)
-unset(_swift_tba_resp_stdout)
-unset(_swift_tba_resp_stderr)
-unset(_swift_tba_resp_result)
-
 if (WEBKIT_SDK_IS_IOS_FAMILY)
-    webkit_target_add_swift_options(WebKitSwift
-        "@${_swift_tba_resp}"
-    )
+    webkit_target_add_swift_availability_macros(WebKitSwift)
 endif ()
 
 target_compile_options(WebKitSwift PRIVATE
@@ -1056,7 +1019,7 @@ add_dependencies(WebKitSwift WebKit WebKit::_WebKit_SwiftUI)
 WEBKIT_LIBRARY(WebKitSwift)
 
 # Re-sign WebKit.framework whenever the dylib inside it changes.
-list(APPEND WebKit_CODE_SIGN_INPUTS $<TARGET_FILE:WebKitSwift>)
+WEBKIT_ADD_CODE_SIGN_INPUTS(WebKit $<TARGET_FILE:WebKitSwift>)
 
 WEBKIT_RAISE_SWIFT_NINJA_PRIORITY(WebKit)
 WEBKIT_RAISE_SWIFT_NINJA_PRIORITY(WebKitSwift)
@@ -1082,6 +1045,116 @@ function(WEBKIT_COMPILE_TEXT_EXTRACTION_FILTER_MODEL _resources_dir _platform)
     add_custom_target(WebKitTextExtractionFilterModel ALL DEPENDS
         ${_text_extraction_filter_model_outputs})
     add_dependencies(WebKit WebKitTextExtractionFilterModel)
+    WEBKIT_ADD_CODE_SIGN_INPUTS(WebKit ${_text_extraction_filter_model_outputs})
+endfunction()
+
+# Like Xcode, extracts App Intents metadata from WebKit's Swift code into Metadata.appintents; macOS declares no App Intents types.
+function(WEBKIT_EXTRACT_APP_INTENTS_METADATA _resources_dir)
+    set(_tools_key "${CMAKE_OSX_SYSROOT}|${WEBKIT_TOOLCHAIN_NAME}")
+    if (NOT WEBKIT_APP_INTENTS_TOOLS_KEY STREQUAL _tools_key)
+        WEBKIT_XCRUN(_processor -toolchain ${WEBKIT_TOOLCHAIN_NAME} -find appintentsmetadataprocessor)
+        set(_tools "")
+        if (EXISTS "${_processor}")
+            file(REAL_PATH "${_processor}/../../.." _toolchain_dir)
+            WEBKIT_XCRUN(_xcodebuild -find xcodebuild)
+            get_filename_component(_xcodebuild_dir "${_xcodebuild}" DIRECTORY)
+            execute_process(COMMAND plutil -extract ProductBuildVersion raw "${_xcodebuild_dir}/../../../version.plist"
+                OUTPUT_VARIABLE _xcode_version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+            WEBKIT_XCRUN(_platform_dir --sdk ${CMAKE_OSX_SYSROOT} --show-sdk-platform-path)
+            execute_process(COMMAND plutil -extract FamilyName raw "${_platform_dir}/Info.plist"
+                OUTPUT_VARIABLE _platform_family OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+            if (NOT _xcode_version OR NOT _platform_family)
+                message(FATAL_ERROR "Cannot find the Xcode build version or platform family for appintentsmetadataprocessor")
+            endif ()
+            set(_tools "${_processor}" "${_toolchain_dir}" "${_xcode_version}" "${_platform_family}")
+        endif ()
+        set(WEBKIT_APP_INTENTS_TOOLS "${_tools}" CACHE INTERNAL "appintentsmetadataprocessor, its toolchain, the Xcode build version and the platform family")
+        set(WEBKIT_APP_INTENTS_TOOLS_KEY "${_tools_key}" CACHE INTERNAL "")
+    endif ()
+    if (NOT WEBKIT_APP_INTENTS_TOOLS)
+        return ()
+    endif ()
+    list(GET WEBKIT_APP_INTENTS_TOOLS 0 _processor)
+    list(GET WEBKIT_APP_INTENTS_TOOLS 1 _toolchain_dir)
+    list(GET WEBKIT_APP_INTENTS_TOOLS 2 _xcode_version)
+    list(GET WEBKIT_APP_INTENTS_TOOLS 3 _platform_family)
+
+    set(_dir ${CMAKE_CURRENT_BINARY_DIR}/WebKit.build)
+    set(_const_values ${_dir}/WebKit-primary.swiftconstvalues)
+    set(_protocols_file ${_dir}/WebKit_const_extract_protocols.json)
+    set(_protocols
+        AnyResolverProviding
+        AppEntity
+        AppEnum
+        AppExtension
+        AppIntent
+        AppIntentsPackage
+        AppShortcutProviding
+        AppShortcutsProvider
+        DynamicOptionsProvider
+        EntityQuery
+        ExtensionPointDefining
+        IntentValueQuery
+        Resolver
+        TransientEntity
+        _AssistantIntentsProvider
+        _GenerativeFunctionExtractable
+        _IntentValueRepresentable
+    )
+    set(_toolchain_protocols_file ${_toolchain_dir}/usr/share/swift/SwiftConstantValues/AppIntents.json)
+    if (EXISTS ${_toolchain_protocols_file})
+        file(READ ${_toolchain_protocols_file} _json)
+        string(JSON _count LENGTH "${_json}" constValueProtocols)
+        math(EXPR _last "${_count} - 1")
+        foreach (_index RANGE ${_last})
+            string(JSON _protocol GET "${_json}" constValueProtocols ${_index})
+            list(APPEND _protocols ${_protocol})
+        endforeach ()
+    endif ()
+    list(REMOVE_DUPLICATES _protocols)
+    list(SORT _protocols)
+    list(JOIN _protocols "\",\"" _protocols_json)
+    file(GENERATE OUTPUT ${_protocols_file} CONTENT "[\"${_protocols_json}\"]")
+
+    webkit_target_add_swift_options(WebKit
+        "-emit-const-values-path ${_const_values}"
+        "-Xfrontend -const-gather-protocols-file"
+        "-Xfrontend ${_protocols_file}"
+    )
+
+    set(_swift_sources "$<FILTER:$<TARGET_PROPERTY:WebKit,SOURCES>,INCLUDE,\\.swift$>")
+    file(GENERATE OUTPUT ${_dir}/WebKit.SwiftFileList
+        CONTENT "$<JOIN:$<PATH:ABSOLUTE_PATH,NORMALIZE,${_swift_sources},${CMAKE_CURRENT_SOURCE_DIR}>,\n>\n")
+    set(_object_const_values "$<PATH:REPLACE_EXTENSION,LAST_ONLY,$<PATH:NORMAL_PATH,$<FILTER:$<TARGET_OBJECTS:WebKit>,INCLUDE,\\.swift\\.o$>>,.swiftconstvalues>")
+    file(GENERATE OUTPUT ${_dir}/WebKit.SwiftConstValuesFileList
+        CONTENT "$<IF:$<STREQUAL:$<GENEX_EVAL:$<TARGET_PROPERTY:WebKit,Swift_COMPILATION_MODE>>,wholemodule>,${_const_values},$<JOIN:${_object_const_values},\n>>\n")
+    file(GENERATE OUTPUT ${_dir}/WebKit.DependencyMetadataFileList CONTENT "")
+    file(GENERATE OUTPUT ${_dir}/WebKit.DependencyStaticMetadataFileList CONTENT "")
+
+    set(_stamp ${_dir}/ExtractAppIntentsMetadata.stamp)
+    add_custom_command(OUTPUT ${_stamp}
+        COMMAND ${_processor} --toolchain-dir ${_toolchain_dir} --module-name WebKit --sdk-root ${CMAKE_OSX_SYSROOT}
+            --xcode-version ${_xcode_version} --platform-family ${_platform_family}
+            --deployment-target ${CMAKE_OSX_DEPLOYMENT_TARGET} --bundle-identifier com.apple.WebKit
+            --output ${_resources_dir} --target-triple ${WEBKIT_SDK_TARGET_TRIPLE} --binary-file $<TARGET_FILE:WebKit>
+            --stringsdata-file ${_dir}/ExtractedAppShortcutsMetadata.stringsdata
+            --source-file-list ${_dir}/WebKit.SwiftFileList
+            --metadata-file-list ${_dir}/WebKit.DependencyMetadataFileList
+            --static-metadata-file-list ${_dir}/WebKit.DependencyStaticMetadataFileList
+            --swift-const-vals-list ${_dir}/WebKit.SwiftConstValuesFileList
+            --compile-time-extraction --deployment-aware-processing --no-app-shortcuts-localization
+        COMMAND ${CMAKE_COMMAND} -E touch ${_stamp}
+        BYPRODUCTS ${_dir}/ExtractedAppShortcutsMetadata.stringsdata
+        DEPENDS
+            $<TARGET_PROPERTY:WebKit,UUID_FILE>
+            ${_swift_sources}
+            ${_dir}/WebKit.SwiftFileList
+            ${_dir}/WebKit.SwiftConstValuesFileList
+            ${_dir}/WebKit.DependencyMetadataFileList
+            ${_dir}/WebKit.DependencyStaticMetadataFileList
+        COMMENT "Extracting app intents metadata"
+        VERBATIM)
+    WEBKIT_ADD_CODE_SIGN_INPUTS(WebKit ${_stamp})
 endfunction()
 
 # Defines the auxiliary process targets, along with the framework content that
@@ -1171,7 +1244,7 @@ function(WEBKIT_DEFINE_XPC_SERVICES)
         endif ()
         WEBKIT_PROCESS_INFO_PLIST(${_svc_ENTRY_POINT}/Info-${_info_plist_variant}.plist
             ${_contents_dir}/Info.plist PREPROCESS PREPROCESSOR_DEFINITIONS ${_info_plist_definitions})
-        set_property(TARGET ${_target} APPEND PROPERTY LINK_DEPENDS ${_contents_dir}/Info.plist)
+        WEBKIT_ADD_CODE_SIGN_INPUTS(${_target} ${_contents_dir}/Info.plist)
 
         if (NOT WEBKIT_SDK_IS_MACOS)
             target_link_options(${_target} PRIVATE
@@ -1218,9 +1291,10 @@ function(WEBKIT_DEFINE_XPC_SERVICES)
 
         # XPC services are part of WebKit.framework, so they must finish
         # signing before the framework bundle signs.
-        # FIXME: The framework isn't signed again when only an XPC service
-        # changes, so its seal over the service goes stale.
         add_dependencies(WebKit_CodeSign ${_target}_CodeSign)
+        if (WEBKIT_SDK_IS_MACOS)
+            WEBKIT_ADD_CODE_SIGN_INPUTS(WebKit $<TARGET_FILE:${_target}>)
+        endif ()
     endfunction()
 
     WEBKIT_XPC_SERVICE(WebProcess
@@ -1347,11 +1421,11 @@ endfunction()
 # FIXME: Continue merging forked iOS/Mac code here.
 if (WEBKIT_SDK_IS_IOS_FAMILY AND NOT WEBKIT_SDK_IS_MACCATALYST)
 
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/WebKitLegacy.h
-    "#if defined(__has_include) && __has_include(<WebKitLegacy/WebKit.h>)\n"
-    "#import <WebKitLegacy/WebKit.h>\n"
-    "#endif\n"
-)
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/WebKitLegacy.h @ONLY CONTENT
+"#if defined(__has_include) && __has_include(<WebKitLegacy/WebKit.h>)
+#import <WebKitLegacy/WebKit.h>
+#endif
+")
 set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/WebKitLegacy.h PROPERTIES
     MACOSX_PACKAGE_LOCATION Headers
     GENERATED TRUE
@@ -1386,6 +1460,10 @@ set(_migrated_excluded_for_ios
 # own `WebFrame` -- conflicting with the real WebKitLegacy module.
 set(_migrate_pairs_file "${CMAKE_BINARY_DIR}/WebKit_MigrateHeaders.pairs")
 set(_migrate_pairs_content "")
+set(_migrate_outputs "")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${WEBKIT_DIR}/MigratedHeaders-input.xcfilelist"
+    "${WEBKIT_DIR}/MigratedHeaders-output.xcfilelist")
 file(STRINGS "${WEBKIT_DIR}/MigratedHeaders-input.xcfilelist" _migrate_in_lines)
 file(STRINGS "${WEBKIT_DIR}/MigratedHeaders-output.xcfilelist" _migrate_out_lines)
 # Drop comment / blank lines from both, preserving order, so the indices line up.
@@ -1434,17 +1512,29 @@ foreach (_i RANGE ${_migrate_last})
         message(FATAL_ERROR "Unrecognized destination in MigratedHeaders-output.xcfilelist: ${_out}")
     endif ()
     string(APPEND _migrate_pairs_content "${_src}|${_dst}\n")
+    list(APPEND _migrate_outputs "${_dst}")
 endforeach ()
-file(WRITE "${_migrate_pairs_file}" "${_migrate_pairs_content}")
+file(CONFIGURE OUTPUT "${_migrate_pairs_file}" CONTENT "@_migrate_pairs_content@" @ONLY)
 
-add_custom_target(WebKit_MigrateHeaders
-    COMMAND ${CMAKE_COMMAND} -P ${CMAKE_SOURCE_DIR}/Source/cmake/MigrateHeaders.cmake "${_migrate_pairs_file}"
+set(_migrate_stamp "${CMAKE_BINARY_DIR}/WebKit_MigrateHeaders.stamp")
+# Defined before WebKit_CopyHeaders so this rule owns overlapping outputs
+# (Headers/WebKitLegacy.h); WEBKIT_COPY_FILES skips outputs that already have one.
+add_custom_command(
+    OUTPUT ${_migrate_outputs}
+    BYPRODUCTS ${_migrate_stamp}
+    COMMAND ${CMAKE_COMMAND} -P ${CMAKE_SOURCE_DIR}/Source/cmake/MigrateHeaders.cmake "${_migrate_pairs_file}" "${_migrate_stamp}"
+    DEPENDS "${_migrate_pairs_file}" ${CMAKE_SOURCE_DIR}/Source/cmake/MigrateHeaders.cmake
     COMMENT "Migrating WebCore/WebKitLegacy headers into WebKit.framework/{Headers,PrivateHeaders}/"
+    VERBATIM
 )
+add_custom_target(WebKit_MigrateHeaders DEPENDS ${_migrate_outputs})
 add_dependencies(WebKit_MigrateHeaders WebCore_CopyPrivateHeaders WebKitLegacy_CopyHeaders)
 add_dependencies(WebKit WebKit_MigrateHeaders)
+WEBKIT_ADD_CODE_SIGN_INPUTS(WebKit ${_migrate_stamp})
+unset(_migrate_stamp)
 unset(_migrate_pairs_file)
 unset(_migrate_pairs_content)
+unset(_migrate_outputs)
 unset(_migrate_in_lines)
 unset(_migrate_out_lines)
 unset(_migrate_in)
@@ -1484,7 +1574,6 @@ webkit_target_add_swift_options(WebKit
     # -fmodule-name=WebKit (that contradicts the loaded modulemap and feeds
     # clang module-loader cycles in the Swift dep scan).
     "-Xcc -fmodule-map-file=${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/Modules/module.private.modulemap"
-    "@${_swift_tba_resp}"
     -I${WEBKIT_DIR}/Platform/spi/Cocoa
     -I${WEBKIT_DIR}/Platform/spi/Cocoa/Modules
     -I${WEBKIT_DIR}/Platform/spi/ios
@@ -1500,6 +1589,7 @@ webkit_target_add_swift_options(WebKit
     # WebKit_Private is loaded, and the declaration stays hidden.
     "-Xcc -I${WEBKIT_DIR}/UIProcess/API/Cocoa"
 )
+webkit_target_add_swift_availability_macros(WebKit)
 
 webkit_target_add_swift_options(WebKit
     -enable-library-evolution
@@ -1540,12 +1630,12 @@ add_custom_command(
     VERBATIM
 )
 
-list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS ${WebKit_PUBLIC_FRAMEWORK_HEADERS})
 set(WebKit_PUBLIC_FRAMEWORK_HEADERS "")
 
 list(APPEND WebKit_PUBLIC_FRAMEWORK_HEADERS
     Shared/API/Cocoa/WKDataDetectorTypes.h
     Shared/API/Cocoa/WKFoundation.h
+    Shared/API/Cocoa/WKSecurityOrigin.h
     Shared/API/Cocoa/WebKit.apinotes
     Shared/API/Cocoa/WebKit.h
 
@@ -1578,7 +1668,6 @@ list(APPEND WebKit_PUBLIC_FRAMEWORK_HEADERS
     UIProcess/API/Cocoa/WKScriptMessage.h
     UIProcess/API/Cocoa/WKScriptMessageHandler.h
     UIProcess/API/Cocoa/WKScriptMessageHandlerWithReply.h
-    UIProcess/API/Cocoa/WKSecurityOrigin.h
     UIProcess/API/Cocoa/WKSnapshotConfiguration.h
     UIProcess/API/Cocoa/WKUIDelegate.h
     UIProcess/API/Cocoa/WKURLSchemeHandler.h
@@ -1596,20 +1685,14 @@ list(APPEND WebKit_PUBLIC_FRAMEWORK_HEADERS
 )
 
 list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
-    Platform/spi/ios/UIKitSPI.h
-
-    Shared/API/Cocoa/RemoteObjectInvocation.h
-    Shared/API/Cocoa/RemoteObjectRegistry.h
     Shared/API/Cocoa/WKBrowsingContextHandle.h
     Shared/API/Cocoa/WKDragDestinationAction.h
     Shared/API/Cocoa/WKMain.h
-    Shared/API/Cocoa/WKRemoteObject.h
-    Shared/API/Cocoa/WKRemoteObjectCoder.h
+    Shared/API/Cocoa/WKSecurityOriginPrivate.h
     Shared/API/Cocoa/WebKitPrivate.h
+    Shared/API/Cocoa/_WKErrorRecoveryAttempting.h
     Shared/API/Cocoa/_WKFrameHandle.h
-    Shared/API/Cocoa/_WKHitTestResult.h
     Shared/API/Cocoa/_WKNSFileManagerExtras.h
-    Shared/API/Cocoa/_WKNSWindowExtras.h
     Shared/API/Cocoa/_WKRemoteObjectInterface.h
     Shared/API/Cocoa/_WKRemoteObjectRegistry.h
     Shared/API/Cocoa/_WKRenderingProgressEvents.h
@@ -1629,19 +1712,13 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     Shared/API/c/cocoa/WKWebArchiveRef.h
     Shared/API/c/cocoa/WKWebArchiveResource.h
 
-    Shared/Cocoa/SecItemRequestData.h
-    Shared/Cocoa/SecItemResponseData.h
-
     UIProcess/API/C/cocoa/WKContextPrivateMac.h
     UIProcess/API/C/cocoa/WKNotificationPrivateMac.h
     UIProcess/API/C/cocoa/WKPagePrivateMac.h
-    UIProcess/API/C/cocoa/WKProtectionSpaceNS.h
-    UIProcess/API/C/cocoa/WKWebsiteDataStoreRefPrivateMac.h
 
     UIProcess/API/C/mac/WKInspectorPrivateMac.h
 
     UIProcess/API/Cocoa/NSAttributedStringPrivate.h
-    UIProcess/API/Cocoa/PageLoadStateObserver.h
     UIProcess/API/Cocoa/WKBackForwardListItemPrivate.h
     UIProcess/API/Cocoa/WKBackForwardListPrivate.h
     UIProcess/API/Cocoa/WKBrowsingContextController.h
@@ -1661,7 +1738,6 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     UIProcess/API/Cocoa/WKHTTPCookieStorePrivate.h
     UIProcess/API/Cocoa/WKHistoryDelegatePrivate.h
     UIProcess/API/Cocoa/WKMenuItemIdentifiersPrivate.h
-    UIProcess/API/Cocoa/WKNSURLAuthenticationChallenge.h
     UIProcess/API/Cocoa/WKNavigationActionPrivate.h
     UIProcess/API/Cocoa/WKNavigationData.h
     UIProcess/API/Cocoa/WKNavigationDelegatePrivate.h
@@ -1670,7 +1746,6 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     UIProcess/API/Cocoa/WKOpenPanelParametersPrivate.h
     UIProcess/API/Cocoa/WKPreferencesPrivate.h
     UIProcess/API/Cocoa/WKProcessPoolPrivate.h
-    UIProcess/API/Cocoa/WKSecurityOriginPrivate.h
     UIProcess/API/Cocoa/WKUIDelegatePrivate.h
     UIProcess/API/Cocoa/WKURLSchemeTaskPrivate.h
     UIProcess/API/Cocoa/WKUserContentControllerPrivate.h
@@ -1706,7 +1781,6 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     UIProcess/API/Cocoa/_WKDownload.h
     UIProcess/API/Cocoa/_WKDownloadDelegate.h
     UIProcess/API/Cocoa/_WKElementAction.h
-    UIProcess/API/Cocoa/_WKErrorRecoveryAttempting.h
     UIProcess/API/Cocoa/_WKExperimentalFeature.h
     UIProcess/API/Cocoa/_WKFindDelegate.h
     UIProcess/API/Cocoa/_WKFindOptions.h
@@ -1716,6 +1790,7 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     UIProcess/API/Cocoa/_WKFullscreenDelegate.h
     UIProcess/API/Cocoa/_WKGeolocationCoreLocationProvider.h
     UIProcess/API/Cocoa/_WKGeolocationPosition.h
+    UIProcess/API/Cocoa/_WKHitTestResult.h
     UIProcess/API/Cocoa/_WKIconLoadingDelegate.h
     UIProcess/API/Cocoa/_WKInputDelegate.h
     UIProcess/API/Cocoa/_WKInspector.h
@@ -1733,6 +1808,7 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     UIProcess/API/Cocoa/_WKLayoutMode.h
     UIProcess/API/Cocoa/_WKLinkIconParameters.h
     UIProcess/API/Cocoa/_WKMediaCapturePermissionPromptConfiguration.h
+    UIProcess/API/Cocoa/_WKNSWindowExtras.h
     UIProcess/API/Cocoa/_WKOverlayScrollbarStyle.h
     UIProcess/API/Cocoa/_WKProcessPoolConfiguration.h
     UIProcess/API/Cocoa/_WKPublicKeyCredentialCreationOptions.h
@@ -1772,28 +1848,22 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     UIProcess/API/Cocoa/_WKWebsiteDataStoreConfiguration.h
     UIProcess/API/Cocoa/_WKWebsiteDataStoreDelegate.h
 
-    UIProcess/Cocoa/WKContactPicker.h
-    UIProcess/Cocoa/WKShareSheet.h
     UIProcess/Cocoa/_WKCaptionStyleMenuController.h
 
     UIProcess/Extensions/Cocoa/_WKWebExtensionDeclarativeNetRequestRule.h
     UIProcess/Extensions/Cocoa/_WKWebExtensionDeclarativeNetRequestTranslator.h
-
-    WebKitSwift/Preview/WKPreviewWindowController.h
 
     WebProcess/Extensions/Cocoa/_WKWebExtensionWebNavigationURLFilter.h
     WebProcess/Extensions/Cocoa/_WKWebExtensionWebRequestFilter.h
 
     WebProcess/InjectedBundle/API/Cocoa/WKDOMDocument.h
     WebProcess/InjectedBundle/API/Cocoa/WKDOMElement.h
-    WebProcess/InjectedBundle/API/Cocoa/WKDOMInternals.h
     WebProcess/InjectedBundle/API/Cocoa/WKDOMNode.h
     WebProcess/InjectedBundle/API/Cocoa/WKDOMNodePrivate.h
     WebProcess/InjectedBundle/API/Cocoa/WKDOMRange.h
     WebProcess/InjectedBundle/API/Cocoa/WKDOMRangePrivate.h
     WebProcess/InjectedBundle/API/Cocoa/WKDOMText.h
     WebProcess/InjectedBundle/API/Cocoa/WKDOMTextIterator.h
-    WebProcess/InjectedBundle/API/Cocoa/WKWebProcessBundleParameters.h
     WebProcess/InjectedBundle/API/Cocoa/WKWebProcessPlugIn.h
     WebProcess/InjectedBundle/API/Cocoa/WKWebProcessPlugInBrowserContextController.h
     WebProcess/InjectedBundle/API/Cocoa/WKWebProcessPlugInBrowserContextControllerPrivate.h
@@ -1825,14 +1895,9 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     Shared/API/c/WKActionMenuItemTypes.h
     Shared/API/c/WKActionMenuTypes.h
     Shared/API/c/WKImmediateActionTypes.h
-    Shared/API/c/WKRenderLayer.h
-    Shared/API/c/WKRenderObject.h
     Shared/API/c/WKUserContentURLPattern.h
 
     UIProcess/_WKWebViewPrintFormatter.h
-
-    UIProcess/API/C/WKContextMenuListener.h
-    UIProcess/API/C/WKKeyValueStorageManager.h
 
     UIProcess/API/C/cg/WKIconDatabaseCG.h
 
@@ -1850,13 +1915,8 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     WebProcess/InjectedBundle/API/c/mac/WKBundlePageBannerMac.h
 )
 
-# UIProcess/API/Cocoa/WebKitLegacy.h is deliberately absent. It is not in pbxproj;
-# Xcode stages WebKit.framework/Headers/WebKitLegacy.h via the migrate phase by
-# renaming WebKitLegacy/PrivateHeaders/WebKit.h. Listing it here would stage the
-# full Mac-style WebKitLegacy umbrella into WebKit.framework/PrivateHeaders/,
-# auto-discovering a `WebKit_Private.WebKitLegacy` submodule that conflicts
-# with the WebKitLegacy framework module's `WebFrame` definition.
-list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
+# Headers that Xcode builds leave out of WebKit.framework, which the header map still resolves.
+list(APPEND WebKit_PRIVATE_HEADERS
     GPUProcess/graphics/Model/Float3.h
     GPUProcess/graphics/Model/Float4x4.h
     GPUProcess/graphics/Model/MeshImpl.h
@@ -1865,16 +1925,26 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     GPUProcess/graphics/Model/RemoteMesh.h
     GPUProcess/graphics/Model/WebKitMesh.h
 
+    Platform/spi/ios/UIKitSPI.h
+
+    Shared/API/Cocoa/RemoteObjectInvocation.h
+    Shared/API/Cocoa/RemoteObjectRegistry.h
     Shared/API/Cocoa/WKBrowsingContextHandleInternal.h
     Shared/API/Cocoa/WKDataDetectorTypesInternal.h
+    Shared/API/Cocoa/WKRemoteObject.h
+    Shared/API/Cocoa/WKRemoteObjectCoder.h
+    Shared/API/Cocoa/WKSecurityOriginInternal.h
     Shared/API/Cocoa/_WKDragActionsInternal.h
     Shared/API/Cocoa/_WKFrameHandleInternal.h
-    Shared/API/Cocoa/_WKHitTestResultInternal.h
     Shared/API/Cocoa/_WKRemoteObjectInterfaceInternal.h
     Shared/API/Cocoa/_WKRemoteObjectRegistryInternal.h
     Shared/API/Cocoa/_WKRenderingProgressEventsInternal.h
     Shared/API/Cocoa/_WKSameDocumentNavigationTypeInternal.h
 
+    Shared/Cocoa/SecItemRequestData.h
+    Shared/Cocoa/SecItemResponseData.h
+
+    UIProcess/API/Cocoa/PageLoadStateObserver.h
     UIProcess/API/Cocoa/WKBackForwardListInternal.h
     UIProcess/API/Cocoa/WKBackForwardListItemInternal.h
     UIProcess/API/Cocoa/WKContentRuleListInternal.h
@@ -1892,6 +1962,7 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     UIProcess/API/Cocoa/WKHitTestResultInternal.h
     UIProcess/API/Cocoa/WKImmersiveEnvironmentInternal.h
     UIProcess/API/Cocoa/WKJSHandleInternal.h
+    UIProcess/API/Cocoa/WKNSURLAuthenticationChallenge.h
     UIProcess/API/Cocoa/WKNavigationActionInternal.h
     UIProcess/API/Cocoa/WKNavigationDataInternal.h
     UIProcess/API/Cocoa/WKNavigationInternal.h
@@ -1903,7 +1974,6 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     UIProcess/API/Cocoa/WKProcessPoolInternal.h
     UIProcess/API/Cocoa/WKScriptMessageInternal.h
     UIProcess/API/Cocoa/WKScrollGeometry.h
-    UIProcess/API/Cocoa/WKSecurityOriginInternal.h
     UIProcess/API/Cocoa/WKUIDelegateInternal.h
     UIProcess/API/Cocoa/WKURLSchemeTaskInternal.h
     UIProcess/API/Cocoa/WKUserContentControllerInternal.h
@@ -1944,6 +2014,7 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     UIProcess/API/Cocoa/_WKFeatureInternal.h
     UIProcess/API/Cocoa/_WKFrameTreeNodeInternal.h
     UIProcess/API/Cocoa/_WKGeolocationPositionInternal.h
+    UIProcess/API/Cocoa/_WKHitTestResultInternal.h
     UIProcess/API/Cocoa/_WKInspectorConfigurationInternal.h
     UIProcess/API/Cocoa/_WKInspectorDebuggableInfoInternal.h
     UIProcess/API/Cocoa/_WKInspectorExtensionInternal.h
@@ -1989,6 +2060,9 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
 
     UIProcess/API/ios/WKWebViewIOS.h
 
+    UIProcess/Cocoa/WKContactPicker.h
+    UIProcess/Cocoa/WKShareSheet.h
+
     UIProcess/DigitalCredentials/WKDigitalCredentialsPicker.h
 
     UIProcess/ios/fullscreen/WKFullScreenViewController.h
@@ -2005,6 +2079,11 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     WebKitSwift/IdentityDocumentServices/WKIdentityDocumentPresentmentRequest.h
     WebKitSwift/IdentityDocumentServices/WKIdentityDocumentPresentmentResponse.h
     WebKitSwift/IdentityDocumentServices/WKIdentityDocumentRawRequestValidator.h
+
+    WebKitSwift/Preview/WKPreviewWindowController.h
+
+    WebProcess/InjectedBundle/API/Cocoa/WKDOMInternals.h
+    WebProcess/InjectedBundle/API/Cocoa/WKWebProcessBundleParameters.h
 )
 
 list(APPEND WebKit_PUBLIC_FRAMEWORK_HEADERS
@@ -2142,9 +2221,8 @@ function(WEBKIT_EMBED_EXTENSION _host_target _ext_name _host_bundle_id)
             "$<TARGET_FILE_DIR:${_host_target}>/Extensions/${_ext_name}.appex")
 
     # The host embeds the extension in POST_BUILD, before signing, so a change
-    # to the extension has to re-sign the host. Call this before the host's
-    # WEBKIT_EXECUTABLE.
-    set(${_host_target}_CODE_SIGN_INPUTS ${${_host_target}_CODE_SIGN_INPUTS} $<TARGET_FILE:${_ext_name}> PARENT_SCOPE)
+    # to the extension has to re-sign the host.
+    WEBKIT_ADD_CODE_SIGN_INPUTS(${_host_target} $<TARGET_FILE:${_ext_name}>)
 endfunction()
 
 function(WEBKIT_DEFINE_IOS_RESOURCES)
@@ -2152,6 +2230,9 @@ function(WEBKIT_DEFINE_IOS_RESOURCES)
     # the codesign below; a separate add_custom_command(POST_BUILD ...)
     # registered afterward modifies the framework after the seal and breaks
     # code-sign verification at sim runtime. Inject inline.
+    set(_xpc_service_symlinks
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+            ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/XPCServices)
     if (NOT USE_EXTENSIONKIT)
         set(_xpc_service_bundles
             com.apple.WebKit.Networking
@@ -2162,9 +2243,6 @@ function(WEBKIT_DEFINE_IOS_RESOURCES)
         if (ENABLE_GPU_PROCESS)
             list(APPEND _xpc_service_bundles com.apple.WebKit.GPU)
         endif ()
-        set(_xpc_service_symlinks
-            COMMAND ${CMAKE_COMMAND} -E make_directory
-                ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/XPCServices)
         foreach (_bundle_id IN LISTS _xpc_service_bundles)
             list(APPEND _xpc_service_symlinks
                 COMMAND ${CMAKE_COMMAND} -E create_symlink ../../${_bundle_id}.xpc
@@ -2173,28 +2251,20 @@ function(WEBKIT_DEFINE_IOS_RESOURCES)
     endif ()
 
     WEBKIT_COMPILE_TEXT_EXTRACTION_FILTER_MODEL(${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework ${WEBKIT_SDK_MODULE_OS})
+    WEBKIT_EXTRACT_APP_INTENTS_METADATA(${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework)
+
+    WEBKIT_COPY_FILES(WebKit_CopyBundleResources
+        DESTINATION ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework
+        FILES
+            ${WEBKIT_DIR}/Resources/ResourceLoadStatistics/corePrediction_model
+            ${WEBKIT_DIR}/WebKitSwift/RealityKit/studio_lighting_objectmode_v3.reibl
+            ${WEBKIT_DIR}/WebKitSwift/RealityKit/studio_lighting_objectmode_v3_diffmap.ktx
+            ${WEBKIT_DIR}/WebKitSwift/RealityKit/studio_lighting_objectmode_v3_specmap.ktx
+            ${_wk_assets_staging}/Assets.car
+        FLATTENED NO_SYMLINK STAMP)
+    add_dependencies(WebKit WebKit_CopyBundleResources)
 
     add_custom_command(TARGET WebKit POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory
-            ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/en.lproj
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${WEBKIT_DIR}/en.lproj/InfoPlist.strings
-            ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/en.lproj/InfoPlist.strings
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${WEBKIT_DIR}/Resources/ResourceLoadStatistics/corePrediction_model
-            ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/corePrediction_model
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${WEBKIT_DIR}/WebKitSwift/RealityKit/studio_lighting_objectmode_v3.reibl
-            ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/studio_lighting_objectmode_v3.reibl
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${WEBKIT_DIR}/WebKitSwift/RealityKit/studio_lighting_objectmode_v3_diffmap.ktx
-            ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/studio_lighting_objectmode_v3_diffmap.ktx
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${WEBKIT_DIR}/WebKitSwift/RealityKit/studio_lighting_objectmode_v3_specmap.ktx
-            ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/studio_lighting_objectmode_v3_specmap.ktx
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${_wk_assets_staging}/Assets.car
-            ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/Assets.car
         COMMAND ${CMAKE_COMMAND} -E rm -rf
             ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/Resources
         COMMAND ${CMAKE_COMMAND} -E rm -rf
@@ -2209,7 +2279,7 @@ function(WEBKIT_DEFINE_IOS_RESOURCES)
     # runtime.
 
     set(_sb_profiles_dir "${WEBKIT_DIR}/Resources/SandboxProfiles/ios")
-    set(_sb_output_dir "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework")
+    set(_sb_output_dir "${WebKit_DERIVED_SOURCES_DIR}")
 
     set(_sb_include_flags
         -I ${WEBKIT_DIR}
@@ -2264,6 +2334,7 @@ function(WEBKIT_DEFINE_PROCESS_EXTENSIONS)
         WEBKIT_EXECUTABLE_DECLARE(${_name})
         set(${_name}_SOURCES ${_swift_source})
         add_dependencies(${_name} WebKit)
+        WEBKIT_ADD_CODE_SIGN_INPUTS(${_name} ${_appex_dir}/Info.plist)
 
         set_target_properties(${_name} PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY "${_appex_dir}"
@@ -2311,6 +2382,12 @@ function(WEBKIT_DEFINE_PROCESS_EXTENSIONS)
         WEBKIT_EMBED_ENTITLEMENTS(${_name} ${_entitlements})
 
         WEBKIT_EXECUTABLE(${_name})
+
+        if (NOT TARGET SwiftPrewarmIOSExtensions)
+            WEBKIT_ADD_SWIFT_PREWARM(${_name} SwiftPrewarmIOSExtensions.swift EDGES 12)
+        else ()
+            add_dependencies(${_name} SwiftPrewarmIOSExtensions)
+        endif ()
     endfunction()
 
     WEBKIT_RESOLVE_ENTITLEMENTS(_webcontent_ext_ents "WebContentProcessExtension.entitlements")
@@ -2419,7 +2496,7 @@ target_compile_options(WebKit PRIVATE
         "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-emit-private-module-interface-path ${CMAKE_BINARY_DIR}/Source/WebKit/WebKit.private.swiftinterface>"
 )
 
-webkit_target_add_swift_options(WebKit "@${_swift_tba_resp}")
+webkit_target_add_swift_availability_macros(WebKit)
 
 add_custom_command(
     OUTPUT ${_log_messages_generated}
@@ -2508,6 +2585,7 @@ if (WebKit_WEBKITADDITIONS_HEADERS)
         DEPENDS ${WebKit_WEBKITADDITIONS_HEADERS})
     list(APPEND WebKit_DEPENDENCIES WebKit_ReplaceWebKitAdditionsIncludes)
     list(APPEND WebKit_INTERFACE_DEPENDENCIES WebKit_ReplaceWebKitAdditionsIncludes)
+    WEBKIT_ADD_CODE_SIGN_INPUTS(WebKit ${WebKit_WEBKITADDITIONS_HEADERS})
 
     if (USE_HEADER_MAPS)
         # WebKit's own sources are the exception: they have to keep seeing the
@@ -2522,7 +2600,7 @@ if (WebKit_WEBKITADDITIONS_HEADERS)
         # directory's include directories, and `include_directories(BEFORE)`
         # prepends, so the last caller wins. Defer the call to the end of the
         # directory so this override is searched ahead of WebKit-framework-headers.
-        WEBKIT_WRITE_HEADER_MAP(WebKit
+        WEBKIT_ADD_HEADER_MAP(WebKit
             DESTINATION ${CMAKE_CURRENT_BINARY_DIR}/WebKit-webkitadditions-source-headers.hmap
             FILES ${_webkitadditions_source_headers}
             QUOTED BRACKETED
@@ -2553,44 +2631,6 @@ else ()
     target_link_options(WebKit PRIVATE "LINKER:-framework,CorePrediction")
 endif ()
 add_dependencies(WebKit WebInspectorUIFramework)
-
-# The Automation protocol description and its injected-script atoms ship in
-# WebKit.framework/PrivateHeaders, where clients reach them through
-# WEBKIT2_PRIVATE_HEADERS_DIR. Safari's WebDriver framework reads both when
-# generating WDProtocol.h and the WD*ScriptSource.h sources.
-WEBKIT_SYMLINK_FILES(WebKit_CopyAutomationProtocol
-    DESTINATION ${WebKit_PRIVATE_HEADERS_DIR}
-    FILES ${WEBKIT_DIR}/UIProcess/Automation/Automation.json
-    FLATTENED
-)
-# Like Xcode's "Generate WebDriver Atoms" rule, inline the utils.js helpers each
-# atom calls; a plain copy leaves them referencing an undefined `utils`.
-set(WebKit_AUTOMATION_ATOMS_DIR ${WebKit_PRIVATE_HEADERS_DIR}/atoms)
-file(MAKE_DIRECTORY ${WebKit_AUTOMATION_ATOMS_DIR})
-set(WebKit_AUTOMATION_ATOMS)
-foreach (_atom
-    ElementAttribute.js
-    ElementDisplayed.js
-    EnterFullscreen.js
-    FindNodes.js
-    FormElementClear.js
-    FormSubmit.js
-)
-    # Remove first: earlier builds left a symlink here into the source tree,
-    # which the script would otherwise write through.
-    add_custom_command(OUTPUT ${WebKit_AUTOMATION_ATOMS_DIR}/${_atom}
-        COMMAND ${CMAKE_COMMAND} -E rm -f ${WebKit_AUTOMATION_ATOMS_DIR}/${_atom}
-        COMMAND ${PYTHON_EXECUTABLE} ${WEBKIT_DIR}/Scripts/generate-automation-atom.py
-            ${WEBKIT_DIR}/UIProcess/Automation/atoms/${_atom} ${WebKit_AUTOMATION_ATOMS_DIR}/${_atom}
-        MAIN_DEPENDENCY ${WEBKIT_DIR}/UIProcess/Automation/atoms/${_atom}
-        DEPENDS
-            ${WEBKIT_DIR}/Scripts/generate-automation-atom.py
-            ${WEBKIT_DIR}/UIProcess/Automation/atoms/utils.js
-        VERBATIM)
-    list(APPEND WebKit_AUTOMATION_ATOMS ${WebKit_AUTOMATION_ATOMS_DIR}/${_atom})
-endforeach ()
-add_custom_target(WebKit_GenerateAutomationAtoms DEPENDS ${WebKit_AUTOMATION_ATOMS})
-list(APPEND WebKit_DEPENDENCIES WebKit_CopyAutomationProtocol WebKit_GenerateAutomationAtoms)
 
 # XPC Services
 
@@ -2644,15 +2684,17 @@ function(WEBKIT_DEFINE_MACOS_RESOURCES)
 
     add_custom_target(WebKitSandboxProfiles ALL DEPENDS ${WebKit_SB_FILES})
     add_dependencies(WebKit WebKitSandboxProfiles)
+    WEBKIT_ADD_CODE_SIGN_INPUTS(WebKit ${WebKit_SB_FILES})
 
-    # FIXME: Compile the nib again when WebContentProcess.xib changes, and make it a LINK_DEPENDS of WebProcess, so that
-    # the .xpc is signed again then.
-    add_custom_command(OUTPUT ${WebKit_XPC_SERVICE_DIR}/com.apple.WebKit.WebContent.xpc/Contents/Resources/WebContentProcess.nib COMMAND
-        ibtool --compile ${WebKit_XPC_SERVICE_DIR}/com.apple.WebKit.WebContent.xpc/Contents/Resources/WebContentProcess.nib ${WEBKIT_DIR}/Resources/WebContentProcess.xib
+    set(_webcontent_nib ${WebKit_XPC_SERVICE_DIR}/com.apple.WebKit.WebContent.xpc/Contents/Resources/WebContentProcess.nib)
+    add_custom_command(OUTPUT ${_webcontent_nib} COMMAND
+        ibtool --compile ${_webcontent_nib} ${WEBKIT_DIR}/Resources/WebContentProcess.xib
+        DEPENDS ${WEBKIT_DIR}/Resources/WebContentProcess.xib
         VERBATIM)
-    add_custom_target(WebContentProcessNib ALL DEPENDS ${WebKit_XPC_SERVICE_DIR}/com.apple.WebKit.WebContent.xpc/Contents/Resources/WebContentProcess.nib)
+    add_custom_target(WebContentProcessNib ALL DEPENDS ${_webcontent_nib})
     # Must be in place before WebProcess links and seals the .xpc.
     add_dependencies(WebProcess WebContentProcessNib)
+    WEBKIT_ADD_CODE_SIGN_INPUTS(WebProcess ${_webcontent_nib})
 
     set(_wk_xcassets
         ${WEBKIT_DIR}/Resources/SafeBrowsing.xcassets
@@ -2678,25 +2720,17 @@ function(WEBKIT_DEFINE_MACOS_RESOURCES)
         VERBATIM)
     add_custom_target(WebKit_Assets DEPENDS ${WebKit_RESOURCES_DIR}/Assets.car)
     add_dependencies(WebKit WebKit_Assets)
+    WEBKIT_ADD_CODE_SIGN_INPUTS(WebKit ${WebKit_RESOURCES_DIR}/Assets.car)
 
     WEBKIT_COMPILE_TEXT_EXTRACTION_FILTER_MODEL(${WebKit_RESOURCES_DIR} macos)
 
-    add_custom_command(OUTPUT ${WebKit_RESOURCES_DIR}/corePrediction_model COMMAND
-        ${CMAKE_COMMAND} -E copy_if_different ${WEBKIT_DIR}/Resources/ResourceLoadStatistics/corePrediction_model ${WebKit_RESOURCES_DIR}/corePrediction_model
-        DEPENDS ${WEBKIT_DIR}/Resources/ResourceLoadStatistics/corePrediction_model
-        VERBATIM)
-    add_custom_target(WebKitCorePredictionModel ALL DEPENDS ${WebKit_RESOURCES_DIR}/corePrediction_model)
+    WEBKIT_COPY_FILES(WebKitCorePredictionModel
+        DESTINATION ${WebKit_RESOURCES_DIR}
+        FILES ${WEBKIT_DIR}/Resources/ResourceLoadStatistics/corePrediction_model
+        FLATTENED NO_SYMLINK)
     add_dependencies(WebKit WebKitCorePredictionModel)
 
-    WEBKIT_COPY_FILES(WebKit_CopyLocalizedResources
-        DESTINATION ${WebKit_RESOURCES_DIR}/en.lproj
-        FILES ${WEBKIT_DIR}/en.lproj/InfoPlist.strings
-        FLATTENED NO_SYMLINK)
-    add_dependencies(WebKit WebKit_CopyLocalizedResources)
-
-    file(MAKE_DIRECTORY ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/Versions/A/Frameworks)
-    file(CREATE_LINK Versions/Current/Frameworks
-        ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/Frameworks SYMBOLIC)
+    WEBKIT_CREATE_FRAMEWORKS_DIRECTORY(WebKit)
 endfunction()
 
 target_link_options(WebKit PRIVATE
@@ -2707,10 +2741,124 @@ target_link_options(WebKit PRIVATE
 
 endif ()
 
+# The Automation protocol description and its injected-script atoms ship in
+# WebKit.framework/PrivateHeaders, where clients reach them through
+# WEBKIT2_PRIVATE_HEADERS_DIR. Safari's WebDriver framework reads both when
+# generating WDProtocol.h and the WD*ScriptSource.h sources.
+WEBKIT_SYMLINK_FILES(WebKit_CopyAutomationProtocol
+    DESTINATION ${WebKit_PRIVATE_HEADERS_DIR}
+    FILES ${WEBKIT_DIR}/UIProcess/Automation/Automation.json
+    FLATTENED
+)
+# Like Xcode's "Generate WebDriver Atoms" rule, inline the utils.js helpers each
+# atom calls; a plain copy leaves them referencing an undefined `utils`.
+set(WebKit_AUTOMATION_ATOMS_DIR ${WebKit_PRIVATE_HEADERS_DIR}/atoms)
+file(MAKE_DIRECTORY ${WebKit_AUTOMATION_ATOMS_DIR})
+set(WebKit_AUTOMATION_ATOMS)
+foreach (_atom
+    ElementAttribute.js
+    ElementDisplayed.js
+    EnterFullscreen.js
+    FindNodes.js
+    FormElementClear.js
+    FormSubmit.js
+)
+    # Remove first: earlier builds left a symlink here into the source tree,
+    # which the script would otherwise write through.
+    add_custom_command(OUTPUT ${WebKit_AUTOMATION_ATOMS_DIR}/${_atom}
+        COMMAND ${CMAKE_COMMAND} -E rm -f ${WebKit_AUTOMATION_ATOMS_DIR}/${_atom}
+        COMMAND ${PYTHON_EXECUTABLE} ${WEBKIT_DIR}/Scripts/generate-automation-atom.py
+            ${WEBKIT_DIR}/UIProcess/Automation/atoms/${_atom} ${WebKit_AUTOMATION_ATOMS_DIR}/${_atom}
+        MAIN_DEPENDENCY ${WEBKIT_DIR}/UIProcess/Automation/atoms/${_atom}
+        DEPENDS
+            ${WEBKIT_DIR}/Scripts/generate-automation-atom.py
+            ${WEBKIT_DIR}/UIProcess/Automation/atoms/utils.js
+        VERBATIM)
+    list(APPEND WebKit_AUTOMATION_ATOMS ${WebKit_AUTOMATION_ATOMS_DIR}/${_atom})
+endforeach ()
+add_custom_target(WebKit_GenerateAutomationAtoms DEPENDS ${WebKit_AUTOMATION_ATOMS})
+list(APPEND WebKit_DEPENDENCIES WebKit_CopyAutomationProtocol WebKit_GenerateAutomationAtoms)
+WEBKIT_ADD_CODE_SIGN_INPUTS(WebKit ${WebKit_AUTOMATION_ATOMS})
+
+set(_webcontent_resources_dir ${WebKit_PRIVATE_HEADERS_DIR}/CustomWebContentResources)
+set(_webcontent_resources
+    ${_webcontent_resources_dir}/Info-WebContent.plist
+    ${_webcontent_resources_dir}/WebContent.entitlements
+    ${_webcontent_resources_dir}/WebContentProcess.xib)
+set(_webcontent_service_dir ${WEBKIT_DIR}/WebProcess/EntryPoint/Cocoa/XPCService/WebContentService)
+if (WEBKIT_SDK_IS_MACOS)
+    set(_webcontent_source_info_plist ${_webcontent_service_dir}/Info-OSX.plist)
+    set(_webcontent_info_plist_path WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/Info.plist)
+    set(_webcontent_info_plist ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/${_webcontent_info_plist_path})
+else ()
+    set(_webcontent_source_info_plist ${_webcontent_service_dir}/Info-iOS.plist)
+    set(_webcontent_info_plist_path "")
+    set(_webcontent_info_plist "")
+endif ()
+if (USE_EXTENSIONKIT)
+    set(_webcontent_entitlements ${CMAKE_CURRENT_BINARY_DIR}/WebContentResources.entitlements)
+else ()
+    set(_webcontent_entitlements ${CMAKE_CURRENT_BINARY_DIR}/WebProcess.entitlements)
+endif ()
+add_custom_command(OUTPUT ${_webcontent_resources}
+    COMMAND ${CMAKE_COMMAND} -E env
+        BUILT_PRODUCTS_DIR=${CMAKE_LIBRARY_OUTPUT_DIRECTORY}
+        INFOPLIST_PATH=${_webcontent_info_plist_path}
+        SRCROOT=${WEBKIT_DIR}
+        WK_FRAMEWORK_VERSION_PREFIX=${WEBKIT_FRAMEWORK_VERSION_PATH}
+        WK_PLATFORM_NAME=${WK_PLATFORM_NAME}
+        WK_PROCESSED_XCENT_FILE=${_webcontent_entitlements}
+        WK_SOURCE_INFOPLIST_FILE=${_webcontent_source_info_plist}
+        /bin/sh ${WEBKIT_DIR}/Scripts/copy-webcontent-resources-to-private-headers.sh
+    DEPENDS
+        ${WEBKIT_DIR}/Scripts/copy-webcontent-resources-to-private-headers.sh
+        ${WEBKIT_DIR}/Resources/WebContentProcess.xib
+        ${_webcontent_entitlements}
+        ${_webcontent_info_plist}
+        ${_webcontent_source_info_plist}
+    VERBATIM)
+add_custom_target(WebKit_CopyCustomWebContentResources DEPENDS ${_webcontent_resources})
+if (USE_EXTENSIONKIT)
+    WEBKIT_GENERATE_ENTITLEMENTS(WebKit_CopyCustomWebContentResources
+        USING Scripts/process-entitlements.sh
+        DEPENDS ${WebKit_ENTITLEMENTS_DEPENDS}
+        BUNDLE_IDENTIFIER com.apple.WebKit.WebContent
+        OUTPUT ${_webcontent_entitlements})
+endif ()
+WEBKIT_ADD_CODE_SIGN_INPUTS(WebKit ${_webcontent_resources})
+
+# Copy with STAMP on iOS, since iOS revisions before Bug 333346 write this file outside ninja.
+if (NOT WEBKIT_SDK_IS_MACOS)
+    set(_wk_localized_copy_stamp STAMP)
+endif ()
+WEBKIT_COPY_FILES(WebKit_CopyLocalizedResources
+    DESTINATION "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/${WEBKIT_FRAMEWORK_RESOURCES_PATH}en.lproj"
+    FILES ${WEBKIT_DIR}/en.lproj/InfoPlist.strings
+    FLATTENED NO_SYMLINK ${_wk_localized_copy_stamp})
+add_dependencies(WebKit WebKit_CopyLocalizedResources)
+unset(_wk_localized_copy_stamp)
+
+WEBKIT_COPY_FILES(WebKit_CopyMessageGenerationScripts
+    DESTINATION ${WebKit_PRIVATE_HEADERS_DIR}/Scripts/webkit
+    FILES
+        ${WEBKIT_DIR}/Scripts/webkit/__init__.py
+        ${WEBKIT_DIR}/Scripts/webkit/messages.py
+        ${WEBKIT_DIR}/Scripts/webkit/model.py
+        ${WEBKIT_DIR}/Scripts/webkit/opaque_ipc_types.py
+        ${WEBKIT_DIR}/Scripts/webkit/opaque_ipc_types.tracking.in
+        ${WEBKIT_DIR}/Scripts/webkit/parser.py
+        ${WEBKIT_DIR}/Scripts/webkit/swift_types.py
+        ${WEBKIT_DIR}/Scripts/webkit/untrusted_origins.py
+    FLATTENED)
+add_dependencies(WebKit WebKit_CopyMessageGenerationScripts)
+
 # WebKit.framework/Modules: the module maps, the Swift module and the SwiftUI
 # cross-import declaration.
 set(_webkit_framework_dir "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework")
 set(_webkit_modules_dir "${_webkit_framework_dir}/${WEBKIT_FRAMEWORK_VERSION_PATH}Modules")
+set(_webkit_module_maps
+    "${_webkit_modules_dir}/module.modulemap"
+    "${_webkit_modules_dir}/module.private.modulemap")
 file(MAKE_DIRECTORY "${_webkit_framework_dir}")
 if (WEBKIT_FRAMEWORK_VERSION_PATH)
     file(CREATE_LINK "Versions/Current/Modules" "${_webkit_framework_dir}/Modules" SYMBOLIC)
@@ -2736,18 +2884,18 @@ set(_private_modulemap_intermediates_dir "${CMAKE_BINARY_DIR}/WebKit/Modules")
 set(_private_modulemap_preprocessed "${_private_modulemap_intermediates_dir}/module.private.modulemap.preprocessed")
 set(_private_modulemap_addendum "${_private_modulemap_intermediates_dir}/module.private.addendum.modulemap")
 if (WEBKIT_SDK_IS_IOS_FAMILY)
-    file(WRITE "${_private_modulemap_addendum}"
+    file(CONFIGURE OUTPUT "${_private_modulemap_addendum}" @ONLY CONTENT
 "  explicit module WKWebViewPrivate {
     header \"WKWebViewPrivate.h\"
     export *
   }
 ")
 else ()
-    file(WRITE "${_private_modulemap_addendum}" "")
+    file(CONFIGURE OUTPUT "${_private_modulemap_addendum}" CONTENT "")
 endif ()
 
 set(_private_modulemap_inject_script "${_private_modulemap_intermediates_dir}/inject-addendum.cmake")
-file(WRITE "${_private_modulemap_inject_script}"
+file(CONFIGURE OUTPUT "${_private_modulemap_inject_script}" @ONLY CONTENT
 "file(READ \"\${INPUT}\" _content)
 file(READ \"\${ADDENDUM}\" _addendum)
 # Strip trailing whitespace, then replace the final `}` (closing
@@ -2781,12 +2929,10 @@ add_custom_command(
     COMMENT "Preprocessing ${_modulemap_platform}_Private.modulemap"
     VERBATIM
 )
-add_custom_target(WebKit_CopyModules DEPENDS
-    "${_webkit_modules_dir}/module.modulemap"
-    "${_webkit_modules_dir}/module.private.modulemap"
-)
+add_custom_target(WebKit_CopyModules DEPENDS ${_webkit_module_maps})
 # WebKit's own Swift compile loads the private module map from the framework.
 list(APPEND WebKit_DEPENDENCIES WebKit_CopyModules)
+WEBKIT_ADD_CODE_SIGN_INPUTS(WebKit ${_webkit_module_maps})
 
 # Stage WebKit's Swift module via a tracked add_custom_command so ninja replays
 # the copies whenever the staged files go missing. POST_BUILD on the dylib link
@@ -2817,7 +2963,7 @@ add_custom_command(
 # The staging command depends on WebKit's Swift module, so this target must not
 # be added to WebKit_DEPENDENCIES; ALL is what gets it built.
 add_custom_target(WebKit_StageSwiftModule ALL DEPENDS ${_webkit_staged_swiftmodule_artifacts})
-list(APPEND WebKit_CODE_SIGN_INPUTS ${_webkit_staged_swiftmodule_artifacts})
+WEBKIT_ADD_CODE_SIGN_INPUTS(WebKit ${_webkit_staged_swiftmodule_artifacts})
 
 add_custom_command(
     OUTPUT "${_webkit_modules_dir}/WebKit.swiftcrossimport/SwiftUI.swiftoverlay"
@@ -2830,5 +2976,6 @@ add_custom_command(
 add_custom_target(WebKit_SwiftCrossImport ALL DEPENDS
     "${_webkit_modules_dir}/WebKit.swiftcrossimport/SwiftUI.swiftoverlay")
 add_dependencies(WebKit WebKit_SwiftCrossImport)
+WEBKIT_ADD_CODE_SIGN_INPUTS(WebKit "${_webkit_modules_dir}/WebKit.swiftcrossimport/SwiftUI.swiftoverlay")
 
 add_subdirectory(${WEBKIT_DIR}/_WebKit_SwiftUI)

@@ -572,8 +572,8 @@ angle::Result InitializeTextureContents(const gl::Context *context,
             ANGLE_UNSAFE_TODO(memset(srcRow.data(), fillValue, srcRowPitch));
 
             CopyImageCHROMIUM(srcRow.data(), srcRowPitch, srcFormat.pixelBytes, 0,
-                              srcFormat.pixelReadFunction, conversionRow.data(), dstRowPitch,
-                              dstFormat.pixelBytes, 0, dstFormat.pixelWriteFunction,
+                              srcFormat.pixelReadFunction(), conversionRow.data(), dstRowPitch,
+                              dstFormat.pixelBytes, 0, dstFormat.pixelWriteFunction(),
                               intendedInternalFormat.format, dstFormat.componentType, size.width, 1,
                               1, false, false, false);
         }
@@ -1355,6 +1355,13 @@ bool IsFormatEmulated(const mtl::Format &mtlFormat)
     bool isFormatEmulated;
     (void)GetEmulatedColorWriteMask(mtlFormat, &isFormatEmulated);
     return isFormatEmulated;
+}
+
+bool HasEmulatedAlpha(const mtl::Format &mtlFormat)
+{
+    return !mtlFormat.intendedAngleFormat().isBlock &&
+           mtlFormat.intendedAngleFormat().alphaBits == 0 &&
+           mtlFormat.actualAngleFormat().alphaBits > 0;
 }
 
 size_t EstimateTextureSizeInBytes(const mtl::Format &mtlFormat,

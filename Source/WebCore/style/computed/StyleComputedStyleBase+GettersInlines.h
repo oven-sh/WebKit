@@ -98,21 +98,6 @@ inline bool ComputedStyleBase::NonInheritedFlags::hasAnyPublicPseudoStyles() con
 
 // MARK: - Non-property getters
 
-inline bool ComputedStyleBase::usesViewportUnits() const
-{
-    return m_nonInheritedFlags.usesViewportUnits;
-}
-
-inline bool ComputedStyleBase::isContainerDependent() const
-{
-    return m_nonInheritedFlags.isContainerDependent;
-}
-
-inline bool ComputedStyleBase::useTreeCountingFunctions() const
-{
-    return m_nonInheritedFlags.useTreeCountingFunctions;
-}
-
 inline const Color& ComputedStyleBase::colorForHighlight() const
 {
     return m_inheritedRareData->colorForHighlight;
@@ -128,29 +113,9 @@ inline bool ComputedStyleBase::isLink() const
     return m_nonInheritedFlags.isLink;
 }
 
-inline bool ComputedStyleBase::firstChildState() const
-{
-    return m_nonInheritedFlags.firstChildState;
-}
-
-inline bool ComputedStyleBase::lastChildState() const
-{
-    return m_nonInheritedFlags.lastChildState;
-}
-
-inline bool ComputedStyleBase::hasExplicitlyInheritedProperties() const
-{
-    return m_nonInheritedFlags.hasExplicitlyInheritedProperties;
-}
-
 inline bool ComputedStyleBase::hasAuthorHighlightColors() const
 {
     return m_nonInheritedFlags.hasAuthorHighlightColors;
-}
-
-inline bool ComputedStyleBase::disallowsFastPathInheritance() const
-{
-    return m_nonInheritedFlags.disallowsFastPathInheritance;
 }
 
 inline bool ComputedStyleBase::effectiveInert() const
@@ -167,6 +132,18 @@ inline bool ComputedStyleBase::effectiveWrapInsideAvoid() const
 {
     return m_inheritedRareData->effectiveWrapInsideAvoid;
 }
+
+#if ENABLE(SPATIAL_PORTAL)
+inline bool ComputedStyleBase::isInSpatialPortalScope() const
+{
+    return m_inheritedRareData->isInSpatialPortalScope;
+}
+
+inline bool ComputedStyleBase::hasSpatialPortalAncestor() const
+{
+    return m_inheritedRareData->hasSpatialPortalAncestor;
+}
+#endif
 
 inline bool ComputedStyleBase::insideDefaultButton() const
 {
@@ -188,14 +165,12 @@ inline bool ComputedStyleBase::isInSubtreeWithBlendMode() const
     return m_inheritedRareData->isInSubtreeWithBlendMode;
 }
 
-#if ENABLE(SMART_IMAGE_RESIZER)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 inline bool ComputedStyleBase::isAffectedBySmartImageResizer() const
 {
     return m_inheritedRareData->isAffectedBySmartImageResizer;
 }
-#endif
 
-#if ENABLE(ADAPTIVE_DARK_MODE)
 inline AppleColorFilterOverride ComputedStyleBase::appleColorFilterOverride() const
 {
     return static_cast<AppleColorFilterOverride>(m_inheritedRareData->appleColorFilterOverride);
@@ -217,15 +192,17 @@ inline bool ComputedStyleBase::isHiddenByVisibilityAdjustment() const
     return m_inheritedRareData->isHiddenByVisibilityAdjustment;
 }
 
-inline bool ComputedStyleBase::hasDisplayAffectedByAnimations() const
-{
-    return m_nonInheritedData->miscData->hasDisplayAffectedByAnimations;
-}
-
 inline bool ComputedStyleBase::transformStyleForcedToFlat() const
 {
     return static_cast<bool>(m_nonInheritedData->rareData->transformStyleForcedToFlat);
 }
+
+#if ENABLE(SPATIAL_SCENE_SELECTION)
+inline bool ComputedStyleBase::prefersSpatialSceneLayer() const
+{
+    return static_cast<bool>(m_nonInheritedData->rareData->prefersSpatialSceneLayer);
+}
+#endif
 
 inline bool ComputedStyleBase::usesAnchorFunctions() const
 {
@@ -255,11 +232,6 @@ inline bool ComputedStyleBase::nativeAppearanceDisabled() const
 inline OptionSet<EventListenerRegionType> ComputedStyleBase::eventListenerRegionTypes() const
 {
     return m_inheritedRareData->eventListenerRegionTypes;
-}
-
-inline bool ComputedStyleBase::hasAttrContent() const
-{
-    return m_nonInheritedData->miscData->hasAttrContent;
 }
 
 inline std::optional<size_t> ComputedStyleBase::usedPositionOptionIndex() const

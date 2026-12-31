@@ -92,6 +92,12 @@ struct FeaturesGL : FeatureSetBase
         &members,
     };
 
+    FeatureInfo packLastRowSeparatelyWhenFillingPackBuffer = {
+        "packLastRowSeparatelyWhenFillingPackBuffer",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
     FeatureInfo initializeCurrentVertexAttributes = {
         "initializeCurrentVertexAttributes",
         FeatureCategory::OpenGLWorkarounds,
@@ -148,12 +154,6 @@ struct FeaturesGL : FeatureSetBase
 
     FeatureInfo emulateMaxVertexAttribStride = {
         "emulateMaxVertexAttribStride",
-        FeatureCategory::OpenGLWorkarounds,
-        &members,
-    };
-
-    FeatureInfo dontInitializeUninitializedLocals = {
-        "dontInitializeUninitializedLocals",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };
@@ -232,6 +232,12 @@ struct FeaturesGL : FeatureSetBase
 
     FeatureInfo disableMSAASampleCount1 = {
         "disableMSAASampleCount1",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo useTexImageMultisampleForTesting = {
+        "useTexImageMultisampleForTesting",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };
@@ -364,6 +370,12 @@ struct FeaturesGL : FeatureSetBase
 
     FeatureInfo disableDrawBuffersIndexed = {
         "disableDrawBuffersIndexed",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo disableShaderMultisampleInterpolation = {
+        "disableShaderMultisampleInterpolation",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };
@@ -764,6 +776,12 @@ struct FeaturesGL : FeatureSetBase
         &members,
     };
 
+    FeatureInfo limitVertexAttributesAtCompileTime = {
+        "limitVertexAttributesAtCompileTime",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
     FeatureInfo avoidComplexExpressionsInStructConstructor = {
         "avoidComplexExpressionsInStructConstructor",
         FeatureCategory::OpenGLWorkarounds,
@@ -800,8 +818,8 @@ struct FeaturesGL : FeatureSetBase
         &members,
     };
 
-    FeatureInfo doubleClearForRobustInit = {
-        "doubleClearForRobustInit",
+    FeatureInfo doubleClear = {
+        "doubleClear",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };
@@ -850,6 +868,90 @@ struct FeaturesGL : FeatureSetBase
 
     FeatureInfo flushBeforeDrawFramebufferChange = {
         "flushBeforeDrawFramebufferChange",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo ensurePreviousFramebufferNotDeleted = {
+        "ensurePreviousFramebufferNotDeleted",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo finishBeforeDeletingEGLImageRenderbuffer = {
+        "finishBeforeDeletingEGLImageRenderbuffer",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo emitWhileAsForWithLatch = {
+        "emitWhileAsForWithLatch",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo limitMaxVaryingVectorsTo15 = {
+        "limitMaxVaryingVectorsTo15",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo limitVertexOutputsAtLinkTime = {
+        "limitVertexOutputsAtLinkTime",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo flushBeforeUserFramebufferReadPixels = {
+        "flushBeforeUserFramebufferReadPixels",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo forceHighpPrecision = {
+        "forceHighpPrecision",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo transposeUniformMatricesOnCpu = {
+        "transposeUniformMatricesOnCpu",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo checkResetStatusAfterReadback = {
+        "checkResetStatusAfterReadback",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo loseContextOnReadPixelsForTesting = {
+        "loseContextOnReadPixelsForTesting",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo disableRobustBufferAccessBehavior = {
+        "disableRobustBufferAccessBehavior",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo clampTextureMaxLevelToConsistentMipChain = {
+        "clampTextureMaxLevelToConsistentMipChain",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo finishBeforeRenderingTo3DTextureAttachment = {
+        "finishBeforeRenderingTo3DTextureAttachment",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo flushBeforeFboAttachmentReallocation = {
+        "flushBeforeFboAttachmentReallocation",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };

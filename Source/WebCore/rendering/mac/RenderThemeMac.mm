@@ -44,7 +44,6 @@
 #import "HTMLMeterElement.h"
 #import "HTMLNames.h"
 #import "HTMLPlugInElement.h"
-#import "Icon.h"
 #import "Image.h"
 #import "ImageControlsButtonMac.h"
 #import "LocalCurrentGraphicsContext.h"
@@ -71,12 +70,10 @@
 #import "StringTruncator.h"
 #import "StyleComputedStyle+InitialInlines.h"
 #import "StylePadding.h"
-#import "UTIUtilities.h"
 #import "UserAgentParts.h"
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <CoreServices/CoreServices.h>
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <math.h>
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #import <pal/spi/mac/CoreUISPI.h>
@@ -228,7 +225,7 @@ RenderThemeMac::RenderThemeMac()
 bool RenderThemeMac::canCreateControlPartForRenderer(const RenderElement& renderer) const
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (renderer.settings().formControlRefreshEnabled())
+    if (renderer.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::canCreateControlPartForRendererForVectorBasedControls(renderer);
 #endif
 
@@ -264,7 +261,7 @@ bool RenderThemeMac::canCreateControlPartForRenderer(const RenderElement& render
 bool RenderThemeMac::canCreateControlPartForBorderOnly(const RenderElement& renderer) const
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (renderer.settings().formControlRefreshEnabled())
+    if (renderer.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::canCreateControlPartForBorderOnlyForVectorBasedControls(renderer);
 #endif
 
@@ -277,7 +274,7 @@ bool RenderThemeMac::canCreateControlPartForBorderOnly(const RenderElement& rend
 bool RenderThemeMac::canCreateControlPartForDecorations(const RenderElement& renderer) const
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (renderer.settings().formControlRefreshEnabled())
+    if (renderer.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::canCreateControlPartForDecorationsForVectorBasedControls(renderer);
 #endif
 
@@ -612,9 +609,8 @@ Color RenderThemeMac::systemColor(CSSValueID cssValueID, OptionSet<StyleColorOpt
 
     ASSERT(!forVisitedLink);
 
-    auto it = cache.systemStyleColors.find(cssValueID);
-    if (it != cache.systemStyleColors.end())
-        return it->value;
+    if (auto cachedColor = cache.systemStyleColors.getOptional(cssValueID))
+        return *cachedColor;
 
     auto color = [this, cssValueID, options, useDarkAppearance]() -> Color {
         LocalDefaultSystemAppearance localAppearance(useDarkAppearance);
@@ -1154,7 +1150,7 @@ static void inflateControlPaintRect(StyleAppearance appearance, FloatRect& zoome
 void RenderThemeMac::inflateRectForControlRenderer(const RenderElement& renderer, FloatRect& rect)
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (renderer.settings().formControlRefreshEnabled()) {
+    if (renderer.pageSettings().formControlRefreshEnabled) {
         RenderThemeCocoa::inflateRectForControlRenderer(renderer, rect);
         return;
     }
@@ -1189,7 +1185,7 @@ void RenderThemeMac::inflateRectForControlRenderer(const RenderElement& renderer
 bool RenderThemeMac::controlSupportsTints(const RenderElement& renderer) const
 {
 #if ENABLE(FORM_CONTROL_REFRESH)
-    if (renderer.settings().formControlRefreshEnabled())
+    if (renderer.pageSettings().formControlRefreshEnabled)
         return RenderThemeCocoa::controlSupportsTints(renderer);
 #endif
     // An alternate way to implement this would be to get the appropriate cell object
@@ -1299,7 +1295,7 @@ void RenderThemeMac::adjustImageControlsButtonStyle(Style::ComputedStyle& style,
 
 FloatSize RenderThemeMac::meterSizeForBounds(const RenderMeter& renderMeter, const FloatRect& bounds) const
 {
-    RefPtr control = const_cast<RenderMeter&>(renderMeter).ensureControlPartForRenderer();
+    RefPtr control = renderMeter.controlPartForRenderer();
     if (!control)
         return bounds.size();
 
@@ -1336,7 +1332,7 @@ void RenderThemeMac::setColorWellSwatchBackground(HTMLElement& swatch, Color col
 
 IntRect RenderThemeMac::progressBarRectForBounds(const RenderProgress& renderProgress, const IntRect& bounds) const
 {
-    RefPtr control = const_cast<RenderProgress&>(renderProgress).ensureControlPartForRenderer();
+    RefPtr control = renderProgress.controlPartForRenderer();
     if (!control)
         return bounds;
 
@@ -1810,69 +1806,6 @@ LayoutSize RenderThemeMac::attachmentIntrinsicSize(const RenderAttachment& attac
     return LayoutSize(layout.attachmentRect.size());
 }
 
-static RefPtr<Icon> iconForAttachment(const String& fileExtension, const String& attachmentType, const String& title)
-{
-// FIXME: Remove after rdar://136373445 is fixed.
-#define LOG_ATTACHMENT(fmt, ...) RELEASE_LOG(Editing, "iconForAttachment(type='%s') " fmt, makeUTF8CString(attachmentType), ##__VA_ARGS__);
-
-    if (!attachmentType.isEmpty() && !equalLettersIgnoringASCIICase(attachmentType, "public.data"_s)) {
-        if (equalLettersIgnoringASCIICase(attachmentType, "public.directory"_s) || equalLettersIgnoringASCIICase(attachmentType, "multipart/x-folder"_s) || equalLettersIgnoringASCIICase(attachmentType, "application/vnd.apple.folder"_s)) {
-            if (auto icon = Icon::createIconForUTI(UTTypeFolder.identifier)) {
-                LOG_ATTACHMENT("-> Got icon for UTTypeFolder");
-                return icon;
-            }
-            LOG_ATTACHMENT("-> No icon for UTTypeFolder! Will fallback to file extension or title...");
-        } else {
-            String type;
-            if (isDeclaredUTI(attachmentType))
-                type = attachmentType;
-            else
-                type = UTIFromMIMEType(attachmentType);
-
-            if (auto icon = Icon::createIconForUTI(type)) {
-                LOG_ATTACHMENT("-> Got icon for %s '%s'", type == attachmentType ? "declared UTI" : "UTI-from-MIMEtype", makeUTF8CString(type));
-                return icon;
-            }
-            LOG_ATTACHMENT("-> No icon for %s '%s'! Will fallback to file extension or title...", type == attachmentType ? "declared UTI" : "UTI-from-MIMEtype", makeUTF8CString(type));
-        }
-    }
-
-    if (!fileExtension.isEmpty()) {
-        if (auto icon = Icon::createIconForFileExtension(fileExtension)) {
-            LOG_ATTACHMENT("-> Got icon for file extension '%s'", makeUTF8CString(fileExtension));
-            return icon;
-        }
-        LOG_ATTACHMENT("-> No icon for file extension '%s'! Will fallback to title...", makeUTF8CString(fileExtension));
-    }
-
-    RetainPtr nsTitle = title.createNSString();
-    if (RetainPtr<NSString> fileExtension = nsTitle.get().pathExtension; fileExtension.get().length) {
-        if (auto icon = Icon::createIconForFileExtension(fileExtension.get())) {
-            LOG_ATTACHMENT("-> Got icon for title file extension '%s'", UTF8CString { fileExtension });
-            return icon;
-        }
-        LOG_ATTACHMENT("-> No icon for title file extension '%s'! Will fallback to public.data icon", UTF8CString { fileExtension });
-    } else
-        LOG_ATTACHMENT("-> No file extension in title! Will fallback to public.data icon");
-
-    return Icon::createIconForUTI("public.data"_s);
-#undef LOG_ATTACHMENT
-}
-
-RenderThemeCocoa::IconAndSize RenderThemeMac::iconForAttachment(const String& fileExtension, const String& attachmentType, const String& title)
-{
-    if (fileExtension.isNull() && attachmentType.isNull() && title.isNull())
-        return IconAndSize { nil, FloatSize() };
-
-    if (auto icon = WebCore::iconForAttachment(fileExtension, attachmentType, title)) {
-        RetainPtr image = icon->image();
-        auto size = [image size];
-        return IconAndSize { WTF::move(image), FloatSize(size) };
-    }
-
-    return IconAndSize { nil, FloatSize() };
-}
-
 static void paintAttachmentIconBackground(const RenderAttachment& attachment, GraphicsContext& context, AttachmentLayout& layout)
 {
     if (layout.style == AttachmentLayoutStyle::NonSelected)
@@ -1933,7 +1866,7 @@ static std::pair<RefPtr<NativeImage>, float> createAttachmentPlaceholderImage(fl
 
 static void paintAttachmentIconPlaceholder(const RenderAttachment& attachment, GraphicsContext& context, AttachmentLayout& layout)
 {
-    auto [placeholderImage, imageScale] = createAttachmentPlaceholderImage(attachment.document().deviceScaleFactor(), layout);
+    auto [placeholderImage, imageScale] = createAttachmentPlaceholderImage(attachment.documentState().deviceScaleFactor, layout);
 
     // Center the placeholder image where the icon would usually be.
     FloatRect placeholderRect(0, 0, placeholderImage->size().width() / imageScale, placeholderImage->size().height() / imageScale);
@@ -1986,7 +1919,7 @@ static void paintAttachmentProgress(const RenderAttachment& attachment, Graphics
 
         FloatRect progressRect = progressBounds;
         progressRect.setWidth(progressRect.width() * progress);
-        progressRect = encloseRectToDevicePixels(progressRect, attachment.document().deviceScaleFactor());
+        progressRect = encloseRectToDevicePixels(progressRect, attachment.documentState().deviceScaleFactor);
 
         context.fillRect(progressRect, attachmentProgressBarFillColor);
     }
@@ -2041,7 +1974,7 @@ bool RenderThemeMac::paintAttachment(const RenderElement& renderer, const PaintI
     GraphicsContextStateSaver saver(context);
 
     context.translate(toFloatSize(paintRect.location()));
-    context.translate(floorSizeToDevicePixels({ LayoutUnit((paintRect.width() - attachmentIconBackgroundSize) / 2), 0 }, renderer.document().deviceScaleFactor()));
+    context.translate(floorSizeToDevicePixels({ LayoutUnit((paintRect.width() - attachmentIconBackgroundSize) / 2), 0 }, renderer.documentState().deviceScaleFactor));
 
     bool usePlaceholder = validProgress && !progress;
 

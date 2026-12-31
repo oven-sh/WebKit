@@ -86,6 +86,7 @@ public:
     bool hostAppHasPushInjectEntitlement() const { return m_hostAppHasPushInjectEntitlement; };
     std::optional<WTF::UUID> dataStoreIdentifier() const { return m_dataStoreIdentifier; }
     bool declarativeWebPushEnabled() const { return m_declarativeWebPushEnabled; }
+    bool builtInNotificationsEnabled() const { return m_builtInNotificationsEnabled; }
     bool usesBuiltInWebCenters() const;
 
     // You almost certainly do not want to use this and should probably use subscriptionSetIdentifierForOrigin instead.
@@ -127,13 +128,21 @@ private:
     void setAppBadge(WebCore::SecurityOriginData&&, std::optional<uint64_t>);
     void getAppBadgeForTesting(CompletionHandler<void(std::optional<uint64_t>)>&&);
     void getWebCenterNotificationsForTesting(CompletionHandler<void(Vector<String>&&)>&&);
+    void setWebCenterNotificationsDisabledForTesting(const String& centerIdentifier, bool disabled, CompletionHandler<void()>&&);
+    void getWebCenterBundlesDirectoryForTesting(CompletionHandler<void(String&&)>&&);
+    void setBuiltInNotificationsEnabledForTesting(bool enabled, CompletionHandler<void()>&&);
+    void getBuiltInNotificationsEnabledForTesting(CompletionHandler<void(bool)>&&);
+    void activateLatestWebCenterNotificationForTesting(const String& centerIdentifier, unsigned activationCount, CompletionHandler<void(unsigned)>&&);
     void setProtocolVersionForTesting(unsigned, CompletionHandler<void()>&&);
+
+    void getPendingNotificationClicks(CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&&);
+    void injectNotificationClickForTesting(WebCore::NotificationData&&, CompletionHandler<void(bool)>&&);
 
     OSObjectPtr<xpc_connection_t> m_xpcConnection;
     String m_hostAppCodeSigningIdentifier;
     bool m_hostAppHasPushInjectEntitlement { false };
     String m_pushPartitionString;
-    Markable<WTF::UUID> m_dataStoreIdentifier;
+    const Markable<WTF::UUID> m_dataStoreIdentifier;
     bool m_declarativeWebPushEnabled { false };
     bool m_builtInNotificationsEnabled { false };
     HashSet<WebCore::SecurityOriginData> m_inspectedServiceWorkerOrigins;

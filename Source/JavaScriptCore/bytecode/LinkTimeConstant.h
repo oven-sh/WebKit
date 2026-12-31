@@ -79,7 +79,6 @@ class JSGlobalObject;
     v(isSharedTypedArrayView, nullptr) \
     v(isResizableOrGrowableSharedTypedArrayView, nullptr) \
     v(typedArrayFromFast, nullptr) \
-    v(isDetached, nullptr) \
     v(isTypedArrayOutOfBounds, nullptr) \
     v(isFinite, nullptr) \
     v(instanceOf, nullptr) \
@@ -128,6 +127,7 @@ class JSGlobalObject;
     v(applyFunction, nullptr) \
     v(callFunction, nullptr) \
     v(hasOwnPropertyFunction, nullptr) \
+    v(functionProtoToString, nullptr) \
     v(reflectConstructFunction, nullptr) \
     v(createPrivateSymbol, nullptr) \
     v(emptyPropertyNameEnumerator, nullptr) \

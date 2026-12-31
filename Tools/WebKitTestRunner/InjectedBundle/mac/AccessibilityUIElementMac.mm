@@ -545,8 +545,13 @@ RefPtr<OpaqueJSString> AccessibilityUIElementMac::customContent() const
 #if HAVE(ACCESSIBILITY_FRAMEWORK)
     auto customContent = adoptNS([[NSMutableArray alloc] init]);
     s_controller->executeOnAXThreadAndWait([this, &customContent] {
-        for (AXCustomContent *content in [m_element accessibilityCustomContent])
-            [customContent addObject:[NSString stringWithFormat:@"%@: %@", content.label, content.value]];
+        for (AXCustomContent *content in [m_element accessibilityCustomContent]) {
+            NSString *language = content.attributedValue.length ? [content.attributedValue attribute:@"AXLanguage" atIndex:0 effectiveRange:nil] : nil;
+            if (language)
+                [customContent addObject:[NSString stringWithFormat:@"%@: %@ (AXLanguage: %@)", content.label, content.value, language]];
+            else
+                [customContent addObject:[NSString stringWithFormat:@"%@: %@", content.label, content.value]];
+        }
     });
 
     return [[customContent.get() componentsJoinedByString:@"\n"] createJSStringRef];
@@ -2662,6 +2667,22 @@ bool AccessibilityUIElementMac::replaceTextInRange(JSStringRef string, int locat
     END_AX_OBJC_EXCEPTIONS
 
     return result;
+}
+
+bool AccessibilityUIElementMac::replaceTextInTextMarkerRange(JSStringRef string, AccessibilityTextMarkerRange* markerRange)
+{
+    if (!markerRange)
+        return false;
+
+    BEGIN_AX_OBJC_EXCEPTIONS
+    NSDictionary *parameters = @{
+        @"AXReplacementRange": (id)markerRange->platformTextMarkerRange(),
+        @"AXReplacementText": [NSString stringWithJSStringRef:string],
+    };
+    return [attributeValueForParameter(@"AXReplaceRangeWithText", parameters).get() boolValue];
+    END_AX_OBJC_EXCEPTIONS
+
+    return false;
 }
 
 bool AccessibilityUIElementMac::insertText(JSStringRef text)

@@ -54,6 +54,10 @@ void LocalFrameLoaderClient::deref() const
 void LocalFrameLoaderClient::didExceedNetworkUsageThreshold()
 {
 }
+
+void LocalFrameLoaderClient::addNetworkUsageToParentFrameResourceMonitor(size_t)
+{
+}
 #endif
 
 void LocalFrameLoaderClient::applyMonitorUnloadToOwnerFrame(IFrameUnloadReason)
@@ -79,6 +83,10 @@ void LocalFrameLoaderClient::didTakeBackForwardItemForRestoration(BackForwardIte
 RefPtr<Frame> LocalFrameLoaderClient::provisionalParentFrame() const
 {
     return nullptr;
+}
+
+void LocalFrameLoaderClient::renderFallbackContentInOwnerElementInAnotherProcess()
+{
 }
 
 bool LocalFrameLoaderClient::isProvisionalFrame() const

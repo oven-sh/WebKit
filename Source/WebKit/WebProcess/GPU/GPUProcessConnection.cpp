@@ -46,7 +46,6 @@
 #include "RemoteCDMProxy.h"
 #include "RemoteMediaEngineConfigurationFactory.h"
 #include "RemoteMediaPlayerManager.h"
-#include "RemoteRemoteCommandListenerMessages.h"
 #include "RemoteSharedResourceCacheProxy.h"
 #include "SampleBufferDisplayLayerManager.h"
 #include "SampleBufferDisplayLayerMessages.h"
@@ -129,7 +128,7 @@ Ref<GPUProcessConnection> GPUProcessConnection::create(Ref<IPC::Connection>&& co
 GPUProcessConnection::GPUProcessConnection(Ref<IPC::Connection>&& connection)
     : m_connection(connection)
 {
-    connection->open(*this);
+    Ref { WTF::move(connection) }->open(*this);
 
     if (WebProcess::singleton().shouldUseRemoteRenderingFor(RenderingPurpose::MediaPainting)) {
     }
@@ -193,11 +192,19 @@ void GPUProcessConnection::didClose(IPC::Connection&)
     if (webProcess->existingGPUProcessConnection() != this)
         return;
     invalidate();
+    // Cancelled replies can re-enter ensureGPUProcessConnection(), which closes this connection and replaces it.
+    if (webProcess->existingGPUProcessConnection() != this)
+        return;
     webProcess->gpuProcessConnectionClosed();
 
 #if ENABLE(ROUTING_ARBITRATION)
     if (auto* arbitrator = webProcess->audioSessionRoutingArbitrator())
         arbitrator->leaveRoutingArbitration();
+#endif
+
+#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+    if (m_sampleBufferDisplayLayerManager)
+        m_sampleBufferDisplayLayerManager->gpuProcessConnectionDidClose();
 #endif
 
     m_clients.forEach([protectedThis = Ref { *this }] (auto& client) {
@@ -214,8 +221,18 @@ void GPUProcessConnection::didReceiveInvalidMessage(IPC::Connection&, IPC::Messa
 SampleBufferDisplayLayerManager& GPUProcessConnection::sampleBufferDisplayLayerManager()
 {
     if (!m_sampleBufferDisplayLayerManager)
-        lazyInitialize(m_sampleBufferDisplayLayerManager, makeUniqueWithoutRefCountedCheck<SampleBufferDisplayLayerManager>(*this));
+        lazyInitialize(m_sampleBufferDisplayLayerManager, makeUnique<SampleBufferDisplayLayerManager>());
     return *m_sampleBufferDisplayLayerManager;
+}
+
+void GPUProcessConnection::addSampleBufferDisplayLayer(SampleBufferDisplayLayer& layer)
+{
+    sampleBufferDisplayLayerManager().addLayer(layer);
+}
+
+void GPUProcessConnection::removeSampleBufferDisplayLayer(SampleBufferDisplayLayer& layer)
+{
+    sampleBufferDisplayLayerManager().removeLayer(layer);
 }
 
 void GPUProcessConnection::resetAudioMediaStreamTrackRendererInternalUnit(AudioMediaStreamTrackRendererInternalUnitIdentifier identifier)
@@ -269,7 +286,7 @@ bool GPUProcessConnection::dispatchMessage(IPC::Connection& connection, IPC::Dec
     }
 
     if (decoder.messageReceiverName() == Messages::SampleBufferDisplayLayer::messageReceiverName()) {
-        protect(sampleBufferDisplayLayerManager())->didReceiveLayerMessage(connection, decoder);
+        sampleBufferDisplayLayerManager().didReceiveLayerMessage(connection, decoder);
         return true;
     }
 #endif // PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
@@ -292,11 +309,6 @@ bool GPUProcessConnection::dispatchMessage(IPC::Connection& connection, IPC::Dec
 
     if (decoder.messageReceiverName() == Messages::RemoteAudioHardwareListener::messageReceiverName()) {
         RELEASE_LOG_ERROR(Media, "The RemoteAudioHardwareListener object has beed destroyed");
-        return true;
-    }
-
-    if (decoder.messageReceiverName() == Messages::RemoteRemoteCommandListener::messageReceiverName()) {
-        RELEASE_LOG_ERROR(Media, "The RemoteRemoteCommandListener object has beed destroyed");
         return true;
     }
 
@@ -345,7 +357,7 @@ bool GPUProcessConnection::waitForDidInitialize()
     if (!m_hasInitialized) {
         auto result = m_connection->waitForAndDispatchImmediately<Messages::GPUProcessConnection::DidInitialize>(0, defaultTimeout);
         if (result != IPC::Error::NoError) {
-            RELEASE_LOG_ERROR(Process, "%p - GPUProcessConnection::waitForDidInitialize - failed, error:%" PUBLIC_LOG_STRING, this, IPC::errorAsString(result).characters());
+            RELEASE_LOG_ERROR(Process, "%p - GPUProcessConnection::waitForDidInitialize - failed, error:%" PUBLIC_LOG_STRING, this, IPC::errorAsString(result));
             invalidate();
             return false;
         }
@@ -438,8 +450,13 @@ void GPUProcessConnection::updateMediaConfiguration(bool forceUpdate)
 #if PLATFORM(COCOA)
     bool settingsChanged = forceUpdate;
 
-    if (m_mediaOverridesForTesting.systemHasAC != SystemBatteryStatusTestingOverrides::singleton().hasAC() || m_mediaOverridesForTesting.systemHasBattery != SystemBatteryStatusTestingOverrides::singleton().hasBattery())
+    if (m_mediaOverridesForTesting.systemHasBattery != SystemBatteryStatusTestingOverrides::singleton().hasBattery())
         settingsChanged = true;
+
+#if PLATFORM(MAC)
+    if (m_mediaOverridesForTesting.systemHasAC != SystemBatteryStatusTestingOverrides::singleton().hasAC())
+        settingsChanged = true;
+#endif
 
 #if ENABLE(VP9)
     if (m_mediaOverridesForTesting.vp9HardwareDecoderDisabled != VP9TestingOverrides::singleton().hardwareDecoderDisabled()
@@ -452,7 +469,9 @@ void GPUProcessConnection::updateMediaConfiguration(bool forceUpdate)
         return;
 
     m_mediaOverridesForTesting = {
+#if PLATFORM(MAC)
         .systemHasAC = SystemBatteryStatusTestingOverrides::singleton().hasAC(),
+#endif
         .systemHasBattery = SystemBatteryStatusTestingOverrides::singleton().hasBattery(),
 
 #if ENABLE(VP9)
@@ -466,10 +485,10 @@ void GPUProcessConnection::updateMediaConfiguration(bool forceUpdate)
 #endif
 }
 
-#if ENABLE(EXTENSION_CAPABILITIES)
-void GPUProcessConnection::setMediaPlaybackEnvironment(WebCore::PageIdentifier pageIdentifier, const String& environment)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+void GPUProcessConnection::setMediaPlaybackEnvironment(WebCore::PageIdentifier pageIdentifier, const String& environment, const String& environmentURL)
 {
-    m_connection->send(Messages::GPUConnectionToWebProcess::SetMediaPlaybackEnvironment(pageIdentifier, environment), { });
+    m_connection->send(Messages::GPUConnectionToWebProcess::SetMediaPlaybackEnvironment(pageIdentifier, environment, environmentURL), { });
 }
 
 void GPUProcessConnection::setDisplayCaptureEnvironment(WebCore::PageIdentifier pageIdentifier, const String& environment)
@@ -500,6 +519,7 @@ void GPUProcessConnection::releaseGraphicsContextGL(RemoteGraphicsContextGLIdent
 }
 #endif
 
+#if ENABLE(WEBGPU)
 void GPUProcessConnection::createGPU(RemoteGPUIdentifier identifier, RemoteRenderingBackendIdentifier renderingBackendIdentifier, IPC::StreamServerConnection::Handle&& serverHandle)
 {
     m_connection->send(Messages::GPUConnectionToWebProcess::CreateGPU(identifier, renderingBackendIdentifier, WTF::move(serverHandle)), 0, IPC::SendOption::DispatchMessageEvenWhenWaitingForSyncReply);
@@ -509,6 +529,7 @@ void GPUProcessConnection::releaseGPU(RemoteGPUIdentifier identifier)
 {
     m_connection->send(Messages::GPUConnectionToWebProcess::ReleaseGPU(identifier), 0, IPC::SendOption::DispatchMessageEvenWhenWaitingForSyncReply);
 }
+#endif
 
 } // namespace WebKit
 

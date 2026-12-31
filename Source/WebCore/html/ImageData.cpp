@@ -59,8 +59,9 @@ NODELETE static ImageDataPixelFormat computePixelFormat(std::optional<ImageDataS
     return settings ? settings->pixelFormat : ImageDataPixelFormat::RgbaUnorm8;
 }
 
-Ref<ImageData> ImageData::create(Ref<ArrayPixelBuffer>&& pixelBuffer, std::optional<ImageDataPixelFormat> overridingPixelFormat)
+Ref<ImageData> ImageData::create(Ref<ArrayPixelBuffer>&& pixelBufferMoveIn, std::optional<ImageDataPixelFormat> overridingPixelFormat)
 {
+    const Ref pixelBuffer = WTF::move(pixelBufferMoveIn);
     auto size = pixelBuffer->size();
     auto colorSpace = toPredefinedColorSpace(pixelBuffer->format().colorSpace);
     return adoptRef(*new ImageData(size, ImageDataArray(WTF::move(pixelBuffer.get()).takeData()), *colorSpace, overridingPixelFormat));
@@ -121,13 +122,19 @@ ExceptionOr<Ref<ImageData>> ImageData::create(unsigned sw, unsigned sh, Predefin
     return adoptRef(*new ImageData(size, WTF::move(*array), colorSpace));
 }
 
-ExceptionOr<Ref<ImageData>> ImageData::create(unsigned sw, unsigned sh, std::optional<ImageDataSettings> settings)
+ExceptionOr<Ref<ImageData>> ImageData::create(ScriptExecutionContext& context, unsigned sw, unsigned sh, std::optional<ImageDataSettings> settings)
 {
+    if (settings && settings->colorSpace && !isPredefinedColorSpaceEnabled(*settings->colorSpace, context))
+        return unsupportedPredefinedColorSpaceException();
+
     return create(sw, sh, PredefinedColorSpace::SRGB, settings);
 }
 
-ExceptionOr<Ref<ImageData>> ImageData::create(Ref<JSC::ArrayBufferView>&& arrayBufferView, unsigned sw, std::optional<unsigned> sh, std::optional<ImageDataSettings> settings)
+ExceptionOr<Ref<ImageData>> ImageData::create(ScriptExecutionContext& context, Ref<JSC::ArrayBufferView>&& arrayBufferView, unsigned sw, std::optional<unsigned> sh, std::optional<ImageDataSettings> settings)
 {
+    if (settings && settings->colorSpace && !isPredefinedColorSpaceEnabled(*settings->colorSpace, context))
+        return unsupportedPredefinedColorSpaceException();
+
     auto array = ImageDataArray(WTF::move(arrayBufferView));
 
     auto pixelFormat = computePixelFormat(settings);

@@ -50,6 +50,7 @@
 #include "JSAsyncFunctionGenerator.h"
 #include "JSAsyncGenerator.h"
 #include "JSAsyncGeneratorInlines.h"
+#include "JSBoundFunction.h"
 #include "JSFunction.h"
 #include "JSGenerator.h"
 #include "JSGlobalObject.h"
@@ -71,6 +72,7 @@
 #include "ModuleLoadingContext.h"
 #include "ModuleRegistryEntry.h"
 #include "ObjectConstructor.h"
+#include "ProxyObject.h"
 #include "ScriptFetcher.h"
 #include "ThrowScope.h"
 #include "TopExceptionScope.h"
@@ -365,6 +367,44 @@ static void promiseResolveThenableJob(JSGlobalObject* globalObject, JSValue prom
     EXCEPTION_ASSERT(scope.exception() || true);
 }
 
+// https://tc39.es/ecma262/#sec-newpromiseresolvethenablejob runs in GetFunctionRealm(then), which only looks at a Proxy's target. Its trap
+// gets the arguments too, so here a live Proxy counts: the job stays in its realm if any part of |then| is of it, and else takes the innermost's.
+static ALWAYS_INLINE JSGlobalObject* realmForThenableJob(JSGlobalObject* jobRealm, JSValue then)
+{
+    JSGlobalObject* realm = jobRealm;
+    JSObject* function = asObject(then);
+    while (true) {
+        if (auto* bound = dynamicDowncast<JSBoundFunction>(function)) [[unlikely]] {
+            function = bound->targetFunction();
+            continue;
+        }
+        auto* proxy = dynamicDowncast<ProxyObject>(function);
+        if (!proxy) [[likely]]
+            return function->realm();
+        if (proxy->isRevoked())
+            return realm;
+        realm = proxy->realm();
+        if (realm == jobRealm)
+            return realm;
+        function = proxy->target();
+    }
+}
+
+// An internal microtask's resolving functions queue it in their own realm. When that is not |globalObject|, a promise in between keeps it there.
+template<typename... Contexts>
+static ALWAYS_INLINE void promiseResolveThenableJobWithInternalMicrotask(JSGlobalObject* globalObject, VM& vm, JSValue thenable, JSValue then, MicrotaskCallCache* microtaskCallCache, InternalMicrotask task, Contexts... contexts)
+{
+    JSGlobalObject* thenRealm = realmForThenableJob(globalObject, then);
+    auto [resolve, reject] = [&] ALWAYS_INLINE_LAMBDA {
+        if (thenRealm == globalObject) [[likely]]
+            return JSPromise::createResolvingFunctionsWithInternalMicrotask(vm, globalObject, task, contexts...);
+        auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+        promise->performPromiseThenWithInternalMicrotask(vm, task, nullptr, contexts...);
+        return promise->createResolvingFunctions(vm, thenRealm);
+    }();
+    promiseResolveThenableJob(thenRealm, thenable, then, resolve, reject, microtaskCallCache);
+}
+
 #if USE(BUN_JSC_ADDITIONS)
 static ALWAYS_INLINE JSValue asyncContextForDriverResume(JSGlobalObject* globalObject, VM& vm, JSValue target)
 {
@@ -459,7 +499,7 @@ void asyncFromSyncIteratorContinueOrDone(JSGlobalObject* globalObject, VM& vm, J
         if (!done && closeSyncIteratorOnRejection) {
             JSObject* syncIterator = iterator->syncIterator();
             auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-            JSValue returnMethod = syncIterator->get(globalObject, vm.propertyNames->returnKeyword);
+            JSValue returnMethod = syncIterator->get(globalObject, Identifiers::returnAtom());
             if (!catchScope.exception() && returnMethod.isCallable())
                 callMicrotask(globalObject, returnMethod, syncIterator, dynamicCastToCell(returnMethod), "return is not a function"_s, microtaskCallCache);
             if (!catchScope.clearExceptionExceptTermination()) [[unlikely]] {
@@ -1130,7 +1170,7 @@ static void runPromiseFinallyReactionJob(JSGlobalObject* jobGlobalObject, VM& vm
     JSValue then;
     {
         auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-        then = resolutionObject->get(globalObject, vm.propertyNames->then);
+        then = resolutionObject->get(globalObject, Identifiers::thenAtom());
         if (catchScope.exception()) [[unlikely]] {
             error = catchScope.exception()->value();
             if (!catchScope.clearExceptionExceptTermination()) [[unlikely]] {
@@ -1151,9 +1191,8 @@ static void runPromiseFinallyReactionJob(JSGlobalObject* jobGlobalObject, VM& vm
         return;
     }
 
-    auto [resolve, reject] = JSPromise::createResolvingFunctionsWithInternalMicrotask(vm, globalObject, InternalMicrotask::PromiseFinallyAwaitJob, context);
     scope.release();
-    promiseResolveThenableJob(globalObject, resolutionObject, then, resolve, reject, microtaskCallCache);
+    promiseResolveThenableJobWithInternalMicrotask(globalObject, vm, resolutionObject, then, microtaskCallCache, InternalMicrotask::PromiseFinallyAwaitJob, context);
 }
 
 static void runAsyncModuleExecutionDone(JSGlobalObject*, VM&, InternalMicrotask, uint8_t payload, JSValue, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
@@ -1921,7 +1960,7 @@ static void dynamicImportLoadSettled(JSGlobalObject* globalObject, VM& vm, JSVal
     // PerformPromiseThen(evaluatePromise, onFulfilled, onRejected).
     // We inline the AND-join: each dep promise either rejects capabilityPromise (idempotent),
     // or decrements the join count; the last dep to fulfill resolves the deferred namespace.
-    auto* joinContext = JSPromiseCombinatorsGlobalContext::create(vm, capabilityPromise, module, asyncDepsEvaluationPromises.size());
+    auto* joinContext = JSPromiseCombinatorsGlobalContext::create(vm, capabilityPromise, module, asyncDepsEvaluationPromises.size(), PromiseCombinatorMode::Iterable);
     for (unsigned i = 0; i < asyncDepsEvaluationPromises.size(); ++i) {
         auto* depPromise = uncheckedDowncast<JSPromise>(asyncDepsEvaluationPromises.at(i));
         depPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::DynamicImportDeferDependencySettled, capabilityPromise, joinContext);
@@ -2039,7 +2078,7 @@ static void runImportModuleSource(JSGlobalObject* globalObject, VM& vm, Internal
         return;
     }
     if (!moduleSource) {
-        resultPromise->reject(vm, createSyntaxError(globalObject, makeString("Module '"_s, StringView(module->moduleKey().impl()), "' does not have a source representation."_s)));
+        resultPromise->reject(vm, createSyntaxError(globalObject, makeString("Module '"_s, StringView(module->moduleKey().impl()), "' does not have a source representation."_s).impl()));
         return;
     }
     scope.release();
@@ -2051,7 +2090,7 @@ static NEVER_INLINE void promiseResolveWithoutHandlerJobSlow(JSGlobalObject* glo
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     if (status == JSPromise::Status::Rejected) {
-        JSValue reject = capability.get(globalObject, vm.propertyNames->reject);
+        JSValue reject = capability.get(globalObject, Identifiers::rejectAtom());
         RETURN_IF_EXCEPTION(scope, void());
 
         auto arguments = WTF::toArray<EncodedJSValue>({
@@ -2062,7 +2101,7 @@ static NEVER_INLINE void promiseResolveWithoutHandlerJobSlow(JSGlobalObject* glo
         return;
     }
 
-    JSValue resolve = capability.get(globalObject, vm.propertyNames->resolve);
+    JSValue resolve = capability.get(globalObject, Identifiers::resolveAtom());
     RETURN_IF_EXCEPTION(scope, void());
 
     auto arguments = WTF::toArray<EncodedJSValue>({
@@ -2077,6 +2116,7 @@ static void runPromiseResolveWithoutHandlerJob(JSGlobalObject* globalObject, VM&
     JSValue promiseOrCapability = argument0;
     JSValue resolution = argument1;
     auto status = static_cast<JSPromise::Status>(payload);
+    globalObject->microtaskQueue().prefetchUpcomingJobs();
 
     if (auto* promise = dynamicDowncast<JSPromise>(promiseOrCapability)) [[likely]] {
         switch (status) {
@@ -2326,6 +2366,7 @@ static void runPromiseResolveThenableJobFast(JSGlobalObject* globalObject, VM& v
     auto* promise = uncheckedDowncast<JSPromise>(argument0);
     auto* promiseToResolve = uncheckedDowncast<JSPromise>(argument1);
 #endif
+    globalObject->microtaskQueue().prefetchUpcomingJobs();
 
     if (promise->structureID() == globalObject->promiseStructure()->id() && globalObject->promiseSpeciesWatchpointSet().state() == IsWatched && promise->status() == JSPromise::Status::Fulfilled) [[likely]] {
         globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(JSPromise::Status::Fulfilled), promiseToResolve, promise->settlementValue(), jsUndefined());
@@ -2364,6 +2405,7 @@ static void runPromiseResolveThenableJob(JSGlobalObject* globalObject, VM& vm, I
     AsyncContextSwapScope asyncContextScope(vm, globalObject, argument3);
 #endif
 
+    globalObject = realmForThenableJob(globalObject, then);
     auto [resolve, reject] = promiseToResolve->createResolvingFunctions(vm, globalObject);
     promiseResolveThenableJob(globalObject, promise, then, resolve, reject, microtaskCallCache);
 }
@@ -2378,11 +2420,10 @@ static void runPromiseResolveThenableJobWithInternalMicrotask(JSGlobalObject* gl
 #if USE(BUN_JSC_ADDITIONS)
     // argument3 is the async context captured for `task`, if any.
     AsyncContextSwapScope asyncContextScope(vm, globalObject, argument3);
-    auto [resolve, reject] = JSPromise::createResolvingFunctionsWithInternalMicrotask(vm, globalObject, task, context, argument3);
+    promiseResolveThenableJobWithInternalMicrotask(globalObject, vm, promise, then, microtaskCallCache, task, context, argument3);
 #else
-    auto [resolve, reject] = JSPromise::createResolvingFunctionsWithInternalMicrotask(vm, globalObject, task, context);
+    promiseResolveThenableJobWithInternalMicrotask(globalObject, vm, promise, then, microtaskCallCache, task, context);
 #endif
-    promiseResolveThenableJob(globalObject, promise, then, resolve, reject, microtaskCallCache);
 }
 
 static void runPromiseFulfillWithoutHandlerJob(JSGlobalObject*, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue, JSValue, MicrotaskCallCache*)
@@ -2414,6 +2455,7 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue promiseOrCapability = argument0;
     JSValue handler = argument1;
+    globalObject->microtaskQueue().prefetchUpcomingJobs();
 #if USE(BUN_JSC_ADDITIONS)
     // argument3 is the async context captured by performPromiseThen when the
     // payload says so; otherwise it is performPromiseThenWithContext's handler
@@ -2488,7 +2530,7 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
             return;
         }
 
-        JSValue reject = promiseOrCapability.get(globalObject, vm.propertyNames->reject);
+        JSValue reject = promiseOrCapability.get(globalObject, Identifiers::rejectAtom());
         RETURN_IF_EXCEPTION(scope, void());
 
         auto arguments = WTF::toArray<EncodedJSValue>({
@@ -2518,7 +2560,7 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
         return;
     }
 
-    JSValue resolve = promiseOrCapability.get(globalObject, vm.propertyNames->resolve);
+    JSValue resolve = promiseOrCapability.get(globalObject, Identifiers::resolveAtom());
     RETURN_IF_EXCEPTION(scope, void());
 
     auto arguments = WTF::toArray<EncodedJSValue>({

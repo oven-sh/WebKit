@@ -55,6 +55,7 @@
 #include "VTTRegionList.h"
 #include "WebCoreOpaqueRootInlines.h"
 #include <limits.h>
+#include <wtf/Borrow.h>
 #include <wtf/HexNumber.h>
 #include <wtf/MainThread.h>
 #include <wtf/MathExtras.h>
@@ -132,6 +133,37 @@ static ExceptionOr<void> checkForInvalidNodeTypes(Node& root)
     return { };
 }
 
+static bool isAllowedAttribute(const QualifiedName& name)
+{
+    return name.matches(HTMLNames::classAttr)
+        || name.matches(HTMLNames::cueAttr)
+        || name.matches(HTMLNames::cuebackgroundAttr)
+        || name.matches(HTMLNames::dirAttr)
+        || name.matches(HTMLNames::idAttr)
+        || name.matches(HTMLNames::langAttr)
+        || name.matches(HTMLNames::styleAttr);
+}
+
+static void removeDisallowedAttributes(Node& node)
+{
+    RefPtr element = dynamicDowncast<Element>(node);
+    if (!element)
+        return;
+
+    if (element->hasAttributes()) {
+        Vector<QualifiedName> disallowedAttributes;
+        for (auto& attribute : element->attributes()) {
+            if (!isAllowedAttribute(attribute.name()))
+                disallowedAttributes.append(attribute.name());
+        }
+        for (const auto& name : borrow(disallowedAttributes))
+            element->removeAttribute(name);
+    }
+
+    for (RefPtr child = element->firstChild(); child; child = child->nextSibling())
+        removeDisallowedAttributes(*child);
+}
+
 enum RequiredNodes {
     Cue = 1 << 0,
     CueBackground = 1 << 1,
@@ -198,6 +230,9 @@ ExceptionOr<Ref<TextTrackCue>> TextTrackCue::create(Document& document, double s
             return result.releaseException();
     }
     cueFragment.cloneChildNodes(document, nullptr, fragment);
+
+    for (RefPtr node = fragment->firstChild(); node; node = node->nextSibling())
+        removeDisallowedAttributes(*node);
 
     OptionSet<RequiredNodes> nodeTypes = { };
     for (RefPtr node = fragment->firstChild(); node; node = node->nextSibling()) {
@@ -437,11 +472,11 @@ void TextTrackCue::toJSON(JSON::Object& value) const
     value.setDouble("endTime"_s, endTime());
 }
 
-String TextTrackCue::toJSONString() const
+RefPtr<StringImpl> TextTrackCue::toJSONString() const
 {
     auto object = JSON::Object::create();
     toJSON(object.get());
-    return object->toJSONString();
+    return object->toJSONString().releaseImpl();
 }
 
 #ifndef NDEBUG

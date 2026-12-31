@@ -50,7 +50,7 @@
 #include "SkiaSpanExtras.h"
 #endif
 
-static constexpr size_t minimumPageSize = 4096;
+static constexpr size_t minimumPageSize = WebCore::FragmentedSharedBuffer::minimumSharedMemoryIPCSize;
 #if USE(UNIX_DOMAIN_SOCKETS)
 static constexpr bool useUnixDomainSockets = true;
 #else
@@ -110,7 +110,7 @@ static Vector<uint8_t> combineSegmentsData(const FragmentedSharedBuffer::DataSeg
 {
     Vector<uint8_t> combinedData(ReserveCapacityTag { }, size);
     for (auto& segment : segments)
-        combinedData.append(segment.segment->span());
+        combinedData.append(protect(segment.segment)->span());
     ASSERT(combinedData.size() == size);
     return combinedData;
 }
@@ -150,6 +150,24 @@ auto FragmentedSharedBuffer::toIPCData() const -> IPCData
     return segmentSpans();
 }
 
+auto FragmentedSharedBuffer::takeIPCData(RefPtr<FragmentedSharedBuffer>& buffer) -> std::optional<IPCData>
+{
+    if (useUnixDomainSockets || !buffer || !is<SharedBuffer>(*buffer) || buffer->size() < minimumPageSize || !buffer->hasOneRef() || buffer->segmentsCount() != 1 || !buffer->m_segments[0].segment->hasOneRef())
+        return { };
+
+    auto* sharedMemorySegment = std::get_if<DataSegment::SharedMemorySegment>(&buffer->m_segments[0].segment->m_immutableData);
+    if (!sharedMemorySegment || sharedMemorySegment->size != sharedMemorySegment->memory->size() || !sharedMemorySegment->memory->hasOneRef())
+        return { };
+
+    RefPtr<SharedMemory> memory = sharedMemorySegment->memory.ptr();
+    auto ledger = sharedMemorySegment->ledger;
+    buffer = nullptr;
+    if (auto handle = SharedMemory::tryDonate(memory, ledger)) [[likely]]
+        return IPCData { WTF::move(handle) };
+    buffer = memory->createSharedBuffer(memory->size(), ledger);
+    return { };
+}
+
 Vector<uint8_t> FragmentedSharedBuffer::copyData() const
 {
     Vector<uint8_t> data(ReserveCapacityTag { }, size());
@@ -187,17 +205,18 @@ Ref<SharedBuffer> FragmentedSharedBuffer::getContiguousData(size_t position, siz
     length = std::min(m_size - position, length);
     auto elements = segmentForPosition(position);
     auto& element = elements[0];
+    Ref segment = element.segment;
     size_t offsetInSegment = position - element.beginPosition;
-    ASSERT(element.segment->size() > offsetInSegment);
-    if (element.segment->size() - offsetInSegment >= length)
-        return SharedBufferDataView { element.segment.copyRef(), offsetInSegment, length }.createSharedBuffer();
+    ASSERT(segment->size() > offsetInSegment);
+    if (segment->size() - offsetInSegment >= length)
+        return SharedBufferDataView { WTF::move(segment), offsetInSegment, length }.createSharedBuffer();
     Vector<uint8_t> combinedData(ReserveCapacityTag { }, length);
-    combinedData.append(element.segment->span().subspan(offsetInSegment));
+    combinedData.append(segment->span().subspan(offsetInSegment));
 
     for (skip(elements, 1); combinedData.size() < length && !elements.empty(); skip(elements, 1)) {
-        auto& element = elements[0];
-        auto canCopy = std::min(length - combinedData.size(), element.segment->size());
-        combinedData.append(element.segment->span().first(canCopy));
+        Ref dataSegment = elements[0].segment;
+        auto canCopy = std::min(length - combinedData.size(), dataSegment->size());
+        combinedData.append(dataSegment->span().first(canCopy));
     }
     return SharedBuffer::create(WTF::move(combinedData));
 }
@@ -288,8 +307,9 @@ bool FragmentedSharedBuffer::startsWith(std::span<const uint8_t> prefix) const
 
     size_t remaining = prefix.size();
     for (auto& segment : m_segments) {
-        size_t amountToCompareThisTime = std::min(remaining, segment.segment->size());
-        if (!spanHasPrefix(segment.segment->span(), prefix.first(amountToCompareThisTime)))
+        Ref dataSegment = segment.segment;
+        size_t amountToCompareThisTime = std::min(remaining, dataSegment->size());
+        if (!spanHasPrefix(dataSegment->span(), prefix.first(amountToCompareThisTime)))
             return false;
         remaining -= amountToCompareThisTime;
         if (!remaining)
@@ -311,9 +331,10 @@ Vector<uint8_t> FragmentedSharedBuffer::read(size_t offset, size_t length) const
     data.reserveInitialCapacity(remaining);
     auto segments = segmentForPosition(offset);
     auto& currentSegment = segments[0];
+    Ref segment = currentSegment.segment;
     size_t offsetInSegment = offset - currentSegment.beginPosition;
-    size_t availableInSegment = std::min(currentSegment.segment->size() - offsetInSegment, remaining);
-    data.append(currentSegment.segment->span().subspan(offsetInSegment, availableInSegment));
+    size_t availableInSegment = std::min(segment->size() - offsetInSegment, remaining);
+    data.append(segment->span().subspan(offsetInSegment, availableInSegment));
 
     remaining -= availableInSegment;
 
@@ -321,9 +342,9 @@ Vector<uint8_t> FragmentedSharedBuffer::read(size_t offset, size_t length) const
         skip(segments, 1);
         if (segments.empty())
             break;
-        auto& currentSegment = segments[0];
-        size_t lengthInSegment = std::min(currentSegment.segment->size(), remaining);
-        data.append(currentSegment.segment->span().first(lengthInSegment));
+        Ref currentSegment = segments[0].segment;
+        size_t lengthInSegment = std::min(currentSegment->size(), remaining);
+        data.append(currentSegment->span().first(lengthInSegment));
         remaining -= lengthInSegment;
     }
     return data;
@@ -343,7 +364,7 @@ void FragmentedSharedBuffer::copyTo(std::span<uint8_t> destination, size_t offse
         return;
 
     auto segments = m_segments.span();
-    if (offset >= segments[0].segment->size()) {
+    if (offset >= protect(segments[0].segment)->size()) {
         auto comparator = [](const size_t& position, const DataSegmentVectorEntry& entry) {
             return position < entry.beginPosition;
         };
@@ -353,9 +374,10 @@ void FragmentedSharedBuffer::copyTo(std::span<uint8_t> destination, size_t offse
     }
 
     auto& segment = segments[0];
+    Ref dataSegment = segment.segment;
     size_t positionInSegment = offset - segment.beginPosition;
-    size_t amountToCopyThisTime = std::min(remaining, segment.segment->size() - positionInSegment);
-    memcpySpan(destination, segment.segment->span().subspan(positionInSegment, amountToCopyThisTime));
+    size_t amountToCopyThisTime = std::min(remaining, dataSegment->size() - positionInSegment);
+    memcpySpan(destination, dataSegment->span().subspan(positionInSegment, amountToCopyThisTime));
     remaining -= amountToCopyThisTime;
     if (!remaining)
         return;
@@ -363,9 +385,9 @@ void FragmentedSharedBuffer::copyTo(std::span<uint8_t> destination, size_t offse
 
     // If we reach here, there must be at least another segment available as we have content left to be fetched.
     for (skip(segments, 1); !segments.empty(); skip(segments, 1)) {
-        auto& segment = segments[0];
-        size_t amountToCopyThisTime = std::min(remaining, segment.segment->size());
-        memcpySpan(destination, segment.segment->span().first(amountToCopyThisTime));
+        Ref segment = segments[0].segment;
+        size_t amountToCopyThisTime = std::min(remaining, segment->size());
+        memcpySpan(destination, segment->span().first(amountToCopyThisTime));
         remaining -= amountToCopyThisTime;
         if (!remaining)
             return;
@@ -497,11 +519,11 @@ SharedBuffer::SharedBuffer(GstMappedOwnedBuffer& mappedBuffer)
 RefPtr<SharedBuffer> SharedBuffer::createWithContentsOfFile(const String& filePath, FileSystem::MappedFileMode mappedFileMode, MayUseFileMapping mayUseFileMapping)
 {
     if (mayUseFileMapping == MayUseFileMapping::Yes) {
-        if (auto mappedFileData = FileSystem::mapFile(filePath, mappedFileMode))
+        if (auto mappedFileData = FileSystem::mapFile(filePath.impl(), mappedFileMode))
             return adoptRef(new SharedBuffer(WTF::move(*mappedFileData)));
     }
 
-    auto buffer = FileSystem::readEntireFile(filePath);
+    auto buffer = FileSystem::readEntireFile(filePath.impl());
     if (!buffer)
         return nullptr;
 
@@ -517,7 +539,7 @@ std::span<const uint8_t> SharedBuffer::span() const
 
 uint8_t SharedBuffer::operator[](size_t i) const
 {
-    return segments()[0].segment->span()[i];
+    return protect(segments()[0].segment)->span()[i];
 }
 
 WTF::Persistence::Decoder SharedBuffer::decoder() const
@@ -614,6 +636,17 @@ DataSegment::DataSegment(std::unique_ptr<JSC::ArrayBufferContents>&& data)
 {
 }
 
+Ref<DataSegment> DataSegment::create(Ref<SharedMemory>&& memory, size_t size, std::optional<MemoryLedger> ledger)
+{
+    ASSERT(size <= memory->size());
+    return adoptRef(*new DataSegment(SharedMemorySegment { WTF::move(memory), size, ledger }));
+}
+
+DataSegment::DataSegment(SharedMemorySegment&& segment)
+    : m_immutableData(WTF::move(segment))
+{
+}
+
 DataSegment::~DataSegment() = default;
 
 std::span<const uint8_t> DataSegment::span() const LIFETIME_BOUND
@@ -634,7 +667,8 @@ std::span<const uint8_t> DataSegment::span() const LIFETIME_BOUND
 #endif
         [](const FileSystem::MappedFileData& data) { return data.span(); },
         [](const Provider& provider) { return provider.span(); },
-        [](const std::unique_ptr<JSC::ArrayBufferContents>& data) { return data->span(); }
+        [](const std::unique_ptr<JSC::ArrayBufferContents>& data) { return data->span(); },
+        [](const SharedMemorySegment& segment) { return segment.memory->span().first(segment.size); }
     );
     return WTF::visit(visitor, m_immutableData);
 }
@@ -695,8 +729,9 @@ Ref<FragmentedSharedBuffer> SharedBufferBuilder::createBuffer() const
     return adoptRef(*new FragmentedSharedBuffer(m_size, m_segments));
 }
 
-void SharedBufferBuilder::appendDataSegment(Ref<DataSegment>&& segment)
+void SharedBufferBuilder::appendDataSegment(Ref<DataSegment>&& segmentMoveIn)
 {
+    Ref segment = WTF::move(segmentMoveIn);
     m_state = State::Stale;
     size_t size = segment->size();
     m_segments.append(SharedBuffer::DataSegmentVectorEntry { m_size, WTF::move(segment) });

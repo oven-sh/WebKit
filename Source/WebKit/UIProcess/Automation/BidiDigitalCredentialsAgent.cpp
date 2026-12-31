@@ -25,6 +25,7 @@
 
 #include "config.h"
 #include "BidiDigitalCredentialsAgent.h"
+#include <wtf/Borrow.h>
 
 #if ENABLE(WEBDRIVER_BIDI)
 
@@ -67,8 +68,9 @@ BidiDigitalCredentialsAgent::~BidiDigitalCredentialsAgent()
     cancelAllPendingRequests();
 }
 
-void BidiDigitalCredentialsAgent::setVirtualWalletBehavior(Inspector::Protocol::BidiDigitalCredentials::VirtualWalletAction action, const String& optionalContext, std::optional<Inspector::Protocol::BidiDigitalCredentials::DigitalCredentialProtocol>&& optionalProtocol, RefPtr<JSON::Object>&& optionalResponse, CommandCallback<void>&& callback)
+void BidiDigitalCredentialsAgent::setVirtualWalletBehavior(Inspector::Protocol::BidiDigitalCredentials::VirtualWalletAction action, const String& optionalContext, std::optional<Inspector::Protocol::BidiDigitalCredentials::DigitalCredentialProtocol>&& optionalProtocol, RefPtr<JSON::Object>&& optionalResponseMoveIn, CommandCallback<void>&& callback)
 {
+    const RefPtr optionalResponse = WTF::move(optionalResponseMoveIn);
     RefPtr session = m_session.get();
     ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!session, InternalError);
 
@@ -111,9 +113,8 @@ void BidiDigitalCredentialsAgent::setVirtualWalletBehavior(Inspector::Protocol::
 
 std::optional<VirtualWalletBehavior> BidiDigitalCredentialsAgent::behaviorForContext(const String& browsingContextID) const
 {
-    auto it = m_browsingContextToWalletBehaviors.find(browsingContextID);
-    if (it != m_browsingContextToWalletBehaviors.end())
-        return it->value;
+    if (auto behavior = m_browsingContextToWalletBehaviors.getOptional(browsingContextID))
+        return behavior;
     return m_defaultBehavior;
 }
 
@@ -137,7 +138,7 @@ void BidiDigitalCredentialsAgent::releasePendingHandler(const String& contextID)
 void BidiDigitalCredentialsAgent::cancelAllPendingRequests()
 {
     auto handlers = std::exchange(m_browsingContextToPendingWaitHandlers, { });
-    for (auto& handler : handlers.values())
+    for (auto& handler : borrow(handlers).values())
         handler(makeUnexpected(WebCore::ExceptionData { WebCore::ExceptionCode::AbortError, "Automation session ended."_s }));
 }
 

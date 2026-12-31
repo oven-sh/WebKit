@@ -222,6 +222,33 @@ TEST(WGSLTypeCheckingTests, CompoundAssignment)
 {
     expectTypeError(fn("var x = 1; x += 1f;"_s), "no matching overload for operator +(ref<function, i32, read_write>, f32)"_s);
     expectTypeError(fn("let x = 1; x += 1;"_s), "cannot assign to a value of type 'i32'"_s);
+
+    expectTypeError(
+        "@group(0) @binding(0) var<storage, read> buf: i32;"
+        "@compute @workgroup_size(1) fn main() {"
+        "    buf += 1;"
+        "}"_s,
+        "cannot store into a read-only type 'ref<storage, i32, read>'"_s);
+
+    expectTypeError(
+        "@group(0) @binding(0) var<storage> buf: i32;"
+        "@compute @workgroup_size(1) fn main() {"
+        "    buf -= 1;"
+        "}"_s,
+        "cannot store into a read-only type 'ref<storage, i32, read>'"_s);
+
+    expectTypeError(
+        "@group(0) @binding(0) var<uniform> buf: i32;"
+        "@compute @workgroup_size(1) fn main() {"
+        "    buf *= 2;"
+        "}"_s,
+        "cannot store into a read-only type 'ref<uniform, i32, read>'"_s);
+
+    expectNoError(
+        "@group(0) @binding(0) var<storage, read_write> buf: i32;"
+        "@compute @workgroup_size(1) fn main() {"
+        "    buf += 1;"
+        "}"_s);
 }
 
 TEST(WGSLTypeCheckingTests, ConstAssert)
@@ -460,6 +487,81 @@ TEST(WGSLTypeCheckingTests, Fuzz_133788509)
 TEST(WGSLTypeCheckingTests, If)
 {
     expectTypeError(fn("if array<f32, 9>() { return; }"_s), "expected 'bool', found 'array<f32, 9>'"_s);
+
+    expectNoError(
+        "@group(0) @binding(0) var t: texture_2d<f32>;"
+        "@group(0) @binding(1) var s: sampler;"
+        "var<private> d: f32;"
+        "@fragment fn main() -> @location(0) vec4f {"
+        "    if (d < 0.5) @diagnostic(off, derivative_uniformity) {"
+        "        return textureSample(t, s, vec2f(0.0));"
+        "    }"
+        "    return vec4f(0.0);"
+        "}"_s);
+
+    expectNoError(
+        "@group(0) @binding(0) var t: texture_2d<f32>;"
+        "@group(0) @binding(1) var s: sampler;"
+        "var<private> d: f32;"
+        "@fragment fn main() -> @location(0) vec4f {"
+        "    if (d < 0.5) {"
+        "        return vec4f(0.0);"
+        "    } else if (d < 1.0) @diagnostic(off, derivative_uniformity) {"
+        "        return textureSample(t, s, vec2f(0.0));"
+        "    } else @diagnostic(off, derivative_uniformity) {"
+        "        return textureSample(t, s, vec2f(0.0));"
+        "    }"
+        "}"_s);
+
+    expectNoError(
+        "@group(0) @binding(0) var t: texture_2d<f32>;"
+        "@group(0) @binding(1) var s: sampler;"
+        "var<private> d: f32;"
+        "@fragment fn main() -> @location(0) vec4f {"
+        "    var res = vec4f(0.0);"
+        "    for (var i = 0; f32(i) < d; i++) @diagnostic(off, derivative_uniformity) {"
+        "        res = textureSample(t, s, vec2f(0.0));"
+        "    }"
+        "    while (d < 0.5) @diagnostic(off, derivative_uniformity) {"
+        "        res = textureSample(t, s, vec2f(0.0));"
+        "        break;"
+        "    }"
+        "    loop @diagnostic(off, derivative_uniformity) {"
+        "        if (d < 0.5) { res = textureSample(t, s, vec2f(0.0)); }"
+        "        break;"
+        "    }"
+        "    switch i32(d) @diagnostic(off, derivative_uniformity) {"
+        "        default: { res = textureSample(t, s, vec2f(0.0)); }"
+        "    }"
+        "    switch i32(d) {"
+        "        default: @diagnostic(off, derivative_uniformity) { res = textureSample(t, s, vec2f(0.0)); }"
+        "    }"
+        "    return res;"
+        "}"_s);
+
+    expectNoError(
+        "@group(0) @binding(0) var t: texture_2d<f32>;"
+        "@group(0) @binding(1) var s: sampler;"
+        "var<private> d: f32;"
+        "@fragment fn main() -> @location(0) vec4f @diagnostic(off, derivative_uniformity) {"
+        "    if (d < 0.5) {"
+        "        return textureSample(t, s, vec2f(0.0));"
+        "    }"
+        "    return vec4f(0.0);"
+        "}"_s);
+
+    expectTypeError(
+        "@group(0) @binding(0) var t: texture_2d<f32>;"
+        "@group(0) @binding(1) var s: sampler;"
+        "var<private> d: f32;"
+        "@fragment fn main() -> @location(0) vec4f {"
+        "    if (d < 0.5) @diagnostic(off, derivative_uniformity) {"
+        "        return textureSample(t, s, vec2f(0.0));"
+        "    } else {"
+        "        return textureSample(t, s, vec2f(0.0));"
+        "    }"
+        "}"_s,
+        "call to 'textureSample' requires uniform control flow"_s);
 }
 
 TEST(WGSLTypeCheckingTests, Limits)
@@ -674,6 +776,37 @@ TEST(WGSLTypeCheckingTests, References)
     expectTypeError("@group(0) @binding(0) var<storage, read> x: i32; fn f() { x = 0; }"_s, "cannot store into a read-only type 'ref<storage, i32, read>'"_s);
     expectTypeError("@group(0) @binding(1) var<storage, read_write> y: i32; fn f() { y = 0u; }"_s, "cannot assign value of type 'u32' to 'i32'"_s);
     expectTypeError(fn("let z: i32 = 0; z = 0;"_s), "cannot assign to a value of type 'i32'"_s);
+    expectTypeError(
+        "@group(0) @binding(0) var<storage, read_write> buf: array<f32>;"
+        "@compute @workgroup_size(1) fn main() {"
+        "    buf = buf;"
+        "}"_s,
+        "cannot assign to a non-constructible type 'array<f32>'"_s);
+    expectTypeError(
+        "struct S { a: array<f32> }"
+        "@group(0) @binding(0) var<storage, read_write> buf: S;"
+        "@compute @workgroup_size(1) fn main() {"
+        "    buf = buf;"
+        "}"_s,
+        "cannot assign to a non-constructible type 'S'"_s);
+    expectTypeError(
+        "@group(0) @binding(0) var<storage, read_write> a: atomic<u32>;"
+        "@compute @workgroup_size(1) fn main() {"
+        "    a = a;"
+        "}"_s,
+        "cannot assign to a non-constructible type 'atomic<u32>'"_s);
+    expectTypeError(
+        "override n: u32 = 4u;"
+        "var<workgroup> w: array<f32, n>;"
+        "@compute @workgroup_size(1) fn main() {"
+        "    w = w;"
+        "}"_s,
+        "cannot assign to a non-constructible type 'array<f32, n>'"_s);
+    expectNoError(
+        "@group(0) @binding(0) var<storage, read_write> buf: array<f32>;"
+        "@compute @workgroup_size(1) fn main() {"
+        "    buf[0] = buf[1];"
+        "}"_s);
 
     // Test decrement/increment
     expectTypeError(fn("let x = 0i; x++;"_s), "cannot modify a value of type 'i32'"_s);
@@ -846,6 +979,86 @@ TEST(WGSLTypeCheckingTests, Switch)
         "    case default,: { }"
         "}"_s),
         "switch selector must be of type i32 or u32"_s);
+
+    expectTypeError(
+        "var<private> c: i32 = 2;"
+        "@compute @workgroup_size(1) fn main() {"
+        "    let x: i32 = 1;"
+        "    switch x {"
+        "        case c: { }"
+        "        default: { }"
+        "    }"
+        "}"_s,
+        "cannot use runtime value in constant expression"_s);
+
+    expectTypeError(fn(
+        "var c: i32 = 2;"
+        "switch 1i {"
+        "    case c: { }"
+        "    default: { }"
+        "}"_s),
+        "cannot use runtime value in constant expression"_s);
+
+    expectTypeError(fn(
+        "let c: i32 = 2;"
+        "switch 1i {"
+        "    case c: { }"
+        "    default: { }"
+        "}"_s),
+        "cannot use runtime value in constant expression"_s);
+
+    expectTypeError(
+        "override c: i32 = 2;"
+        "@compute @workgroup_size(1) fn main() {"
+        "    switch 1i {"
+        "        case c: { }"
+        "        default: { }"
+        "    }"
+        "}"_s,
+        "cannot use override value in constant expression"_s);
+
+    expectTypeError(
+        "fn helper() -> i32 { return 2; }"
+        "@compute @workgroup_size(1) fn main() {"
+        "    switch 1i {"
+        "        case helper(): { }"
+        "        default: { }"
+        "    }"
+        "}"_s,
+        "cannot call function from constant context"_s);
+
+    expectTypeError(
+        "var<private> c: i32 = 2;"
+        "@compute @workgroup_size(1) fn main() {"
+        "    switch 1i {"
+        "        case c, default: { }"
+        "    }"
+        "}"_s,
+        "cannot use runtime value in constant expression"_s);
+
+    expectTypeError(fn(
+        "switch 1 {"
+        "    case 1.0: { }"
+        "    default: { }"
+        "}"_s),
+        "case selector must be of type i32 or u32"_s);
+
+    expectTypeError(fn(
+        "switch 1 {"
+        "    case true: { }"
+        "    default: { }"
+        "}"_s),
+        "case selector must be of type i32 or u32"_s);
+
+    expectNoError(
+        "const c: i32 = 2;"
+        "@compute @workgroup_size(1) fn main() {"
+        "    let x: i32 = 1;"
+        "    switch x {"
+        "        case c, 1 + 2, max(4, 5): { }"
+        "        default: { }"
+        "    }"
+        "}"_s);
 }
 
 TEST(WGSLTypeCheckingTests, TextureGather)
@@ -913,6 +1126,47 @@ TEST(WGSLTypeCheckingTests, TypesVsValues)
 
     expectTypeError(fn("var x : undefined;"_s), "unresolved type 'undefined'"_s);
     expectTypeError(fn("_ = undefined;"_s), "unresolved identifier 'undefined'"_s);
+
+    expectTypeError(
+        "fn mat4x4() -> f32 { return 0.0; }"
+        "@compute @workgroup_size(1) fn main() {"
+        "    _ = mat4x4<f32>();"
+        "}"_s,
+        "function 'mat4x4' does not take template arguments"_s);
+
+    expectTypeError(
+        "@compute @workgroup_size(1) fn main() {"
+        "    _ = mat4x4<f32>();"
+        "}"
+        "fn mat4x4() -> f32 { return 0.0; }"_s,
+        "function 'mat4x4' does not take template arguments"_s);
+
+    expectTypeError(
+        "fn array() -> f32 { return 0.0; }"
+        "@compute @workgroup_size(1) fn main() {"
+        "    _ = array<f32, 2>();"
+        "}"_s,
+        "function 'array' does not take template arguments"_s);
+
+    expectTypeError(
+        "struct mat4x4 { x: f32 }"
+        "@compute @workgroup_size(1) fn main() {"
+        "    _ = mat4x4<f32>();"
+        "}"_s,
+        "type 'mat4x4' does not take template arguments"_s);
+
+    expectTypeError(
+        "alias vec3 = f32;"
+        "@compute @workgroup_size(1) fn main() {"
+        "    _ = vec3<f32>();"
+        "}"_s,
+        "type 'f32' does not take template arguments"_s);
+
+    expectNoError(
+        "fn mat4x4() -> f32 { return 0.0; }"
+        "@compute @workgroup_size(1) fn main() {"
+        "    _ = mat4x4();"
+        "}"_s);
 }
 
 TEST(WGSLTypeCheckingTests, Unicode)
@@ -960,6 +1214,130 @@ TEST(WGSLTypeCheckingTests, OptionalConstantValueConversion)
         "override N = 3u;\n"
         "@compute @workgroup_size(1) fn test() { var a = array<f32, N>(); }"_s,
         "array must have constant size in order to be constructed"_s);
+}
+
+TEST(WGSLTypeCheckingTests, ShadowedBufferPointerLet)
+{
+    expectNoError(
+        "requires buffer_view;\n"
+        "@group(0) @binding(0) var<storage, read_write> b: buffer<16>;\n"
+        "var<private> x: u32;\n"
+        "fn helper(p: ptr<storage, buffer, read_write>) {\n"
+        "    {\n"
+        "        let p = p;\n"
+        "        *bufferView<u32>(p, 0) = 1u;\n"
+        "    }\n"
+        "    loop {\n"
+        "        let p = &x;\n"
+        "        *p = 1u;\n"
+        "        break;\n"
+        "    }\n"
+        "    *bufferView<u32>(p, 0) = 2u;\n"
+        "    let a = p;\n"
+        "    {\n"
+        "        let p = &x;\n"
+        "        *p = 2u;\n"
+        "        *bufferView<u32>(a, 0) = 3u;\n"
+        "    }\n"
+        "}\n"
+        "@compute @workgroup_size(1) fn main() {\n"
+        "    let p = &b;\n"
+        "    {\n"
+        "        let p = p;\n"
+        "        *bufferView<u32>(p, 0) = 2u;\n"
+        "        helper(p);\n"
+        "    }\n"
+        "}\n"_s);
+
+    expectStaticCheckErrorContaining(
+        "requires buffer_view;\n"
+        "@group(0) @binding(0) var<storage, read_write> smallBuf: buffer<8>;\n"
+        "@compute @workgroup_size(1) fn main() {\n"
+        "    midForward(&smallBuf);\n"
+        "}\n"
+        "fn midForward(p: ptr<storage, buffer, read_write>) {\n"
+        "    leafForward(p);\n"
+        "}\n"
+        "fn leafForward(q: ptr<storage, buffer, read_write>) {\n"
+        "    *bufferView<vec4<u32>>(q, 0u) = vec4<u32>(1u);\n"
+        "}\n"_s,
+        "buffer size (8) is smaller than minimum view size (16)"_s);
+
+    // Loop, for, continuing, and shadowed-parameter pointer lets must not leak or mis-attribute.
+    expectStaticCheckErrorContaining(
+        "requires buffer_view;\n"
+        "@group(0) @binding(0) var<storage, read_write> smallBuf: buffer<8>;\n"
+        "@group(0) @binding(1) var<storage, read_write> decoy: buffer;\n"
+        "fn f(p: ptr<storage, buffer, read_write>) {\n"
+        "    loop { let p = &decoy; break; }\n"
+        "    *bufferView<vec4<u32>>(p, 0u) = vec4<u32>(1u);\n"
+        "}\n"
+        "@compute @workgroup_size(1) fn main() { f(&smallBuf); }\n"_s,
+        "buffer size (8) is smaller than minimum view size (16)"_s);
+
+    expectStaticCheckErrorContaining(
+        "requires buffer_view;\n"
+        "@group(0) @binding(0) var<storage, read_write> smallBuf: buffer<8>;\n"
+        "@group(0) @binding(1) var<storage, read_write> decoy: buffer;\n"
+        "fn f(p: ptr<storage, buffer, read_write>) {\n"
+        "    for (let p = &decoy; false; ) { }\n"
+        "    *bufferView<vec4<u32>>(p, 0u) = vec4<u32>(1u);\n"
+        "}\n"
+        "@compute @workgroup_size(1) fn main() { f(&smallBuf); }\n"_s,
+        "buffer size (8) is smaller than minimum view size (16)"_s);
+
+    expectStaticCheckErrorContaining(
+        "requires buffer_view;\n"
+        "@group(0) @binding(0) var<storage, read_write> smallBuf: buffer<8>;\n"
+        "@group(0) @binding(1) var<storage, read_write> decoy: buffer;\n"
+        "fn f(p: ptr<storage, buffer, read_write>) {\n"
+        "    loop { break; continuing { let p = &decoy; } }\n"
+        "    *bufferView<vec4<u32>>(p, 0u) = vec4<u32>(1u);\n"
+        "}\n"
+        "@compute @workgroup_size(1) fn main() { f(&smallBuf); }\n"_s,
+        "buffer size (8) is smaller than minimum view size (16)"_s);
+
+    expectStaticCheckErrorContaining(
+        "requires buffer_view;\n"
+        "@group(0) @binding(0) var<storage, read_write> smallBuf: buffer<8>;\n"
+        "@group(0) @binding(1) var<storage, read_write> decoy: buffer;\n"
+        "fn f(p: ptr<storage, buffer, read_write>) {\n"
+        "    let a = p;\n"
+        "    {\n"
+        "        let p = &decoy;\n"
+        "        *bufferView<vec4<u32>>(a, 0u) = vec4<u32>(1u);\n"
+        "    }\n"
+        "}\n"
+        "@compute @workgroup_size(1) fn main() { f(&smallBuf); }\n"_s,
+        "buffer size (8) is smaller than minimum view size (16)"_s);
+}
+
+TEST(WGSLTypeCheckingTests, PointerCompositeUniformity)
+{
+    expectStaticCheckErrorContaining(
+        "requires buffer_view;\n"
+        "@group(0) @binding(0) var<storage, read_write> b: buffer;\n"
+        "@compute @workgroup_size(1) fn main() {\n"
+        "    if (bufferArrayView<array<u32>>(&b, 0, 64)[0] == 0u) { workgroupBarrier(); }\n"
+        "}\n"_s,
+        "workgroupBarrier"_s);
+
+    expectStaticCheckErrorContaining(
+        "requires buffer_view;\n"
+        "struct S { f: u32 };\n"
+        "@group(0) @binding(0) var<storage, read_write> b: buffer;\n"
+        "@compute @workgroup_size(1) fn main() {\n"
+        "    if (bufferView<S>(&b, 0).f == 0u) { workgroupBarrier(); }\n"
+        "}\n"_s,
+        "workgroupBarrier"_s);
+
+    expectStaticCheckErrorContaining(
+        "@group(0) @binding(0) var<storage, read_write> rw: array<u32, 4>;\n"
+        "@compute @workgroup_size(1) fn main() {\n"
+        "    let p = &rw;\n"
+        "    if (p[0] == 0u) { workgroupBarrier(); }\n"
+        "}\n"_s,
+        "workgroupBarrier"_s);
 }
 
 }

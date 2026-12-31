@@ -53,8 +53,9 @@ BidiPermissionsAgent::BidiPermissionsAgent(WebAutomationSession& session, Backen
 
 BidiPermissionsAgent::~BidiPermissionsAgent() = default;
 
-void BidiPermissionsAgent::setPermission(Ref<JSON::Object>&& descriptor, const String& origin, Inspector::Protocol::BidiPermissions::PermissionState state, const String& optionalUserContext, CommandCallback<void>&& callback)
+void BidiPermissionsAgent::setPermission(Ref<JSON::Object>&& descriptorMoveIn, const String& origin, Inspector::Protocol::BidiPermissions::PermissionState state, const String& optionalUserContext, CommandCallback<void>&& callback)
 {
+    const Ref descriptor = WTF::move(descriptorMoveIn);
     RefPtr session = m_session.get();
     ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!session, InternalError);
 
@@ -62,10 +63,10 @@ void BidiPermissionsAgent::setPermission(Ref<JSON::Object>&& descriptor, const S
     ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!permissionName, MissingParameter, "The parameter 'name' was not found."_s);
 
     if (permissionName == "storage-access"_s) {
-        auto topFrameOrigin = RegistrableDomain { URL { origin } };
-        auto subFrameURLString = descriptor->getString("subFrameURL"_s);
+        auto topFrameOrigin = RegistrableDomain { URL { origin.impl() } };
+        String subFrameURLString = descriptor->getString("subFrameURL"_s);
         bool embeddedOriginIsWildcard = subFrameURLString == "*"_s;
-        auto embeddedOrigin = RegistrableDomain { URL { subFrameURLString } };
+        auto embeddedOrigin = RegistrableDomain { URL { subFrameURLString.impl() } };
 
         Ref callbackAggregator = CallbackAggregator::create([callback = WTF::move(callback)]() {
             callback({ });

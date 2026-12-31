@@ -4,10 +4,6 @@
 // found in the LICENSE file.
 //
 
-#ifdef UNSAFE_BUFFERS_BUILD
-#    pragma allow_unsafe_buffers
-#endif
-
 #include <array>
 
 #include "test_utils/ANGLETest.h"
@@ -19,6 +15,8 @@ namespace angle
 class CopyTexImageTest : public ANGLETest<>
 {
   protected:
+    static constexpr uint32_t kFboCount = 3;
+
     CopyTexImageTest()
     {
         setWindowWidth(32);
@@ -62,16 +60,8 @@ class CopyTexImageTest : public ANGLETest<>
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
                                    mFboTextures[i], 0);
 
-            if (solidColor)
-            {
-                glClearColor(kSolidColors[i][0], kSolidColors[i][1], kSolidColors[i][2],
-                             kSolidColors[i][3]);
-            }
-            else
-            {
-                glClearColor(kFboColors[i][0], kFboColors[i][1], kFboColors[i][2],
-                             kFboColors[i][3]);
-            }
+            const GLColor32F &clearColor = solidColor ? kSolidColors[i] : kFboColors[i];
+            glClearColor(clearColor.R, clearColor.G, clearColor.B, clearColor.A);
             glClear(GL_COLOR_BUFFER_BIT);
         }
 
@@ -84,7 +74,7 @@ class CopyTexImageTest : public ANGLETest<>
     }
 
     void verifyResults(GLuint texture,
-                       const GLubyte data[4],
+                       const GLColor &color,
                        GLint fboSize,
                        GLint xs,
                        GLint ys,
@@ -104,20 +94,19 @@ class CopyTexImageTest : public ANGLETest<>
         drawQuad(mTextureProgram, essl1_shaders::PositionAttrib(), 0.5f);
 
         // Expect that the rendered quad has the same color as the source texture
-        EXPECT_PIXEL_NEAR(xs, ys, data[0], data[1], data[2], data[3], errorBounds);
-        EXPECT_PIXEL_NEAR(xs, ye - 1, data[0], data[1], data[2], data[3], errorBounds);
-        EXPECT_PIXEL_NEAR(xe - 1, ys, data[0], data[1], data[2], data[3], errorBounds);
-        EXPECT_PIXEL_NEAR(xe - 1, ye - 1, data[0], data[1], data[2], data[3], errorBounds);
-        EXPECT_PIXEL_NEAR((xs + xe) / 2, (ys + ye) / 2, data[0], data[1], data[2], data[3],
-                          errorBounds);
+        EXPECT_PIXEL_COLOR_NEAR(xs, ys, color, errorBounds);
+        EXPECT_PIXEL_COLOR_NEAR(xs, ye - 1, color, errorBounds);
+        EXPECT_PIXEL_COLOR_NEAR(xe - 1, ys, color, errorBounds);
+        EXPECT_PIXEL_COLOR_NEAR(xe - 1, ye - 1, color, errorBounds);
+        EXPECT_PIXEL_COLOR_NEAR((xs + xe) / 2, (ys + ye) / 2, color, errorBounds);
         ASSERT_GL_NO_ERROR();
     }
 
     void verifyCheckeredResults(GLuint texture,
-                                const GLubyte data0[4],
-                                const GLubyte data1[4],
-                                const GLubyte data2[4],
-                                const GLubyte data3[4],
+                                const GLColor &color0,
+                                const GLColor &color1,
+                                const GLColor &color2,
+                                const GLColor &color3,
                                 GLint fboWidth,
                                 GLint fboHeight)
     {
@@ -133,14 +122,15 @@ class CopyTexImageTest : public ANGLETest<>
         drawQuad(mTextureProgram, essl1_shaders::PositionAttrib(), 0.5f);
 
         // Expect that the rendered quad has the same color as the source texture
-        EXPECT_PIXEL_EQ(fboWidth / 4, fboHeight / 4, data0[0], data0[1], data0[2], data0[3]);
-        EXPECT_PIXEL_EQ(fboWidth / 4, 3 * fboHeight / 4, data1[0], data1[1], data1[2], data1[3]);
-        EXPECT_PIXEL_EQ(3 * fboWidth / 4, fboHeight / 4, data2[0], data2[1], data2[2], data2[3]);
-        EXPECT_PIXEL_EQ(3 * fboWidth / 4, 3 * fboHeight / 4, data3[0], data3[1], data3[2],
-                        data3[3]);
+        EXPECT_PIXEL_COLOR_EQ(fboWidth / 4, fboHeight / 4, color0);
+        EXPECT_PIXEL_COLOR_EQ(fboWidth / 4, 3 * fboHeight / 4, color1);
+        EXPECT_PIXEL_COLOR_EQ(3 * fboWidth / 4, fboHeight / 4, color2);
+        EXPECT_PIXEL_COLOR_EQ(3 * fboWidth / 4, 3 * fboHeight / 4, color3);
     }
 
-    void runCopyTexImageTest(GLenum format, GLubyte expected[3][4], double errorBounds = 1.0)
+    void runCopyTexImageTest(GLenum format,
+                             const std::array<GLColor, kFboCount> &expected,
+                             double errorBounds = 1.0)
     {
         GLTexture tex;
         glBindTexture(GL_TEXTURE_2D, tex);
@@ -172,7 +162,7 @@ class CopyTexImageTest : public ANGLETest<>
     // texture changes size an entirely new texture has to be created, and this tests a simpler set
     // of functionality.
     void runCopyTexImageTestNoResize(GLenum format,
-                                     GLubyte expected[3][4],
+                                     const std::array<GLColor, kFboCount> &expected,
                                      double errorBounds = 1.0)
     {
         GLTexture tex1;
@@ -220,14 +210,14 @@ class CopyTexImageTest : public ANGLETest<>
     // x, y, width, height specify the portion of fbo to be copied into tex.
     // flip_y specifies if the glCopyTextImage must be done from y-flipped fbo.
     void runCopyTexImageTestCheckered(GLenum format,
-                                      const uint32_t x[3],
-                                      const uint32_t y[3],
-                                      const uint32_t width[3],
-                                      const uint32_t height[3],
-                                      const GLubyte expectedData0[4],
-                                      const GLubyte expectedData1[4],
-                                      const GLubyte expectedData2[4],
-                                      const GLubyte expectedData3[4],
+                                      const std::array<uint32_t, kFboCount> &x,
+                                      const std::array<uint32_t, kFboCount> &y,
+                                      const std::array<uint32_t, kFboCount> &width,
+                                      const std::array<uint32_t, kFboCount> &height,
+                                      const GLColor &expectedData0,
+                                      const GLColor &expectedData1,
+                                      const GLColor &expectedData2,
+                                      const GLColor &expectedData3,
                                       bool mesaFlipY)
     {
         GLTexture tex;
@@ -258,7 +248,9 @@ class CopyTexImageTest : public ANGLETest<>
         }
     }
 
-    void runCopyTexSubImageTest(GLenum format, GLubyte expected[3][4], double errorBounds = 1.0)
+    void runCopyTexSubImageTest(GLenum format,
+                                const std::array<GLColor, kFboCount> &expected,
+                                double errorBounds = 1.0)
     {
         GLTexture tex;
         glBindTexture(GL_TEXTURE_2D, tex);
@@ -392,31 +384,30 @@ class CopyTexImageTest : public ANGLETest<>
     GLuint mTextureProgram;
     GLint mTextureUniformLocation;
 
-    static constexpr uint32_t kFboCount = 3;
     std::array<GLFramebuffer, kFboCount> mFbos;
     std::array<GLTexture, kFboCount> mFboTextures;
 
-    static constexpr std::array<uint32_t, kFboCount> kFboSizes                  = {16, 16, 32};
-    static constexpr std::array<std::array<GLfloat, 4>, kFboCount> kFboColors   = {{
-        {0.25f, 1.0f, 0.75f, 0.5f},
-        {1.0f, 0.75f, 0.5f, 0.25f},
-        {0.5f, 0.25f, 1.0f, 0.75f},
-    }};
-    static constexpr std::array<std::array<GLfloat, 4>, kFboCount> kSolidColors = {{
-        {1.0f, 0.0f, 0.0f, 1.0f},
-        {0.0f, 1.0f, 0.0f, 1.0f},
-        {0.0f, 0.0f, 1.0f, 1.0f},
-    }};
+    static constexpr std::array<uint32_t, kFboCount> kFboSizes    = {16, 16, 32};
+    static constexpr std::array<GLColor32F, kFboCount> kFboColors = {
+        GLColor32F(0.25f, 1.0f, 0.75f, 0.5f),
+        GLColor32F(1.0f, 0.75f, 0.5f, 0.25f),
+        GLColor32F(0.5f, 0.25f, 1.0f, 0.75f),
+    };
+    static constexpr std::array<GLColor32F, kFboCount> kSolidColors = {
+        kFloatRed,
+        kFloatGreen,
+        kFloatBlue,
+    };
 };
 
 // CopyTexImage from GL_RGBA to GL_RGB8
 TEST_P(CopyTexImageTest, RGBAToRGB8)
 {
     ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_required_internalformat"));
-    GLubyte expected[3][4] = {
-        {64, 255, 191, 255},
-        {255, 191, 127, 255},
-        {127, 64, 255, 255},
+    const std::array expected = {
+        GLColor(64, 255, 191, 255),
+        GLColor(255, 191, 127, 255),
+        GLColor(127, 64, 255, 255),
     };
 
     initializeResources(GL_RGBA, GL_UNSIGNED_BYTE);
@@ -427,10 +418,10 @@ TEST_P(CopyTexImageTest, RGBAToRGB8)
 TEST_P(CopyTexImageTest, NoResizeRGBAToRGB8)
 {
     ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_required_internalformat"));
-    GLubyte expected[3][4] = {
-        {64, 255, 191, 255},
-        {255, 191, 127, 255},
-        {127, 64, 255, 255},
+    const std::array expected = {
+        GLColor(64, 255, 191, 255),
+        GLColor(255, 191, 127, 255),
+        GLColor(127, 64, 255, 255),
     };
 
     initializeResources(GL_RGBA, GL_UNSIGNED_BYTE);
@@ -441,10 +432,10 @@ TEST_P(CopyTexImageTest, NoResizeRGBAToRGB8)
 TEST_P(CopyTexImageTest, RGBAToRGBA)
 {
     ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_required_internalformat"));
-    GLubyte expected[3][4] = {
-        {64, 255, 191, 128},
-        {255, 191, 127, 64},
-        {127, 64, 255, 192},
+    const std::array expected = {
+        GLColor(64, 255, 191, 128),
+        GLColor(255, 191, 127, 64),
+        GLColor(127, 64, 255, 192),
     };
 
     initializeResources(GL_RGBA, GL_UNSIGNED_BYTE);
@@ -455,10 +446,10 @@ TEST_P(CopyTexImageTest, RGBAToRGBA)
 TEST_P(CopyTexImageTest, NoResizeRGBAToRGBA)
 {
     ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_required_internalformat"));
-    GLubyte expected[3][4] = {
-        {64, 255, 191, 128},
-        {255, 191, 127, 64},
-        {127, 64, 255, 192},
+    const std::array expected = {
+        GLColor(64, 255, 191, 128),
+        GLColor(255, 191, 127, 64),
+        GLColor(127, 64, 255, 192),
     };
 
     initializeResources(GL_RGBA, GL_UNSIGNED_BYTE);
@@ -467,10 +458,10 @@ TEST_P(CopyTexImageTest, NoResizeRGBAToRGBA)
 
 TEST_P(CopyTexImageTest, RGBAToL)
 {
-    GLubyte expected[3][4] = {
-        {64, 64, 64, 255},
-        {255, 255, 255, 255},
-        {127, 127, 127, 255},
+    const std::array expected = {
+        GLColor(64, 64, 64, 255),
+        GLColor(255, 255, 255, 255),
+        GLColor(127, 127, 127, 255),
     };
 
     initializeResources(GL_RGBA, GL_UNSIGNED_BYTE);
@@ -481,10 +472,10 @@ TEST_P(CopyTexImageTest, RGBAToL)
 TEST_P(CopyTexImageTest, RGBAToL8)
 {
     ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_required_internalformat"));
-    GLubyte expected[3][4] = {
-        {64, 64, 64, 255},
-        {255, 255, 255, 255},
-        {127, 127, 127, 255},
+    const std::array expected = {
+        GLColor(64, 64, 64, 255),
+        GLColor(255, 255, 255, 255),
+        GLColor(127, 127, 127, 255),
     };
 
     initializeResources(GL_RGBA, GL_UNSIGNED_BYTE);
@@ -493,10 +484,10 @@ TEST_P(CopyTexImageTest, RGBAToL8)
 
 TEST_P(CopyTexImageTest, RGBAToLA)
 {
-    GLubyte expected[3][4] = {
-        {64, 64, 64, 127},
-        {255, 255, 255, 64},
-        {127, 127, 127, 191},
+    const std::array expected = {
+        GLColor(64, 64, 64, 127),
+        GLColor(255, 255, 255, 64),
+        GLColor(127, 127, 127, 191),
     };
 
     initializeResources(GL_RGBA, GL_UNSIGNED_BYTE);
@@ -507,10 +498,10 @@ TEST_P(CopyTexImageTest, RGBAToLA)
 TEST_P(CopyTexImageTest, RGBAToL8A8)
 {
     ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_required_internalformat"));
-    GLubyte expected[3][4] = {
-        {64, 64, 64, 127},
-        {255, 255, 255, 64},
-        {127, 127, 127, 191},
+    const std::array expected = {
+        GLColor(64, 64, 64, 127),
+        GLColor(255, 255, 255, 64),
+        GLColor(127, 127, 127, 191),
     };
 
     initializeResources(GL_RGBA, GL_UNSIGNED_BYTE);
@@ -521,10 +512,10 @@ TEST_P(CopyTexImageTest, RGBAToL8A8)
 TEST_P(CopyTexImageTest, RGBAToL4A4)
 {
     ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_required_internalformat"));
-    GLubyte expected[3][4] = {
-        {64, 64, 64, 127},
-        {255, 255, 255, 64},
-        {127, 127, 127, 191},
+    const std::array expected = {
+        GLColor(64, 64, 64, 127),
+        GLColor(255, 255, 255, 64),
+        GLColor(127, 127, 127, 191),
     };
 
     initializeResources(GL_RGBA, GL_UNSIGNED_BYTE);
@@ -533,10 +524,10 @@ TEST_P(CopyTexImageTest, RGBAToL4A4)
 
 TEST_P(CopyTexImageTest, RGBAToA)
 {
-    GLubyte expected[3][4] = {
-        {0, 0, 0, 127},
-        {0, 0, 0, 64},
-        {0, 0, 0, 191},
+    const std::array expected = {
+        GLColor(0, 0, 0, 127),
+        GLColor(0, 0, 0, 64),
+        GLColor(0, 0, 0, 191),
     };
 
     initializeResources(GL_RGBA, GL_UNSIGNED_BYTE);
@@ -546,10 +537,10 @@ TEST_P(CopyTexImageTest, RGBAToA)
 TEST_P(CopyTexImageTest, RGBAToA8)
 {
     ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_required_internalformat"));
-    GLubyte expected[3][4] = {
-        {0, 0, 0, 127},
-        {0, 0, 0, 64},
-        {0, 0, 0, 191},
+    const std::array expected = {
+        GLColor(0, 0, 0, 127),
+        GLColor(0, 0, 0, 64),
+        GLColor(0, 0, 0, 191),
     };
 
     initializeResources(GL_RGBA, GL_UNSIGNED_BYTE);
@@ -560,11 +551,7 @@ TEST_P(CopyTexImageTest, RGBAToA8)
 TEST_P(CopyTexImageTest, RGBAToRGBA4)
 {
     ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_required_internalformat"));
-    GLubyte expected[3][4] = {
-        {255, 0, 0, 255},
-        {0, 255, 0, 255},
-        {0, 0, 255, 255},
-    };
+    const std::array expected = {GLColor::red, GLColor::green, GLColor::blue};
 
     initializeResources(GL_RGBA4, GL_RGBA, GL_UNSIGNED_BYTE, true);
     runCopyTexImageTest(GL_RGBA4, expected);
@@ -574,11 +561,7 @@ TEST_P(CopyTexImageTest, RGBAToRGBA4)
 TEST_P(CopyTexImageTest, RGBToRGB565)
 {
     ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_required_internalformat"));
-    GLubyte expected[3][4] = {
-        {255, 0, 0, 255},
-        {0, 255, 0, 255},
-        {0, 0, 255, 255},
-    };
+    const std::array expected = {GLColor::red, GLColor::green, GLColor::blue};
 
     initializeResources(GL_RGB565, GL_RGB, GL_UNSIGNED_BYTE, true);
     runCopyTexImageTest(GL_RGB565, expected);
@@ -588,11 +571,7 @@ TEST_P(CopyTexImageTest, RGBToRGB565)
 TEST_P(CopyTexImageTest, RGBAToRGB5A1)
 {
     ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_required_internalformat"));
-    GLubyte expected[3][4] = {
-        {255, 0, 0, 255},
-        {0, 255, 0, 255},
-        {0, 0, 255, 255},
-    };
+    const std::array expected = {GLColor::red, GLColor::green, GLColor::blue};
 
     initializeResources(GL_RGB5_A1, GL_RGBA, GL_UNSIGNED_BYTE, true);
     runCopyTexImageTest(GL_RGB5_A1, expected);
@@ -602,10 +581,10 @@ TEST_P(CopyTexImageTest, RGBAToRGB5A1)
 TEST_P(CopyTexImageTest, RGBToL)
 {
     ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_required_internalformat"));
-    GLubyte expected[3][4] = {
-        {64, 64, 64, 255},
-        {255, 255, 255, 255},
-        {127, 127, 127, 255},
+    const std::array expected = {
+        GLColor(64, 64, 64, 255),
+        GLColor(255, 255, 255, 255),
+        GLColor(127, 127, 127, 255),
     };
 
     initializeResources(GL_RGB, GL_UNSIGNED_BYTE);
@@ -613,10 +592,10 @@ TEST_P(CopyTexImageTest, RGBToL)
 }
 TEST_P(CopyTexImageTest, SubImageRGBAToRGB)
 {
-    GLubyte expected[3][4] = {
-        {64, 255, 191, 255},
-        {255, 191, 127, 255},
-        {127, 64, 255, 255},
+    const std::array expected = {
+        GLColor(64, 255, 191, 255),
+        GLColor(255, 191, 127, 255),
+        GLColor(127, 64, 255, 255),
     };
 
     initializeResources(GL_RGBA, GL_UNSIGNED_BYTE);
@@ -625,10 +604,10 @@ TEST_P(CopyTexImageTest, SubImageRGBAToRGB)
 
 TEST_P(CopyTexImageTest, SubImageRGBAToL)
 {
-    GLubyte expected[3][4] = {
-        {64, 64, 64, 255},
-        {255, 255, 255, 255},
-        {127, 127, 127, 255},
+    const std::array expected = {
+        GLColor(64, 64, 64, 255),
+        GLColor(255, 255, 255, 255),
+        GLColor(127, 127, 127, 255),
     };
 
     initializeResources(GL_RGBA, GL_UNSIGNED_BYTE);
@@ -637,10 +616,10 @@ TEST_P(CopyTexImageTest, SubImageRGBAToL)
 
 TEST_P(CopyTexImageTest, SubImageRGBAToLA)
 {
-    GLubyte expected[3][4] = {
-        {64, 64, 64, 127},
-        {255, 255, 255, 64},
-        {127, 127, 127, 191},
+    const std::array expected = {
+        GLColor(64, 64, 64, 127),
+        GLColor(255, 255, 255, 64),
+        GLColor(127, 127, 127, 191),
     };
 
     initializeResources(GL_RGBA, GL_UNSIGNED_BYTE);
@@ -649,10 +628,10 @@ TEST_P(CopyTexImageTest, SubImageRGBAToLA)
 
 TEST_P(CopyTexImageTest, SubImageRGBToL)
 {
-    GLubyte expected[3][4] = {
-        {64, 64, 64, 255},
-        {255, 255, 255, 255},
-        {127, 127, 127, 255},
+    const std::array expected = {
+        GLColor(64, 64, 64, 255),
+        GLColor(255, 255, 255, 255),
+        GLColor(127, 127, 127, 255),
     };
 
     initializeResources(GL_RGB, GL_UNSIGNED_BYTE);
@@ -663,10 +642,10 @@ TEST_P(CopyTexImageTest, RGBXToL)
 {
     ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_ANGLE_rgbx_internal_format"));
 
-    GLubyte expected[3][4] = {
-        {64, 64, 64, 255},
-        {255, 255, 255, 255},
-        {127, 127, 127, 255},
+    const std::array expected = {
+        GLColor(64, 64, 64, 255),
+        GLColor(255, 255, 255, 255),
+        GLColor(127, 127, 127, 255),
     };
 
     initializeResources(GL_RGBX8_ANGLE, GL_RGB, GL_UNSIGNED_BYTE, false);
@@ -1006,9 +985,8 @@ TEST_P(CopyTexImageTest, CopyTexImageMesaYFlip)
         copySize[i] = kFboSizes[i];
 
     initializeResources(GL_RGBA, GL_UNSIGNED_BYTE);
-    runCopyTexImageTestCheckered(GL_RGBA, copyOrigin.data(), copyOrigin.data(), copySize.data(),
-                                 copySize.data(), GLColor::green.data(), GLColor::red.data(),
-                                 GLColor::yellow.data(), GLColor::blue.data(),
+    runCopyTexImageTestCheckered(GL_RGBA, copyOrigin, copyOrigin, copySize, copySize,
+                                 GLColor::green, GLColor::red, GLColor::yellow, GLColor::blue,
                                  true /* mesaFlipY */);
 }
 
@@ -1030,9 +1008,8 @@ TEST_P(CopyTexImageTest, CopyTexImageMesaYFlipPartial)
     copyWidth = copyX;
 
     initializeResources(GL_RGBA, GL_UNSIGNED_BYTE);
-    runCopyTexImageTestCheckered(GL_RGBA, copyX.data(), copyY.data(), copyWidth.data(),
-                                 copyHeight.data(), GLColor::yellow.data(), GLColor::blue.data(),
-                                 GLColor::yellow.data(), GLColor::blue.data(),
+    runCopyTexImageTestCheckered(GL_RGBA, copyX, copyY, copyWidth, copyHeight, GLColor::yellow,
+                                 GLColor::blue, GLColor::yellow, GLColor::blue,
                                  true /* mesaFlipY */);
 }
 
@@ -1092,8 +1069,8 @@ TEST_P(CopyTexImageTest, CopyTexSubImageMesaYFlip)
     ASSERT_GL_NO_ERROR();
 
     // Only part of the image is changed.
-    verifyCheckeredResults(tex, GLColor::green.data(), GLColor::red.data(), GLColor::yellow.data(),
-                           GLColor::blue.data(), kFboSizes[0], kFboSizes[0]);
+    verifyCheckeredResults(tex, GLColor::green, GLColor::red, GLColor::yellow, GLColor::blue,
+                           kFboSizes[0], kFboSizes[0]);
 }
 
 // Tests that set RobustResourceInit to true, so that code path with
@@ -1103,6 +1080,9 @@ class CopyTexImageTestRobustResourceInit : public CopyTexImageTest
   protected:
     CopyTexImageTestRobustResourceInit() : CopyTexImageTest() { setRobustResourceInit(true); }
 };
+
+class CopyTexImageTestES3RobustResourceInit : public CopyTexImageTestRobustResourceInit
+{};
 
 // Adapted from the fuzz test with invalid input
 TEST_P(CopyTexImageTestRobustResourceInit, InvalidInputParam)
@@ -1160,6 +1140,250 @@ TEST_P(CopyTexImageTestRobustResourceInit, OOBReadShouldBeZeroInit)
 
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dest, 0);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+}
+
+// Verify that out-of-bounds glCopyTexImage2D after uploading from and unbinding a pixel unpack
+// buffer does not read from a stale unpack buffer binding or apply pending unpack row length.
+TEST_P(CopyTexImageTestES3RobustResourceInit, OOBCopyAfterUnbindingPboAndLargeRowLength)
+{
+    GLTexture fboTex;
+    glBindTexture(GL_TEXTURE_2D, fboTex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 16, 16);
+
+    GLFramebuffer srcFbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, srcFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fboTex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ASSERT_GL_NO_ERROR();
+
+    // Upload once from a pixel unpack buffer so the backend binds it natively, then unbind it and
+    // set a large UNPACK_ROW_LENGTH before an out-of-bounds glCopyTexImage2D.
+    const std::vector<GLColor> pboData(16 * 1024, GLColor::red);
+    GLBuffer pbo;
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+    glBufferData(GL_PIXEL_UNPACK_BUFFER, pboData.size() * sizeof(GLColor), pboData.data(),
+                 GL_STATIC_DRAW);
+
+    GLTexture pboTex;
+    glBindTexture(GL_TEXTURE_2D, pboTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 1048576);
+
+    GLTexture destTex;
+    glBindTexture(GL_TEXTURE_2D, destTex);
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, -1, -1, 8, 2, 0);
+    ASSERT_GL_NO_ERROR();
+
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+
+    GLFramebuffer checkFbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, checkFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, destTex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    EXPECT_PIXEL_RECT_EQ(0, 0, 8, 1, GLColor::transparentBlack);
+    EXPECT_PIXEL_COLOR_EQ(0, 1, GLColor::transparentBlack);
+    EXPECT_PIXEL_RECT_EQ(1, 1, 7, 1, GLColor::green);
+
+    // Repeat with a 4-byte unpack buffer smaller than the 8x8 destination allocation.
+    glBindFramebuffer(GL_FRAMEBUFFER, srcFbo);
+    GLBuffer smallPbo;
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, smallPbo);
+    const GLColor redPixel = GLColor::red;
+    glBufferData(GL_PIXEL_UNPACK_BUFFER, sizeof(redPixel), &redPixel, GL_STATIC_DRAW);
+    glBindTexture(GL_TEXTURE_2D, pboTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+
+    GLTexture destTex2;
+    glBindTexture(GL_TEXTURE_2D, destTex2);
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, -1, -1, 8, 8, 0);
+    ASSERT_GL_NO_ERROR();
+
+    glBindFramebuffer(GL_FRAMEBUFFER, checkFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, destTex2, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::transparentBlack);
+    EXPECT_PIXEL_COLOR_EQ(1, 1, GLColor::green);
+}
+
+// Verify that glCopyTexImage2D and glCopyTexSubImage2D ignore an actively bound pixel unpack
+// buffer across out-of-bounds, in-bounds, self-copy, and LUMA paths while preserving client unpack
+// state and PBO bindings for subsequent uploads.
+TEST_P(CopyTexImageTestES3RobustResourceInit, CopyTexImageWithBoundPboPreservesUnpackState)
+{
+    constexpr GLsizei kFboSize = 16;
+    GLTexture srcTex;
+    glBindTexture(GL_TEXTURE_2D, srcTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kFboSize, kFboSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 nullptr);
+
+    GLFramebuffer srcFbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, srcFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, srcTex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ASSERT_GL_NO_ERROR();
+
+    const std::array<GLColor, 4> kPboPixels = {
+        GLColor::blue,
+        GLColor::red,
+        GLColor::yellow,
+        GLColor::cyan,
+    };
+    GLBuffer pbo;
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+    glBufferData(GL_PIXEL_UNPACK_BUFFER, sizeof(kPboPixels), kPboPixels.data(), GL_STATIC_DRAW);
+
+    GLTexture syncTex;
+    auto syncPboAndUnpackState = [&]() {
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 2);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS, 1);
+        glBindTexture(GL_TEXTURE_2D, syncTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        ASSERT_GL_NO_ERROR();
+    };
+
+    // 1. Out-of-bounds glCopyTexImage2D (RGBA8 and LUMINANCE_ALPHA) larger than the 16-byte PBO.
+    syncPboAndUnpackState();
+    GLTexture oobDest;
+    glBindTexture(GL_TEXTURE_2D, oobDest);
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, -2, -2, 8, 8, 0);
+    ASSERT_GL_NO_ERROR();
+
+    syncPboAndUnpackState();
+    GLTexture oobLumaDest;
+    glBindTexture(GL_TEXTURE_2D, oobLumaDest);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, -2, -2, 8, 8, 0);
+    ASSERT_GL_NO_ERROR();
+
+    // 2. In-bounds glCopyTexImage2D (RGBA8 and LUMINANCE_ALPHA) and glCopyTexSubImage2D larger
+    // than the 16-byte PBO.
+    syncPboAndUnpackState();
+    GLTexture inBoundsDest;
+    glBindTexture(GL_TEXTURE_2D, inBoundsDest);
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 0, 0, 8, 8, 0);
+    ASSERT_GL_NO_ERROR();
+
+    syncPboAndUnpackState();
+    GLTexture lumaDest;
+    glBindTexture(GL_TEXTURE_2D, lumaDest);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, 0, 0, 8, 8, 0);
+    ASSERT_GL_NO_ERROR();
+
+    // Without rebinding GL_PIXEL_UNPACK_BUFFER or resetting GL_UNPACK_* parameters, verify that
+    // the mutating OOB/LUMA copy paths preserved both the PBO binding and unpack subrect.
+    GLTexture postLumaPboTex;
+    glBindTexture(GL_TEXTURE_2D, postLumaPboTex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 1, 2);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 2, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    // Clear srcFbo to opaque black (L = 0, A = 255) so glCopyTexSubImage2D updates only the
+    // bottom-left 4x4 quadrant of lumaDest while leaving the rest white.
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ASSERT_GL_NO_ERROR();
+
+    syncPboAndUnpackState();
+    glBindTexture(GL_TEXTURE_2D, lumaDest);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 4, 4);
+    ASSERT_GL_NO_ERROR();
+
+    // 3. In-bounds self-copy redefining an attached mutable source texture larger than the PBO.
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+    const std::vector<GLColor> greenData(kFboSize * kFboSize, GLColor::green);
+    GLTexture selfCopyTex;
+    glBindTexture(GL_TEXTURE_2D, selfCopyTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kFboSize, kFboSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 greenData.data());
+    GLFramebuffer selfCopyFbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, selfCopyFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, selfCopyTex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    syncPboAndUnpackState();
+    glBindTexture(GL_TEXTURE_2D, selfCopyTex);
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 8, 8, 0);
+    ASSERT_GL_NO_ERROR();
+
+    // 4. Without rebinding GL_PIXEL_UNPACK_BUFFER or resetting GL_UNPACK_* parameters, upload a
+    // 1x2 sub-image from offset 0 and verify both the PBO binding and unpack subrect remain intact.
+    GLTexture postCopyPboTex;
+    glBindTexture(GL_TEXTURE_2D, postCopyPboTex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 1, 2);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 2, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+
+    GLFramebuffer checkFbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, checkFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, oobDest, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    EXPECT_PIXEL_RECT_EQ(0, 0, 2, 8, GLColor::transparentBlack);
+    EXPECT_PIXEL_RECT_EQ(2, 0, 6, 2, GLColor::transparentBlack);
+    EXPECT_PIXEL_RECT_EQ(2, 2, 6, 6, GLColor::red);
+
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, inBoundsDest, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    EXPECT_PIXEL_RECT_EQ(0, 0, 8, 8, GLColor::red);
+
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, selfCopyTex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    EXPECT_PIXEL_RECT_EQ(0, 0, 8, 8, GLColor::green);
+
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, postLumaPboTex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    EXPECT_PIXEL_COLOR_EQ(0, 1, GLColor::cyan);
+
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, postCopyPboTex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    EXPECT_PIXEL_COLOR_EQ(0, 1, GLColor::cyan);
+
+    // Sample oobLumaDest (8x8 drawn to 32x32 window: texels [0..2) -> [0..8), [2..8) -> [8..32)).
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, getWindowWidth(), getWindowHeight());
+    glDisable(GL_BLEND);
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUseProgram(mTextureProgram);
+    glUniform1i(mTextureUniformLocation, 0);
+    glBindTexture(GL_TEXTURE_2D, oobLumaDest);
+    drawQuad(mTextureProgram, essl1_shaders::PositionAttrib(), 0.5f);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::transparentBlack);
+    EXPECT_PIXEL_COLOR_EQ(4, 24, GLColor::transparentBlack);
+    EXPECT_PIXEL_COLOR_EQ(24, 4, GLColor::transparentBlack);
+    EXPECT_PIXEL_COLOR_EQ(24, 24, GLColor::white);
+
+    // Sample lumaDest: (0,0)-(4,4) was updated to black by glCopyTexSubImage2D, rest stays white.
+    glBindTexture(GL_TEXTURE_2D, lumaDest);
+    drawQuad(mTextureProgram, essl1_shaders::PositionAttrib(), 0.5f);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(4, 4, GLColor::black);
+    EXPECT_PIXEL_COLOR_EQ(12, 12, GLColor::black);
+    EXPECT_PIXEL_COLOR_EQ(24, 4, GLColor::white);
+    EXPECT_PIXEL_COLOR_EQ(4, 24, GLColor::white);
+    EXPECT_PIXEL_COLOR_EQ(24, 24, GLColor::white);
 }
 
 // specialization of CopyTexImageTest is added so that some tests can be explicitly run with an ES3
@@ -1357,8 +1581,7 @@ TEST_P(CopyTexImageTestES3, CopyTexSubImageFromNonZeroBase)
     ASSERT_GL_NO_ERROR();
 
     // Verify it.
-    constexpr std::array<GLubyte, 4> kExpected = {0, 255, 0, 255};
-    verifyResults(dstColor, kExpected.data(), kTexSize, 0, 0, kTexSize / 2, kTexSize / 2, 1.0);
+    verifyResults(dstColor, GLColor::green, kTexSize, 0, 0, kTexSize / 2, kTexSize / 2, 1.0);
 
     // Copy into another part of the texture.  The previous verification ensures that the texture's
     // internal image is allocated, so this should be a direct copy.
@@ -1368,7 +1591,7 @@ TEST_P(CopyTexImageTestES3, CopyTexSubImageFromNonZeroBase)
     ASSERT_GL_NO_ERROR();
 
     // Verify it.
-    verifyResults(dstColor, kExpected.data(), kTexSize, kTexSize / 2, kTexSize / 2, kTexSize,
+    verifyResults(dstColor, GLColor::green, kTexSize, kTexSize / 2, kTexSize / 2, kTexSize,
                   kTexSize, 1.0);
 }
 
@@ -1412,8 +1635,7 @@ TEST_P(CopyTexImageTestES3, CopyTexSubImageFromNonZeroBaseDifferentFormats)
     ASSERT_GL_NO_ERROR();
 
     // Verify it.  Note: the sampled texture is LUMA, with 255 in both luminance and alpha.
-    constexpr std::array<GLubyte, 4> kExpected = {255, 255, 255, 255};
-    verifyResults(dstColor, kExpected.data(), kTexSize, 0, 0, kTexSize / 2, kTexSize / 2, 1.0);
+    verifyResults(dstColor, GLColor::white, kTexSize, 0, 0, kTexSize / 2, kTexSize / 2, 1.0);
 }
 
 // Test that copying into a non-zero base texture works.
@@ -1455,8 +1677,7 @@ TEST_P(CopyTexImageTestES3, CopyTexSubImageToNonZeroBase)
     ASSERT_GL_NO_ERROR();
 
     // Verify it.
-    constexpr std::array<GLubyte, 4> kExpected = {0, 255, 0, 255};
-    verifyResults(dstColor, kExpected.data(), kTexSize, 0, 0, kTexSize / 2, kTexSize / 2, 1.0);
+    verifyResults(dstColor, GLColor::green, kTexSize, 0, 0, kTexSize / 2, kTexSize / 2, 1.0);
 
     // Copy into another part of the texture.  The previous verification ensures that the texture's
     // internal image is allocated, so this should be a direct copy.
@@ -1466,8 +1687,8 @@ TEST_P(CopyTexImageTestES3, CopyTexSubImageToNonZeroBase)
     ASSERT_GL_NO_ERROR();
 
     // Verify both regions.
-    verifyResults(dstColor, kExpected.data(), kTexSize, 0, 0, kTexSize / 2, kTexSize / 2, 1.0);
-    verifyResults(dstColor, kExpected.data(), kTexSize, kTexSize / 2, kTexSize / 2, kTexSize,
+    verifyResults(dstColor, GLColor::green, kTexSize, 0, 0, kTexSize / 2, kTexSize / 2, 1.0);
+    verifyResults(dstColor, GLColor::green, kTexSize, kTexSize / 2, kTexSize / 2, kTexSize,
                   kTexSize, 1.0);
 }
 
@@ -1502,8 +1723,7 @@ TEST_P(CopyTexImageTestES3, CopyTexSubImageAfterIncompatibleDefinition)
     glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, kTexSize, kTexSize);
     ASSERT_GL_NO_ERROR();
 
-    constexpr std::array<GLubyte, 4> kExpected = {0, 255, 0, 255};
-    verifyResults(dstColor, kExpected.data(), kTexSize, 0, 0, kTexSize, kTexSize, 1.0);
+    verifyResults(dstColor, GLColor::green, kTexSize, 0, 0, kTexSize, kTexSize, 1.0);
 }
 
 // Initialize the 3D texture we will copy the subImage data into
@@ -1953,8 +2173,87 @@ TEST_P(CopyTexImageLumaWorkaroundTestES3, SameTextureDifferentLevelLuminanceAlph
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     ASSERT_GL_NO_ERROR();
 
-    constexpr std::array<GLubyte, 4> kExpected = {255, 255, 255, 255};
-    verifyResults(texture, kExpected.data(), getWindowWidth(), 0, 0, getWindowWidth(),
+    verifyResults(texture, GLColor::white, getWindowWidth(), 0, 0, getWindowWidth(),
+                  getWindowHeight(), 1.0);
+}
+
+// Verify that same-texture different-level glCopyTexImage2D into GL_LUMINANCE_ALPHA (exercising
+// BlitGL::copyImageToLUMAWorkaroundTexture) ignores a natively bound small PIXEL_UNPACK_BUFFER and
+// preserves client PBO and unpack state for subsequent uploads.
+TEST_P(CopyTexImageLumaWorkaroundTestES3, SameTextureDifferentLevelLuminanceAlphaWithBoundPbo)
+{
+    constexpr GLsizei kSize        = 64;
+    constexpr GLsizei kSrcMipLevel = 1;
+    constexpr GLsizei kDstMipLevel = 2;
+    constexpr GLsizei kCopyMipSize = 16;
+
+    const std::vector<GLColor> redData(kSize * kSize, GLColor::red);
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 redData.data());
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    ASSERT_GL_NO_ERROR();
+
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture,
+                           kSrcMipLevel);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    const std::array<GLColor, 4> kPboPixels = {
+        GLColor::blue,
+        GLColor::red,
+        GLColor::yellow,
+        GLColor::cyan,
+    };
+    GLBuffer pbo;
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+    glBufferData(GL_PIXEL_UNPACK_BUFFER, sizeof(kPboPixels), kPboPixels.data(), GL_STATIC_DRAW);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 2);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 1);
+
+    GLTexture syncTex;
+    glBindTexture(GL_TEXTURE_2D, syncTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glCopyTexImage2D(GL_TEXTURE_2D, kDstMipLevel, GL_LUMINANCE_ALPHA, 0, 0, kCopyMipSize,
+                     kCopyMipSize, 0);
+    ASSERT_GL_NO_ERROR();
+
+    // Without rebinding GL_PIXEL_UNPACK_BUFFER or resetting GL_UNPACK_* parameters, verify that
+    // both the PBO binding and unpack subrect remain intact for subsequent uploads.
+    GLTexture postCopyPboTex;
+    glBindTexture(GL_TEXTURE_2D, postCopyPboTex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 1, 2);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 2, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+
+    GLFramebuffer checkFbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, checkFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, postCopyPboTex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    EXPECT_PIXEL_COLOR_EQ(0, 1, GLColor::cyan);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, kDstMipLevel);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, kDstMipLevel);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    ASSERT_GL_NO_ERROR();
+
+    verifyResults(texture, GLColor::white, getWindowWidth(), 0, 0, getWindowWidth(),
                   getWindowHeight(), 1.0);
 }
 
@@ -2090,8 +2389,7 @@ TEST_P(CopyTexImageLumaWorkaroundTestES3, DifferentTexturesBothLuminanceAlpha)
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-    constexpr std::array<GLubyte, 4> kExpected = {255, 255, 255, 255};
-    verifyResults(dstTexture, kExpected.data(), kSize, 0, 0, kSize, kSize, 1.0);
+    verifyResults(dstTexture, GLColor::white, kSize, 0, 0, kSize, kSize, 1.0);
 }
 
 class CopyTexImagePreRotationTest : public ANGLETest<>
@@ -2183,12 +2481,12 @@ TEST_P(CopyTexImagePreRotationTest, NonZeroNonSquare)
 
     // Make random copies with non-zero offsets, non-zero sizes and generally different numbers to
     // catch any mix up.
-    const std::array<Copy, 4> kCopies = {{
-        {1, 20, 13, 11, 2, 9, 13, GLColor::red},
-        {1, 31, 17, 29, 27, 20, 5, GLColor::yellow},
-        {0, 57, 1, 3, 22, 17, 9, GLColor::green},
-        {0, 19, 38, 46, 4, 3, 11, GLColor::blue},
-    }};
+    const std::array kCopies = {
+        Copy{1, 20, 13, 11, 2, 9, 13, GLColor::red},
+        Copy{1, 31, 17, 29, 27, 20, 5, GLColor::yellow},
+        Copy{0, 57, 1, 3, 22, 17, 9, GLColor::green},
+        Copy{0, 19, 38, 46, 4, 3, 11, GLColor::blue},
+    };
 
     for (const Copy &copy : kCopies)
     {
@@ -2785,6 +3083,81 @@ void main() {
     ASSERT_GL_NO_ERROR();
 }
 
+// Verify that partially and completely out-of-bounds self-copy glCopyTexImage2D without robust
+// resource initialization ignore a natively bound PIXEL_UNPACK_BUFFER and preserve it for
+// subsequent PBO uploads.
+TEST_P(CopyTexImageTestES3, OutOfBoundsSelfCopyWithPixelUnpackBuffer)
+{
+    constexpr GLsizei kFboSize = 16;
+    const std::vector<GLColor> yellowData(kFboSize * kFboSize, GLColor::yellow);
+
+    const std::vector<GLColor> smallPboData(4, GLColor::blue);
+    GLBuffer smallPbo;
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, smallPbo);
+    glBufferData(GL_PIXEL_UNPACK_BUFFER, smallPboData.size() * sizeof(GLColor), smallPboData.data(),
+                 GL_STATIC_DRAW);
+
+    GLTexture syncTex;
+    auto syncSmallPbo = [&]() {
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, smallPbo);
+        glBindTexture(GL_TEXTURE_2D, syncTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        ASSERT_GL_NO_ERROR();
+    };
+
+    // 1. Partially out-of-bounds self-copy (ClipRectangle == true).
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    GLTexture partialSelfTex;
+    glBindTexture(GL_TEXTURE_2D, partialSelfTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kFboSize, kFboSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 yellowData.data());
+
+    GLFramebuffer partialFbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, partialFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, partialSelfTex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    syncSmallPbo();
+    glBindTexture(GL_TEXTURE_2D, partialSelfTex);
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, -2, -2, 8, 8, 0);
+    ASSERT_GL_NO_ERROR();
+
+    // 2. Completely out-of-bounds self-copy (ClipRectangle == false).
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    GLTexture fullOobSelfTex;
+    glBindTexture(GL_TEXTURE_2D, fullOobSelfTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kFboSize, kFboSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 yellowData.data());
+
+    GLFramebuffer fullOobFbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fullOobFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fullOobSelfTex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    syncSmallPbo();
+    glBindTexture(GL_TEXTURE_2D, fullOobSelfTex);
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kFboSize, kFboSize, 8, 8, 0);
+    ASSERT_GL_NO_ERROR();
+
+    // 3. Without rebinding GL_PIXEL_UNPACK_BUFFER, verify PBO binding is restored for glTexImage2D.
+    GLTexture followUpPboTex;
+    glBindTexture(GL_TEXTURE_2D, followUpPboTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+
+    GLFramebuffer readFbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, readFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, partialSelfTex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    EXPECT_PIXEL_RECT_EQ(2, 2, 6, 6, GLColor::yellow);
+
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, followUpPboTex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    EXPECT_PIXEL_RECT_EQ(0, 0, 2, 2, GLColor::blue);
+}
+
 // Test that when redefining a texture level to a smaller size fails in the backend after the
 // backend image was already shrunk, the backend error loses the hardened context so subsequent
 // glCopyTexSubImage2D and glTexSubImage2D calls fail with GL_CONTEXT_LOST instead of reaching the
@@ -2894,6 +3267,19 @@ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(
     ES2_OPENGL().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers),
     ES2_OPENGLES().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers),
     ES2_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(CopyTexImageTestES3RobustResourceInit);
+ANGLE_INSTANTIATE_TEST_ES3_AND(CopyTexImageTestES3RobustResourceInit,
+                               ES3_OPENGL().enable(Feature::EmulateCopyTexImage2D),
+                               ES3_OPENGLES().enable(Feature::EmulateCopyTexImage2D),
+                               ES3_OPENGL().enable(Feature::VirtualizeBaseLevelAndMipchain),
+                               ES3_OPENGLES().enable(Feature::VirtualizeBaseLevelAndMipchain),
+                               ES3_OPENGL()
+                                   .enable(Feature::VirtualizeBaseLevelAndMipchain)
+                                   .enable(Feature::SplitLevel0PboFullSubImage2D),
+                               ES3_OPENGLES()
+                                   .enable(Feature::VirtualizeBaseLevelAndMipchain)
+                                   .enable(Feature::SplitLevel0PboFullSubImage2D));
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(CopyTexImagePreRotationTest);
 ANGLE_INSTANTIATE_TEST_ES3_AND(CopyTexImagePreRotationTest,

@@ -26,6 +26,8 @@
 #include "config.h"
 #include "VideoDecoder.h"
 
+#include "AV1Utilities.h"
+
 #if USE(LIBWEBRTC) && PLATFORM(COCOA)
 #include "LibWebRTCVPXVideoDecoder.h"
 #include "WebRTCProvider.h"
@@ -35,12 +37,27 @@
 #include "VideoDecoderGStreamer.h"
 #endif
 
+#include <atomic>
 #include <wtf/UniqueRef.h>
 #include <wtf/text/WTFString.h>
 
 namespace WebCore {
 
 VideoDecoder::CreatorFunction VideoDecoder::s_customCreator = nullptr;
+
+#if ENABLE(AV1)
+static std::atomic<bool> s_extendedAV1SoftwareDecoderEnabled { false };
+
+void VideoDecoder::setExtendedAV1SoftwareDecoderEnabled(bool enabled)
+{
+    s_extendedAV1SoftwareDecoderEnabled = enabled;
+}
+
+bool VideoDecoder::isExtendedAV1SoftwareDecoderEnabled()
+{
+    return s_extendedAV1SoftwareDecoderEnabled;
+}
+#endif
 
 void VideoDecoder::setCreatorCallback(CreatorFunction&& function)
 {
@@ -58,20 +75,46 @@ bool VideoDecoder::isVPXSupported()
 #endif
 }
 
+bool VideoDecoder::isAV1Supported(const AV1CodecConfigurationRecord& record, HardwareAcceleration acceleration)
+{
+    if (!validateAV1ConfigurationRecord(record))
+        return false;
+#if ENABLE(AV1)
+    // Without extended decoding, the software decoder only outputs 8-bit 4:2:0.
+    if (acceleration == HardwareAcceleration::No && !isExtendedAV1SoftwareDecoderEnabled()
+        && (record.profile != AV1ConfigurationProfile::Main || record.bitDepth != 8 || record.monochrome))
+        return false;
+#else
+    UNUSED_PARAM(acceleration);
+#endif
+#if USE(LIBWEBRTC) && PLATFORM(COCOA)
+    // libwebrtc has no buffer type for 12-bit samples.
+    return record.bitDepth <= 10;
+#else
+    return true;
+#endif
+}
+
 Ref<VideoDecoder::CreatePromise> VideoDecoder::create(const String& codecName, const Config& config, OutputCallback&& outputCallback)
 {
+    if (s_customCreator)
+        return s_customCreator(codecName, config, WTF::move(outputCallback));
+
+#if PLATFORM(COCOA)
+    return createSoftwareDecoder(codecName, config, WTF::move(outputCallback));
+#elif USE(GSTREAMER)
     CreatePromise::Producer producer;
     Ref promise = producer.promise();
-    CreateCallback callback = [producer = WTF::move(producer)] (auto&& result) mutable {
+    GStreamerVideoDecoder::create(codecName, config, [producer = WTF::move(producer)](auto&& result) mutable {
         producer.settle(WTF::move(result));
-    };
-
-    if (s_customCreator) {
-        s_customCreator(codecName, config, WTF::move(callback), WTF::move(outputCallback));
-        return promise;
-    }
-    createLocalDecoder(codecName, config, WTF::move(callback), WTF::move(outputCallback));
+    }, WTF::move(outputCallback));
     return promise;
+#else
+    UNUSED_PARAM(codecName);
+    UNUSED_PARAM(config);
+    UNUSED_PARAM(outputCallback);
+    return CreatePromise::createAndReject("Not supported"_s);
+#endif
 }
 
 #define LE_CHR(a, b, c, d) (((a)<<24) | ((b)<<16) | ((c)<<8) | (d))
@@ -87,41 +130,38 @@ String VideoDecoder::fourCCToCodecString(uint32_t fourCC)
     }
 }
 
-void VideoDecoder::createLocalDecoder(const String& codecName, const Config& config, CreateCallback&& callback, OutputCallback&& outputCallback)
+#if PLATFORM(COCOA)
+#if USE(LIBWEBRTC)
+static std::optional<LibWebRTCVPXVideoDecoder::Type> softwareDecoderType(const String& codecName)
 {
-#if USE(LIBWEBRTC) && PLATFORM(COCOA)
-    ASSERT(isVPXSupported());
-    if (isVPXSupported()) {
-        if (codecName == "vp8"_s) {
-            LibWebRTCVPXVideoDecoder::create(LibWebRTCVPXVideoDecoder::Type::VP8, config, WTF::move(callback), WTF::move(outputCallback));
-            return;
-        }
-        if (codecName.startsWith("vp09.00"_s)) {
-            LibWebRTCVPXVideoDecoder::create(LibWebRTCVPXVideoDecoder::Type::VP9, config, WTF::move(callback), WTF::move(outputCallback));
-            return;
-        }
-        if (codecName.startsWith("vp09.02"_s)) {
-            LibWebRTCVPXVideoDecoder::create(LibWebRTCVPXVideoDecoder::Type::VP9_P2, config, WTF::move(callback), WTF::move(outputCallback));
-            return;
-        }
+    if (codecName == "vp8"_s)
+        return LibWebRTCVPXVideoDecoder::Type::VP8;
+    if (codecName.startsWith("vp09.00"_s))
+        return LibWebRTCVPXVideoDecoder::Type::VP9;
+    if (codecName.startsWith("vp09.02"_s))
+        return LibWebRTCVPXVideoDecoder::Type::VP9_P2;
 #if ENABLE(AV1)
-        if (codecName.startsWith("av01."_s)) {
-            LibWebRTCVPXVideoDecoder::create(LibWebRTCVPXVideoDecoder::Type::AV1, config, WTF::move(callback), WTF::move(outputCallback));
-            return;
-        }
+    if (codecName.startsWith("av01."_s))
+        return LibWebRTCVPXVideoDecoder::Type::AV1;
 #endif
-    }
-#elif USE(GSTREAMER)
-    GStreamerVideoDecoder::create(codecName, config, WTF::move(callback), WTF::move(outputCallback));
-    return;
+    return { };
+}
+#endif
+
+Ref<VideoDecoder::CreatePromise> VideoDecoder::createSoftwareDecoder(const String& codecName, const Config& config, OutputCallback&& outputCallback)
+{
+#if USE(LIBWEBRTC)
+    ASSERT(isVPXSupported());
+    if (auto type = isVPXSupported() ? softwareDecoderType(codecName) : std::nullopt)
+        return CreatePromise::createAndResolve(LibWebRTCVPXVideoDecoder::create(*type, config, WTF::move(outputCallback)));
 #else
     UNUSED_PARAM(codecName);
     UNUSED_PARAM(config);
     UNUSED_PARAM(outputCallback);
 #endif
-
-    callback(makeUnexpected("Not supported"_s));
+    return CreatePromise::createAndReject("Not supported"_s);
 }
+#endif // PLATFORM(COCOA)
 
 VideoDecoder::VideoDecoder() = default;
 VideoDecoder::~VideoDecoder() = default;

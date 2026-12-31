@@ -28,9 +28,8 @@
 #include "ContentSecurityPolicyDirectiveList.h"
 
 #include "ContentSecurityPolicyDirectiveNames.h"
-#include "DocumentSecurityOrigin.h"
 #include "HTTPParsers.h"
-#include "LocalFrameInlines.h"
+#include "LocalFrame.h"
 #include "SecurityContext.h"
 #include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -106,7 +105,7 @@ static inline bool checkNonce(ContentSecurityPolicySourceListDirective* directiv
 // by anyone. See <https://github.com/w3c/webappsec/issues/311> for more details.
 static inline URL urlFromOrigin(const SecurityOrigin& origin)
 {
-    return { URL { }, origin.toString() };
+    return { URL { }, origin.toString().impl() };
 }
 
 static inline bool checkFrameAncestors(ContentSecurityPolicySourceListDirective* directive, const LocalFrame& frame)
@@ -114,8 +113,11 @@ static inline bool checkFrameAncestors(ContentSecurityPolicySourceListDirective*
     if (!directive)
         return true;
     bool didReceiveRedirectResponse = false;
-    for (Ref localFrame : ancestorFrames<LocalFrame>(frame)) {
-        URL origin = urlFromOrigin(protect(protect(localFrame->document())->securityOrigin()));
+    for (Ref ancestor : ancestorFramesOfPossiblyProvisionalFrame(frame)) {
+        RefPtr securityOrigin = ancestor->frameDocumentSecurityOrigin();
+        if (!securityOrigin)
+            return false;
+        URL origin = urlFromOrigin(*securityOrigin);
         if (!origin.isValid() || !directive->allows(origin, didReceiveRedirectResponse))
             return false;
     }
@@ -127,7 +129,7 @@ static inline bool checkFrameAncestors(ContentSecurityPolicySourceListDirective*
     if (!directive)
         return true;
     bool didReceiveRedirectResponse = false;
-    for (auto& origin : borrow(ancestorOrigins)) {
+    for (Ref origin : borrow(ancestorOrigins)) {
         URL originURL = urlFromOrigin(origin);
         if (!originURL.isValid() || !directive->allows(originURL, didReceiveRedirectResponse))
             return false;

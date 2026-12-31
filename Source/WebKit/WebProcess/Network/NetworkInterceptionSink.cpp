@@ -32,6 +32,7 @@
 #include <WebCore/FormData.h>
 #include <WebCore/HTTPHeaderMap.h>
 #include <WebCore/HTTPHeaderNames.h>
+#include <WebCore/HTTPParsers.h>
 #include <WebCore/LocalFrameInlines.h>
 #include <WebCore/NetworkAgentInstrumentation.h>
 #include <WebCore/NetworkLoadMetrics.h>
@@ -61,7 +62,7 @@ NetworkInterceptionSink::~NetworkInterceptionSink()
     // The page is going away, so do not resume paused requests into it. A paused response's
     // CompletionHandler must still run; WebResourceLoader handles a loader that is gone.
     auto pendingResponses = std::exchange(m_inspectorPendingResponses, { });
-    for (auto& pendingResponse : pendingResponses.values())
+    for (auto& pendingResponse : borrow(pendingResponses).values())
         pendingResponse->continuation(pendingResponse->originalResponse, nullptr);
 }
 
@@ -123,14 +124,14 @@ bool NetworkInterceptionSink::pauseResponseForInspector(ResourceLoaderIdentifier
 void NetworkInterceptionSink::continueInspectorPauses()
 {
     auto pendingRequests = std::exchange(m_inspectorPendingRequests, { });
-    for (auto& pendingRequest : pendingRequests.values()) {
+    for (auto& pendingRequest : borrow(pendingRequests).values()) {
         Ref loader = pendingRequest->loader;
         if (!loader->reachedTerminalState())
             pendingRequest->continuation(loader->request());
     }
 
     auto pendingResponses = std::exchange(m_inspectorPendingResponses, { });
-    for (auto& pendingResponse : pendingResponses.values())
+    for (auto& pendingResponse : borrow(pendingResponses).values())
         pendingResponse->continuation(pendingResponse->originalResponse, nullptr);
 }
 
@@ -202,14 +203,14 @@ void NetworkInterceptionSink::resolveInspectorRequest(ResourceLoaderIdentifier i
         // going to the network process.
         RefPtr body = resolution.body;
         Ref data = SharedBuffer::create(body ? body->span() : std::span<const uint8_t> { });
-        ResourceResponse response(URL { loader->url() }, String { resolution.mimeType }, data->size(), String());
+        auto response = ResourceResponse::responseForMIMEType(URL { loader->url() }, resolution.mimeType, data->size(), String());
         response.setSource(ResourceResponse::Source::InspectorOverride);
         if (resolution.statusCode)
             response.setHTTPStatusCode(*resolution.statusCode);
         response.setHTTPStatusText(String { resolution.reasonPhrase });
         if (resolution.headers)
             setResponseHTTPHeaderFields(response, headerMap(*resolution.headers));
-        response.setHTTPHeaderField(HTTPHeaderName::ContentType, response.mimeType());
+        response.setHTTPHeaderField(HTTPHeaderName::ContentType, resolution.mimeType);
         loader->didReceiveResponse(WTF::move(response), [loader, data = WTF::move(data)] {
             if (loader->reachedTerminalState())
                 return;
@@ -224,7 +225,7 @@ void NetworkInterceptionSink::resolveInspectorRequest(ResourceLoaderIdentifier i
     case Inspector::NetworkInterceptionAction::Fail:
         if (RefPtr frame = loader->frame()) {
             if (RefPtr document = frame->document())
-                document->addConsoleMessage(makeUnique<Inspector::ConsoleMessage>(MessageSource::Network, MessageType::Log, MessageLevel::Info, makeString("Web Inspector blocked "_s, loader->url().string(), " from loading"_s), loader->identifier() ? loader->identifier()->toUInt64() : 0));
+                document->addConsoleMessage(makeUnique<Inspector::ConsoleMessage>(MessageSource::Network, MessageType::Log, MessageLevel::Info, makeString("Web Inspector blocked "_s, protect(loader->url().string()), " from loading"_s), loader->identifier() ? loader->identifier()->toUInt64() : 0));
         }
         loader->didFail(ResourceError(errorDomainInspectorNetworkAgent, 0, loader->url(), "Blocked by Web Inspector"_s, resourceErrorType(resolution.errorType)));
         return;
@@ -257,11 +258,14 @@ void NetworkInterceptionSink::resolveInspectorResponse(ResourceLoaderIdentifier 
         overrideResponse.setHTTPStatusCode(*resolution.statusCode);
     if (!resolution.reasonPhrase.isNull())
         overrideResponse.setHTTPStatusText(String { resolution.reasonPhrase });
-    if (!resolution.mimeType.isNull())
-        overrideResponse.setMimeType(String { resolution.mimeType });
+    if (!resolution.mimeType.isNull()) {
+        overrideResponse.setMimeType(extractMIMETypeFromMediaType(resolution.mimeType));
+        if (auto charset = extractCharsetFromMediaType(resolution.mimeType); !charset.isEmpty())
+            overrideResponse.setTextEncodingName(charset.toString());
+    }
     if (resolution.headers) {
         setResponseHTTPHeaderFields(overrideResponse, headerMap(*resolution.headers));
-        overrideResponse.setHTTPHeaderField(HTTPHeaderName::ContentType, overrideResponse.mimeType());
+        overrideResponse.setHTTPHeaderField(HTTPHeaderName::ContentType, resolution.mimeType.isNull() ? overrideResponse.mimeType() : resolution.mimeType);
     }
 
     RefPtr body = resolution.body;

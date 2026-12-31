@@ -274,7 +274,7 @@ private:
 #endif
 
     // Logger
-    const Logger& logger() const final { return m_logger.get(); }
+    const Logger& logger() const LIFETIME_BOUND final { return m_logger.get(); }
     ASCIILiteral logClassName() const final { return "AudioVideoRendererAVFObjC"_s; }
     uint64_t logIdentifier() const final { return m_logIdentifier; }
     WTFLogChannel& logChannel() const final;
@@ -406,8 +406,8 @@ private:
     String m_spatialTrackingLabel;
 #endif
 
-#if ENABLE(LINEAR_MEDIA_PLAYER)
-    RetainPtr<FigVideoTargetRef> m_videoTarget;
+#if ENABLE(VIDEO_TARGET)
+    PlatformVideoTarget m_videoTarget;
 #endif
 #if HAVE(AVCONTENTKEYSESSION)
 #if ENABLE(ENCRYPTED_MEDIA)

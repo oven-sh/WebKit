@@ -33,10 +33,19 @@ namespace WebCore::Layout {
 enum class ExtraSpaceDistributionTarget : bool { BaseSizes, GrowthLimits };
 
 // https://drafts.csswg.org/css-grid-1/#extra-space
-// 2.2: Distribute space up to limits: UpToGrowthLimit
-// 2.3: Distribute space to non-affected tracks: UpToGrowthLimit
-// 2.4: Distribute space beyond limits: BeyondGrowthLimit
-enum class SpaceDistributionLimit : bool { UpToGrowthLimit, BeyondGrowthLimit };
+enum class SpaceDistributionStep : uint8_t {
+    UpToLimits, // 2.2: "Distribute space up to limits".
+    ToNonAffectedTracks, // 2.3: "Distribute space to non-affected tracks".
+    // 2.4: "Distribute space beyond limits", to the prioritized tracks, which are:
+    // "...when accommodating minimum contributions or accommodating min-content contributions into base
+    // sizes: any affected track that happens to also have an intrinsic max track sizing function..."
+    // "...when accommodating max-content contributions into base sizes: any affected track that happens
+    // to also have a max-content max track sizing function..."
+    // "...when accommodating any contribution into growth limits: any affected track that has an
+    // intrinsic max track sizing function."
+    BeyondLimitsToPrioritizedTracks,
+    BeyondLimitsToAllAffectedTracks // 2.4: "...if there are no such tracks, then all affected tracks."
+};
 
 // Content and flexible tracks are resolved in separate phases.
 enum class ResolveIntrinsicTrackSizesPhase : bool { ContentSizedTracks, FlexibleTracks };

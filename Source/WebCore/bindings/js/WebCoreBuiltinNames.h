@@ -27,8 +27,9 @@
 
 #pragma once
 
+#include <JavaScriptCore/BuiltinNames.h>
 #include <JavaScriptCore/BuiltinUtils.h>
-#include <JavaScriptCore/CommonIdentifiers.h>
+#include <wtf/NeverDestroyed.h>
 
 #if USE(APPLE_INTERNAL_SDK)
 #include <WebKitAdditions/WebCoreBuiltinNamesAdditions.h>
@@ -91,6 +92,7 @@ namespace WebCore {
     macro(BufferedChangeEvent) \
     macro(Cache) \
     macro(CacheStorage) \
+    macro(CameraMovedEvent) \
     macro(CaretPosition) \
     macro(ChannelMergerNode) \
     macro(ChannelSplitterNode) \
@@ -461,6 +463,8 @@ namespace WebCore {
     macro(TextEncoderStreamEncoder) \
     macro(TextTrackCue) \
     macro(TextTrackCueGeneric) \
+    macro(TimelineTrigger) \
+    macro(TimelineTriggerRange) \
     macro(ToggleEvent) \
     macro(TransformStream) \
     macro(TransformStreamDefaultController) \
@@ -647,7 +651,6 @@ namespace WebCore {
     macro(globalObject) \
     macro(gpu) \
     macro(handleEvent) \
-    macro(header) \
     macro(highWaterMark) \
     macro(href) \
     macro(ignoreBOM) \
@@ -663,7 +666,6 @@ namespace WebCore {
     macro(isLoading) \
     macro(isSecureContext) \
     macro(kind) \
-    macro(language) \
     macro(localStorage) \
     macro(localStreams) \
     macro(location) \
@@ -806,24 +808,19 @@ namespace WebCore {
     WEBCORE_ADDITIONAL_PRIVATE_IDENTIFIERS(macro) \
 
 class WebCoreBuiltinNames {
+    WTF_MAKE_NONCOPYABLE(WebCoreBuiltinNames);
 public:
-    // FIXME: Remove the __attribute__((nodebug)) when <rdar://68246686> is fixed.
-#if COMPILER(CLANG)
-    __attribute__((nodebug))
-#endif
-    explicit WebCoreBuiltinNames(JSC::VM& vm)
-        : m_vm(vm)
-        WEBCORE_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(INITIALIZE_BUILTIN_NAMES)
-    {
-#define EXPORT_NAME(name) m_vm.propertyNames->appendExternalName(name##PublicName(), name##PrivateName());
-        WEBCORE_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(EXPORT_NAME)
-#undef EXPORT_NAME
-    }
+    WEBCORE_EXPORT static const WebCoreBuiltinNames& singleton();
+
+    const JSC::BuiltinNames::PrivateNameSet& privateNameSet() const LIFETIME_BOUND { return m_privateNameSet; }
 
     WEBCORE_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(DECLARE_BUILTIN_IDENTIFIER_ACCESSOR)
 
 private:
-    JSC::VM& m_vm;
+    friend class WTF::NeverDestroyed<WebCoreBuiltinNames>;
+    WebCoreBuiltinNames();
+
+    JSC::BuiltinNames::PrivateNameSet m_privateNameSet;
     WEBCORE_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(DECLARE_BUILTIN_NAMES)
 };
 

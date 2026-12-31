@@ -60,8 +60,8 @@ void WebContextMenuClient::searchWithGoogle(const WebCore::LocalFrame* frame)
         return;
 
     auto searchString = frame->editor().selectedText().trim(deprecatedIsSpaceOrNewline);
-    searchString = makeStringByReplacingAll(encodeWithURLEscapeSequences(searchString), "%20"_s, "+"_s);
-    auto searchURL = URL { makeString("https://www.google.com/search?q="_s, searchString, "&ie=UTF-8&oe=UTF-8"_s) };
+    searchString = makeStringByReplacingAll(encodeWithURLEscapeSequences(searchString.impl()), "%20"_s, "+"_s);
+    auto searchURL = URL { makeString("https://www.google.com/search?q="_s, searchString, "&ie=UTF-8&oe=UTF-8"_s).releaseImpl() };
 
     WebCore::UserGestureIndicator indicator { WebCore::IsProcessingUserGesture::Yes };
     auto* localMainFrame = dynamicDowncast<WebCore::LocalFrame>(page->mainFrame());

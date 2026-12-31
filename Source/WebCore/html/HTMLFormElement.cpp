@@ -159,6 +159,24 @@ void HTMLFormElement::removingSteps(RemovalType removalType, ContainerNode& oldP
       m_controlsCollection = nullptr; // Avoid leaks since HTMLCollection has a back Ref to this element.
 }
 
+void HTMLFormElement::movingSteps(MovingType movingType, ContainerNode& oldParent, Node& subtreeRoot)
+{
+    HTMLElement::movingSteps(movingType, oldParent, subtreeRoot);
+
+    auto listedElements = copyListedElementsVector();
+    for (auto& listedElement : borrow(listedElements)) {
+        if (!subtreeRoot.isShadowIncludingInclusiveAncestorOf(listedElement->asHTMLElement()))
+            listedElement->resetFormOwner(FallbackToCurrentForm::No);
+    }
+    auto imageElements = WTF::compactMap(m_imageElements, [](auto& weakPtr) {
+        return RefPtr { weakPtr };
+    });
+    for (auto& imageElement : borrow(imageElements)) {
+        if (!subtreeRoot.isShadowIncludingInclusiveAncestorOf(imageElement.get()))
+            imageElement->resetFormOwner(FallbackToCurrentForm::No);
+    }
+}
+
 unsigned HTMLFormElement::length()
 {
     return elements()->length();
@@ -452,8 +470,9 @@ void HTMLFormElement::submit(Event* event, bool processingUserGesture, FormSubmi
 }
 
 // https://html.spec.whatwg.org/#submit-dialog
-void HTMLFormElement::submitDialog(Ref<FormSubmission>&& formSubmission)
+void HTMLFormElement::submitDialog(Ref<FormSubmission>&& formSubmissionMoveIn)
 {
+    const Ref formSubmission = WTF::move(formSubmissionMoveIn);
     // Let subject be the nearest ancestor dialog element of form, if any.
     RefPtr dialog = ancestorsOfType<HTMLDialogElement>(*this).first();
 
@@ -681,6 +700,9 @@ void HTMLFormElement::unregisterImgElement(HTMLImageElement& element)
     removeFromPastNamesMap(element);
     bool removed = m_imageElements.removeFirst(&element);
     ASSERT_UNUSED(removed, removed);
+
+    if (auto* nodeLists = this->nodeLists())
+        nodeLists->invalidateCaches();
 }
 
 Ref<HTMLFormControlsCollection> HTMLFormElement::elements()
@@ -984,8 +1006,10 @@ const AtomString& HTMLFormElement::autocomplete() const
     return equalLettersIgnoringASCIICase(attributeWithoutSynchronization(autocompleteAttr), "off"_s) ? offAtom() : onAtom();
 }
 
-RefPtr<DOMFormData> HTMLFormElement::constructEntryList(RefPtr<HTMLFormControlElement>&& submitter, Ref<DOMFormData>&& domFormData, StringPairVector* formValues)
+RefPtr<DOMFormData> HTMLFormElement::constructEntryList(RefPtr<HTMLFormControlElement>&& submitterMoveIn, Ref<DOMFormData>&& domFormDataMoveIn, StringPairVector* formValues)
 {
+    const RefPtr submitter = WTF::move(submitterMoveIn);
+    const Ref domFormData = WTF::move(domFormDataMoveIn);
     // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#constructing-form-data-set
     RELEASE_ASSERT(isMainThread());
     

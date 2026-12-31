@@ -169,6 +169,91 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
     }
 
     @Test
+    func rulesMatchTheURLFragment() async throws {
+        var server = try HTTPServer(protocol: .http) {
+            Route("/", headerFields: ["Content-Type": "text/html"]) {
+                "<body></body>"
+            }
+            Route("/data.json", headerFields: ["Content-Type": "application/json", "Access-Control-Allow-Origin": "*"]) {
+                "{}"
+            }
+            Route("/ended.json", headerFields: ["Content-Type": "application/json"]) {
+                "{}"
+            }
+        }
+
+        let backgroundScript = """
+            browser.test.sendMessage('Load Tab')
+            """
+
+        let manifest: [String: Any] = [
+            "manifest_version": 3,
+            "permissions": ["declarativeNetRequest"],
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+            "declarative_net_request": [
+                "rule_resources": [
+                    [
+                        "id": "blockFragments",
+                        "enabled": true,
+                        "path": "rules.json",
+                    ]
+                ]
+            ],
+        ]
+
+        let rules = """
+            [
+                { "id": 1, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "#urlfilter-marker", "resourceTypes": ["xmlhttprequest"] } },
+                { "id": 2, "priority": 1, "action": { "type": "block" }, "condition": { "regexFilter": "#https://tracker\\\\.example/pixel\\\\.png$", "resourceTypes": ["xmlhttprequest"] } },
+                { "id": 3, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "/ended.json|", "resourceTypes": ["xmlhttprequest"] } }
+            ]
+            """
+
+        try await server.run { configuration in
+            let manager = try loadWebExtension(manifest: manifest, resources: ["background.js": backgroundScript, "rules.json": rules])
+            let context = try #require(manager.context)
+
+            context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission.declarativeNetRequest)
+
+            try await manager.waitForTestMessage("Load Tab")
+
+            let webView = try #require(manager.defaultTab?.webView)
+            try await webView.loadAndWait(URLRequest(url: configuration.localhostAddress))
+
+            let script = """
+                const outcome = async (path) => {
+                    try {
+                        await fetch(path)
+                        return 'loaded'
+                    } catch {
+                        return 'blocked'
+                    }
+                }
+
+                return {
+                    plain: await outcome('/data.json'),
+                    otherFragment: await outcome('/data.json#unrelated'),
+                    urlFilterFragment: await outcome('/data.json#urlfilter-marker'),
+                    regexFilterFragment: await outcome('/data.json#https://tracker.example/pixel.png'),
+                    endAnchoredWithoutFragment: await outcome('/ended.json')
+                }
+                """
+
+            let outcomes = try #require(try await webView.callAsyncJavaScript(script, contentWorld: .page) as? [String: String])
+
+            #expect(outcomes["plain"] == "loaded")
+            #expect(outcomes["otherFragment"] == "loaded")
+            #expect(outcomes["urlFilterFragment"] == "blocked")
+            #expect(outcomes["regexFilterFragment"] == "blocked")
+            #expect(outcomes["endAnchoredWithoutFragment"] == "blocked")
+        }
+    }
+
+    @Test
     func blockedLoadInPrivateBrowsingTest() async throws {
         var server = try HTTPServer(protocol: .http) {
             Route("/", headerFields: ["Content-Type": "text/html"]) {
@@ -234,6 +319,118 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
                 webView.load(URLRequest(url: configuration.localhostAddress))
             }
         }
+    }
+
+    private func moduleImportOutcome(
+        path: String,
+        contentType: String,
+        body: String,
+        importAttributeType: String,
+        rules: String
+    ) async throws -> String {
+        var server = try HTTPServer(protocol: .http) {
+            Route("/", headerFields: ["Content-Type": "text/html"]) {
+                "<body></body>"
+            }
+
+            Route(path, headerFields: ["Content-Type": contentType]) {
+                body
+            }
+        }
+
+        let backgroundScript = """
+            browser.test.sendMessage('Load Tab')
+            """
+
+        let manifest: [String: Any] = [
+            "manifest_version": 3,
+            "permissions": ["declarativeNetRequest"],
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+            "declarative_net_request": [
+                "rule_resources": [
+                    [
+                        "id": "rules",
+                        "enabled": true,
+                        "path": "rules.json",
+                    ]
+                ]
+            ],
+        ]
+
+        return try await server.run { configuration in
+            let manager = try loadWebExtension(manifest: manifest, resources: ["background.js": backgroundScript, "rules.json": rules])
+            let context = try #require(manager.context)
+            context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission.declarativeNetRequest)
+            try await manager.waitForTestMessage("Load Tab")
+
+            let webView = try #require(manager.defaultTab?.webView)
+            let navigationDelegate = TestNavigationDelegate()
+            webView.navigationDelegate = navigationDelegate
+
+            webView.load(URLRequest(url: configuration.localhostAddress))
+            try await navigationDelegate.waitForDidFinishNavigation()
+
+            let script = """
+                try {
+                  await import('\(path)', { with: { type: '\(importAttributeType)' } })
+                  return 'loaded'
+                } catch {
+                  return 'blocked'
+                }
+                """
+
+            let outcome = try await webView.callAsyncJavaScript(script, contentWorld: .page)
+            return try #require(outcome as? String)
+        }
+    }
+
+    @Test
+    func textModuleImportMatchesOtherResourceType() async throws {
+        let rules =
+            "[{\"id\":1,\"action\":{\"type\":\"block\"},\"condition\":{\"urlFilter\":\"greeting.txt\",\"resourceTypes\":[\"other\"]}}]"
+        let outcome = try await moduleImportOutcome(
+            path: "/greeting.txt",
+            contentType: "text/plain",
+            body: "Hello, world!",
+            importAttributeType: "text",
+            rules: rules
+        )
+
+        #expect(outcome == "blocked")
+    }
+
+    @Test
+    func textModuleImportDoesNotMatchScriptResourceType() async throws {
+        let rules =
+            "[{\"id\":1,\"action\":{\"type\":\"block\"},\"condition\":{\"urlFilter\":\"greeting.txt\",\"resourceTypes\":[\"script\"]}}]"
+        let outcome = try await moduleImportOutcome(
+            path: "/greeting.txt",
+            contentType: "text/plain",
+            body: "Hello, world!",
+            importAttributeType: "text",
+            rules: rules
+        )
+
+        #expect(outcome == "loaded")
+    }
+
+    @Test
+    func jsonModuleImportMatchesScriptResourceType() async throws {
+        let rules =
+            "[{\"id\":1,\"action\":{\"type\":\"block\"},\"condition\":{\"urlFilter\":\"settings.json\",\"resourceTypes\":[\"script\"]}}]"
+        let outcome = try await moduleImportOutcome(
+            path: "/settings.json",
+            contentType: "application/json",
+            body: "{ \"greeting\": \"Hello, world!\" }",
+            importAttributeType: "json",
+            rules: rules
+        )
+
+        #expect(outcome == "blocked")
     }
 
     @Test
@@ -848,6 +1045,56 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
     }
 
     @Test
+    func getSessionRuleIds() async throws {
+        let backgroundScript = """
+            let sessionRuleIds = await browser.declarativeNetRequest.getSessionRuleIds()
+            browser.test.assertDeepEq(sessionRuleIds, [ ], 'There should be no session rule identifiers at first')
+
+            await browser.declarativeNetRequest.updateSessionRules({ addRules: [
+                { id: 3, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'baz' } },
+                { id: 1, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'foo' } },
+                { id: 2, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'bar' } }
+            ] })
+
+            await browser.declarativeNetRequest.updateDynamicRules({ addRules: [{ id: 10, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'qux' } }] })
+
+            sessionRuleIds = await browser.declarativeNetRequest.getSessionRuleIds()
+            browser.test.assertDeepEq(sessionRuleIds, [ 1, 2, 3 ], 'Should list every session rule identifier in ascending order, without the dynamic rules')
+
+            let sessionRules = await browser.declarativeNetRequest.getSessionRules()
+            browser.test.assertEq(sessionRules.length, sessionRuleIds.length, 'The identifiers should match the rules')
+
+            await browser.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ 2 ] })
+
+            sessionRuleIds = await browser.declarativeNetRequest.getSessionRuleIds()
+            browser.test.assertDeepEq(sessionRuleIds, [ 1, 3 ], 'Should not list a removed rule')
+
+            sessionRuleIds = await new Promise(resolve => browser.declarativeNetRequest.getSessionRuleIds(resolve))
+            browser.test.assertDeepEq(sessionRuleIds, [ 1, 3 ], 'Should pass the identifiers to a callback')
+
+            await browser.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ 1, 3 ] })
+
+            sessionRuleIds = await browser.declarativeNetRequest.getSessionRuleIds()
+            browser.test.assertDeepEq(sessionRuleIds, [ ], 'Should be empty after removing every session rule')
+
+            browser.test.notifyPass()
+            """
+
+        let declarativeNetRequestManifest: [String: Any] = [
+            "manifest_version": 3,
+            "permissions": ["declarativeNetRequest"],
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+        ]
+
+        let manager = try loadWebExtension(manifest: declarativeNetRequestManifest, resources: ["background.js": backgroundScript])
+        try await manager.run()
+    }
+
+    @Test
     func removeSessionRules() async throws {
         let backgroundScript = """
             let sessionRules = await browser.declarativeNetRequest.getSessionRules()
@@ -1061,6 +1308,56 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
     }
 
     @Test
+    func getDynamicRuleIds() async throws {
+        let backgroundScript = """
+            let dynamicRuleIds = await browser.declarativeNetRequest.getDynamicRuleIds()
+            browser.test.assertDeepEq(dynamicRuleIds, [ ], 'There should be no dynamic rule identifiers at first')
+
+            await browser.declarativeNetRequest.updateDynamicRules({ addRules: [
+                { id: 3, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'baz' } },
+                { id: 1, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'foo' } },
+                { id: 2, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'bar' } }
+            ] })
+
+            await browser.declarativeNetRequest.updateSessionRules({ addRules: [{ id: 10, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'qux' } }] })
+
+            dynamicRuleIds = await browser.declarativeNetRequest.getDynamicRuleIds()
+            browser.test.assertDeepEq(dynamicRuleIds, [ 1, 2, 3 ], 'Should list every dynamic rule identifier in ascending order, without the session rules')
+
+            let dynamicRules = await browser.declarativeNetRequest.getDynamicRules()
+            browser.test.assertEq(dynamicRules.length, dynamicRuleIds.length, 'The identifiers should match the rules')
+
+            await browser.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [ 2 ] })
+
+            dynamicRuleIds = await browser.declarativeNetRequest.getDynamicRuleIds()
+            browser.test.assertDeepEq(dynamicRuleIds, [ 1, 3 ], 'Should not list a removed rule')
+
+            dynamicRuleIds = await new Promise(resolve => browser.declarativeNetRequest.getDynamicRuleIds(resolve))
+            browser.test.assertDeepEq(dynamicRuleIds, [ 1, 3 ], 'Should pass the identifiers to a callback')
+
+            await browser.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [ 1, 3 ] })
+
+            dynamicRuleIds = await browser.declarativeNetRequest.getDynamicRuleIds()
+            browser.test.assertDeepEq(dynamicRuleIds, [ ], 'Should be empty after removing every dynamic rule')
+
+            browser.test.notifyPass()
+            """
+
+        let declarativeNetRequestManifest: [String: Any] = [
+            "manifest_version": 3,
+            "permissions": ["declarativeNetRequest"],
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+        ]
+
+        let manager = try loadWebExtension(manifest: declarativeNetRequestManifest, resources: ["background.js": backgroundScript])
+        try await manager.run()
+    }
+
+    @Test
     func removeDynamicRules() async throws {
         let backgroundScript = """
             let dynamicRules = await browser.declarativeNetRequest.getDynamicRules()
@@ -1093,6 +1390,50 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
 
         let manager = try loadWebExtension(manifest: declarativeNetRequestManifest, resources: ["background.js": backgroundScript])
         try await manager.run()
+    }
+
+    @Test
+    func removingAllDynamicRulesDoesNotLeakDatabaseConnections() async throws {
+        let backgroundScript = """
+            for (let iteration = 0; iteration < 2; ++iteration) {
+              await browser.declarativeNetRequest.updateDynamicRules({ addRules: [{ id: 1, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'example.com' } }] })
+              await browser.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [1] })
+            }
+
+            browser.test.notifyPass()
+            """
+
+        let declarativeNetRequestManifest: [String: Any] = [
+            "manifest_version": 3,
+            "permissions": ["declarativeNetRequest"],
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+        ]
+
+        let manager = parseWebExtension(
+            manifest: declarativeNetRequestManifest,
+            resources: ["background.js": backgroundScript],
+            configuration: ._temporary()
+        )
+        let context = try #require(manager.context)
+
+        // Give the extension a unique identifier so it opts into saving data in the temporary configuration.
+        context.uniqueIdentifier = "org.webkit.test.extension (3B7E94C1)"
+
+        // Grant the declarativeNetRequest permission.
+        context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission.declarativeNetRequest)
+
+        manager.load()
+        try await manager.run()
+
+        // Each removal deletes the database and must close its connection. Reloading the rules afterwards can leave
+        // one live connection (the database, -wal and -shm files) open on the recreated database.
+        let openDescriptorPaths = TestWebExtensionManager.pathsOfOpenFiles(containing: context.uniqueIdentifier)
+            .filter { $0.contains("DeclarativeNetRequestRules.db") }
+        #expect(openDescriptorPaths.count <= 3, "Found \(openDescriptorPaths.count) open descriptors for the rules database")
     }
 
     @Test
@@ -3535,6 +3876,30 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
         (rule["action"] as? [String: Any])?["type"] as? String
     }
 
+    /// The `url-filter` of each rule a block rule with this condition converts to.
+    private func convertedURLFilters(for condition: [String: Any]) throws -> [String] {
+        let rule: [String: Any] = [
+            "id": 1,
+            "action": ["type": "block"],
+            "condition": condition,
+        ]
+
+        let validatedRule = unsafe _WKWebExtensionDeclarativeNetRequestRule(dictionary: rule, rulesetID: "Test Ruleset", errorString: nil)
+        let convertedRules = try #require(validatedRule?.ruleInWebKitFormat)
+
+        return convertedRules.compactMap { convertedRule in
+            (convertedRule["trigger"] as? [String: Any])?["url-filter"] as? String
+        }
+    }
+
+    /// Whether any of the regular expressions, one per converted rule, finds a match in the URL, ignoring case like content rule lists do.
+    private func anyRegexFindsMatch(_ patterns: [String], in url: String) throws -> Bool {
+        try patterns.contains { pattern in
+            let expression = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+            return expression.firstMatch(in: url, range: NSRange(url.startIndex..., in: url)) != nil
+        }
+    }
+
     @Test
     func requiredAndOptionalKeys() {
         let rule1: [String: Any] = [
@@ -4313,7 +4678,7 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
         func testPattern(
             _ requestDomain: String,
             _ urlFilter: String?,
-            _ expectedRegexPattern: String,
+            _ expectedRegexPatterns: String...,
             sourceLocation: SourceLocation = #_sourceLocation
         ) throws {
             var condition: [String: Any] = [
@@ -4336,29 +4701,33 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
                 rulesetID: "Test Ruleset",
                 errorString: nil
             )
-            let convertedRule = try #require(validatedRule?.ruleInWebKitFormat.first, sourceLocation: sourceLocation)
+            let convertedRules = try #require(validatedRule?.ruleInWebKitFormat, sourceLocation: sourceLocation)
 
-            let correctRuleConversion = withDebugIdentifiers([
-                "action": [
-                    "type": "block"
-                ],
-                "trigger": [
-                    "url-filter": expectedRegexPattern,
-                    "resource-type": ["script"],
-                ],
-            ])
+            let correctRuleConversions = expectedRegexPatterns.map { expectedRegexPattern in
+                withDebugIdentifiers([
+                    "action": [
+                        "type": "block"
+                    ],
+                    "trigger": [
+                        "url-filter": expectedRegexPattern,
+                        "resource-type": ["script"],
+                    ],
+                ])
+            }
 
-            #expect(convertedRule as NSDictionary == correctRuleConversion as NSDictionary, sourceLocation: sourceLocation)
+            #expect(convertedRules as NSArray == correctRuleConversions as NSArray, sourceLocation: sourceLocation)
         }
 
         // No URL filter
         try testPattern("apple.com", nil, "^[^:]+://+([^:/]+\\.)?apple\\.com")
 
         // URL filter contains the request domain
-        try testPattern("com", ".com/foo/bar", "^[^:]+://+([^:/]+\\.)?\\.com/foo/bar")
+        try testPattern("com", ".com/foo/bar", "^[^:]+://+([^:/]+\\.)?.*\\.com/foo/bar")
+        try testPattern("example.com", "example.com", "^[^:]+://+([^:/]+\\.)?example\\.com")
+        try testPattern("example.com", "||ads.example.com^", "^[^:]+://+([^:/]+\\.)?ads\\.example\\.com[^a-zA-Z0-9_.%-]")
 
         // Part of the request domain is in the URL filter
-        try testPattern("foo.com", "bar-*.com", "^[^:]+://+([^:/]+\\.)?bar-.*foo\\.com")
+        try testPattern("foo.com", "bar-*.com", "^[^:]+://+([^:/]+\\.)?bar-.*\\.foo\\.com")
         try testPattern("foo.com", "foo.*/bar/baz", "^[^:]+://+([^:/]+\\.)?foo\\.com.*/bar/baz")
 
         // || or :// prefix in the URL filter
@@ -4371,6 +4740,150 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
         // Concatenating the request domain and URL filter
         try testPattern("com", "/foo/bar", "^[^:]+://+([^:/]+\\.)?com.*/foo/bar")
         try testPattern("com", "&foo=bar|", "^[^:]+://+([^:/]+\\.)?com.*&foo=bar$")
+
+        // Only letters in common with the request domain
+        try testPattern("ads.example.com", "/ads/", "^[^:]+://+([^:/]+\\.)?ads\\.example\\.com.*/ads/")
+        try testPattern("ads.example.com", "ads.js", "^[^:]+://+([^:/]+\\.)?ads\\.example\\.com.*ads\\.js")
+
+        // The URL filter names a parent of the request domain
+        try testPattern("cdn.example.com", "||*.example.com", "^[^:]+://+([^:/]+\\.)?cdn\\.example\\.com")
+        try testPattern("cdn.example.com", "||example.com/ads", "^[^:]+://+([^:/]+\\.)?cdn\\.example\\.com/ads")
+        try testPattern("example.com", ".com/foo/bar", "^[^:]+://+([^:/]+\\.)?example\\.com/foo/bar")
+
+        // Start anchor
+        try testPattern(
+            "example.com",
+            "|https://",
+            "^https://example\\.com",
+            "^https://.*\\.example\\.com"
+        )
+        try testPattern("example.com", "|https://*/ads", "^https://.*example\\.com/ads")
+        try testPattern("example.com", "|https://example.com/ads", "^https://example\\.com/ads")
+        try testPattern("example.com", "|*/ads", "^[^:]+://+([^:/]+\\.)?example\\.com.*/ads")
+
+        // Leading wildcard
+        try testPattern("example.com", "*/ads", "^[^:]+://+([^:/]+\\.)?example\\.com.*/ads")
+    }
+
+    @Test
+    func requestDomainsWithStartAnchoredURLFilterMatchTheSchemeAndDomain() throws {
+        let condition: [String: Any] = ["urlFilter": "|https://", "requestDomains": ["example.com"], "resourceTypes": ["script"]]
+        let urlFilters = try convertedURLFilters(for: condition)
+
+        for url in ["https://example.com/", "https://www.example.com/ads.js", "https://example.com:8080/"] {
+            #expect(try anyRegexFindsMatch(urlFilters, in: url), "\(url) should match")
+        }
+
+        for url in ["http://example.com/", "https://notexample.com/"] {
+            #expect(try !anyRegexFindsMatch(urlFilters, in: url), "\(url) should not match")
+        }
+    }
+
+    @Test
+    func requestDomainsWithStartAnchoredURLFilterThatNamesTheHost() throws {
+        let condition: [String: Any] = [
+            "urlFilter": "|https://example.com/ads",
+            "requestDomains": ["example.com"],
+            "resourceTypes": ["script"],
+        ]
+        let urlFilters = try convertedURLFilters(for: condition)
+
+        for url in ["https://example.com/ads", "https://example.com/ads/banner.js"] {
+            #expect(try anyRegexFindsMatch(urlFilters, in: url), "\(url) should match")
+        }
+
+        for url in ["http://example.com/ads", "https://example.com/other"] {
+            #expect(try !anyRegexFindsMatch(urlFilters, in: url), "\(url) should not match")
+        }
+    }
+
+    @Test
+    func requestDomainsWithStartAnchoredURLFilterThatNamesAParentDomain() throws {
+        // The filter pins the host to example.com, which is not under cdn.example.com.
+        let condition: [String: Any] = [
+            "urlFilter": "|https://example.com/",
+            "requestDomains": ["cdn.example.com"],
+            "resourceTypes": ["script"],
+        ]
+        let urlFilters = try convertedURLFilters(for: condition)
+
+        for url in ["https://example.com/", "https://cdn.example.com/", "https://a.cdn.example.com/"] {
+            #expect(try !anyRegexFindsMatch(urlFilters, in: url), "\(url) should not match")
+        }
+    }
+
+    @Test
+    func requestDomainsWithURLFilterThatOnlySharesLettersWithTheDomain() throws {
+        let condition: [String: Any] = ["urlFilter": "/ads/", "requestDomains": ["ads.example.com"], "resourceTypes": ["script"]]
+        let urlFilters = try convertedURLFilters(for: condition)
+
+        for url in ["https://ads.example.com/ads/banner.js", "https://www.ads.example.com/x/ads/y"] {
+            #expect(try anyRegexFindsMatch(urlFilters, in: url), "\(url) should match")
+        }
+
+        for url in ["https://ads.example.com/other/banner.js", "https://example.com/ads/banner.js"] {
+            #expect(try !anyRegexFindsMatch(urlFilters, in: url), "\(url) should not match")
+        }
+    }
+
+    @Test
+    func requestDomainsWithURLFilterThatNamesAParentDomain() throws {
+        let condition: [String: Any] = [
+            "urlFilter": "||example.com/ads",
+            "requestDomains": ["cdn.example.com"],
+            "resourceTypes": ["script"],
+        ]
+        let urlFilters = try convertedURLFilters(for: condition)
+
+        for url in ["https://cdn.example.com/ads.js", "https://a.cdn.example.com/ads/banner.js"] {
+            #expect(try anyRegexFindsMatch(urlFilters, in: url), "\(url) should match")
+        }
+
+        for url in ["https://cdn.example.com/other.js", "https://www.example.com/ads.js"] {
+            #expect(try !anyRegexFindsMatch(urlFilters, in: url), "\(url) should not match")
+        }
+    }
+
+    @Test
+    func requestDomainsWithWildcardSubdomainURLFilterKeepTheDot() throws {
+        let condition: [String: Any] = ["urlFilter": "||*.example.com", "requestDomains": ["cdn.example.com"], "resourceTypes": ["script"]]
+        let urlFilters = try convertedURLFilters(for: condition)
+
+        for url in ["https://cdn.example.com/", "https://a.cdn.example.com/x.js"] {
+            #expect(try anyRegexFindsMatch(urlFilters, in: url), "\(url) should match")
+        }
+
+        for url in ["https://notcdn.example.com/", "https://www.example.com/"] {
+            #expect(try !anyRegexFindsMatch(urlFilters, in: url), "\(url) should not match")
+        }
+    }
+
+    @Test
+    func requestDomainsWithURLFilterThatStartsWithADot() throws {
+        let condition: [String: Any] = ["urlFilter": ".com/foo/bar", "requestDomains": ["com"], "resourceTypes": ["script"]]
+        let urlFilters = try convertedURLFilters(for: condition)
+
+        for url in ["https://example.com/foo/bar", "https://www.example.com/foo/bar?x=1"] {
+            #expect(try anyRegexFindsMatch(urlFilters, in: url), "\(url) should match")
+        }
+
+        for url in ["https://example.org/foo/bar", "https://example.com/foo"] {
+            #expect(try !anyRegexFindsMatch(urlFilters, in: url), "\(url) should not match")
+        }
+    }
+
+    @Test
+    func requestDomainsWithHostURLFilterWithLeadingLabelsKeepTheDot() throws {
+        let condition: [String: Any] = ["urlFilter": "bar-*.com", "requestDomains": ["foo.com"], "resourceTypes": ["script"]]
+        let urlFilters = try convertedURLFilters(for: condition)
+
+        for url in ["https://bar-x.foo.com/", "https://bar-x.y.foo.com/script.js"] {
+            #expect(try anyRegexFindsMatch(urlFilters, in: url), "\(url) should match")
+        }
+
+        for url in ["https://bar-foo.com/", "https://www.foo.com/"] {
+            #expect(try !anyRegexFindsMatch(urlFilters, in: url), "\(url) should not match")
+        }
     }
 
     @Test
@@ -4421,6 +4934,194 @@ struct WKWebExtensionAPIDeclarativeNetRequestTests {
             ],
         ])
         #expect(convertedRules[2] as NSDictionary == googleURLFilterRuleConversion as NSDictionary)
+    }
+
+    @Test
+    func matchAllRegexFilterWithRequestDomains() throws {
+        let matchAllRegexFilters = [
+            ".*", "^.*", "^.*$", ".+", "^.+$", "(.*)", "^(.*)$", ".*?",
+            "^https?://.*", "^https?://.*$", "^https?://", "^https?:", "https?://", "^https?://.+", "^https?://.*?",
+            "^(https?)://.*", "^(?:https?)://.*", "^http[s]?://.*",
+            "^[^:]+://.*", "^.*://.*", "^.*://",
+        ]
+
+        for regexFilter in matchAllRegexFilters {
+            let rule: [String: Any] = [
+                "id": 1,
+                "action": ["type": "block"],
+                "condition": [
+                    "regexFilter": regexFilter,
+                    "requestDomains": ["apple.com", "facebook.com"],
+                    "resourceTypes": ["font"],
+                ],
+            ]
+
+            let validatedRule = unsafe _WKWebExtensionDeclarativeNetRequestRule(
+                dictionary: rule,
+                rulesetID: "Test Ruleset",
+                errorString: nil
+            )
+            let convertedRules = try #require(validatedRule?.ruleInWebKitFormat)
+            #expect(convertedRules.count == 2, "regexFilter \(regexFilter)")
+
+            let appleRuleConversion = withDebugIdentifiers([
+                "action": [
+                    "type": "block"
+                ],
+                "trigger": [
+                    "resource-type": ["font"],
+                    "url-filter": "^[^:]+://+([^:/]+\\.)?apple\\.com",
+                ],
+            ])
+            #expect(convertedRules.first as? NSDictionary == appleRuleConversion as NSDictionary, "regexFilter \(regexFilter)")
+
+            let facebookRuleConversion = withDebugIdentifiers([
+                "action": [
+                    "type": "block"
+                ],
+                "trigger": [
+                    "resource-type": ["font"],
+                    "url-filter": "^[^:]+://+([^:/]+\\.)?facebook\\.com",
+                ],
+            ])
+            #expect(convertedRules.last as? NSDictionary == facebookRuleConversion as NSDictionary, "regexFilter \(regexFilter)")
+        }
+    }
+
+    @Test
+    func matchAllRegexFilterWithBothDomainLists() throws {
+        let rule: [String: Any] = [
+            "id": 1,
+            "action": ["type": "block"],
+            "condition": [
+                "regexFilter": "^https?://.*",
+                "requestDomains": ["apple.com"],
+                "excludedRequestDomains": ["support.apple.com"],
+                "resourceTypes": ["font"],
+            ],
+        ]
+
+        let validatedRule = unsafe _WKWebExtensionDeclarativeNetRequestRule(dictionary: rule, rulesetID: "Test Ruleset", errorString: nil)
+        let convertedRules = try #require(validatedRule?.ruleInWebKitFormat)
+        #expect(convertedRules.count == 2)
+
+        let passRuleConversion = withDebugIdentifiers([
+            "action": [
+                "type": "ignore-following-rules"
+            ],
+            "trigger": [
+                "resource-type": ["font"],
+                "url-filter": "support\\.apple\\.com",
+            ],
+        ])
+        #expect(convertedRules[0] as NSDictionary == passRuleConversion as NSDictionary)
+
+        let blockRuleConversion = withDebugIdentifiers([
+            "action": [
+                "type": "block"
+            ],
+            "trigger": [
+                "resource-type": ["font"],
+                "url-filter": "^[^:]+://+([^:/]+\\.)?apple\\.com",
+            ],
+        ])
+        #expect(convertedRules[1] as NSDictionary == blockRuleConversion as NSDictionary)
+    }
+
+    @Test
+    func matchAllRegexFilterWithRequestDomainsAndMethods() throws {
+        let rule: [String: Any] = [
+            "id": 1,
+            "action": ["type": "block"],
+            "condition": [
+                "regexFilter": "^https?://.*",
+                "requestDomains": ["apple.com"],
+                "requestMethods": ["get", "post"],
+                "resourceTypes": ["font"],
+            ],
+        ]
+
+        let validatedRule = unsafe _WKWebExtensionDeclarativeNetRequestRule(dictionary: rule, rulesetID: "Test Ruleset", errorString: nil)
+        let convertedRules = try #require(validatedRule?.ruleInWebKitFormat)
+        #expect(convertedRules.count == 2)
+
+        for (convertedRule, requestMethod) in zip(convertedRules, ["get", "post"]) {
+            let ruleConversion = withDebugIdentifiers([
+                "action": [
+                    "type": "block"
+                ],
+                "trigger": [
+                    "resource-type": ["font"],
+                    "request-method": requestMethod,
+                    "url-filter": "^[^:]+://+([^:/]+\\.)?apple\\.com",
+                ],
+            ])
+            #expect(convertedRule as NSDictionary == ruleConversion as NSDictionary)
+        }
+    }
+
+    @Test
+    func regexSubstitutionKeepsMatchAllRegexFilter() throws {
+        let rule: [String: Any] = [
+            "id": 1,
+            "action": [
+                "type": "redirect",
+                "redirect": ["regexSubstitution": "https://mirror.example/\\0"],
+            ],
+            "condition": [
+                "regexFilter": "^https?://.*",
+                "requestDomains": ["apple.com"],
+                "resourceTypes": ["font"],
+            ],
+        ]
+
+        let validatedRule = unsafe _WKWebExtensionDeclarativeNetRequestRule(dictionary: rule, rulesetID: "Test Ruleset", errorString: nil)
+        let convertedRules = try #require(validatedRule?.ruleInWebKitFormat)
+        #expect(convertedRules.count == 1)
+
+        let trigger = try #require(convertedRules.first?["trigger"] as? [String: Any])
+        #expect(trigger["url-filter"] as? String == "^https?://.*")
+    }
+
+    @Test
+    func specificRegexFilterWithRequestDomains() throws {
+        // Content blocker regular expressions cannot be intersected with a domain, so only a regexFilter that
+        // matches every URL can be replaced by the request domains.
+        let specificRegexFilters = [
+            "^https?://.*\\.js", "^https?://ads\\..*", "https?://.*/track", "^.*apple", "ads", "\\.*", "^https?://\\.*", "foo\\.*",
+            "^$", "^https?://$", "^https?:$", "^https://.*", "^http://.*", "^[a-z]+://.*",
+        ]
+
+        for regexFilter in specificRegexFilters {
+            let rule: [String: Any] = [
+                "id": 1,
+                "action": ["type": "block"],
+                "condition": [
+                    "regexFilter": regexFilter,
+                    "requestDomains": ["apple.com"],
+                    "resourceTypes": ["font"],
+                ],
+            ]
+
+            let validatedRule = unsafe _WKWebExtensionDeclarativeNetRequestRule(
+                dictionary: rule,
+                rulesetID: "Test Ruleset",
+                errorString: nil
+            )
+            let convertedRules = try #require(validatedRule?.ruleInWebKitFormat)
+            #expect(convertedRules.count == 1, "regexFilter \(regexFilter)")
+
+            let ruleConversion = withDebugIdentifiers([
+                "action": [
+                    "type": "block"
+                ],
+                "trigger": [
+                    "resource-type": ["font"],
+                    "url-filter": regexFilter,
+                ],
+            ])
+            #expect(convertedRules.first as? NSDictionary == ruleConversion as NSDictionary, "regexFilter \(regexFilter)")
+        }
     }
 
     @Test

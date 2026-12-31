@@ -59,7 +59,7 @@ InbandTextTrackPrivateGStreamer::InbandTextTrackPrivateGStreamer(unsigned index,
 {
     ensureTextTrackDebugCategoryInitialized();
 
-    GST_INFO("Track %" PRIu64 " got stream start. GStreamer stream-id: %s", m_data->m_id, makeUTF8CString(m_data->m_gstStreamId));
+    GST_INFO("Track %" PRIu64 " got stream start. GStreamer stream-id: %s", m_data->m_id, m_data->m_gstStreamId);
 
     GST_DEBUG("Stream %" GST_PTR_FORMAT, m_data->m_stream.get());
     GRefPtr caps = adoptGRef(gst_stream_get_caps(m_data->m_stream.get()));
@@ -115,8 +115,7 @@ void InbandTextTrackPrivateGStreamer::notifyTrackOfSample()
             continue;
         }
 
-        GST_INFO("Track %" PRIu64 " parsing sample: %.*s", m_data->m_id, static_cast<int>(mappedBuffer.size()),
-            reinterpret_cast<char*>(mappedBuffer.data()));
+        GST_INFO("Track %" PRIu64 " parsing sample: %s", m_data->m_id, String::fromUTF8ReplacingInvalidSequences(mappedBuffer.span<char8_t>()));
         ASSERT(isMainThread());
         ASSERT(!hasClients() || hasOneClient());
         notifyMainThreadClient([&](auto& client) {

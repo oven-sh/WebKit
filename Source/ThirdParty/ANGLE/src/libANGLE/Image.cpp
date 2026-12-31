@@ -11,6 +11,8 @@
 #include "common/debug.h"
 #include "common/utilities.h"
 #include "libANGLE/Context.h"
+#include "libANGLE/ContextMutex.h"
+#include "libANGLE/Display.h"
 #include "libANGLE/Renderbuffer.h"
 #include "libANGLE/Texture.h"
 #include "libANGLE/angletypes.h"
@@ -134,11 +136,15 @@ angle::Result ImageSibling::orphanImages(const gl::Context *context,
         // Can't be a target and have sources.
         ASSERT(mSourcesOf.empty());
 
+        // The init state that a target keeps of its own is lost when it leaves the image.
+        result           = resolveDeferredInitForRelease(context);
         result           = mTargetOf->orphanSibling(context, this);
         *outReleaseImage = mTargetOf.set(DisplayFromContext(context), nullptr);
     }
     else
     {
+        // An image keeps the init state of a source that leaves (see Image::orphanSibling), so
+        // the source has nothing to resolve.
         for (Image *sourceImage : mSourcesOf)
         {
             result = sourceImage->orphanSibling(context, this);
@@ -147,6 +153,16 @@ angle::Result ImageSibling::orphanImages(const gl::Context *context,
     }
 
     return result;
+}
+
+angle::Result ImageSibling::resolveDeferredInitForRelease(const gl::Context *context)
+{
+    return angle::Result::Continue;
+}
+
+bool ImageSibling::isEGLImageTargetOfGLObject() const
+{
+    return mTargetOf.get() != nullptr && !mTargetOf->hasExternalSource();
 }
 
 void ImageSibling::addImageSource(egl::Image *imageSource)
@@ -241,7 +257,7 @@ ExternalImageSibling::ExternalImageSibling(rx::EGLImplFactory *factory,
 
 ExternalImageSibling::~ExternalImageSibling() = default;
 
-void ExternalImageSibling::onDestroy(const egl::Display *display)
+void ExternalImageSibling::onDestroy(const egl::ThreadSafeDisplay *display)
 {
     mImplementation->onDestroy(display);
 }
@@ -319,7 +335,7 @@ GLuint ExternalImageSibling::getId() const
 gl::InitState ExternalImageSibling::initState(GLenum binding,
                                               const gl::ImageIndex &imageIndex) const
 {
-    return gl::InitState::Initialized;
+    return mImplementation->getInitState();
 }
 
 void ExternalImageSibling::setInitState(GLenum binding,
@@ -396,7 +412,7 @@ Image::Image(rx::EGLImplFactory *factory,
     mState.source->addImageSource(this);
 }
 
-void Image::onDestroy(const Display *display)
+void Image::onDestroy(const ThreadSafeDisplay *display)
 {
     // All targets should hold a ref to the egl image and it should not be deleted until there are
     // no siblings left.
@@ -423,6 +439,12 @@ void Image::onDestroy(const Display *display)
 
         mState.source = nullptr;
     }
+
+    // display is only nullptr in unit tests, which create images without a display.
+    if (display != nullptr)
+    {
+        display->releaseImageHandle(id());
+    }
 }
 
 Image::~Image()
@@ -438,12 +460,12 @@ Image::~Image()
 
 void Image::setLabel(EGLLabelKHR label)
 {
-    mState.label = label;
+    mState.label.store(label, std::memory_order_relaxed);
 }
 
 EGLLabelKHR Image::getLabel() const
 {
-    return mState.label;
+    return mState.label.load(std::memory_order_relaxed);
 }
 
 void Image::addTargetSibling(ImageSibling *sibling)
@@ -649,6 +671,11 @@ bool Image::orphaned() const
     return (mState.source == nullptr);
 }
 
+bool Image::hasExternalSource() const
+{
+    return IsExternalImageTarget(mState.target);
+}
+
 gl::InitState Image::sourceInitState() const
 {
     if (orphaned())
@@ -671,6 +698,9 @@ void Image::setInitState(gl::InitState initState)
 
 Error Image::exportVkImage(void *vkImage, void *vkImageCreateInfo)
 {
+    // Serialize with GL operations on the source/target contexts (e.g. texture respecification or
+    // tile-memory fallback) that may recreate the backing VkImage in-place.
+    ScopedContextMutexLock lock(mContextMutex);
     return mImplementation->exportVkImage(vkImage, vkImageCreateInfo);
 }
 
@@ -688,6 +718,43 @@ void Image::notifySiblings(const ImageSibling *notifier, angle::SubjectMessage m
         {
             target->onSubjectStateChange(rx::kTextureImageSiblingMessageIndex, message);
         }
+    }
+}
+
+ScopedImageRef::~ScopedImageRef()
+{
+    if (mImage)
+    {
+        mDisplay->releaseImage(mImage);
+    }
+}
+
+ScopedImageDestroy::~ScopedImageDestroy()
+{
+    if (mImage)
+    {
+        ASSERT(mDisplay != nullptr);
+        AssertCurrentThreadHoldingOneDisplayRefCount();
+        mDisplay->releaseImage(mImage);
+    }
+}
+
+void ImageMap::destroyAllInvalidImages(ThreadSafeDisplay *display)
+{
+    std::vector<Image *> imagesToDestroy;
+    {
+        std::lock_guard<angle::SimpleMutex> lock(mMutex);
+        if (mInvalidImages.empty())
+        {
+            return;
+        }
+        imagesToDestroy = std::move(mInvalidImages);
+        ASSERT(mInvalidImages.empty());
+    }
+
+    for (Image *image : imagesToDestroy)
+    {
+        display->releaseImage(image);
     }
 }
 

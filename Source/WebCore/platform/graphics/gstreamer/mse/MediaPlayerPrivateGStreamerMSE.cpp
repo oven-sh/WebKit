@@ -125,6 +125,9 @@ MediaPlayerPrivateGStreamerMSE::~MediaPlayerPrivateGStreamerMSE()
 
 void MediaPlayerPrivateGStreamerMSE::willSetPipelineToNull()
 {
+    // The next pipeline gets a new WebKitMediaSrc, whose streaming tasks aren't stopped.
+    m_shouldResumeStreamingAfterSeek = false;
+
     if (m_source) {
         // Stop the source element first to ensure streaming threads are stopped before
         // transitioning the pipeline to GST_STATE_NULL, avoiding decryptor hangs caused by
@@ -144,8 +147,8 @@ void MediaPlayerPrivateGStreamerMSE::load(const String&)
 
 void MediaPlayerPrivateGStreamerMSE::load(const URL& url, const LoadOptions&, MediaSourcePrivateClient& mediaSource)
 {
-    auto urlString = makeString("mediasource"_s, url.string().isEmpty() ? "blob://"_s : url.string());
-    GST_DEBUG("Loading %s", makeLossyASCIICString(urlString).data());
+    auto urlString = makeString("mediasource"_s, isEmpty(url.string()) ? "blob://"_s : String { url.string() });
+    GST_DEBUG("Loading %s", urlString);
     if (RefPtr mediaSourcePrivate = downcast<MediaSourcePrivateGStreamer>(mediaSource.mediaSourcePrivate())) {
         mediaSourcePrivate->setPlayer(this);
         m_mediaSourcePrivate = WTF::move(mediaSourcePrivate);
@@ -257,15 +260,20 @@ Ref<MediaTimePromise> MediaPlayerPrivateGStreamerMSE::seekToTarget(const SeekTar
     if (!m_pipeline)
         rebuildPipeline();
 
+    // The seek below restores the position, and the streaming tasks are restarted once it's done (see doSeek()).
+    if (m_dataFlowSuspended)
+        resumeDataFlow(RestorePosition::No);
+
     GST_INFO_OBJECT(pipeline(), "Requested seek to %s", makeUTF8CString(target.time.toString()));
-    if (!doSeek(target, m_playbackRate))
+    if (!doSeek(target, m_playbackRate)) {
+        resumeStreamingIfNeeded();
         m_seekPromise->reject(PlatformMediaError::Cancelled);
+    }
     return *m_seekPromise;
 }
 
-bool MediaPlayerPrivateGStreamerMSE::doSeek(const SeekTarget& target, float rate, bool isAsync, bool isSegment)
+bool MediaPlayerPrivateGStreamerMSE::doSeek(const SeekTarget& target, float rate, bool isSegment)
 {
-    UNUSED_PARAM(isAsync);
     RefPtr player = m_player.get();
     if (!player || !m_source)
         return false;
@@ -335,8 +343,15 @@ bool MediaPlayerPrivateGStreamerMSE::doSeek(const SeekTarget& target, float rate
 
         // FIXME: Should m_mediaSourcePrivate run on its own WorkQueue (e.g. if MSE in a worker is enabled)
         // this should be changed for the async version of reenqueueMediaForTime.
-        if (m_mediaSourcePrivate)
-            m_mediaSourcePrivate->reenqueueMediaForTime(*result);
+        if (m_mediaSourcePrivate) {
+            // When this seek resumes a suspended data flow, restart the streaming tasks only once the
+            // SourceBuffers have re-enqueued the samples for the target. See resumeDataFlow().
+            m_mediaSourcePrivate->reenqueueMediaForTime(*result)->whenSettled(RunLoop::mainSingleton(), [weakThis](auto&&) {
+                if (RefPtr self = weakThis)
+                    self->resumeStreamingIfNeeded();
+            });
+        } else
+            resumeStreamingIfNeeded();
 
         auto player = m_player.get();
         if (player && !hasVideo() && m_audioSink) {
@@ -444,7 +459,7 @@ void MediaPlayerPrivateGStreamerMSE::didPreroll()
     // c) At the end of a flush (forced quality change). These should not produce either of these outcomes.
     // We identify (a) and (b) by setting m_isWaitingForPreroll = true at the initialization of the player and
     // at the beginning of a seek.
-    GST_DEBUG_OBJECT(pipeline(), "Pipeline prerolled. currentMediaTime = %s", makeUTF8CString(currentTime().toString()));
+    GST_DEBUG_OBJECT(pipeline(), "Pipeline prerolled. currentMediaTime = %s", currentTime().toString());
     if (!m_isWaitingForPreroll) {
         GST_DEBUG_OBJECT(pipeline(), "Preroll was consequence of a flush, nothing to do at this level.");
         return;
@@ -459,9 +474,12 @@ void MediaPlayerPrivateGStreamerMSE::didPreroll()
         m_isSeeking = false;
         m_canFallBackToLastFinishedSeekPosition = true;
         invalidateCachedPosition();
-        GST_DEBUG("Seek complete because of preroll. currentMediaTime = %s", makeUTF8CString(currentTime().toString()));
+        GST_DEBUG("Seek complete because of preroll. currentMediaTime = %s", currentTime().toString());
         if (auto seekPromise = std::exchange(m_seekPromise, std::nullopt))
             seekPromise->resolve(currentTime());
+
+        // Complete a data flow suspension that was deferred because of this seek.
+        suspendDataFlowIfNeeded();
     }
 
     propagateReadyStateToPlayer();
@@ -526,6 +544,9 @@ void MediaPlayerPrivateGStreamerMSE::updateStates()
         shouldUpdatePlaybackState = result == ChangePipelineStateResult::Ok;
     }
 
+    // Complete a data flow suspension that was deferred until the pipeline was paused and prerolled.
+    suspendDataFlowIfNeeded();
+
     if (!shouldUpdatePlaybackState)
         return;
 
@@ -536,7 +557,7 @@ bool MediaPlayerPrivateGStreamerMSE::isTimeBuffered(const MediaTime &time) const
 {
 
     bool result = m_mediaSourcePrivate && m_mediaSourcePrivate->buffered().contain(time);
-    GST_DEBUG("Time %s buffered? %s", makeUTF8CString(toString(time)), boolForPrinting(result));
+    GST_DEBUG("Time %s buffered? %s", toString(time), boolForPrinting(result));
     return result;
 }
 
@@ -547,7 +568,7 @@ void MediaPlayerPrivateGStreamerMSE::durationChanged()
     MediaTime previousDuration = m_mediaTimeDuration;
     m_mediaTimeDuration = m_mediaSourcePrivate ? m_mediaSourcePrivate->duration() : MediaTime::invalidTime();
 
-    GST_TRACE("previous=%s, new=%s", makeUTF8CString(toString(previousDuration)), makeUTF8CString(toString(m_mediaTimeDuration)));
+    GST_TRACE("previous=%s, new=%s", toString(previousDuration), toString(m_mediaTimeDuration));
 
     // Avoid emiting durationchanged in the case where the previous duration was 0 because that case is already handled
     // by the HTMLMediaElement.
@@ -571,6 +592,59 @@ void MediaPlayerPrivateGStreamerMSE::setInitialVideoSize(const FloatSize& videoS
 
     GST_DEBUG("Setting initial video size: %gx%g", videoSize.width(), videoSize.height());
     m_videoSize = videoSize;
+}
+
+bool MediaPlayerPrivateGStreamerMSE::canSuspendDataFlow() const
+{
+    // In this class, m_isPaused tracks the play() and pause() requests of the client.
+    return m_isPaused && m_source && !m_isWaitingForPreroll && !m_shouldResumeStreamingAfterSeek && isPipelineReadyForDataFlowSuspension();
+}
+
+void MediaPlayerPrivateGStreamerMSE::suspendDataFlow()
+{
+    ASSERT(webKitMediaSrc());
+
+    // Save the position now, while the pipeline is prerolled.
+    m_dataFlowSuspendedCurrentTime = currentTime();
+    GST_INFO_OBJECT(pipeline(), "Suspending data flow at %s: flushing all WebKitMediaSrc streams and stopping their streaming tasks", makeUTF8CString(toString(m_dataFlowSuspendedCurrentTime)));
+    webKitMediaSrcFlushAndSuspend(webKitMediaSrc());
+    m_dataFlowSuspended = true;
+}
+
+void MediaPlayerPrivateGStreamerMSE::resumeDataFlow(RestorePosition restorePosition)
+{
+    if (!m_dataFlowSuspended)
+        return;
+
+    m_dataFlowSuspended = false;
+    auto position = std::exchange(m_dataFlowSuspendedCurrentTime, MediaTime::invalidTime());
+
+    // The streaming tasks stay stopped until a seek has reset the streams in WebKitMediaSrc (clearing what
+    // the SourceBuffers enqueued while suspended and setting the segment start to the target) and the
+    // SourceBuffers have re-enqueued the samples for the target. Restarting them earlier would push stale
+    // samples with the segment of the suspend flush. doSeek() restarts them.
+    m_shouldResumeStreamingAfterSeek = true;
+
+    // seekToTarget() does the seek itself.
+    if (restorePosition == RestorePosition::No)
+        return;
+
+    if (!position.isValid())
+        position = currentTime();
+    GST_INFO_OBJECT(pipeline(), "Resuming data flow, restoring position %s", makeUTF8CString(toString(position)));
+    if (!doSeek(SeekTarget { position }, m_playbackRate))
+        resumeStreamingIfNeeded();
+}
+
+void MediaPlayerPrivateGStreamerMSE::resumeStreamingIfNeeded()
+{
+    if (!std::exchange(m_shouldResumeStreamingAfterSeek, false))
+        return;
+
+    if (auto* source = webKitMediaSrc()) {
+        GST_INFO_OBJECT(pipeline(), "Restarting the WebKitMediaSrc streaming tasks");
+        webKitMediaSrcResume(source);
+    }
 }
 
 void MediaPlayerPrivateGStreamerMSE::startSource(const Vector<RefPtr<MediaSourceTrackGStreamer>>& tracks)
@@ -648,22 +722,20 @@ MediaPlayer::SupportsType MediaPlayerPrivateGStreamerMSE::supportsType(const Med
     if (!ensureGStreamerInitialized())
         return result;
 
-    auto containerType = parameters.type.containerType();
-
     // YouTube TV provides empty types for some videos and we want to be selected as best media engine for them.
-    if (containerType.isEmpty()) {
+    if (!parameters.type) {
         result = MediaPlayer::SupportsType::MayBeSupported;
-        GST_DEBUG("mime-type \"%s\" supported: %s", makeUTF8CString(parameters.type.raw()), makeUTF8CString(convertEnumerationToString(result)));
+        GST_DEBUG("Empty mime-type supported: %s", convertEnumerationToString(result));
         return result;
     }
 
     registerWebKitGStreamerElements();
 
-    GST_DEBUG("Checking mime-type \"%s\"", makeUTF8CString(parameters.type.raw()));
+    GST_DEBUG("Checking mime-type \"%s\"", parameters.type->serialize());
     auto& gstRegistryScanner = GStreamerRegistryScannerMSE::singleton();
-    result = gstRegistryScanner.isContentTypeSupported(GStreamerRegistryScanner::Configuration::Decoding, parameters.type, parameters.contentTypesRequiringHardwareSupport);
+    result = gstRegistryScanner.isMIMETypeSupported(GStreamerRegistryScanner::Configuration::Decoding, *parameters.type, parameters.contentTypesRequiringHardwareSupport);
 
-    GST_DEBUG("Supported: %s", makeUTF8CString(convertEnumerationToString(result)));
+    GST_DEBUG("Supported: %s", convertEnumerationToString(result));
     return result;
 }
 

@@ -54,6 +54,7 @@ class RenderTable : public RenderBlock {
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderTable);
     friend class Paint::TableHitTester;
     friend class Paint::TablePainter;
+    friend class StyleChangeInvalidation;
 public:
     RenderTable(Type, Element&, UniqueRef<Style::ComputedStyle>&&);
     RenderTable(Type, Document&, UniqueRef<Style::ComputedStyle>&&);
@@ -159,6 +160,7 @@ public:
     inline LayoutUnit paddingEnd() const override;
 
     inline LayoutUnit bordersPaddingAndSpacingInRowDirection() const;
+    inline LayoutUnit borderAndPaddingLogicalWidthForContentBoxSizing() const;
 
     // Return the first column or column-group.
     NODELETE RenderTableCol* firstColumn() const;
@@ -188,8 +190,8 @@ public:
     void invalidateCollapsedBordersAfterStyleChangeIfNeeded(const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle, RenderTableCell* cellWithStyleChange = nullptr);
     void collapsedEmptyBorderIsPresent() { m_collapsedEmptyBorderIsPresent = true; }
 
-    LayoutUnit maxCollapsedInnerBorderHalfForFirstColumn() { recalcCollapsedBorders(); return m_maxCollapsedInnerBorderHalfFirstColumn; }
-    LayoutUnit maxCollapsedInnerBorderHalfForLastColumn() { recalcCollapsedBorders(); return m_maxCollapsedInnerBorderHalfLastColumn; }
+    LayoutUnit maxCollapsedInnerBorderHalfForFirstColumn() const { recalcCollapsedBordersForPainting(); return m_maxCollapsedInnerBorderHalfFirstColumn; }
+    LayoutUnit maxCollapsedInnerBorderHalfForLastColumn() const { recalcCollapsedBordersForPainting(); return m_maxCollapsedInnerBorderHalfLastColumn; }
     
     bool hasSections() const { return m_head || m_foot || m_firstBody; }
 
@@ -221,7 +223,6 @@ public:
     bool foregroundIsKnownToBeOpaqueInRect(const LayoutRect&, unsigned) const override { return false; }
 
 protected:
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) final;
     void simplifiedNormalFlowLayout() final;
 
     ASCIILiteral renderName() const override { return "RenderTable"_s; }
@@ -253,9 +254,9 @@ protected:
 
     void addOverflowFromInFlowChildren(OptionSet<ComputeOverflowOptions> = { }) final;
 
-    void adjustBorderBoxRectForPainting(LayoutRect&) override;
+    void adjustBorderBoxRectForPainting(LayoutRect&) const override;
 
-    void recalcCollapsedBorders();
+    void recalcCollapsedBordersForPainting() const;
     void recalcSections() const;
     enum class BottomCaptionLayoutPhase : bool { No, Yes };
     void layoutCaptions(BottomCaptionLayoutPhase = BottomCaptionLayoutPhase::No);
@@ -283,10 +284,10 @@ protected:
 
     std::unique_ptr<TableLayout> m_tableLayout;
 
-    CollapsedBorderValues m_collapsedBorders;
-    LayoutUnit m_maxCollapsedInnerBorderHalfFirstColumn;
-    LayoutUnit m_maxCollapsedInnerBorderHalfLastColumn;
-    bool m_collapsedBordersValid : 1 { false };
+    mutable CollapsedBorderValues m_collapsedBorders;
+    mutable LayoutUnit m_maxCollapsedInnerBorderHalfFirstColumn;
+    mutable LayoutUnit m_maxCollapsedInnerBorderHalfLastColumn;
+    mutable bool m_collapsedBordersValid : 1 { false };
     bool m_collapsedEmptyBorderIsPresent : 1 { false };
 
     mutable bool m_hasColElements : 1 { false };
@@ -312,6 +313,17 @@ protected:
     mutable LayoutUnit m_columnOffsetTop { -1 };
     mutable LayoutUnit m_columnOffsetHeight { -1 };
     unsigned m_recursiveSectionMovedWithPaginationLevel { 0 };
+
+private:
+    void setBorderSpacing(LayoutUnit horizontal, LayoutUnit vertical)
+    {
+        ASSERT(horizontal >= 0);
+        ASSERT(vertical >= 0);
+        m_hSpacing = horizontal;
+        m_vSpacing = vertical;
+    }
+    bool hasTableLayout() const { return !!m_tableLayout; }
+    void setTableLayout(std::unique_ptr<TableLayout>&&);
 };
 
 } // namespace WebCore

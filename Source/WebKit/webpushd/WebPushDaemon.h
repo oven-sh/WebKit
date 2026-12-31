@@ -34,6 +34,7 @@
 #include "WebPushDaemonConstants.h"
 #include "WebPushMessage.h"
 #include <WebCore/ExceptionData.h>
+#include <WebCore/NotificationData.h>
 #include <WebCore/PushPermissionState.h>
 #include <WebCore/PushSubscriptionData.h>
 #include <WebCore/Timer.h>
@@ -43,6 +44,7 @@
 #include <wtf/Forward.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
+#include <wtf/ListHashSet.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/OSObjectPtr.h>
 #include <wtf/StdList.h>
@@ -53,6 +55,11 @@
 #include "WebClipCache.h"
 
 @class FBSOpenApplicationService;
+#endif
+
+#if PLATFORM(MAC)
+@class NSUserNotification;
+@class _WKWebPushDaemonWebCenterClickRelay;
 #endif
 
 namespace JSC {
@@ -86,6 +93,12 @@ public:
     void connectionRemoved(xpc_connection_t);
 
     void startMockPushService();
+
+    // While built-in notifications are under development, webpushd is launched and connected to with
+    // "built-in" or "not built-in" as a runtime switch.
+    void setBuiltInNotificationsEnabled(bool enabled) { m_builtInNotificationsEnabled = enabled; }
+    bool builtInNotificationsEnabled() const { return m_builtInNotificationsEnabled; }
+
     void startPushService(const String& incomingPushServiceName, const String& pushDatabasePath, const String& webClipCachePath);
     void handleIncomingPush(const WebCore::PushSubscriptionSetIdentifier&, WebKit::WebPushMessage&&);
 
@@ -124,9 +137,25 @@ public:
 
 #if PLATFORM(MAC) && HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
     void getWebCenterNotificationsForTesting(PushClientConnection&, CompletionHandler<void(Vector<String>&&)>&&);
+    void setWebCenterNotificationsDisabledForTesting(PushClientConnection&, const String& centerIdentifier, bool disabled, CompletionHandler<void()>&&);
+    void getWebCenterBundlesDirectoryForTesting(PushClientConnection&, CompletionHandler<void(String&&)>&&);
+    void activateLatestWebCenterNotificationForTesting(PushClientConnection&, const String& centerIdentifier, unsigned activationCount, CompletionHandler<void(unsigned)>&&);
+
+    void startWebCenterClickRelay();
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+    bool handleWebCenterNotificationActivation(id center, const String& centerIdentifier, NSUserNotification *);
+ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
 
     void setProtocolVersionForTesting(PushClientConnection&, unsigned, CompletionHandler<void()>&&);
+    void setBuiltInNotificationsEnabledForTesting(PushClientConnection&, bool enabled, CompletionHandler<void()>&&);
+    void getBuiltInNotificationsEnabledForTesting(PushClientConnection&, CompletionHandler<void(bool)>&&);
+
+    // Queues a click on a persistent notification for the client app identified by the subscription set,
+    // and wakes that app so it pulls the click with getPendingNotificationClicks. Returns whether the click was queued.
+    bool enqueueNotificationClick(const WebCore::PushSubscriptionSetIdentifier&, WebCore::NotificationData&&);
+    void getPendingNotificationClicks(PushClientConnection&, CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&&);
+    void injectNotificationClickForTesting(PushClientConnection&, WebCore::NotificationData&&, CompletionHandler<void(bool)>&&);
 
     void setServiceWorkerOriginIsBeingInspected(const WebCore::SecurityOriginData&, bool isInspected);
 
@@ -134,6 +163,16 @@ private:
     WebPushDaemon();
 
     void notifyClientPushMessageIsAvailable(const WebCore::PushSubscriptionSetIdentifier&);
+#if PLATFORM(MAC)
+    enum class ShouldActivateClient : bool { No, Yes };
+    void launchClientToProcessPendingWork(const WebCore::PushSubscriptionSetIdentifier&, ShouldActivateClient);
+#endif
+    void releaseIncomingPushTransactionIfIdle();
+#if PLATFORM(MAC)
+    void logBuiltInNotificationsMismatchIfNecessary(const PushClientConnection&) const;
+#endif
+    void removeExpiredNotificationClicks();
+    NODELETE Seconds notificationClickLifetime() const;
 
     void setPushService(RefPtr<PushService>&&);
     void runAfterStartingPushService(Function<void()>&&);
@@ -149,7 +188,8 @@ private:
     void didShowNotification(const WebCore::PushSubscriptionSetIdentifier&, const String& scope);
 
 #if PLATFORM(MAC) && HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
-    void showNotificationOnWebCenter(PushClientConnection&, const WebCore::PushSubscriptionSetIdentifier&, const WebCore::NotificationData&, CompletionHandler<void()>&&);
+    void showNotificationOnWebCenter(PushClientConnection*, const WebCore::PushSubscriptionSetIdentifier&, const WebCore::NotificationData&, CompletionHandler<void()>&&);
+    String webCenterBundlesDirectory() const;
 #endif
 
 #if PLATFORM(IOS)
@@ -170,6 +210,13 @@ private:
     };
     Deque<PendingPushMessage> m_pendingPushMessages;
 
+    struct PendingNotificationClick {
+        WebCore::PushSubscriptionSetIdentifier identifier;
+        WebCore::NotificationData notificationData;
+        MonotonicTime expirationTime;
+    };
+    Deque<PendingNotificationClick> m_pendingNotificationClicks;
+
     WebCore::Timer m_incomingPushTransactionTimer;
     OSObjectPtr<os_transaction_t> m_incomingPushTransaction;
 
@@ -187,6 +234,11 @@ private:
     RetainPtr<Class> m_userNotificationCenterClass;
 #endif // HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
 
+#if PLATFORM(MAC) && HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
+    RetainPtr<_WKWebPushDaemonWebCenterClickRelay> m_webCenterClickRelay;
+    ListHashSet<String> m_recentlyActivatedWebCenterNotifications;
+#endif
+
 #if PLATFORM(IOS)
     const RetainPtr<FBSOpenApplicationService> m_openService;
     const std::unique_ptr<WebClipCache> m_webClipCache;
@@ -194,6 +246,7 @@ private:
 #endif
 
     HashMap<WebCore::SecurityOriginData, int> m_inspectedServiceWorkerOrigins;
+    bool m_builtInNotificationsEnabled { false };
 };
 
 } // namespace WebPushD

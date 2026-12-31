@@ -11,6 +11,7 @@ add_custom_target(TestWebKitAPI-forwarding-headers
 list(APPEND TestWebKit_DEPENDENCIES TestWebKitAPI-forwarding-headers)
 add_dependencies(TestWebKitAPIInjectedBundle TestWebKitAPI-forwarding-headers)
 add_dependencies(WebKitGLibAPITestsCore TestWebKitAPI-forwarding-headers)
+target_compile_definitions(TestConfigFile PRIVATE CONFIG_SUBDIR="webkit${WEBKITGTK_API_INFIX}gtk-${WEBKITGTK_API_VERSION}")
 
 # TestWTF
 list(APPEND TestWTF_SOURCES
@@ -55,6 +56,7 @@ list(APPEND TestWebCore_SOURCES
     Tests/WebCore/glib/SkiaBackingStore.cpp
     Tests/WebCore/glib/SkiaCompositingLayerDamage.cpp
     Tests/WebCore/glib/UserAgentQuirks.cpp
+    Tests/WebCore/glib/VulkanStructure.cpp
 
     Tests/WebCore/gstreamer/GStreamerTest.cpp
     Tests/WebCore/gstreamer/GstElementHarness.cpp
@@ -73,6 +75,10 @@ list(APPEND TestWebCore_SYSTEM_INCLUDE_DIRECTORIES
 list(APPEND TestWebCore_LIBRARIES
     GLib::GLib
 )
+
+if (USE_VULKAN)
+    list(APPEND TestWebCore_LIBRARIES volk::volk_headers)
+endif ()
 
 # TestWebKit
 list(APPEND TestWebKit_SOURCES

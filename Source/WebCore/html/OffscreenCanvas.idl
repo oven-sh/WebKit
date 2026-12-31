@@ -28,7 +28,10 @@ typedef (
     WebGLRenderingContext or
     WebGL2RenderingContext or
 #endif
+#if defined(ENABLE_WEBGPU) && ENABLE_WEBGPU
     GPUCanvasContext or
+#endif
+
     ImageBitmapRenderingContext or
     OffscreenCanvasRenderingContext2D) OffscreenRenderingContext;
 
@@ -60,6 +63,7 @@ typedef (Element or CanvasElementImage) CanvasElementImageSource;
     EnabledForContext,
     ExportMacro=WEBCORE_EXPORT,
     Exposed=(Window,Worker),
+    SameAgentCluster,
     Transferable
 ] interface OffscreenCanvas : EventTarget {
     [CallWith=CurrentScriptExecutionContext] constructor([EnforceRange] unsigned long width, [EnforceRange] unsigned long height);

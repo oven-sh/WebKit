@@ -302,6 +302,16 @@ void PageClientImplCocoa::systemAudioCaptureWillChange()
     [webView() willChangeValueForKey:@"_systemAudioCaptureState"];
 }
 
+void PageClientImplCocoa::geolocationUsageStateWillChange()
+{
+    [webView() willChangeValueForKey:@"geolocationUsageState"];
+}
+
+void PageClientImplCocoa::geolocationUsageStateDidChange()
+{
+    [webView() didChangeValueForKey:@"geolocationUsageState"];
+}
+
 void PageClientImplCocoa::microphoneCaptureChanged()
 {
     [webView() didChangeValueForKey:@"microphoneCaptureState"];
@@ -409,7 +419,7 @@ void PageClientImplCocoa::updateScreenTimeWebpageControllerURL(WKWebView *webVie
     if (!PAL::isScreenTimeFrameworkAvailable())
         return;
 
-    RefPtr pageProxy = [webView _page].get();
+    RefPtr pageProxy = [webView _page];
     if (pageProxy && !protect(pageProxy->preferences())->screenTimeEnabled()) {
         [webView _uninstallScreenTimeWebpageController];
         return;

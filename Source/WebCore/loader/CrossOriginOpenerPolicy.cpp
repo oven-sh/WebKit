@@ -88,9 +88,9 @@ static void sendViolationReportWhenNavigatingToCOOPResponse(ReportingClient& rep
     Ref report = Report::createReportFormDataForViolation("coop"_s, coopURL, reportingClient.httpUserAgent(), endpoint, [&](auto& body) {
         body.setString("disposition"_s, disposition == COOPDisposition::Reporting ? "reporting"_s : "enforce"_s);
         body.setString("effectivePolicy"_s, crossOriginOpenerPolicyValueToEffectivePolicyString(disposition == COOPDisposition::Reporting ? coop.reportOnlyValue : coop.value));
-        body.setString("previousResponseURL"_s, coopOrigin.isSameOriginAs(previousResponseOrigin) ? PingLoader::sanitizeURLForReport(previousResponseURL) : String());
+        body.setString("previousResponseURL"_s, (coopOrigin.isSameOriginAs(previousResponseOrigin) ? PingLoader::sanitizeURLForReport(previousResponseURL) : String()).releaseImpl());
         body.setString("type"_s, "navigation-to-response"_s);
-        body.setString("referrer"_s, referrer);
+        body.setString("referrer"_s, referrer.impl());
     });
     reportingClient.sendReportToEndpoints(coopURL, { }, singleElementSpan(endpoint), WTF::move(report), ViolationReportType::CrossOriginOpenerPolicy);
 }
@@ -105,7 +105,7 @@ static void sendViolationReportWhenNavigatingAwayFromCOOPResponse(ReportingClien
     Ref report = Report::createReportFormDataForViolation("coop"_s, coopURL, reportingClient.httpUserAgent(), endpoint, [&](auto& body) {
         body.setString("disposition"_s, disposition == COOPDisposition::Reporting ? "reporting"_s : "enforce"_s);
         body.setString("effectivePolicy"_s, crossOriginOpenerPolicyValueToEffectivePolicyString(disposition == COOPDisposition::Reporting ? coop.reportOnlyValue : coop.value));
-        body.setString("nextResponseURL"_s, coopOrigin.isSameOriginAs(nextResponseOrigin) || isCOOPResponseNavigationSource ? PingLoader::sanitizeURLForReport(nextResponseURL) : String());
+        body.setString("nextResponseURL"_s, (coopOrigin.isSameOriginAs(nextResponseOrigin) || isCOOPResponseNavigationSource ? PingLoader::sanitizeURLForReport(nextResponseURL) : String()).releaseImpl());
         body.setString("type"_s, "navigation-from-response"_s);
     });
 
@@ -173,7 +173,7 @@ static bool checkIfEnforcingReportOnlyCOOPWouldRequireBrowsingContextGroupSwitch
 // https://github.com/whatwg/html/issues/6913
 CrossOriginOpenerPolicy crossOriginOpenerPolicyForEmptyDocument(const NavigationRequester& requester)
 {
-    if (!protect(requester.securityOrigin)->isSameOriginAs(requester.topOrigin))
+    if (!protect(requester.securityOrigin)->isSameOriginAs(protect(requester.topOrigin)))
         return { };
     return requester.policyContainer.crossOriginOpenerPolicy;
 }
@@ -184,7 +184,7 @@ static std::pair<Ref<SecurityOrigin>, CrossOriginOpenerPolicy> computeResponseOr
     SandboxFlags sandboxFlags;
     if (responseCSP && !responseCSP->sandboxFlags().isEmpty())
         sandboxFlags.add(SandboxFlag::Origin);
-    Ref responseOrigin = SecurityPolicy::determineOrigin(response.url(), sandboxFlags, requester ? requester->securityOrigin.ptr() : nullptr);
+    Ref responseOrigin = SecurityPolicy::determineOrigin(response.url(), sandboxFlags, requester ? protect(requester->securityOrigin).ptr() : nullptr);
 
     if (SecurityPolicy::shouldInheritSecurityOriginFromOwner(response.url()) && requester)
         return { WTF::move(responseOrigin), crossOriginOpenerPolicyForEmptyDocument(*requester) };
@@ -204,16 +204,16 @@ static CrossOriginOpenerPolicyEnforcementResult enforceResponseCrossOriginOpener
         currentCoopEnforcementResult.needsBrowsingContextGroupSwitchDueToReportOnly
     };
 
-    if (coopValuesRequireBrowsingContextGroupSwitch(isDisplayingInitialEmptyDocument ? IsInitialAboutBlank::Yes : IsInitialAboutBlank::No, currentCoopEnforcementResult.crossOriginOpenerPolicy.value, currentCoopEnforcementResult.currentOrigin, responseCOOP.value, responseOrigin)) {
+    if (coopValuesRequireBrowsingContextGroupSwitch(isDisplayingInitialEmptyDocument ? IsInitialAboutBlank::Yes : IsInitialAboutBlank::No, currentCoopEnforcementResult.crossOriginOpenerPolicy.value, protect(currentCoopEnforcementResult.currentOrigin), responseCOOP.value, responseOrigin)) {
         newCOOPEnforcementResult.needsBrowsingContextGroupSwitch = true;
-        sendViolationReportWhenNavigatingToCOOPResponse(reportingClient, responseCOOP, COOPDisposition::Enforce, responseURL, currentCoopEnforcementResult.url, responseOrigin, currentCoopEnforcementResult.currentOrigin, referrer);
-        sendViolationReportWhenNavigatingAwayFromCOOPResponse(reportingClient, currentCoopEnforcementResult.crossOriginOpenerPolicy, COOPDisposition::Enforce, currentCoopEnforcementResult.url, responseURL, currentCoopEnforcementResult.currentOrigin, responseOrigin, currentCoopEnforcementResult.isCurrentContextNavigationSource);
+        sendViolationReportWhenNavigatingToCOOPResponse(reportingClient, responseCOOP, COOPDisposition::Enforce, responseURL, currentCoopEnforcementResult.url, responseOrigin, protect(currentCoopEnforcementResult.currentOrigin), referrer);
+        sendViolationReportWhenNavigatingAwayFromCOOPResponse(reportingClient, currentCoopEnforcementResult.crossOriginOpenerPolicy, COOPDisposition::Enforce, currentCoopEnforcementResult.url, responseURL, protect(currentCoopEnforcementResult.currentOrigin), responseOrigin, currentCoopEnforcementResult.isCurrentContextNavigationSource);
     }
 
-    if (checkIfEnforcingReportOnlyCOOPWouldRequireBrowsingContextGroupSwitch(isDisplayingInitialEmptyDocument ? IsInitialAboutBlank::Yes : IsInitialAboutBlank::No, currentCoopEnforcementResult.crossOriginOpenerPolicy, currentCoopEnforcementResult.currentOrigin, responseCOOP, responseOrigin)) {
+    if (checkIfEnforcingReportOnlyCOOPWouldRequireBrowsingContextGroupSwitch(isDisplayingInitialEmptyDocument ? IsInitialAboutBlank::Yes : IsInitialAboutBlank::No, currentCoopEnforcementResult.crossOriginOpenerPolicy, protect(currentCoopEnforcementResult.currentOrigin), responseCOOP, responseOrigin)) {
         newCOOPEnforcementResult.needsBrowsingContextGroupSwitchDueToReportOnly = true;
-        sendViolationReportWhenNavigatingToCOOPResponse(reportingClient, responseCOOP, COOPDisposition::Reporting, responseURL, currentCoopEnforcementResult.url, responseOrigin, currentCoopEnforcementResult.currentOrigin, referrer);
-        sendViolationReportWhenNavigatingAwayFromCOOPResponse(reportingClient, currentCoopEnforcementResult.crossOriginOpenerPolicy, COOPDisposition::Reporting, currentCoopEnforcementResult.url, responseURL, currentCoopEnforcementResult.currentOrigin, responseOrigin, currentCoopEnforcementResult.isCurrentContextNavigationSource);
+        sendViolationReportWhenNavigatingToCOOPResponse(reportingClient, responseCOOP, COOPDisposition::Reporting, responseURL, currentCoopEnforcementResult.url, responseOrigin, protect(currentCoopEnforcementResult.currentOrigin), referrer);
+        sendViolationReportWhenNavigatingAwayFromCOOPResponse(reportingClient, currentCoopEnforcementResult.crossOriginOpenerPolicy, COOPDisposition::Reporting, currentCoopEnforcementResult.url, responseURL, protect(currentCoopEnforcementResult.currentOrigin), responseOrigin, currentCoopEnforcementResult.isCurrentContextNavigationSource);
     }
 
     return newCOOPEnforcementResult;
@@ -269,16 +269,6 @@ CrossOriginOpenerPolicy obtainCrossOriginOpenerPolicy(const ResourceResponse& re
     parseCOOP(HTTPHeaderName::CrossOriginOpenerPolicy, policy.value, policy.reportingEndpoint);
     parseCOOP(HTTPHeaderName::CrossOriginOpenerPolicyReportOnly, policy.reportOnlyValue, policy.reportOnlyReportingEndpoint);
     return policy;
-}
-
-CrossOriginOpenerPolicy CrossOriginOpenerPolicy::isolatedCopy() const &
-{
-    return { value, reportOnlyValue, reportingEndpoint.isolatedCopy(), reportOnlyReportingEndpoint.isolatedCopy() };
-}
-
-CrossOriginOpenerPolicy CrossOriginOpenerPolicy::isolatedCopy() &&
-{
-    return { value, reportOnlyValue, WTF::move(reportingEndpoint).isolatedCopy(), WTF::move(reportOnlyReportingEndpoint).isolatedCopy() };
 }
 
 void CrossOriginOpenerPolicy::addPolicyHeadersTo(ResourceResponse& response) const

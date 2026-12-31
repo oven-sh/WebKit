@@ -109,6 +109,8 @@ const JSStaticValue* JSWebExtensionAPITestCPP::staticValues()
 {
     static const JSStaticValue values[] = {
         { "onAlarm", onAlarm, nullptr, kJSPropertyAttributeNone },
+        { "incognito", isIncognito, nullptr, kJSPropertyAttributeNone },
+        { "isUserGestureActive", isUserGestureActive, nullptr, kJSPropertyAttributeNone },
         { "QUOTA_BYTES", quotaBytes, nullptr, kJSPropertyAttributeNone },
         { nullptr, nullptr, nullptr, kJSPropertyAttributeNone },
     };
@@ -181,7 +183,7 @@ JSValueRef JSWebExtensionAPITestCPP::notifyFail(JSContextRef context, JSObjectRe
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.notifyFail() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.notifyFail() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     auto arguments = unsafeMakeSpan(unsafeArguments, argumentCount);
 
@@ -207,7 +209,7 @@ JSValueRef JSWebExtensionAPITestCPP::sendMessage(JSContextRef context, JSObjectR
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.sendMessage() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.sendMessage() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     auto arguments = unsafeMakeSpan(unsafeArguments, argumentCount);
 
@@ -248,7 +250,7 @@ JSValueRef JSWebExtensionAPITestCPP::runWithUserGesture(JSContextRef context, JS
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.runWithUserGesture() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.runWithUserGesture() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     auto arguments = unsafeMakeSpan(unsafeArguments, argumentCount);
 
@@ -275,7 +277,7 @@ JSValueRef JSWebExtensionAPITestCPP::isProcessingUserGesture(JSContextRef contex
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.isProcessingUserGesture() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.isProcessingUserGesture() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     SUPPRESS_UNCOUNTED_ARG return JSValueMakeBoolean(context, impl->isProcessingUserGesture());
 }
@@ -286,7 +288,7 @@ JSValueRef JSWebExtensionAPITestCPP::assertEq(JSContextRef context, JSObjectRef,
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.assertEq() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.assertEq() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     auto arguments = unsafeMakeSpan(unsafeArguments, argumentCount);
 
@@ -331,7 +333,7 @@ JSValueRef JSWebExtensionAPITestCPP::assertRejects(JSContextRef context, JSObjec
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.assertRejects() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.assertRejects() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     auto arguments = unsafeMakeSpan(unsafeArguments, argumentCount);
 
@@ -412,7 +414,7 @@ JSValueRef JSWebExtensionAPITestCPP::create(JSContextRef context, JSObjectRef, J
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.create() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.create() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     auto arguments = unsafeMakeSpan(unsafeArguments, argumentCount);
 
@@ -521,7 +523,7 @@ JSValueRef JSWebExtensionAPITestCPP::get(JSContextRef context, JSObjectRef, JSOb
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.get() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.get() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     auto arguments = unsafeMakeSpan(unsafeArguments, argumentCount);
 
@@ -583,7 +585,7 @@ JSValueRef JSWebExtensionAPITestCPP::getAll(JSContextRef context, JSObjectRef, J
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.getAll() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.getAll() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     auto arguments = unsafeMakeSpan(unsafeArguments, argumentCount);
 
@@ -624,7 +626,7 @@ JSValueRef JSWebExtensionAPITestCPP::clear(JSContextRef context, JSObjectRef, JS
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.clear() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.clear() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     auto arguments = unsafeMakeSpan(unsafeArguments, argumentCount);
 
@@ -686,7 +688,7 @@ JSValueRef JSWebExtensionAPITestCPP::getItems(JSContextRef context, JSObjectRef,
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.getItems() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.getItems() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     auto arguments = unsafeMakeSpan(unsafeArguments, argumentCount);
 
@@ -744,7 +746,7 @@ JSValueRef JSWebExtensionAPITestCPP::getBytesInUse(JSContextRef context, JSObjec
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.getBytesInUse() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.getBytesInUse() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     auto arguments = unsafeMakeSpan(unsafeArguments, argumentCount);
 
@@ -802,7 +804,7 @@ JSValueRef JSWebExtensionAPITestCPP::set(JSContextRef context, JSObjectRef, JSOb
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.set() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.set() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     auto arguments = unsafeMakeSpan(unsafeArguments, argumentCount);
 
@@ -874,7 +876,7 @@ JSValueRef JSWebExtensionAPITestCPP::setAccessLevel(JSContextRef context, JSObje
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.setAccessLevel() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.setAccessLevel() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     auto arguments = unsafeMakeSpan(unsafeArguments, argumentCount);
 
@@ -946,7 +948,7 @@ JSValueRef JSWebExtensionAPITestCPP::getURL(JSContextRef context, JSObjectRef, J
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.getURL() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.getURL() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     auto arguments = unsafeMakeSpan(unsafeArguments, argumentCount);
 
@@ -980,7 +982,7 @@ JSValueRef JSWebExtensionAPITestCPP::getManifest(JSContextRef context, JSObjectR
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.getManifest() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.getManifest() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     SUPPRESS_UNCOUNTED_ARG return toJSValueRefOrJSNull(context, impl->getManifest());
 }
@@ -991,7 +993,7 @@ JSValueRef JSWebExtensionAPITestCPP::sendRuntimeMessage(JSContextRef context, JS
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.sendRuntimeMessage() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called function testCPP.sendRuntimeMessage() (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", toDebugString(impl->contentWorldType()));
 
     auto arguments = unsafeMakeSpan(unsafeArguments, argumentCount);
 
@@ -1129,9 +1131,35 @@ JSValueRef JSWebExtensionAPITestCPP::onAlarm(JSContextRef context, JSObjectRef o
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called getter testCPP.onAlarm in %" PUBLIC_LOG_STRING " world", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called getter testCPP.onAlarm in %" PUBLIC_LOG_STRING " world", toDebugString(impl->contentWorldType()));
 
     SUPPRESS_UNCOUNTED_ARG return toJS(context, getPtr(impl->onAlarm()));
+}
+
+JSValueRef JSWebExtensionAPITestCPP::isIncognito(JSContextRef context, JSObjectRef object, JSStringRef propertyName, JSValueRef* exception)
+{
+    UNUSED_PARAM(propertyName);
+
+    RefPtr impl = toWebExtensionAPITestCPP(context, object);
+    if (!impl) [[unlikely]]
+        return JSValueMakeUndefined(context);
+
+    RELEASE_LOG_DEBUG(Extensions, "Called getter testCPP.incognito in %" PUBLIC_LOG_STRING " world", toDebugString(impl->contentWorldType()));
+
+    SUPPRESS_UNCOUNTED_ARG return JSValueMakeBoolean(context, impl->isIncognito());
+}
+
+JSValueRef JSWebExtensionAPITestCPP::isUserGestureActive(JSContextRef context, JSObjectRef object, JSStringRef propertyName, JSValueRef* exception)
+{
+    UNUSED_PARAM(propertyName);
+
+    RefPtr impl = toWebExtensionAPITestCPP(context, object);
+    if (!impl) [[unlikely]]
+        return JSValueMakeUndefined(context);
+
+    RELEASE_LOG_DEBUG(Extensions, "Called getter testCPP.isUserGestureActive in %" PUBLIC_LOG_STRING " world", toDebugString(impl->contentWorldType()));
+
+    SUPPRESS_UNCOUNTED_ARG return JSValueMakeBoolean(context, impl->isUserGestureActive());
 }
 
 JSValueRef JSWebExtensionAPITestCPP::quotaBytes(JSContextRef context, JSObjectRef object, JSStringRef propertyName, JSValueRef* exception)
@@ -1142,7 +1170,7 @@ JSValueRef JSWebExtensionAPITestCPP::quotaBytes(JSContextRef context, JSObjectRe
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called getter testCPP.QUOTA_BYTES in %" PUBLIC_LOG_STRING " world", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called getter testCPP.QUOTA_BYTES in %" PUBLIC_LOG_STRING " world", toDebugString(impl->contentWorldType()));
 
     SUPPRESS_UNCOUNTED_ARG return JSValueMakeNumber(context, impl->quotaBytes());
 }
@@ -1155,7 +1183,7 @@ JSValueRef JSWebExtensionAPITestCPP::maxItems(JSContextRef context, JSObjectRef 
     if (!impl) [[unlikely]]
         return JSValueMakeUndefined(context);
 
-    RELEASE_LOG_DEBUG(Extensions, "Called getter testCPP.MAX_ITEMS in %" PUBLIC_LOG_STRING " world", makeUTF8CString(toDebugString(impl->contentWorldType())));
+    RELEASE_LOG_DEBUG(Extensions, "Called getter testCPP.MAX_ITEMS in %" PUBLIC_LOG_STRING " world", toDebugString(impl->contentWorldType()));
 
     SUPPRESS_UNCOUNTED_ARG return JSValueMakeNumber(context, impl->maxItems());
 }

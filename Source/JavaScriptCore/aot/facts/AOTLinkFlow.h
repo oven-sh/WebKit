@@ -1484,6 +1484,7 @@ public:
     void note(Note, uint32_t number, uint32_t more = 0);
     void noteFieldGivenAccessorByDescriptorInSight(FieldReference);
     void noteFieldWithUnseenAccessor(FieldReference);
+    void noteHalvesThatDefinitionMayReplace(FieldReference, const SummaryChange&);
     void noteDeletion(LayoutID, PropertyKeyID);
     void takeOverCallsWhoseRowsLinkTells();
     static constexpr uint32_t byCode = 1;
@@ -1681,6 +1682,10 @@ public:
     bool mayBeKnownByFamily(LayoutID layout) const { return layoutsMetInFamilies.get(layout.index()) || lostLayouts.get(layout.index()); }
     void noteSomethingBefell(FamilyID family) const { m_outermostFamiliesWhereSomethingBefell.quickSet(m_outermostFamilies[family.index()].index()); }
     BitVector escapedVariables;
+    // Sorted by variable. An import leaves the list once its member may be replaced.
+    Vector<LinkedImportOfBuiltin> importsOfBuiltins;
+    BitVector importsThatMayBeReplaced;
+    bool holdsImportedBuiltin(VariableID variable) const { return std::ranges::binary_search(importsOfBuiltins, variable, { }, &LinkedImportOfBuiltin::variable); }
     BitVector variablesStoredFirst;
     Vector<LinkedVariableStoredFirst> firstReadersOfVariablesStoredFirst;
     Vector<SummaryClassInVariable> classesInVariables;
@@ -2133,8 +2138,8 @@ public:
     BitVector fieldsThatMayBeEmpty;
     BitVector fieldsFilledAfterConstructions;
     BitVector fieldsNotOfBirth;
-    BitVector gettersThatMayBeAbsent;
-    BitVector settersThatMayBeAbsent;
+    BitVector gettersThatMayBeAbsentOrReplaced;
+    BitVector settersThatMayBeAbsentOrReplaced;
     void noteBirthsOf(FunctionID);
     HashMap<uint32_t, Vector<uint32_t>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_fieldsOfBirthSoFar;
     Vector<uint32_t>& fieldsThatLaneAtWorkHasNotNotedEmpty(LayoutID) LIFETIME_BOUND;

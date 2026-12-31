@@ -31,11 +31,14 @@
 
 #pragma once
 
+#include "Color.h"
 #include "RenderBlockFlow.h"
 #include "ScrollableArea.h"
+#include "StyleTextAlign.h"
 
 namespace WebCore {
 
+class HTMLElement;
 class HTMLOptGroupElement;
 class HTMLOptionElement;
 class HTMLSelectElement;
@@ -50,7 +53,52 @@ class RenderListBox final : public RenderBlockFlow, public ScrollableArea {
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderListBox);
     friend class Paint::FormControlHitTester;
     friend class Paint::FormControlPainter;
+    friend class RenderTreeUpdater;
+    friend class StyleChangeInvalidation;
 public:
+    // An option, group label or separator of the <select>.
+    struct Item {
+        enum class Kind : uint8_t { Option, GroupLabel, Separator };
+
+        WeakPtr<HTMLElement, WeakPtrImplWithEventTargetData> element;
+        String label;
+        Kind kind { Kind::Separator };
+        bool isSelected { false };
+        bool isDisabled { false };
+        // The item of the label of the group of an option.
+        std::optional<size_t> groupLabelIndex;
+
+        // From the style of the item.
+        bool hasStyle { false };
+        bool isHidden { false };
+        Color color;
+        Color backgroundColor;
+        WritingMode writingMode;
+        bool hasBidiOverride { false };
+        Style::TextAlign textAlign { Style::TextAlign::Start };
+
+        bool operator==(const Item&) const = default;
+    };
+
+    // The state of the <select> that the list box shows. RenderTreeUpdater transfers it.
+    struct SelectState {
+        Vector<Item> items;
+        unsigned size { 0 };
+        bool allowsNonContiguousSelection { false };
+        bool isDisabled { false };
+        bool isFocused { false };
+        int activeSelectionStartIndex { -1 };
+        int activeSelectionEndIndex { -1 };
+
+        bool operator==(const SelectState&) const = default;
+    };
+
+    const SelectState& selectState() const LIFETIME_BOUND { return m_selectState; }
+#if ASSERT_ENABLED
+    // Whether the state matches the <select>, unless an update is pending.
+    bool selectStateIsCurrent() const;
+#endif
+
     RenderListBox(HTMLSelectElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderListBox();
 
@@ -65,8 +113,6 @@ public:
 
     void selectionChanged();
 
-    void setOptionsChanged(bool changed) { m_optionsChanged = changed; }
-
     int listIndexAtOffset(const LayoutSize&) const;
     LayoutRect itemBoundingBoxRect(const LayoutPoint&, int index) const;
 
@@ -77,6 +123,8 @@ public:
     bool listIndexIsVisible(int index);
 
     int scrollToward(const IntPoint&); // Returns the new index or -1 if no scroll occurred
+    // Scrolls toward the mouse position while pan scrolling. Returns the new index or -1 if no scroll occurred.
+    int panScrollToward(const IntPoint& panStartMousePosition);
 
     unsigned size() const;
 
@@ -98,26 +146,20 @@ private:
 
     ASCIILiteral renderName() const override { return "RenderListBox"_s; }
 
-    void updateFromElement() override;
     bool hasControlClip() const override { return true; }
     LayoutRect controlClipRect(const LayoutPoint&) const override;
 
     bool logicalScroll(ScrollLogicalDirection, ScrollGranularity, unsigned stepCount = 1, Element** stopElement = nullptr) override;
 
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
 
     std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidths() const override;
     std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidthContributions() override;
     LogicalExtentComputedValues computeLogicalHeight(LayoutUnit logicalHeight, LayoutUnit logicalTop) const override;
 
     void layout() override;
+    void insertedIntoTree() final;
 
     bool canBeProgramaticallyScrolled() const override { return true; }
-    void autoscroll(const IntPoint&) override;
-    void stopAutoscroll() override;
-
-    void panScroll(const IntPoint&) override;
-
     int verticalScrollbarWidth() const override;
     int horizontalScrollbarHeight() const override;
     int scrollLeft() const override;
@@ -194,6 +236,8 @@ private:
 
     std::optional<int> optionRowIndex(const HTMLOptionElement&) const;
 
+    void setSelectState(SelectState&&);
+
     NODELETE float deviceScaleFactor() const final;
 
     LayoutRect rectForScrollbar(const Scrollbar&) const;
@@ -201,14 +245,17 @@ private:
     void scrollToRevealSelection();
 
     NODELETE ScrollbarOrientation scrollbarOrientationForWritingMode() const;
+    bool hasScrollbar() const { return !!m_scrollbar; }
 
     bool shouldPlaceVerticalScrollbarOnLeft() const final { return RenderBlockFlow::shouldPlaceVerticalScrollbarOnLeft(); }
 
     int indexOffset() const;
 
-    bool m_optionsChanged { true };
+    void updateOptionsWidth();
+
+    SelectState m_selectState;
+    bool m_needsOptionsWidthUpdate { true };
     bool m_scrollToRevealSelectionAfterLayout { false };
-    bool m_inAutoscroll { false };
     int m_optionsLogicalWidth { 0 };
 
     RefPtr<Scrollbar> m_scrollbar;

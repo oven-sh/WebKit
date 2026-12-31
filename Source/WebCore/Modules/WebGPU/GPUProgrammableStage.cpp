@@ -26,6 +26,8 @@
 #include "config.h"
 #include "GPUProgrammableStage.h"
 
+#if ENABLE(WEBGPU)
+
 #include <wtf/Borrow.h>
 #include <wtf/JSONValues.h>
 
@@ -36,14 +38,16 @@ Ref<JSON::Object> GPUProgrammableStage::toJSON() const
     Ref json = JSON::Object::create();
     // `GPUShaderModule` is not JSON serializable.
     if (!entryPoint.isNull())
-        json->setString("entryPoint"_s, entryPoint);
+        json->setString("entryPoint"_s, entryPoint.impl());
     if (!constants.isEmpty()) {
         auto constantsJSON = JSON::Object::create();
         for (auto& constant : borrow(constants))
-            constantsJSON->setDouble(constant.key, constant.value);
+            constantsJSON->setDouble(constant.key.impl(), constant.value);
         json->setObject("constants"_s, WTF::move(constantsJSON));
     }
     return json;
 }
 
 } // namespace WebCore
+
+#endif // ENABLE(WEBGPU)

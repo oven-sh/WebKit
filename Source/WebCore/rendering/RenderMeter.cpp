@@ -21,16 +21,13 @@
 #include "config.h"
 #include "RenderMeter.h"
 
-#include "HTMLMeterElement.h"
-#include "HTMLNames.h"
+#include "HTMLElement.h"
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderTheme.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
-
-using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderMeter);
 
@@ -41,17 +38,6 @@ RenderMeter::RenderMeter(HTMLElement& element, UniqueRef<Style::ComputedStyle>&&
 }
 
 RenderMeter::~RenderMeter() = default;
-
-HTMLMeterElement* RenderMeter::meterElement() const
-{
-    ASSERT(element());
-
-    if (auto* meterElement = dynamicDowncast<HTMLMeterElement>(*element()))
-        return meterElement;
-
-    ASSERT(element()->shadowHost());
-    return downcast<HTMLMeterElement>(element()->shadowHost());
-}
 
 void RenderMeter::updateLogicalWidth()
 {
@@ -74,9 +60,14 @@ RenderBox::LogicalExtentComputedValues RenderMeter::computeLogicalHeight(LayoutU
     return computedValues;
 }
 
-void RenderMeter::updateFromElement()
+void RenderMeter::setValues(const Values& values)
 {
-    repaint();
+    if (m_values == values)
+        return;
+    m_values = values;
+
+    if (parent())
+        repaint();
 }
 
 } // namespace WebCore

@@ -25,6 +25,8 @@
 
 #pragma once
 
+#if ENABLE(WEBGPU)
+
 #include <WebCore/WebGPUCppAPI.h>
 #include <WebCore/WebGPUPredefinedColorSpace.h>
 
@@ -33,7 +35,9 @@ namespace WebCore {
 struct WebGPUImageCopyTextureTagged : public ::WebGPU::TexelCopyTextureInfo {
     PredefinedColorSpace colorSpace { PredefinedColorSpace::SRGB };
     bool premultipliedAlpha { false };
-    float linearHeadroom { ::WebGPU::unspecifiedLinearHeadroom };
+    float linearHDRHeadroom { ::WebGPU::unspecifiedLinearHDRHeadroom };
 };
 
 } // namespace WebCore
+
+#endif // ENABLE(WEBGPU)

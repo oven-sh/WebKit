@@ -31,7 +31,6 @@
 #include "CallbackResult.h"
 #include "CommonVM.h"
 #include "DOMFormData.h"
-#include "DocumentEventLoop.h"
 #include "DocumentLoader.h"
 #include "DocumentPage.h"
 #include "DocumentSecurityOrigin.h"
@@ -54,6 +53,7 @@
 #include "JSDOMPromiseDeferred.h"
 #include "JSNavigationHistoryEntry.h"
 #include "JSValueInWrappedObjectInlines.h"
+#include "LegacySchemeRegistry.h"
 #include "LocalFrameInlines.h"
 #include "Logging.h"
 #include "MessagePort.h"
@@ -67,6 +67,8 @@
 #include "NavigationScheduler.h"
 #include "NodeDocument.h"
 #include "Page.h"
+#include "RemoteFrame.h"
+#include "RemoteFrameClient.h"
 #include "ScriptExecutionContextInlines.h"
 #include "SecurityOrigin.h"
 #include "SerializedScriptValue.h"
@@ -242,7 +244,7 @@ void Navigation::initializeForNewWindow(std::optional<NavigationNavigationType> 
         }();
 
         if (shouldProcessPreviousNavigationEntries) {
-            for (auto& entry : borrow(previousNavigation->m_entries))
+            for (Ref entry : borrow(previousNavigation->m_entries))
                 m_entries.append(NavigationHistoryEntry::create(*this, entry.get()));
 
             RELEASE_ASSERT(m_entries.size() > previousNavigation->m_currentEntryIndex);
@@ -386,8 +388,10 @@ static Ref<DOMPromise> createDOMPromise(const DeferredPromise& deferredPromise)
 }
 
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#navigation-api-early-error-result
-static Navigation::Result createErrorResult(Ref<DeferredPromise>&& committed, Ref<DeferredPromise>&& finished, Exception&& exception)
+static Navigation::Result createErrorResult(Ref<DeferredPromise>&& committedMoveIn, Ref<DeferredPromise>&& finishedMoveIn, Exception&& exception)
 {
+    const Ref committed = WTF::move(committedMoveIn);
+    const Ref finished = WTF::move(finishedMoveIn);
     Navigation::Result result = {
         createDOMPromise(committed),
         createDOMPromise(finished)
@@ -523,8 +527,10 @@ Navigation::Result Navigation::navigate(JSC::JSGlobalObject& globalObject, const
 }
 
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#performing-a-navigation-api-traversal
-Navigation::Result Navigation::performTraversal(JSC::JSGlobalObject& globalObject, const String& key, NavigationOptions options, Ref<DeferredPromise>&& committed, Ref<DeferredPromise>&& finished)
+Navigation::Result Navigation::performTraversal(JSC::JSGlobalObject& globalObject, const String& key, NavigationOptions options, Ref<DeferredPromise>&& committedMoveIn, Ref<DeferredPromise>&& finishedMoveIn)
 {
+    Ref committed = WTF::move(committedMoveIn);
+    Ref finished = WTF::move(finishedMoveIn);
     RefPtr window = this->window();
     if (!protect(window->document())->isFullyActive() || window->document()->unloadCounter())
         return createErrorResult(WTF::move(committed), WTF::move(finished), ExceptionCode::InvalidStateError, "Invalid state"_s);
@@ -671,7 +677,7 @@ void Navigation::resolveFinishedPromise(NavigationAPIMethodTracker* apiMethodTra
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#reject-the-finished-promise
 void Navigation::rejectFinishedPromise(NavigationAPIMethodTracker* apiMethodTracker, const Exception& exception, JSC::JSValue exceptionObject)
 {
-    RELEASE_LOG(Navigation, "rejectFinishedPromise: rejecting promises for tracker=%p with exception='%s'", apiMethodTracker, makeUTF8CString(exception.message()));
+    RELEASE_LOG(Navigation, "rejectFinishedPromise: rejecting promises for tracker=%p with exception='%s'", apiMethodTracker, exception.message());
 
     apiMethodTracker->rejectFinished(exception, exceptionObject);
     m_methodTrackers.unregister(*apiMethodTracker);
@@ -691,7 +697,7 @@ void Navigation::rejectFinishedPromise(NavigationAPIMethodTracker* apiMethodTrac
 
     JSC::JSLockHolder locker(globalObject->vm());
     auto exception = Exception(ExceptionCode::AbortError, "Navigation aborted"_s);
-    auto domException = createDOMException(*globalObject, exception.isolatedCopy());
+    auto domException = createDOMException(*globalObject, Exception { exception });
     rejectFinishedPromise(apiMethodTracker, exception, domException);
 }
 
@@ -732,8 +738,13 @@ void Navigation::updateNavigationEntry(Ref<HistoryItem>&& item, ShouldCopyStateO
     }
 }
 
-void Navigation::disposeOfForwardEntriesInParents(BackForwardItemIdentifier itemID)
+void Navigation::disposeOfForwardEntriesInParents(BackForwardItemIdentifier itemID, FrameIdentifier navigatedFrameID)
 {
+    if (RefPtr remoteMainFrame = dynamicDowncast<RemoteFrame>(frame()->mainFrame())) {
+        remoteMainFrame->client().disposeOfForwardNavigationEntriesInParents(navigatedFrameID, itemID);
+        return;
+    }
+
     RefPtr localMainFrame = frame()->localMainFrame();
     if (!localMainFrame)
         return;
@@ -742,12 +753,12 @@ void Navigation::disposeOfForwardEntriesInParents(BackForwardItemIdentifier item
     if (!localMainFrameWindow)
         return;
 
-    protect(localMainFrameWindow->navigation())->recursivelyDisposeOfForwardEntriesInParents(itemID, protect(frame()).get());
+    protect(localMainFrameWindow->navigation())->recursivelyDisposeOfForwardEntriesInParents(itemID, navigatedFrameID);
 }
 
-void Navigation::recursivelyDisposeOfForwardEntriesInParents(BackForwardItemIdentifier itemID, LocalFrame* navigatedFrame)
+void Navigation::recursivelyDisposeOfForwardEntriesInParents(BackForwardItemIdentifier itemID, FrameIdentifier navigatedFrameID)
 {
-    if (frame() == navigatedFrame)
+    if (frame() && frame()->frameID() == navigatedFrameID)
         return;
 
     std::optional<size_t> index;
@@ -773,6 +784,12 @@ void Navigation::recursivelyDisposeOfForwardEntriesInParents(BackForwardItemIden
         return;
 
     for (RefPtr child = frame()->tree().firstChild(); child; child = child->tree().nextSibling()) {
+        if (RefPtr remoteChild = dynamicDowncast<RemoteFrame>(child)) {
+            if (remoteChild->frameID() != navigatedFrameID)
+                remoteChild->client().disposeOfForwardNavigationEntriesInParents(navigatedFrameID, itemID);
+            continue;
+        }
+
         RefPtr localChild = dynamicDowncast<LocalFrame>(child.get());
         if (!localChild)
             continue;
@@ -781,7 +798,7 @@ void Navigation::recursivelyDisposeOfForwardEntriesInParents(BackForwardItemIden
         if (!window)
             continue;
 
-        protect(window->navigation())->recursivelyDisposeOfForwardEntriesInParents(itemID, navigatedFrame);
+        protect(window->navigation())->recursivelyDisposeOfForwardEntriesInParents(itemID, navigatedFrameID);
     }
 }
 
@@ -804,7 +821,7 @@ void Navigation::updateForNavigation(Ref<HistoryItem>&& item, NavigationNavigati
             return;
         break;
     case NavigationNavigationType::Push:
-        disposeOfForwardEntriesInParents(oldCurrentEntry->associatedHistoryItem().itemID());
+        disposeOfForwardEntriesInParents(oldCurrentEntry->associatedHistoryItem().itemID(), frame()->frameID());
         m_currentEntryIndex = *m_currentEntryIndex + 1;
         for (size_t i = *m_currentEntryIndex; i < m_entries.size(); i++)
             disposedEntries.append(borrow(m_entries)[i]);
@@ -878,25 +895,28 @@ void Navigation::updateForReactivation(Vector<Ref<HistoryItem>>&& newHistoryItem
 }
 
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#can-have-its-url-rewritten
-bool Navigation::documentCanHaveURLRewritten(const Document& document, const URL& targetURL)
+std::optional<URLRewritingRestriction> Navigation::urlRewritingRestriction(const Document& document, const URL& targetURL)
 {
     const URL& documentURL = document.url();
-    Ref documentOrigin = document.securityOrigin();
-    auto targetOrigin = SecurityOrigin::create(targetURL);
-
-    if (!documentOrigin->isSameOriginAs(targetOrigin))
-        return false;
-
-    if (documentURL.user() != targetURL.user() || documentURL.password() != targetURL.password())
-        return false;
+    if (!protocolHostAndPortAreEqual(documentURL, targetURL) || !equal(documentURL.username(), targetURL.username()) || !equal(documentURL.password(), targetURL.password()))
+        return URLRewritingRestriction::SchemeUsernamePasswordHostOrPort;
 
     if (targetURL.protocolIsInHTTPFamily())
-        return true;
+        return std::nullopt;
 
-    if (targetURL.protocolIsFile() && !isEqualIgnoringQueryAndFragments(documentURL, targetURL))
-        return false;
+    if (targetURL.protocolIsFile()) {
+        if (documentURL.path() != targetURL.path())
+            return URLRewritingRestriction::Path;
+        return std::nullopt;
+    }
 
-    return equalIgnoringFragmentIdentifier(documentURL, targetURL);
+    // Apps route within their own schemes, which WebKit otherwise treats like HTTP(S) as well.
+    if (!targetURL.hasFetchScheme() && LegacySchemeRegistry::schemeIsHandledBySchemeHandler(targetURL.protocol()))
+        return std::nullopt;
+
+    if (documentURL.path() != targetURL.path() || documentURL.query() != targetURL.query())
+        return URLRewritingRestriction::PathOrQuery;
+    return std::nullopt;
 }
 
 void Navigation::MethodTrackerRegistry::setUpcomingNonTraverse(Ref<NavigationAPIMethodTracker>&& tracker)
@@ -927,7 +947,7 @@ Vector<Ref<NavigationAPIMethodTracker>> Navigation::MethodTrackerRegistry::upcom
 {
     assertIsMainThread();
     Locker locker { m_lock };
-    return WTF::map(m_upcomingTraverse.values(), [](auto& tracker) {
+    return WTF::map(borrow(m_upcomingTraverse).values(), [](const auto& tracker) {
         return Ref { tracker };
     });
 }
@@ -1060,7 +1080,7 @@ void Navigation::abortOngoingNavigation(NavigateEvent& event)
 
     JSC::JSLockHolder locker(globalObject->vm());
     auto exception = Exception(ExceptionCode::AbortError, "Navigation aborted"_s);
-    auto domException = createDOMException(*globalObject, exception.isolatedCopy());
+    auto domException = createDOMException(*globalObject, Exception { exception });
 
     auto error = JSC::createError(globalObject, "Navigation aborted"_s);
 
@@ -1165,7 +1185,7 @@ private:
         ASSERT(!m_totalPromises);
         ASSERT(!m_settled);
 
-        for (const auto& promise : borrow(promises)) {
+        for (Ref promise : borrow(promises)) {
             if (registerPromise(promise))
                 m_totalPromises++;
         }
@@ -1177,7 +1197,7 @@ private:
 
         // Step 3 / 6.1 Queue a microtask to perform successSteps given « ».
         if (!m_totalPromises) {
-            protect(document.eventLoop())->queueMicrotask(document.vm(), [protectThis = Ref { *this }]() {
+            document.queueMicrotask([protectThis = Ref { *this }] {
                 protectThis->resolve();
             });
         }
@@ -1251,7 +1271,7 @@ std::optional<NavigateEventDispatchResult> Navigation::handleSameDocumentNavigat
 {
     Vector<Ref<DOMPromise>> promiseList;
 
-    for (auto& handler : event.handlers()) {
+    for (Ref handler : event.handlers()) {
         auto callbackResult = handler->invoke();
         if (callbackResult.type() == CallbackResultType::Success) {
             Ref promise = callbackResult.releaseReturnValue();
@@ -1301,7 +1321,7 @@ std::optional<NavigateEventDispatchResult> Navigation::handleSameDocumentNavigat
         // so the committed promise reactions must run before navigatesuccess.
         // https://html.spec.whatwg.org/multipage/nav-history-apis.html#inner-navigate-event-firing-algorithm
         if (navigationType == NavigationNavigationType::Traverse)
-            protect(document->eventLoop())->queueMicrotask(document->vm(), WTF::move(dispatchSuccess));
+            document->queueMicrotask(WTF::move(dispatchSuccess));
         else
             dispatchSuccess();
     };
@@ -1353,7 +1373,7 @@ void Navigation::runNavigatePrecommitHandlers(NavigateEvent& event, NavigationAP
     Ref precommitController = NavigationPrecommitController::create(event);
 
     Vector<Ref<DOMPromise>> promiseList;
-    for (auto& handler : event.precommitHandlers()) {
+    for (Ref handler : event.precommitHandlers()) {
         auto callbackResult = handler->invoke(precommitController.get());
         if (callbackResult.type() == CallbackResultType::Success) {
             Ref promise = callbackResult.releaseReturnValue();
@@ -1424,8 +1444,9 @@ void Navigation::runNavigatePrecommitHandlers(NavigateEvent& event, NavigationAP
 }
 
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#inner-navigate-event-firing-algorithm
-NavigateEventDispatchResult Navigation::innerDispatchNavigateEvent(NavigationNavigationType navigationType, Ref<NavigationDestination>&& destination, const String& downloadRequestFilename, FormState* formState, SerializedScriptValue* classicHistoryAPIState, Element* sourceElement)
+NavigateEventDispatchResult Navigation::innerDispatchNavigateEvent(NavigationNavigationType navigationType, Ref<NavigationDestination>&& destinationMoveIn, const String& downloadRequestFilename, FormState* formState, SerializedScriptValue* classicHistoryAPIState, Element* sourceElement)
 {
+    const Ref destination = WTF::move(destinationMoveIn);
     if (hasEntriesAndEventsDisabled()) {
         ASSERT(m_methodTrackers.isEmpty());
         return NavigateEventDispatchResult::completed();
@@ -1586,14 +1607,18 @@ NavigateEventDispatchResult Navigation::dispatchTraversalNavigateEvent(HistoryIt
     bool isSameDocument = currentItem && currentItem->documentSequenceNumber() == historyItem.documentSequenceNumber();
 
     RefPtr<NavigationHistoryEntry> destinationEntry;
+    RefPtr<SerializedScriptValue> destinationState;
     auto index = m_entries.findIf([&historyItem](const auto& entry) {
         return entry->associatedHistoryItem().itemSequenceNumber() == historyItem.itemSequenceNumber();
     });
-    if (index != notFound)
+    if (index != notFound) {
         destinationEntry = m_entries[index].ptr();
+        destinationState = destinationEntry->state();
+    } else
+        destinationState = SerializedScriptValue::nullValue();
 
-    // FIXME: Set destinations state
     Ref destination = NavigationDestination::create(historyItem.url(), WTF::move(destinationEntry), isSameDocument);
+    destination->setStateObject(destinationState.get());
 
     return innerDispatchNavigateEvent(NavigationNavigationType::Traverse, WTF::move(destination), { });
 }

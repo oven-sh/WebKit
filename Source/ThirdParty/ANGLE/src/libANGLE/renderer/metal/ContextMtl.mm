@@ -79,6 +79,17 @@ constexpr uint32_t kMaxTriFanLineLoopBuffersPerFrame = 10;
         }                                                                                   \
     }
 
+angle::Result AllocateBufferFromPool(ContextMtl *context,
+                                     size_t indicesToReserve,
+                                     mtl::BufferPool *pool,
+                                     mtl::BufferSlice *outBuffer)
+{
+    pool->releaseInFlightBuffers(context);
+    ANGLE_TRY(pool->allocate(context, indicesToReserve * sizeof(uint32_t), outBuffer));
+
+    return angle::Result::Continue;
+}
+
 angle::Result AllocateTriangleFanBufferFromPool(ContextMtl *context,
                                                 GLsizei vertexCount,
                                                 mtl::BufferPool *pool,
@@ -88,20 +99,8 @@ angle::Result AllocateTriangleFanBufferFromPool(ContextMtl *context,
     uint32_t numIndices;
     ANGLE_TRY(mtl::GetTriangleFanIndicesCount(context, vertexCount, &numIndices));
 
-    pool->releaseInFlightBuffers(context);
-    ANGLE_TRY(pool->allocate(context, numIndices * sizeof(uint32_t), outBuffer));
+    ANGLE_TRY(AllocateBufferFromPool(context, numIndices, pool, outBuffer));
     *numElemsOut = numIndices;
-
-    return angle::Result::Continue;
-}
-
-angle::Result AllocateBufferFromPool(ContextMtl *context,
-                                     GLsizei indicesToReserve,
-                                     mtl::BufferPool *pool,
-                                     mtl::BufferSlice *outBuffer)
-{
-    pool->releaseInFlightBuffers(context);
-    ANGLE_TRY(pool->allocate(context, indicesToReserve * sizeof(uint32_t), outBuffer));
 
     return angle::Result::Continue;
 }
@@ -255,6 +254,11 @@ angle::Result ContextMtl::initialize(const angle::ImageLoadContext &imageLoadCon
 
 void ContextMtl::onDestroy(const gl::Context *context)
 {
+    // Submit the work that the release of the context's objects recorded after the context was
+    // made not current, such as the initialization or the multisample resolve of a pbuffer
+    // released by the deletion of the texture it is bound to.
+    flushCommandBuffer(mtl::NoWait);
+
     mTriFanIndexBuffer.destroy(this);
     mLineLoopIndexBuffer.destroy(this);
     mLineLoopLastSegmentIndexBuffer.destroy(this);
@@ -689,7 +693,7 @@ angle::Result ContextMtl::drawLineLoopElements(const gl::Context *context,
         }
 
         mtl::BufferSlice genIdxBuffer;
-        uint32_t reservedIndices = count * 2;
+        const size_t reservedIndices = static_cast<size_t>(count) * 2;
         uint32_t genIndicesCount;
         ANGLE_TRY(
             AllocateBufferFromPool(this, reservedIndices, &mLineLoopIndexBuffer, &genIdxBuffer));
@@ -1111,14 +1115,7 @@ angle::Result ContextMtl::multiDrawElementsInstancedBaseVertexBaseInstance(
 // Device loss
 gl::GraphicsResetStatus ContextMtl::getResetStatus()
 {
-#if ANGLE_METAL_LOSE_CONTEXT_ON_ERROR == ANGLE_ENABLED
-    if (cmdQueue().isDeviceLost())
-    {
-        return gl::GraphicsResetStatus::UnknownContextReset;
-    }
-#endif
-
-    if (mContextLost)
+    if (getDisplay()->checkDeviceLost())
     {
         return gl::GraphicsResetStatus::UnknownContextReset;
     }
@@ -1249,6 +1246,7 @@ angle::Result ContextMtl::syncState(const gl::Context *context,
                 if (getDisplay()->getFeatures().emulateAlphaToCoverage.enabled)
                 {
                     invalidateDriverUniforms();
+                    invalidateRenderPipelineIfCoverageMaskEnabledChanged();
                 }
                 else
                 {
@@ -1260,6 +1258,7 @@ angle::Result ContextMtl::syncState(const gl::Context *context,
             case gl::state::DIRTY_BIT_SAMPLE_MASK_ENABLED:
             case gl::state::DIRTY_BIT_SAMPLE_MASK:
                 invalidateDriverUniforms();
+                invalidateRenderPipelineIfCoverageMaskEnabledChanged();
                 break;
             case gl::state::DIRTY_BIT_DEPTH_TEST_ENABLED:
                 mDepthStencilDesc.updateDepthTestEnabled(glState.getDepthStencilState());
@@ -1510,7 +1509,7 @@ angle::Result ContextMtl::onUnMakeCurrent(const gl::Context *context)
     angle::Result result = checkCommandBufferError();
     // A lost context is still released, so that it can be destroyed. It reports the loss through
     // GL_CONTEXT_LOST and its reset status.
-    return mContextLost ? angle::Result::Continue : result;
+    return cmdQueue().isDeviceLost() ? angle::Result::Continue : result;
 }
 
 // Native capabilities, unmodified by gl::Context.
@@ -2269,6 +2268,9 @@ void ContextMtl::updateCullMode(const gl::State &glState)
                 mCullMode = MTLCullModeFront;
                 break;
             case gl::CullFaceMode::FrontAndBack:
+                // The draw calls of polygons draw nothing, and culling doesn't apply to points and
+                // lines.
+                mCullMode        = MTLCullModeNone;
                 mCullAllPolygons = true;
                 break;
             default:
@@ -2916,31 +2918,7 @@ angle::Result ContextMtl::handleDirtyDriverUniforms(const gl::Context *context,
         (transformDepth << sh::vk::kDriverUniformsMiscTransformDepthOffset) |
         (alphaToCoverage << sh::vk::kDriverUniformsMiscAlphaToCoverageOffset);
 
-    // Sample coverage mask
-    if (mState.isSampleCoverageEnabled())
-    {
-        const uint32_t sampleBitCount = mDrawFramebuffer->getSamples();
-        ASSERT(sampleBitCount < 32);
-        const uint32_t coverageSampleBitCount =
-            static_cast<uint32_t>(std::round(mState.getSampleCoverageValue() * sampleBitCount));
-        uint32_t coverageMask = (1u << coverageSampleBitCount) - 1;
-        if (mState.getSampleCoverageInvert())
-        {
-            const uint32_t sampleMask = (1u << sampleBitCount) - 1;
-            coverageMask              = sampleMask & (~coverageMask);
-        }
-        mDriverUniforms.coverageMask = coverageMask;
-    }
-    else
-    {
-        mDriverUniforms.coverageMask = 0xFFFFFFFFu;
-    }
-
-    // Sample mask
-    if (mState.isSampleMaskEnabled())
-    {
-        mDriverUniforms.coverageMask &= mState.getSampleMaskWord(0);
-    }
+    mDriverUniforms.coverageMask = getCoverageMask(mDrawFramebuffer->getSamples());
 
     ANGLE_TRY(
         fillDriverXFBUniforms(drawCallFirstVertex, verticesPerInstance, /** skippedInstances */ 0));
@@ -2997,6 +2975,58 @@ angle::Result ContextMtl::handleDirtyDepthStencilState(const gl::Context *contex
         getDisplay()->getStateCache().getDepthStencilState(getMetalDevice(), dsDesc));
 
     return angle::Result::Continue;
+}
+
+uint32_t ContextMtl::getCoverageMask(uint32_t sampleCount) const
+{
+    // Sample coverage mask
+    uint32_t coverageMask = 0xFFFFFFFFu;
+    if (mState.isSampleCoverageEnabled())
+    {
+        ASSERT(sampleCount < 32);
+        const uint32_t coverageSampleBitCount =
+            static_cast<uint32_t>(std::round(mState.getSampleCoverageValue() * sampleCount));
+        coverageMask = (1u << coverageSampleBitCount) - 1;
+        if (mState.getSampleCoverageInvert())
+        {
+            const uint32_t sampleMask = (1u << sampleCount) - 1;
+            coverageMask              = sampleMask & (~coverageMask);
+        }
+    }
+
+    // Sample mask
+    if (mState.isSampleMaskEnabled())
+    {
+        coverageMask &= mState.getSampleMaskWord(0);
+    }
+    return coverageMask;
+}
+
+bool ContextMtl::isCoverageMaskEnabled(uint32_t sampleCount) const
+{
+    if (sampleCount <= 1)
+    {
+        return false;
+    }
+    if (mState.isSampleAlphaToCoverageEnabled() &&
+        getDisplay()->getFeatures().emulateAlphaToCoverage.enabled)
+    {
+        return true;
+    }
+    ASSERT(sampleCount < 32);
+    const uint32_t allSamples = (1u << sampleCount) - 1;
+    return (getCoverageMask(sampleCount) & allSamples) != allSamples;
+}
+
+void ContextMtl::invalidateRenderPipelineIfCoverageMaskEnabledChanged()
+{
+    // A change of the draw framebuffer invalidates the render pipeline, and checkIfPipelineChanged()
+    // then computes the state for the sample count of the new framebuffer.
+    const uint32_t sampleCount = mDrawFramebuffer ? mDrawFramebuffer->getSamples() : 1;
+    if (isCoverageMaskEnabled(sampleCount) != mRenderPipelineDesc.getCoverageMaskEnabled())
+    {
+        invalidateRenderPipeline();
+    }
 }
 
 angle::Result ContextMtl::handleDirtyDepthBias(const gl::Context *context)
@@ -3058,6 +3088,8 @@ angle::Result ContextMtl::checkIfPipelineChanged(const gl::Context *context,
             mState.isSampleAlphaToCoverageEnabled() &&
             mRenderPipelineDesc.outputDescriptor.getRasterSampleCount() > 1 &&
             !getDisplay()->getFeatures().emulateAlphaToCoverage.enabled);
+        mRenderPipelineDesc.setCoverageMaskEnabled(isCoverageMaskEnabled(
+            static_cast<uint32_t>(mRenderPipelineDesc.outputDescriptor.getRasterSampleCount())));
 
         mRenderPipelineDesc.outputDescriptor.updateEnabledDrawBuffers(
             mDrawFramebuffer->getState().getEnabledDrawBuffers());
@@ -3070,22 +3102,13 @@ angle::Result ContextMtl::checkIfPipelineChanged(const gl::Context *context,
 
 angle::Result ContextMtl::checkCommandBufferError()
 {
-    switch (mCmdBuffer.cmdQueue().popCmdBufferError())
-    {
-        case MTLCommandBufferErrorNone:
-            return angle::Result::Continue;
-        case MTLCommandBufferErrorOutOfMemory:
-            ANGLE_CHECK_GL_ALLOC(this, false);
-            return angle::Result::Stop;
-        default:
-            // The command buffer failed, so the device is lost. The context is lost at once, as on
-            // a reset, and reports GL_CONTEXT_LOST rather than an internal error. The other
-            // contexts of the display see the loss through the command queue.
-            mContextLost = true;
-            mErrors->markContextLost(gl::GraphicsResetStatus::UnknownContextReset);
-            ANGLE_CHECK(this, false, "Metal command buffer execution failed.", GL_CONTEXT_LOST);
-            return angle::Result::Stop;
-    }
+    // A command buffer failed, so the device is lost. This marks the display and all its contexts
+    // lost at once, as on a reset, and the call reports GL_CONTEXT_LOST rather than an internal
+    // error.
+    ANGLE_CHECK(this, !getDisplay()->checkDeviceLost(), "Metal command buffer execution failed.",
+                GL_CONTEXT_LOST);
+    ANGLE_CHECK_GL_ALLOC(this, !cmdQueue().popOutOfMemoryError());
+    return angle::Result::Continue;
 }
 
 }  // namespace rx

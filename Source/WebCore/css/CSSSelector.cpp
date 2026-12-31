@@ -30,6 +30,7 @@
 #include "CSSSelectorInlines.h"
 #include "CSSSelectorList.h"
 #include "CommonAtomStrings.h"
+#include "CompiledSelector.h"
 #include "HTMLNames.h"
 #include "MutableCSSSelector.h"
 #include "SelectorPseudoTypeMap.h"
@@ -88,7 +89,7 @@ struct SelectorSpecificity {
     SelectorSpecificity() = default;
     NODELETE SelectorSpecificity(unsigned);
     NODELETE SelectorSpecificity(SelectorSpecificityIncrement);
-    SelectorSpecificity& operator+=(SelectorSpecificity);
+    NODELETE SelectorSpecificity& operator+=(SelectorSpecificity);
 
     NODELETE std::array<uint8_t, 3> specificityTuple() const
     {
@@ -125,16 +126,14 @@ SelectorSpecificity::SelectorSpecificity(SelectorSpecificityIncrement specificit
 
 SelectorSpecificity& SelectorSpecificity::operator+=(SelectorSpecificity other)
 {
-    auto addSaturating = [&](unsigned mask) {
-        unsigned otherValue = (other.specificity & mask);
+    static constexpr unsigned masks[] = { 0xFF0000, 0xFF00, 0xFF };
+    for (unsigned mask : masks) {
+        unsigned otherValue = other.specificity & mask;
         if (((specificity & mask) + otherValue) & ~mask)
             specificity |= mask;
         else
             specificity += otherValue;
-    };
-    addSaturating(0xFF0000);
-    addSaturating(0xFF00);
-    addSaturating(0xFF);
+    }
     return *this;
 }
 
@@ -254,22 +253,23 @@ unsigned CSSSelector::specificityForPage() const
 {
     ASSERT(isForPage());
 
-    // See http://dev.w3.org/csswg/css3-page/#cascading-and-page-context
-    unsigned s = 0;
+    // https://drafts.csswg.org/css-page/#cascading-and-page-context
+    SelectorSpecificity total;
 
     for (const CSSSelector* component = this; component; component = component->precedingInComplexSelector()) {
         switch (component->match()) {
         case Match::Tag:
-            s += tagQName().localName() == starAtom() ? 0 : 4;
+            if (component->tagQName().localName() != starAtom())
+                total += SelectorSpecificityIncrement::ClassA;
             break;
         case Match::PagePseudoClass:
             switch (component->pagePseudoClass()) {
             case PagePseudoClass::First:
-                s += 2;
+                total += SelectorSpecificityIncrement::ClassB;
                 break;
             case PagePseudoClass::Left:
             case PagePseudoClass::Right:
-                s += 1;
+                total += SelectorSpecificityIncrement::ClassC;
                 break;
             }
             break;
@@ -277,7 +277,7 @@ unsigned CSSSelector::specificityForPage() const
             break;
         }
     }
-    return s;
+    return total.specificity;
 }
 
 std::optional<PseudoElementType> CSSSelector::stylePseudoElementTypeFor(PseudoElement type)
@@ -358,7 +358,7 @@ std::optional<CSSSelector::PseudoElement> CSSSelector::parsePseudoElementName(St
 
     auto type = findPseudoElementName(name);
     if (!type) {
-        ASSERT_WITH_MESSAGE(!isUASheetBehavior(context.mode), "Unknown pseudo-element %s in user-agent stylesheet", makeUTF8CString(name.toString()));
+        ASSERT_WITH_MESSAGE(!isUASheetBehavior(context.mode), "Unknown pseudo-element %s in user-agent stylesheet", name.toString());
         if (name.startsWithIgnoringASCIICase("-webkit-"_s))
             return PseudoElement::WebKitUnknown;
         return type;
@@ -850,10 +850,20 @@ auto CSSSelector::RareData::create(AtomString&& value) -> Ref<RareData>
 
 bool CSSSelector::RareData::matchNth(int count)
 {
-    if (a > 0)
-        return count >= b && !((count - b) % a);
-    if (a < 0)
-        return count <= b && !((b - count) % -a);
+    if (a > 0) {
+        // Normalize a negative b to [0, a) so count - b cannot overflow.
+        int offset = b;
+        if (offset < 0) {
+            offset %= a;
+            if (offset)
+                offset += a;
+        }
+        return count >= offset && !((count - offset) % a);
+    }
+    if (a < 0) {
+        // % a, not % -a, since -a overflows for INT_MIN.
+        return count <= b && !((b - count) % a);
+    }
     return count == b;
 }
 
@@ -904,6 +914,26 @@ CSSSelector::CSSSelector(const CSSSelector& other, MutableSelectorCopyTag)
     m_isFirstInComplexSelector = true;
     m_isLastInComplexSelector = true;
 }
+
+#if ENABLE(CSS_SELECTOR_JIT)
+CompiledSelector& CSSSelector::compiledHasArgumentSelector(unsigned index) const
+{
+    ASSERT(isHasPseudoClass());
+    auto& compiledSelectors = m_data.rareData->compiledHasArgumentSelectors;
+    if (compiledSelectors.isEmpty())
+        compiledSelectors = FixedVector<CompiledSelector>(selectorList()->size());
+    return compiledSelectors[index];
+}
+
+void CSSSelector::releaseCompiledHasArgumentSelectors() const
+{
+    visitSimpleSelectors([](auto& selector) {
+        if (selector.isHasPseudoClass())
+            selector.m_data.rareData->compiledHasArgumentSelectors = { };
+        return false;
+    }, VisitFunctionalPseudoClasses::Yes);
+}
+#endif
 
 bool CSSSelector::visitSimpleSelectors(NOESCAPE const VisitFunctor& functor, VisitFunctionalPseudoClasses visitFunctionalPseudoClasses, VisitOnlySubject visitOnlySubject) const
 {

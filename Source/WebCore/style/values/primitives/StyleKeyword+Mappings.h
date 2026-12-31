@@ -418,6 +418,18 @@ DEFINE_TO_FROM_CSS_VALUE_ID_FUNCTIONS
 #undef TYPE
 #undef FOR_EACH
 
+#define TYPE DisplayVisibility
+#define FOR_EACH(CASE) CASE(Normal) CASE(None)
+DEFINE_TO_FROM_CSS_VALUE_ID_FUNCTIONS
+#undef TYPE
+#undef FOR_EACH
+
+#define TYPE ViewTransitionScope
+#define FOR_EACH(CASE) CASE(None) CASE(All)
+DEFINE_TO_FROM_CSS_VALUE_ID_FUNCTIONS
+#undef TYPE
+#undef FOR_EACH
+
 #define TYPE BaselineSource
 #define FOR_EACH(CASE) CASE(Auto) CASE(First) CASE(Last)
 DEFINE_TO_FROM_CSS_VALUE_ID_FUNCTIONS
@@ -943,43 +955,51 @@ DEFINE_TO_FROM_CSS_VALUE_ID_FUNCTIONS
 #undef TYPE
 #undef FOR_EACH
 
-constexpr CSSValueID toCSSValueID(PositionType e)
+constexpr CSSValueID toCSSValueID(Style::PositionType e)
 {
     switch (e) {
-    case PositionType::Static:
+    case Style::PositionType::Static:
         return CSSValueID::Static;
-    case PositionType::Relative:
+    case Style::PositionType::Relative:
         return CSSValueID::Relative;
-    case PositionType::Absolute:
+    case Style::PositionType::Absolute:
         return CSSValueID::Absolute;
-    case PositionType::Fixed:
+    case Style::PositionType::Fixed:
         return CSSValueID::Fixed;
-    case PositionType::Sticky:
+    case Style::PositionType::Sticky:
         return CSSValueID::Sticky;
+#if ENABLE(SPATIAL_PORTAL)
+    case Style::PositionType::SpatialAbsolute:
+        return CSSValueID::SpatialAbsolute;
+#endif
     }
     ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
     return CSSValueID::Invalid;
 }
 
-template<> constexpr PositionType fromCSSValueID(CSSValueID valueID)
+template<> constexpr Style::PositionType fromCSSValueID(CSSValueID valueID)
 {
     switch (valueID) {
     case CSSValueID::Static:
-        return PositionType::Static;
+        return Style::PositionType::Static;
     case CSSValueID::Relative:
-        return PositionType::Relative;
+        return Style::PositionType::Relative;
     case CSSValueID::Absolute:
-        return PositionType::Absolute;
+        return Style::PositionType::Absolute;
     case CSSValueID::Fixed:
-        return PositionType::Fixed;
+        return Style::PositionType::Fixed;
     case CSSValueID::Sticky:
     case CSSValueID::WebkitSticky:
-        return PositionType::Sticky;
+        return Style::PositionType::Sticky;
+#if ENABLE(SPATIAL_PORTAL)
+    case CSSValueID::SpatialAbsolute:
+        return Style::PositionType::SpatialAbsolute;
+#endif
     default:
         break;
     }
     ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
-    return PositionType::Static;
+    return Style::PositionType::Static;
 }
 
 #define TYPE Style::Resize

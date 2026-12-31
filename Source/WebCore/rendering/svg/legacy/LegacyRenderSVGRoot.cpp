@@ -26,6 +26,7 @@
 #include "LegacyRenderSVGRoot.h"
 
 #include "BoxHitTester.h"
+#include "DisplayIteratorBox.h"
 #include "GraphicsContext.h"
 #include "HitTestResult.h"
 #include "LayoutRepainter.h"
@@ -33,6 +34,7 @@
 #include "LegacyRenderSVGResourceContainer.h"
 #include "LocalFrame.h"
 #include "NaturalDimensions.h"
+#include "ObjectSizeNegotiation.h"
 #include "Page.h"
 #include "PaintDispatcher.h"
 #include "RenderBoxInlines.h"
@@ -60,18 +62,15 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LegacyRenderSVGRoot);
 
-const int legacySVGRootDefaultWidth = 300;
-const int legacySVGRootDefaultHeight = 150;
-
 LegacyRenderSVGRoot::LegacyRenderSVGRoot(SVGSVGElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderReplaced(Type::LegacySVGRoot, element, WTF::move(style), ReplacedFlag::UsesBoundaryCaching)
 {
     ASSERT(isLegacyRenderSVGRoot());
     LayoutSize intrinsicSize(computeIntrinsicSize());
     if (!element.hasIntrinsicWidth())
-        intrinsicSize.setWidth(legacySVGRootDefaultWidth);
+        intrinsicSize.setWidth(ObjectSizeNegotiation::defaultObjectSize.width());
     if (!element.hasIntrinsicHeight())
-        intrinsicSize.setHeight(legacySVGRootDefaultHeight);
+        intrinsicSize.setHeight(ObjectSizeNegotiation::defaultObjectSize.height());
     setIntrinsicSize(intrinsicSize);
 }
 
@@ -146,7 +145,7 @@ bool LegacyRenderSVGRoot::isEmbeddedThroughFrameContainingSVGDocument() const
     // but we only negotiate if we're in an SVG document inside object/embed, not iframe.
     if (!frame().ownerRenderer() || !frame().ownerRenderer()->isRenderEmbeddedObject() || !isDocumentElementRenderer())
         return false;
-    return frame().document()->isSVGDocument();
+    return documentState().isSVGDocument();
 }
 
 LayoutUnit LegacyRenderSVGRoot::computeReplacedLogicalWidth(IsComputingIntrinsicSize isComputingIntrinsicSize) const
@@ -166,7 +165,7 @@ LayoutUnit LegacyRenderSVGRoot::computeReplacedLogicalWidth(IsComputingIntrinsic
         if (!element->hasIntrinsicWidth()) {
             FloatSize viewBoxSize = element->currentViewBoxRect().size();
             if (!viewBoxSize.isEmpty()) {
-                float height = element->hasIntrinsicHeight() ? element->intrinsicHeight() : legacySVGRootDefaultHeight;
+                float height = element->hasIntrinsicHeight() ? element->intrinsicHeight() : ObjectSizeNegotiation::defaultObjectSize.height();
                 double ratio = viewBoxSize.width() / viewBoxSize.height();
                 return computeReplacedLogicalWidthRespectingMinMaxWidth(LayoutUnit(height * ratio), isComputingIntrinsicSize);
             }
@@ -280,7 +279,13 @@ bool LegacyRenderSVGRoot::shouldApplyViewportClip() const
     return isNonVisibleOverflow(effectiveOverflowX()) || style().overflowX() == Overflow::Auto || this->isDocumentElementRenderer();
 }
 
-void LegacyRenderSVGRoot::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void LegacyRenderSVGRoot::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset) const
+{
+    // FIXME: SVG painting isn't const.
+    const_cast<LegacyRenderSVGRoot&>(*this).paintContents(paintInfo, paintOffset);
+}
+
+void LegacyRenderSVGRoot::paintContents(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 {
     ASSERT(!isSkippedContentRoot(*this));
 
@@ -330,7 +335,7 @@ void LegacyRenderSVGRoot::paintReplaced(PaintInfo& paintInfo, const LayoutPoint&
 
     // Apply initial viewport clip
     if (clipViewport) {
-        auto clipRect = snapRectToDevicePixels(overflowClipRect(paintOffset), document().deviceScaleFactor());
+        auto clipRect = snapRectToDevicePixels(overflowClipRect(paintOffset), documentState().deviceScaleFactor);
         childPaintInfo.context().clip(clipRect);
         if (paintInfo.phase == PaintPhase::EventRegion && childPaintInfo.eventRegionContext())
             protect(childPaintInfo.eventRegionContext())->pushClip(enclosingIntRect(clipRect));
@@ -338,7 +343,7 @@ void LegacyRenderSVGRoot::paintReplaced(PaintInfo& paintInfo, const LayoutPoint&
 
     // Convert from container offsets (html renderers) to a relative transform (svg renderers).
     // Transform from our paint container's coordinate system to our local coords.
-    FloatPoint adjustedPaintOffset = roundPointToDevicePixels(paintOffset, document().deviceScaleFactor());
+    FloatPoint adjustedPaintOffset = roundPointToDevicePixels(paintOffset, documentState().deviceScaleFactor);
     auto transform = AffineTransform::makeTranslation(toFloatSize(adjustedPaintOffset)) * localToBorderBoxTransform();
     childPaintInfo.applyTransform(transform);
     if (paintInfo.phase == PaintPhase::EventRegion && childPaintInfo.eventRegionContext())
@@ -357,7 +362,7 @@ void LegacyRenderSVGRoot::paintReplaced(PaintInfo& paintInfo, const LayoutPoint&
         if (continueRendering) {
             childPaintInfo.updateSubtreePaintRootForChildren(this);
             for (CheckedRef child : childrenOfType<RenderElement>(*this))
-                Paint::paint(child.get(), childPaintInfo, location());
+                Paint::paintSVG(child.get(), childPaintInfo, location());
         }
     }
 
@@ -387,19 +392,6 @@ void LegacyRenderSVGRoot::willBeRemovedFromTree()
 {
     SVGResourcesCache::clientWillBeRemovedFromTree(*this);
     RenderReplaced::willBeRemovedFromTree();
-}
-
-void LegacyRenderSVGRoot::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    if (diff == Style::DifferenceResult::Layout)
-        invalidateCachedBoundaries();
-
-    // Box decorations may have appeared/disappeared - recompute status.
-    if (diff == Style::DifferenceResult::Repaint)
-        m_hasBoxDecorations = hasVisibleBoxDecorationStyle();
-
-    RenderReplaced::styleDidChange(diff, oldStyle);
-    SVGResourcesCache::clientStyleChanged(*this, diff, oldStyle, protect(style()));
 }
 
 // RenderBox methods will expect coordinates w/o any transforms in coordinates
@@ -497,7 +489,7 @@ void LegacyRenderSVGRoot::mapLocalToContainer(const RenderLayerModelObject* ance
     RenderReplaced::mapLocalToContainer(ancestorContainer, transformState, mode | MapCoordinatesMode::ApplyContainerFlip, wasFixed);
 }
 
-const RenderElement* LegacyRenderSVGRoot::pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap& geometryMap) const
+CheckedPtr<const RenderElement> LegacyRenderSVGRoot::pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap& geometryMap) const
 {
     return RenderReplaced::pushMappingToContainer(ancestorToStopAt, geometryMap);
 }
@@ -590,7 +582,7 @@ bool LegacyRenderSVGRoot::nodeAtPoint(const HitTestRequest& request, HitTestResu
         // to be able to detect hits on the background of a <div> element. If we'd return true here in the 'Foreground' phase, we are not able
         // to detect these hits anymore.
         LayoutRect boundsRect(accumulatedOffset + location(), borderBoxSize());
-        if (locationInContainer.intersects(boundsRect) && Paint::BoxHitTester::hitTestBorderRadius(*this, locationInContainer, accumulatedOffset)) {
+        if (locationInContainer.intersects(boundsRect) && Paint::BoxHitTester::hitTestBorderContour(*DisplayIterator::rootBoxFor(*this), locationInContainer, boundsRect.location())) {
             updateHitTestResult(result, pointInBorderBox);
             if (result.addNodeToListBasedTestResult(protect(nodeForHitTest()).get(), request, locationInContainer, boundsRect) == HitTestProgress::Stop)
                 return true;

@@ -123,9 +123,9 @@ void HTMLSourceElement::removingSteps(RemovalType removalType, ContainerNode& ol
     }
 }
 
-void HTMLSourceElement::movingSteps(MovingType movingType, ContainerNode& oldParent)
+void HTMLSourceElement::movingSteps(MovingType movingType, ContainerNode& oldParent, Node& subtreeRoot)
 {
-    HTMLElement::movingSteps(movingType, oldParent);
+    HTMLElement::movingSteps(movingType, oldParent, subtreeRoot);
 
     if (!movingType.isSubtreeRoot)
         return;
@@ -241,6 +241,7 @@ void HTMLSourceElement::attributeChanged(const QualifiedName& name, const AtomSt
         break;
 #if ENABLE(MODEL_ELEMENT)
     case AttributeNames::srcAttr:
+    case AttributeNames::surfacecolorAttr:
         if (RefPtr parent = dynamicDowncast<HTMLModelElement>(parentElement()))
             parent->sourcesChanged();
         break;

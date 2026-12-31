@@ -15,12 +15,15 @@
 #include <atomic>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "common/SimpleMutex.h"
 #include "common/WorkerThread.h"
 #include "common/platform.h"
+#include "common/span.h"
 #include "libANGLE/AttributeMap.h"
 #include "libANGLE/BlobCache.h"
 #include "libANGLE/Caps.h"
@@ -29,10 +32,12 @@
 #include "libANGLE/Debug.h"
 #include "libANGLE/Error.h"
 #include "libANGLE/HandleAllocator.h"
+#include "libANGLE/Image.h"
 #include "libANGLE/MemoryProgramCache.h"
 #include "libANGLE/MemoryShaderCache.h"
 #include "libANGLE/Observer.h"
 #include "libANGLE/ShareGroup.h"
+#include "libANGLE/Stream.h"
 #include "libANGLE/Surface.h"
 #include "libANGLE/Version.h"
 #include "platform/Feature.h"
@@ -93,9 +98,10 @@ struct DisplayState final : private angle::NonCopyable
 
     void notifyDeviceLost() const;
 
-    EGLLabelKHR label;
+    std::atomic<EGLLabelKHR> label;
     ContextMap contextMap;
     SurfaceMap surfaceMap;
+    ImageMap imageMap;
     angle::FeatureOverrides featureOverrides;
     EGLNativeDisplayType displayId;
 
@@ -126,9 +132,7 @@ struct DisplayState final : private angle::NonCopyable
 // Constant coded here as a reasonable limit.
 constexpr EGLAttrib kProgramCacheSizeAbsoluteMax = 0x4000000;
 
-using ImageMap  = angle::HashMap<GLuint, Image *>;
-using StreamSet = angle::HashSet<Stream *>;
-using SyncMap   = angle::HashMap<GLuint, Sync *>;
+using SyncMap = angle::HashMap<GLuint, Sync *>;
 
 class [[nodiscard]] ScopedSyncMap final : angle::NonCopyable
 {
@@ -218,19 +222,86 @@ inline void IncrementCurrentThreadDisplayRefCount() {}
 inline void DecrementCurrentThreadDisplayRefCount() {}
 #endif
 
+class DisplayInitKey;
+
+// Wrapper for ThreadSafeDisplay members that may only be modified in Display::initialize() (and
+// reset in Display::terminate() and Display::~Display()), enforcing constness at compile time
+// everywhere else.
+template <typename T>
+class DisplayInitOnly final : angle::NonCopyable
+{
+  public:
+    DisplayInitOnly() = default;
+    explicit DisplayInitOnly(T value) : mValue(std::move(value)) {}
+    ~DisplayInitOnly() = default;
+
+    const T &get() const { return mValue; }
+    const T &operator*() const { return mValue; }
+    const T *operator->() const { return &mValue; }
+
+    T &getMutable(const DisplayInitKey &) { return mValue; }
+    template <typename U>
+    void set(const DisplayInitKey &, U &&value)
+    {
+        mValue = std::forward<U>(value);
+    }
+    void reset(const DisplayInitKey &) { mValue = T{}; }
+
+  private:
+    T mValue{};
+};
+
+class DisplayDynamicStringKey;
+
+// Wrapper for ThreadSafeDisplay string members that are initialized in Display::initialize() and
+// may be updated concurrently (e.g., on GPU switch) while read locklessly via ThreadSafeDisplay.
+// All previously published strings remain alive in mStrings until destruction, so const char *
+// pointers returned by eglQueryString() never dangle across updates.
+class DisplayDynamicString final : angle::NonCopyable
+{
+  public:
+    DisplayDynamicString()  = default;
+    ~DisplayDynamicString() = default;
+
+    const std::string &get() const
+    {
+        const std::string *str = mCurrent.load(std::memory_order_acquire);
+        ASSERT(str != nullptr);
+        return *str;
+    }
+
+    void set(const DisplayDynamicStringKey &, std::string value)
+    {
+        std::lock_guard<angle::SimpleMutex> lock(mWriteMutex);
+        const auto it = mStrings.insert(std::move(value)).first;
+        mCurrent.store(&*it, std::memory_order_release);
+    }
+
+  private:
+    angle::SimpleMutex mWriteMutex;
+    std::set<std::string> mStrings;
+    std::atomic<const std::string *> mCurrent{nullptr};
+};
+
 // Access to this class is thread safe, i.e. can be called from multiple threads without holding the
 // display's mutex lock.
 class ThreadSafeDisplay : public LabeledObject, public angle::NonCopyable
 {
   public:
-    ThreadSafeDisplay(EGLNativeDisplayType displayId)
+    ThreadSafeDisplay(EGLNativeDisplayType displayId, Device *eglDevice)
         : mState(displayId),
           mThreadSafeImpl(nullptr),
+          mDevice(eglDevice),
+          mBlobCache(gl::kDefaultMaxProgramCacheMemoryBytes),
+          mMemoryProgramCache(mBlobCache),
           mTerminatedByApi(false),
           mPendingInternalCleanup(false),
           mRefCount(0)
     {}
     ~ThreadSafeDisplay() override = default;
+
+    void setLabel(EGLLabelKHR label) override;
+    EGLLabelKHR getLabel() const override;
 
     // Returns whether the display is initialized and is not concurrently being terminated.  This
     // is what callers outside the display want: a display that is being terminated must already be
@@ -238,8 +309,34 @@ class ThreadSafeDisplay : public LabeledObject, public angle::NonCopyable
     bool isInitializedAndNotTerminating() const;
     bool isDeviceLost() const;
 
-    const DisplayExtensions &getExtensions() const { return mDisplayExtensions; }
-    const angle::FrontendFeatures &getFrontendFeatures() const { return mFrontendFeatures; }
+    const DisplayExtensions &getExtensions() const { return mDisplayExtensions.get(); }
+    const angle::FrontendFeatures &getFrontendFeatures() const { return mFrontendFeatures.get(); }
+    const Caps &getCaps() const { return mCaps.get(); }
+
+    const std::string &getExtensionString() const { return mDisplayExtensionString.get(); }
+    const std::string &getVendorString() const { return mVendorString.get(); }
+    const std::string &getVersionString() const { return mVersionString.get(); }
+    const std::string &getClientAPIString() const { return mClientAPIString.get(); }
+    const std::string &getRendererString() const { return mRendererString.get(); }
+
+    Device *getDevice() const { return mDevice.get(); }
+
+    size_t getFeatureCount() const { return mFeatures->size(); }
+    const char *queryStringi(const EGLint name, const EGLint index) const;
+    EGLAttrib queryAttrib(const EGLint attribute) const;
+
+    std::vector<const Config *> getConfigs(const AttributeMap &attribs) const;
+    std::vector<const Config *> chooseConfig(const AttributeMap &attribs) const;
+    bool isValidConfig(const Config *config) const;
+
+    EGLint programCacheGetAttrib(EGLenum attrib) const;
+    Error programCacheQuery(EGLint index,
+                            std::optional<angle::Span<uint8_t>> keyOut,
+                            EGLint *keysize,
+                            std::optional<angle::Span<uint8_t>> binaryOut,
+                            EGLint *binarysize) const;
+    Error programCachePopulate(angle::Span<const uint8_t> key, angle::Span<const uint8_t> binary);
+    EGLint programCacheResize(EGLint limit, EGLenum mode);
 
     // Note that Display::getImplementation() hides this one and returns the rx::DisplayImpl
     // instead, so the impl that is retrieved depends on the static type of the display.
@@ -260,6 +357,46 @@ class ThreadSafeDisplay : public LabeledObject, public angle::NonCopyable
     ScopedSurfaceLockAndRef getSurface(egl::SurfaceID surfaceID) const;
     Error destroySurface(Surface *surface);
 
+    // Returns the handle of the new image rather than the image itself, since another thread may
+    // destroy the image as soon as it is added to the image map.
+    Error createImage(const gl::Context *context,
+                      EGLenum target,
+                      EGLClientBuffer buffer,
+                      const AttributeMap &attribs,
+                      egl::ImageID *outImageID);
+    Image *removeImage(egl::ImageID imageID);
+    void releaseImage(Image *image) const;
+    void releaseImageHandle(egl::ImageID imageID) const;
+
+    ScopedImageRef getImageRef(egl::ImageID imageID) const;
+    ScopedImageMap getImagesForCapture() const { return mState.imageMap.getImagesForCapture(); }
+
+    // Once the new stream is in the stream set, another thread may destroy it, so callers must
+    // only use |*outStream| as an opaque handle.
+    Error createStream(const AttributeMap &attribs, Stream **outStream);
+    Stream *removeStream(Stream *stream);
+    void releaseStream(Stream *stream) const;
+    ScopedStreamRef getStreamRef(Stream *stream) const;
+
+    Error validateImageClientBuffer(const gl::Context *context,
+                                    EGLenum target,
+                                    EGLClientBuffer clientBuffer,
+                                    const egl::AttributeMap &attribs) const;
+
+    Error querySupportedCompressionRates(const Config *configuration,
+                                         const AttributeMap &attributes,
+                                         EGLint *rates,
+                                         EGLint rate_size,
+                                         EGLint *num_rates) const;
+
+    bool supportsDmaBufFormat(EGLint format) const;
+    Error queryDmaBufFormats(angle::Span<EGLint> formats, EGLint *num_formats) const;
+    Error queryDmaBufModifiers(EGLint format,
+                               EGLint max_modifiers,
+                               EGLuint64KHR *modifiers,
+                               EGLBoolean *external_only,
+                               EGLint *num_modifiers) const;
+
     bool isValidContext(gl::ContextID contextID) const;
 
     // Looks up a context and references it, so that it stays alive, and in the context map, even
@@ -267,9 +404,14 @@ class ThreadSafeDisplay : public LabeledObject, public angle::NonCopyable
     // points that take a context handle hold one until they return, and pass the context on
     // instead of its handle.  eglDestroyContext() hands its reference over to destroyContext().
     ScopedContextRef getContextRef(gl::ContextID contextID) const;
+    std::vector<ScopedContextRef> getContextRefs() const;
     // Drops a reference to a context, see ~ScopedContextRef().  If it was the last one to a
     // destroyed context, this frees the context on the calling thread (see destroyContextImpl()).
     Error releaseContextRef(gl::Context *context);
+
+    Error handleGPUSwitch();
+    Error forceGPUSwitch(EGLint gpuIDHigh, EGLint gpuIDLow);
+    Error waitUntilWorkScheduled();
 
     angle::ScratchBuffer requestScratchBuffer() { return mScratchBuffers.requestScratchBuffer(); }
     void returnScratchBuffer(angle::ScratchBuffer scratchBuffer)
@@ -381,13 +523,29 @@ class ThreadSafeDisplay : public LabeledObject, public angle::NonCopyable
 
     rx::ThreadSafeDisplayImpl *mThreadSafeImpl;
 
-    DisplayExtensions mDisplayExtensions;
-    angle::FrontendFeatures mFrontendFeatures;
+    DisplayInitOnly<DisplayExtensions> mDisplayExtensions;
+    DisplayInitOnly<angle::FrontendFeatures> mFrontendFeatures;
+    DisplayInitOnly<Caps> mCaps;
+
+    DisplayInitOnly<ConfigSet> mConfigSet;
+
+    DisplayInitOnly<std::string> mDisplayExtensionString;
+    DisplayDynamicString mVendorString;
+    DisplayInitOnly<std::string> mVersionString;
+    DisplayInitOnly<std::string> mClientAPIString;
+    DisplayInitOnly<std::string> mRendererString;
+
+    DisplayInitOnly<Device *> mDevice;
+    DisplayInitOnly<angle::FeatureList> mFeatures;
 
     SyncSet mSyncSet;
+    StreamSet mStreamSet;
 
     ScratchBuffers mScratchBuffers;
     ScratchBuffers mZeroFilledBuffers;
+
+    BlobCache mBlobCache;
+    gl::MemoryProgramCache mMemoryProgramCache;
 
     std::atomic<bool> mTerminatedByApi;
     mutable std::atomic<bool> mPendingInternalCleanup;
@@ -404,9 +562,6 @@ class Display final : public angle::ObserverInterface, public ThreadSafeDisplay
 {
   public:
     ~Display() override;
-
-    void setLabel(EGLLabelKHR label) override;
-    EGLLabelKHR getLabel() const override;
 
     // Observer implementation.
     void onSubjectStateChange(angle::SubjectIndex index, angle::SubjectMessage message) override;
@@ -438,9 +593,6 @@ class Display final : public angle::ObserverInterface, public ThreadSafeDisplay
     static const ClientExtensions &GetClientExtensions();
     static const std::string &GetClientExtensionString();
 
-    std::vector<const Config *> getConfigs(const AttributeMap &attribs) const;
-    std::vector<const Config *> chooseConfig(const AttributeMap &attribs) const;
-
     // eglCreatePlatformWindowSurface and its EXT variant take the native window as a void * whose
     // interpretation is platform specific: the EGL/X11 platform extension specifies a pointer to
     // an X11 Window, while EGLNativeWindowType for X11 is the Window (XID) itself.  For the other
@@ -466,37 +618,20 @@ class Display final : public angle::ObserverInterface, public ThreadSafeDisplay
                               const AttributeMap &attribs,
                               Surface **outSurface);
 
-    Error createImage(const gl::Context *context,
-                      EGLenum target,
-                      EGLClientBuffer buffer,
-                      const AttributeMap &attribs,
-                      Image **outImage);
-
-    Error createStream(const AttributeMap &attribs, Stream **outStream);
-
     Error createContext(const Config *configuration,
                         gl::Context *shareContext,
                         const AttributeMap &attribs,
                         gl::Context **outContext);
 
-    void destroyImage(Image *image);
-    void destroyStream(Stream *stream);
     // Drops a reference to |context| that the caller hands over (see ScopedContextRef::release()).
     Error destroyContext(gl::Context *context);
 
-    bool isValidConfig(const Config *config) const;
-    bool isValidImage(ImageID imageID) const;
-    bool isValidStream(const Stream *stream) const;
     bool isValidNativeWindow(EGLNativeWindowType window) const;
 
     Error validateClientBuffer(const Config *configuration,
                                EGLenum buftype,
                                EGLClientBuffer clientBuffer,
                                const AttributeMap &attribs) const;
-    Error validateImageClientBuffer(const gl::Context *context,
-                                    EGLenum target,
-                                    EGLClientBuffer clientBuffer,
-                                    const egl::AttributeMap &attribs) const;
     Error validatePixmap(const Config *config,
                          EGLNativePixmapType pixmap,
                          const AttributeMap &attributes) const;
@@ -519,38 +654,19 @@ class Display final : public angle::ObserverInterface, public ThreadSafeDisplay
     Error waitClient(const gl::Context *context);
     Error waitNative(const gl::Context *context, EGLint engine);
 
-    const Caps &getCaps() const;
-
-    const std::string &getExtensionString() const;
-    const std::string &getVendorString() const;
-    const std::string &getVersionString() const;
-    const std::string &getClientAPIString() const;
-    const std::string &getRendererString() const;
-
-    // Builds the string returned by glGetString(GL_RENDERER).
+    // Builds the renderer string used to snapshot eglQueryString(EGL_RENDERER_STRING_ANGLE) in
+    // initialize() and to populate glGetString(GL_RENDERER).
+    // Safe to call without mDisplayMutex when a context is current on the calling thread.
     std::string generateRendererString(bool includeFullVersion) const;
 
     std::string getBackendRendererDescription() const;
     std::string getBackendVendorString() const;
     std::string getBackendVersionString(bool includeFullVersion) const;
 
-    EGLint programCacheGetAttrib(EGLenum attrib) const;
-    Error programCacheQuery(EGLint index,
-                            void *key,
-                            EGLint *keysize,
-                            void *binary,
-                            EGLint *binarysize);
-    Error programCachePopulate(const void *key,
-                               EGLint keysize,
-                               const void *binary,
-                               EGLint binarysize);
-    EGLint programCacheResize(EGLint limit, EGLenum mode);
-
     const AttributeMap &getAttributeMap() const { return mAttributeMap; }
     EGLNativeDisplayType getNativeDisplayId() const { return mState.displayId; }
 
     rx::DisplayImpl *getImplementation() const { return mImplementation; }
-    Device *getDevice() const;
     Surface *getWGLSurface() const;
     EGLenum getPlatform() const { return mPlatform; }
 
@@ -558,38 +674,13 @@ class Display final : public angle::ObserverInterface, public ThreadSafeDisplay
 
     const DisplayState &getState() const { return mState; }
 
-    void overrideFrontendFeatures(const std::vector<std::string> &featureNames, bool enabled);
-
-    const angle::FeatureList &getFeatures() const { return mFeatures; }
-
-    const char *queryStringi(const EGLint name, const EGLint index);
-
-    EGLAttrib queryAttrib(const EGLint attribute);
-
-    egl::Error handleGPUSwitch();
-    egl::Error forceGPUSwitch(EGLint gpuIDHigh, EGLint gpuIDLow);
-
-    egl::Error waitUntilWorkScheduled();
+    const angle::FeatureList &getFeatures() const { return mFeatures.get(); }
 
     // EGL_ANGLE_lose_device
     egl::Error loseDevice();
 
     void lockVulkanQueue();
     void unlockVulkanQueue();
-
-    bool supportsDmaBufFormat(EGLint format) const;
-    Error queryDmaBufFormats(EGLint max_formats, EGLint *formats, EGLint *num_formats);
-    Error queryDmaBufModifiers(EGLint format,
-                               EGLint max_modifiers,
-                               EGLuint64KHR *modifiers,
-                               EGLBoolean *external_only,
-                               EGLint *num_modifiers);
-
-    Error querySupportedCompressionRates(const Config *configuration,
-                                         const AttributeMap &attributes,
-                                         EGLint *rates,
-                                         EGLint rate_size,
-                                         EGLint *num_rates) const;
 
     std::shared_ptr<angle::WorkerThreadPool> getSingleThreadPool() const
     {
@@ -601,11 +692,6 @@ class Display final : public angle::ObserverInterface, public ThreadSafeDisplay
     }
 
     angle::ImageLoadContext getImageLoadContext() const;
-
-    const egl::Image *getImage(egl::ImageID imageID) const;
-    egl::Image *getImage(egl::ImageID imageID);
-
-    const ImageMap &getImagesForCapture() const { return mImageMap; }
 
     // Initialize thread-local variables used by the Display and its backing implementations.  This
     // includes:
@@ -628,17 +714,11 @@ class Display final : public angle::ObserverInterface, public ThreadSafeDisplay
     void setAttributes(const AttributeMap &attribMap) { mAttributeMap = attribMap; }
     void setupDisplayPlatform(rx::DisplayImpl *impl);
 
-    void initDisplayExtensions();
-    void initVendorString();
-    void initVersionString();
-    void initClientAPIString();
-    void initRendererString();
-    void initializeFrontendFeatures();
+    DisplayExtensions generateDisplayExtensions() const;
+    std::string generateVendorString() const;
+    void initializeFrontendFeatures(angle::FrontendFeatures *frontendFeatures) const;
 
     Error destroyInvalidEglObjects();
-
-    void destroyImageImpl(Image *image, ImageMap *images);
-    void destroyStreamImpl(Stream *stream, StreamSet *streams);
 
     void initFromDevice(Device *device, const AttributeMap &attribMap);
     bool initFromNativeDisplay(const AttributeMap &attribMap, const EGLAttrib nativePlatformType);
@@ -650,24 +730,6 @@ class Display final : public angle::ObserverInterface, public ThreadSafeDisplay
 
     AttributeMap mAttributeMap;
 
-    ConfigSet mConfigSet;
-
-    ImageMap mImageMap;
-    StreamSet mStreamSet;
-
-    ImageMap mInvalidImageMap;
-    StreamSet mInvalidStreamSet;
-
-    Caps mCaps;
-
-    std::string mDisplayExtensionString;
-
-    std::string mVendorString;
-    std::string mVersionString;
-    std::string mClientAPIString;
-    std::string mRendererString;
-
-    Device *mDevice;
     Surface *mSurface;
     EGLenum mPlatform;
 
@@ -676,15 +738,9 @@ class Display final : public angle::ObserverInterface, public ThreadSafeDisplay
     gl::TextureManager *mTextureManager;
     gl::SemaphoreManager *mSemaphoreManager;
 
-    BlobCache mBlobCache;
-    gl::MemoryProgramCache mMemoryProgramCache;
     gl::MemoryShaderCache mMemoryShaderCache;
     size_t mGlobalTextureShareGroupUsers;
     size_t mGlobalSemaphoreShareGroupUsers;
-
-    gl::HandleAllocator mImageHandleAllocator;
-
-    angle::FeatureList mFeatures;
 
     void onUnlockMutex();
 
@@ -693,6 +749,24 @@ class Display final : public angle::ObserverInterface, public ThreadSafeDisplay
     template <typename DisplayT>
     friend class ScopedDisplayLockAndRefT;
     mutable angle::SimpleMutex mDisplayMutex;
+};
+
+class DisplayInitKey final : angle::NonCopyable
+{
+  private:
+    friend Display::~Display();
+    friend Error Display::initialize();
+    friend Error Display::terminate(Thread *thread, Display::TerminateReason terminateReason);
+    DisplayInitKey() = default;
+};
+
+class DisplayDynamicStringKey final : angle::NonCopyable
+{
+  private:
+    friend Error Display::initialize();
+    friend void Display::onSubjectStateChange(angle::SubjectIndex index,
+                                              angle::SubjectMessage message);
+    DisplayDynamicStringKey() = default;
 };
 
 template <typename DisplayT>

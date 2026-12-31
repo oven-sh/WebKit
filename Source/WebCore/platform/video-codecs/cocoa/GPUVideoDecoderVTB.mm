@@ -90,7 +90,8 @@ static bool containsAlphaChannel(CMVideoFormatDescriptionRef format)
 
 static bool hasPQTransferFunction(CMVideoFormatDescriptionRef format)
 {
-    return safeCFEqual(PAL::CMFormatDescriptionGetExtension(format, kCVImageBufferTransferFunctionKey), PAL::kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ);
+    RetainPtr transferFunction = PAL::CMFormatDescriptionGetExtension(format, kCVImageBufferTransferFunctionKey);
+    return safeCFEqual(transferFunction.get(), PAL::kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ);
 }
 
 static RetainPtr<CMVideoFormatDescriptionRef> createFormatDescriptionWithoutExtensions(CMVideoFormatDescriptionRef format, std::initializer_list<RetainPtr<CFStringRef>> keys)
@@ -268,8 +269,9 @@ int32_t GPUVideoDecoderVTB::decodeFrame(int64_t timeStamp, std::span<const uint8
     return 0;
 }
 
-bool GPUVideoDecoderVTB::setVideoInfo(Ref<VideoInfo>&& videoInfo)
+bool GPUVideoDecoderVTB::setVideoInfo(Ref<VideoInfo>&& videoInfoMoveIn)
 {
+    Ref videoInfo = WTF::move(videoInfoMoveIn);
     assertIsCurrent(queue());
 
     updateFormat(videoInfo);

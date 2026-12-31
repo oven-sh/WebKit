@@ -46,6 +46,7 @@
 #include "AccessibilityObjectInlines.h"
 #include "AccessibilityRenderObject.h"
 #include "AccessibilityScrollView.h"
+#include "BoundaryPointInlines.h"
 #include "CachedImage.h"
 #include "Chrome.h"
 #include "ChromeClient.h"
@@ -55,6 +56,7 @@
 #include "DOMTokenList.h"
 #include "DocumentPage.h"
 #include "DocumentView.h"
+#include "DrawableImage.h"
 #include "EditingInlines.h"
 #include "Editor.h"
 #include "ElementInlines.h"
@@ -68,9 +70,11 @@
 #include "FrameLoader.h"
 #include "FrameSelection.h"
 #include "GeometryUtilities.h"
+#include "HTMLAnchorElement.h"
 #include "HTMLAreaElement.h"
 #include "HTMLBRElement.h"
 #include "HTMLBodyElement.h"
+#include "HTMLButtonElement.h"
 #include "HTMLDataListElement.h"
 #include "HTMLDetailsElement.h"
 #include "HTMLFormControlElement.h"
@@ -104,7 +108,6 @@
 #include "RenderDescendantIterator.h"
 #include "RenderElementInlines.h"
 #include "RenderImage.h"
-#include "RenderImageResource.h"
 #include "RenderLayer.h"
 #include "RenderLayerInlines.h"
 #include "RenderListItem.h"
@@ -123,10 +126,12 @@
 #include "TextCheckingHelper.h"
 #include "TextControlInnerElements.h"
 #include "TextIterator.h"
+#include "TypedElementDescendantIteratorInlines.h"
 #include "UserGestureIndicator.h"
 #include "VisibleUnits.h"
 #include <numeric>
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/MakeString.h>
@@ -461,11 +466,15 @@ Vector<AXTextMarkerRange> AccessibilityObject::misspellingRanges() const
     if (unifiedTextCheckerEnabled(frame.get())) {
         Vector<TextCheckingResult> misspellings;
         checkTextOfParagraph(*textChecker, stringValue(), TextCheckingType::Spelling, misspellings, frame->selection().selection());
-        for (auto& misspelling : misspellings) {
-            if (auto range = editor->rangeForTextCheckingResult(misspelling))
+        auto elementRange = simpleRange();
+        for (auto& misspelling : borrow(misspellings)) {
+            if (!elementRange || !misspelling.range.length)
+                continue;
+            std::optional<SimpleRange> range = resolveCharacterRange(*elementRange, misspelling.range);
+            if (editor->isSpellCheckingEnabledFor(range->start.container.ptr()))
                 ranges.append(range);
         }
-    } else {
+    } else if (editor->isSpellCheckingEnabledFor(node.get())) {
         int location = -1;
         int length = 0;
         textChecker->checkSpellingOfString(stringValue(), &location, &length);
@@ -496,20 +505,31 @@ std::optional<SimpleRange> AccessibilityObject::misspellingRange(const SimpleRan
     if (!textChecker)
         return std::nullopt;
 
+    auto elementRange = simpleRange();
+    if (!elementRange)
+        return std::nullopt;
+
     Vector<TextCheckingResult> misspellings;
     checkTextOfParagraph(*textChecker, stringValue(), TextCheckingType::Spelling, misspellings, frame->selection().selection());
 
+    // The offsets are into stringValue(), so resolve them against this object's range rather than the selection's paragraph.
+    auto rangeForMisspelling = [&](const TextCheckingResult& misspelling) -> std::optional<SimpleRange> {
+        if (!misspelling.range.length)
+            return std::nullopt;
+        return resolveCharacterRange(*elementRange, misspelling.range);
+    };
+
     // Find the first misspelling past the start.
     if (direction == AccessibilitySearchDirection::Next) {
-        for (auto& misspelling : misspellings) {
-            auto misspellingRange = editor->rangeForTextCheckingResult(misspelling);
-            if (misspellingRange && is_gt(treeOrder<ComposedTree>(misspellingRange->end, start.end)))
+        for (auto& misspelling : borrow(misspellings)) {
+            auto misspellingRange = rangeForMisspelling(misspelling);
+            if (misspellingRange && editor->isSpellCheckingEnabledFor(misspellingRange->start.container.ptr()) && is_gt(treeOrder<ComposedTree>(misspellingRange->end, start.end)))
                 return *misspellingRange;
         }
     } else {
-        for (auto& misspelling : misspellings | std::views::reverse) {
-            auto misspellingRange = editor->rangeForTextCheckingResult(misspelling);
-            if (misspellingRange && is_lt(treeOrder<ComposedTree>(misspellingRange->start, start.start)))
+        for (auto& misspelling : borrow(misspellings).get() | std::views::reverse) {
+            auto misspellingRange = rangeForMisspelling(misspelling);
+            if (misspellingRange && editor->isSpellCheckingEnabledFor(misspellingRange->start.container.ptr()) && is_lt(treeOrder<ComposedTree>(misspellingRange->start, start.start)))
                 return *misspellingRange;
         }
     }
@@ -629,6 +649,82 @@ AccessibilityObject* AccessibilityObject::previousSiblingUnignored(unsigned limi
     return nullptr;
 }
 
+#if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
+static FloatRect screenRectForContentsRect(const AccessibilityScrollView& rootScrollView, const IntRect& snappedFrameRect, bool isTopPageScrollViewOwnFrame, bool applyCurrentScroll)
+{
+    auto geometry = rootScrollView.frameGeometry();
+
+    // The top-level page scroll view's own frame is in view/device space (the viewport). Every other
+    // object's frame is content-space. screenTransform is the content->screen page-zoom scale, so
+    // applying it to the already-device-space viewport double-scales it (viewport * pageZoom),
+    // shrinking the frame that Voice Control, Switch Control, etc. clips its set of visible elements
+    // against. Skip the transform for the top page scroll view's own frame only.
+    //
+    // Guard on "no ancestor scroll view" -- NOT isRoot(), which is also true for local iframe roots under
+    // ACCESSIBILITY_LOCAL_FRAME -- so iframe scroll views (content-space elementRect) are still scaled.
+    // No-op at page zoom 1.0 (screenTransform is identity).
+    auto scaledRect = isTopPageScrollViewOwnFrame
+        ? FloatRect(snappedFrameRect)
+        : geometry.screenTransform.mapRect(FloatRect(snappedFrameRect));
+
+    auto screenPosition = geometry.screenPosition;
+
+    IntPoint currentScrollOffset;
+    if (RefPtr scrollView = rootScrollView.scrollView())
+        currentScrollOffset = scrollView->documentScrollPositionRelativeToViewOrigin();
+    auto currentScroll = geometry.screenTransform.mapPoint(FloatPoint(currentScrollOffset));
+
+    // This was the scroll at the time |geometry.screenPosition| was taken. The scroll
+    // may have changed since then, and we may not have gotten the corresponding AXFrameGeometry
+    // update yet. We can avoid serving stale geometry in this scenario by taking |cachedScroll|
+    // and undo'ing it from the screen position, and then applying the current-scroll offset (which we
+    // can do in this context, being on the main-thread). This prevents ATs from temporarily reading
+    // a stale value.
+    auto cachedScroll = geometry.screenTransform.mapPoint(FloatPoint(rootScrollView.frameViewOriginScrollPosition()));
+
+    // macOS uses bottom-left origin, non-macOS assumes top-left origin.
+    // FIXME: It would be cleaner to store screenPosition as one canonical value
+    // and apply the Mac transformations only as a final step.
+#if PLATFORM(MAC)
+    constexpr int yScale = -1;
+#else
+    constexpr int yScale = 1;
+#endif
+    FloatPoint scrollDelta = cachedScroll;
+    if (applyCurrentScroll)
+        scrollDelta.move(-currentScroll.x(), -currentScroll.y());
+    screenPosition.move(roundToInt(scrollDelta.x()), yScale * roundToInt(scrollDelta.y()));
+
+    FloatPoint position = {
+        screenPosition.x() + scaledRect.x(),
+#if PLATFORM(MAC)
+        screenPosition.y() - scaledRect.maxY()
+#else
+        screenPosition.y() + scaledRect.y()
+#endif
+    };
+    return { position, scaledRect.size() };
+}
+
+// A same-process subframe's own screen position arrives asynchronously from the UI process and goes stale when an
+// ancestor frame scrolls. Content of such a frame is placed through the main frame, whose screen position is current.
+static RefPtr<AccessibilityScrollView> mainFrameScrollViewForLocalSubframe(const AccessibilityScrollView& rootScrollView)
+{
+    RefPtr frameView = dynamicDowncast<LocalFrameView>(rootScrollView.scrollView());
+    if (!frameView || frameView->frame().isMainFrame())
+        return nullptr;
+
+    RefPtr mainFrame = dynamicDowncast<LocalFrame>(frameView->frame().mainFrame());
+    RefPtr mainFrameView = mainFrame ? mainFrame->view() : nullptr;
+    RefPtr mainDocument = mainFrame ? mainFrame->document() : nullptr;
+    CheckedPtr cache = mainDocument ? mainDocument->existingAXObjectCache() : nullptr;
+    if (!mainFrameView || !cache)
+        return nullptr;
+
+    return dynamicDowncast<AccessibilityScrollView>(cache->getOrCreate(*mainFrameView));
+}
+#endif // ENABLE(ACCESSIBILITY_LOCAL_FRAME)
+
 FloatRect AccessibilityObject::convertFrameToSpace(const FloatRect& frameRect, AccessibilityConversionSpace conversionSpace) const
 {
     AX_ASSERT(isMainThread());
@@ -648,63 +744,23 @@ FloatRect AccessibilityObject::convertFrameToSpace(const FloatRect& frameRect, A
         if (!rootScrollView)
             return snappedFrameRect;
 
-        auto geometry = rootScrollView->frameGeometry();
+        if (this != rootScrollView.get()) {
+            if (RefPtr mainScrollView = mainFrameScrollViewForLocalSubframe(*rootScrollView)) {
+                RefPtr frameView = rootScrollView->scrollView();
+                RefPtr mainFrameView = mainScrollView->scrollView();
+                auto rectInMainFrame = mainFrameView->rootViewToContents(frameView->contentsToRootView(snappedFrameRect));
+                return screenRectForContentsRect(*mainScrollView, rectInMainFrame, false, true);
+            }
+        }
 
-        // The top-level page scroll view's own frame is in view/device space (the viewport). Every other
-        // object's frame is content-space. screenTransform is the content->screen page-zoom scale, so
-        // applying it to the already-device-space viewport double-scales it (viewport * pageZoom),
-        // shrinking the frame that Voice Control, Switch Control, etc. clips its set of visible elements
-        // against. Skip the transform for the top page scroll view's own frame only.
-        //
-        // Guard on "no ancestor scroll view" -- NOT isRoot(), which is also true for local iframe roots under
-        // ACCESSIBILITY_LOCAL_FRAME -- so iframe scroll views (content-space elementRect) are still scaled.
-        // No-op at page zoom 1.0 (screenTransform is identity).
-        const bool isTopPageScrollViewOwnFrame = this == rootScrollView.get() && !parentAccessibilityScrollView;
-        auto scaledRect = isTopPageScrollViewOwnFrame
-            ? FloatRect(snappedFrameRect)
-            : geometry.screenTransform.mapRect(FloatRect(snappedFrameRect));
-
-        auto screenPosition = geometry.screenPosition;
-
-        IntPoint currentScrollOffset;
-        if (RefPtr scrollView = rootScrollView->scrollView())
-            currentScrollOffset = scrollView->documentScrollPositionRelativeToViewOrigin();
-        auto currentScroll = geometry.screenTransform.mapPoint(FloatPoint(currentScrollOffset));
-
-        // This was the scroll at the time |geometry.screenPosition| was taken. The scroll
-        // may have changed since then, and we may not have gotten the corresponding AXFrameGeometry
-        // update yet. We can avoid serving stale geometry in this scenario by taking |cachedScroll|
-        // and undo'ing it from the screen position, and then applying the current-scroll offset (which we
-        // can do in this context, being on the main-thread). This prevents ATs from temporarily reading
-        // a stale value.
-        auto cachedScroll = geometry.screenTransform.mapPoint(FloatPoint(rootScrollView->frameViewOriginScrollPosition()));
-
-        // macOS uses bottom-left origin, non-macOS assumes top-left origin.
-        // FIXME: It would be cleaner to store screenPosition as one canonical value
-        // and apply the Mac transformations only as a final step.
 #if PLATFORM(MAC)
         // accessibility/mac/webkit-scrollarea-position.html demands that we don't
         // apply the current scroll for the root.
         const bool applyCurrentScroll = this != rootScrollView.get();
-        constexpr int yScale = -1;
 #else
         const bool applyCurrentScroll = true;
-        constexpr int yScale = 1;
 #endif
-        FloatPoint scrollDelta = cachedScroll;
-        if (applyCurrentScroll)
-            scrollDelta.move(-currentScroll.x(), -currentScroll.y());
-        screenPosition.move(roundToInt(scrollDelta.x()), yScale * roundToInt(scrollDelta.y()));
-
-        FloatPoint position = {
-            screenPosition.x() + scaledRect.x(),
-#if PLATFORM(MAC)
-            screenPosition.y() - scaledRect.maxY()
-#else
-            screenPosition.y() + scaledRect.y()
-#endif
-        };
-        return { position, scaledRect.size() };
+        return screenRectForContentsRect(*rootScrollView, snappedFrameRect, this == rootScrollView.get() && !parentAccessibilityScrollView, applyCurrentScroll);
     }
 
     // For page space geometry (somewhat deprecated with ENABLE_ACCESSIBILITY_LOCAL_FRAME), return element rects in content space (no scroll applied).
@@ -935,7 +991,7 @@ std::optional<SimpleRange> AccessibilityObject::rangeOfStringClosestToRangeInDir
         findOptions.add(FindOption::Backwards);
 
     std::optional<SimpleRange> closestStringRange;
-    for (auto& searchString : searchStrings) {
+    for (auto& searchString : borrow(searchStrings)) {
         if (std::optional foundStringRange = protect(frame->editor())->rangeOfString(searchString, referenceRange, findOptions)) {
             bool foundStringIsCloser;
             if (!closestStringRange)
@@ -1040,8 +1096,11 @@ Vector<BoundaryPoint> AccessibilityObject::previousLineStartBoundaryPoints(const
 
     std::optional<VisiblePosition> lastPosition = startingPosition;
     for (unsigned i = 0; i < positionsToRetrieve; i++) {
-        lastPosition = previousLineStartPositionInternal(*lastPosition);
-        if (!lastPosition)
+        auto currentPosition = *lastPosition;
+        lastPosition = previousLineStartPositionInternal(currentPosition);
+        // visibleCharacterRangeInternal asks for batches until one comes back empty, so a batch that
+        // doesn't move backward would make it loop forever.
+        if (!lastPosition || !is_lt(*lastPosition <=> currentPosition))
             break;
 
         auto boundaryPoint = makeBoundaryPoint(*lastPosition);
@@ -1067,15 +1126,15 @@ std::optional<BoundaryPoint> AccessibilityObject::lastBoundaryPointContainedInRe
     };
 
     int midIndex = std::midpoint(leftIndex, rightIndex);
-    if (boundaryPointContainedInRect(boundaryPoints.at(midIndex))) {
+    if (boundaryPointContainedInRect(borrow(boundaryPoints)[midIndex])) {
         // We have a match if `midIndex` boundary point is contained in the rect, but the one at `midIndex - 1` isn't.
-        if (indexIsValid(midIndex - 1) && !boundaryPointContainedInRect(boundaryPoints.at(midIndex - 1)))
+        if (indexIsValid(midIndex - 1) && !boundaryPointContainedInRect(borrow(boundaryPoints)[midIndex - 1]))
             return boundaryPoints.at(midIndex);
 
         return lastBoundaryPointContainedInRect(boundaryPoints, startBoundary, rect, leftIndex, midIndex - 1, isFlippedWritingMode);
     }
     // And vice versa, we have a match if the `midIndex` boundary point is not contained in the rect, but the one at `midIndex + 1` is.
-    if (indexIsValid(midIndex + 1) && boundaryPointContainedInRect(boundaryPoints.at(midIndex + 1)))
+    if (indexIsValid(midIndex + 1) && boundaryPointContainedInRect(borrow(boundaryPoints)[midIndex + 1]))
         return boundaryPoints.at(midIndex + 1);
 
     return lastBoundaryPointContainedInRect(boundaryPoints, startBoundary, rect, midIndex + 1, rightIndex, isFlippedWritingMode);
@@ -1183,8 +1242,8 @@ std::optional<SimpleRange> AccessibilityObject::visibleCharacterRangeInternal(Si
     do {
         // If the first boundary point is contained in contentRect, then it's a match because we know everything in the last batch
         // of lines was not contained in contentRect.
-        if (boundaryPointsContainedInRect(startBoundary, boundaryPoints.at(0), contentRect, isFlipped)) {
-            endBoundary = boundaryPoints.at(0);
+        if (boundaryPointsContainedInRect(startBoundary, borrow(boundaryPoints)[0], contentRect, isFlipped)) {
+            endBoundary = copy(boundaryPoints[0]);
             break;
         }
 
@@ -1371,7 +1430,7 @@ Vector<String> AccessibilityObject::performTextOperation(const AccessibilityText
     // Precompute character ranges with respect to their root editable element because
     // the SimpleRanges stored in AccessibilityTextOperation may be invalidated after
     // performing a replacement in the same editable element.
-    for (const auto& range : operation.textRanges) {
+    for (const auto& range : borrow(operation.textRanges)) {
         auto textOperationRange = textOperationRangeFromRange(range);
         if (!textOperationRange) {
             AX_ASSERT_NOT_REACHED();
@@ -1381,15 +1440,16 @@ Vector<String> AccessibilityObject::performTextOperation(const AccessibilityText
         textOperationRanges.append(*textOperationRange);
     }
 
-    for (size_t i = 0; i < textOperationRanges.size(); ++i) {
-        const auto& textOperationRange = textOperationRanges[i];
+    Borrow borrowedTextOperationRanges { textOperationRanges };
+    for (size_t i = 0; i < borrowedTextOperationRanges->size(); ++i) {
+        const auto& textOperationRange = borrowedTextOperationRanges[i];
         auto textRange = rangeFromTextOperationRange(textOperationRange);
 
         String replacementString;
         if (useFirstReplacementStringForAllReplacements)
-            replacementString = operation.replacementStrings[0];
+            replacementString = copy(operation.replacementStrings[0]);
         else if (i < replacementStringsCount)
-            replacementString = operation.replacementStrings[i];
+            replacementString = copy(operation.replacementStrings[i]);
 
         if (!protect(frame->selection())->setSelectedRange(textRange, Affinity::Downstream, FrameSelection::ShouldCloseTyping::Yes))
             continue;
@@ -1516,10 +1576,10 @@ bool AccessibilityObject::isARIAControl(AccessibilityRole ariaRole)
 
 bool AccessibilityObject::supportsCheckedState() const
 {
-    if (hasTreeItemRole())
+    auto role = this->role();
+    if (hasTreeItemRole() || role == AccessibilityRole::ListBoxOption)
         return hasAttribute(aria_checkedAttr);
 
-    auto role = this->role();
     return isCheckboxOrRadio()
     || role == AccessibilityRole::MenuItemCheckbox
     || role == AccessibilityRole::MenuItemRadio
@@ -1636,7 +1696,7 @@ IntPoint AccessibilityObject::clickPoint()
     if (isHeading()) {
         const auto& children = unignoredChildren();
         if (children.size() == 1)
-            return protect(children.first())->clickPoint();
+            return copy(children.first())->clickPoint();
     }
 
     if (isLink())
@@ -1661,7 +1721,7 @@ IntRect AccessibilityObject::boundingBoxForQuads(RenderObject* obj, const Vector
         return IntRect();
 
     FloatRect result;
-    for (const auto& quad : quads) {
+    for (const auto& quad : borrow(quads)) {
         FloatRect r = quad.enclosingBoundingBox();
         if (!r.isEmpty()) {
             if (obj->style().hasUsedAppearance())
@@ -1829,7 +1889,7 @@ bool AccessibilityObject::performShowMenuAction()
     // sendContextMenuEvent (which does not dispatch to subframes) hit-tests
     // in the correct frame. This is necessary for elements inside iframes.
     auto point = frameView->contentsToWindow(roundedIntPoint(elementRect().center()));
-    page->contextMenuController().showContextMenuAt(*frame, point);
+    protect(page->contextMenuController())->showContextMenuAt(*frame, point);
     return true;
 #else
     return false;
@@ -1857,13 +1917,6 @@ Document* AccessibilityObject::topDocument() const
     if (!document())
         return nullptr;
     return protect(document())->mainFrameDocument();
-}
-
-RenderView* AccessibilityObject::topRenderer() const
-{
-    if (!topDocument())
-        return nullptr;
-    return topDocument()->renderView();
 }
 
 unsigned AccessibilityObject::ariaLevel() const
@@ -1896,8 +1949,12 @@ String AccessibilityObject::language() const
 
 VisiblePosition AccessibilityObject::visiblePositionForPoint(const IntPoint& point) const
 {
-    // convert absolute point to view coordinates
-    CheckedPtr renderView = topRenderer();
+    // Start from the root frame of this process. In a cross-site iframe's process, that's the iframe, since
+    // the main frame's document isn't in this process.
+    RefPtr document = this->document();
+    RefPtr frame = document ? document->frame() : nullptr;
+    RefPtr rootDocument = frame ? frame->rootFrame().document() : nullptr;
+    CheckedPtr renderView = rootDocument ? rootDocument->renderView() : nullptr;
     if (!renderView)
         return VisiblePosition();
 
@@ -1913,7 +1970,7 @@ VisiblePosition AccessibilityObject::visiblePositionForPoint(const IntPoint& poi
     while (1) {
         LayoutPoint pointToUse;
 #if PLATFORM(MAC)
-        pointToUse = frameView->screenToContents(point);
+        pointToUse = AXObjectCache::mapScreenPointToContentsPoint(frameView.get(), point);
 #else
         pointToUse = point;
 #endif
@@ -2444,9 +2501,14 @@ std::optional<VisiblePosition> AccessibilityObject::previousLineStartPositionInt
 
     auto startPosition = startOfLine(previousVisiblePosition);
     // As long as the position hasn't reached the beginning of the document, keep searching for a valid line start position.
-    // This avoids returning a null position when we shouldn't, like when a position is next to a floating object.
-    if (startPosition.isNull()) {
-        while (startPosition.isNull() && previousVisiblePosition.isNotNull()) {
+    // Skip null positions (e.g. next to a floating object) and positions that aren't before the one we started from, which
+    // startOfLine returns when a line's leftmost leaf box isn't its first content in DOM order (bidi text, or a line that
+    // starts with ruby).
+    auto isPreviousLineStart = [&](const VisiblePosition& position) {
+        return position.isNotNull() && is_lt(position <=> visiblePosition);
+    };
+    if (!isPreviousLineStart(startPosition)) {
+        while (!isPreviousLineStart(startPosition) && previousVisiblePosition.isNotNull()) {
             auto previousPosition = previousVisiblePosition;
             previousVisiblePosition = previousVisiblePosition.previous();
             if (previousVisiblePosition == previousPosition) {
@@ -2455,6 +2517,8 @@ std::optional<VisiblePosition> AccessibilityObject::previousLineStartPositionInt
             }
             startPosition = startOfLine(previousVisiblePosition);
         }
+        if (!isPreviousLineStart(startPosition))
+            return std::nullopt;
     } else
         startPosition = updateAXLineStartForVisiblePosition(startPosition);
 
@@ -2786,10 +2850,10 @@ void AccessibilityObject::updateChildrenIfNecessary()
 void AccessibilityObject::clearChildren()
 {
     // Some objects have weak pointers to their parents and those associations need to be detached.
-    for (const auto& child : m_children)
+    auto children = std::exchange(m_children, { });
+    for (Ref child : borrow(children))
         child->detachFromParent();
 
-    m_children.clear();
     m_childrenInitialized = false;
 }
 
@@ -3051,6 +3115,12 @@ NODELETE static int zIndexFromRenderer(RenderObject* renderer)
 
 bool AccessibilityObject::ignoredFromModalPresence() const
 {
+    if (isMockObject()) {
+        // Mock objects, like slider thumbs and spin buttons, have no node, so they're outside a modal when their parent is.
+        RefPtr parent = parentObject();
+        return parent && parent->ignoredFromModalPresence();
+    }
+
     // We shouldn't ignore the top node.
     if (!node() || !node()->parentNode())
         return false;
@@ -3161,12 +3231,7 @@ bool AccessibilityObject::replaceTextInRange(const String& replacementString, co
         if (!insertionRange)
             return false;
 
-        // Fail if the selection can't be set, otherwise the wrong text would be replaced.
-        if (!protect(frame->selection())->setSelectedRange(*insertionRange, Affinity::Downstream, FrameSelection::ShouldCloseTyping::Yes))
-            return false;
-
-        protect(frame->editor())->replaceSelectionWithText(replacementString, Editor::SelectReplacement::No, Editor::SmartReplace::No);
-        return true;
+        return replaceTextInRange(replacementString, *insertionRange);
     }
 
     // On Cocoa, text that AX clients insert in password fields reaches this code path, since password fields don't use input methods.
@@ -3178,6 +3243,23 @@ bool AccessibilityObject::replaceTextInRange(const String& replacementString, co
     }
 
     return false;
+}
+
+bool AccessibilityObject::replaceTextInRange(const String& replacementString, const SimpleRange& range)
+{
+    if (!isEditablePosition(makeDeprecatedLegacyPosition(range.start)) || !isEditablePosition(makeDeprecatedLegacyPosition(range.end)))
+        return false;
+
+    RefPtr frame = range.start.document().frame();
+    if (!frame)
+        return false;
+
+    // Fail if the selection can't be set, otherwise the wrong text would be replaced.
+    if (!protect(frame->selection())->setSelectedRange(range, Affinity::Downstream, FrameSelection::ShouldCloseTyping::Yes))
+        return false;
+
+    protect(frame->editor())->replaceSelectionWithText(replacementString, Editor::SelectReplacement::No, Editor::SmartReplace::No);
+    return true;
 }
 
 bool AccessibilityObject::insertText(const String& text)
@@ -3474,18 +3556,15 @@ String AccessibilityObject::embeddedImageDescription() const
     return renderImage->accessibilityDescription();
 }
 
-static RefPtr<Image> imageFromRenderer(const RenderImage& renderImage)
-{
-    RefPtr cachedImage = renderImage.cachedImage();
-    return cachedImage ? cachedImage->image() : nullptr;
-}
-
 FloatSize AccessibilityObject::imageDataSize() const
 {
     CheckedPtr renderImage = dynamicDowncast<RenderImage>(renderer());
-    if (!renderImage || !imageFromRenderer(*renderImage))
+    if (!renderImage)
         return { };
-    return renderImage->concreteObjectSizeForAccessibility().size();
+    auto drawableImage = renderImage->drawableImageForAccessibility();
+    if (!drawableImage)
+        return { };
+    return drawableImage->descriptor.concreteObjectSize.size();
 }
 
 RefPtr<SharedBuffer> AccessibilityObject::imageData(const AXImageDataParameters& parameters) const
@@ -3494,12 +3573,11 @@ RefPtr<SharedBuffer> AccessibilityObject::imageData(const AXImageDataParameters&
     if (!renderImage)
         return nullptr;
 
-    RefPtr image = imageFromRenderer(*renderImage);
-    if (!image || !image->hasSomethingToDraw())
+    auto drawableImage = renderImage->drawableImageForAccessibility();
+    if (!drawableImage || !protect(drawableImage->image)->hasSomethingToDraw())
         return nullptr;
 
-    auto concreteObjectSize = renderImage->concreteObjectSizeForAccessibility();
-    auto imageSize = concreteObjectSize.size();
+    auto imageSize = drawableImage->descriptor.concreteObjectSize.size();
     if (imageSize.isEmpty())
         return nullptr;
 
@@ -3522,7 +3600,7 @@ RefPtr<SharedBuffer> AccessibilityObject::imageData(const AXImageDataParameters&
         return nullptr;
 
     // Draw the source image scaled into the buffer.
-    image->draw(imageBuffer->context(), ImageDrawDescriptor { concreteObjectSize, renderImage->imageOrientation() }, FloatRect({ }, bufferSize), FloatRect({ }, imageSize));
+    protect(drawableImage->image)->draw(imageBuffer->context(), drawableImage->descriptor, FloatRect({ }, bufferSize), FloatRect({ }, imageSize));
 
     // Determine the extraction rect from subrect parameters or full image.
     IntRect extractionRect;
@@ -3664,7 +3742,7 @@ bool AccessibilityObject::isTabItemSelected() const
         return false;
 
     auto elements = elementsFromAttribute(aria_controlsAttr);
-    for (auto& element : elements) {
+    for (auto& element : borrow(elements)) {
         RefPtr tabPanel = cache->getOrCreate(element.get());
 
         // A tab item should only control tab panels.
@@ -3807,7 +3885,7 @@ void AccessibilityObject::setSelectedRows(AccessibilityChildrenVector&& selected
         return;
 
     bool isMulti = isMultiSelectable();
-    for (const auto& selectedRow : selectedRows) {
+    for (Ref selectedRow : borrow(selectedRows)) {
         // FIXME: At the time of writing, setSelected is only implemented for AccessibilityListBoxOption and AccessibilityMenuListOption which are unlikely to be "rows", so this function probably isn't doing anything useful.
         selectedRow->setSelected(true);
         if (isMulti)
@@ -4032,6 +4110,7 @@ bool AccessibilityObject::supportsExpanded() const
     case AccessibilityRole::MenuItem:
     case AccessibilityRole::MenuItemCheckbox:
     case AccessibilityRole::MenuItemRadio:
+    case AccessibilityRole::PopUpButton:
     case AccessibilityRole::Row:
     case AccessibilityRole::Switch:
     case AccessibilityRole::Tab:
@@ -4823,6 +4902,10 @@ AXCoreObject::AccessibilityChildrenVector AccessibilityObject::relatedObjects(AX
 
 bool AccessibilityObject::shouldFocusActiveDescendant() const
 {
+    // A text field inside an ARIA 1.1 combobox is a combobox without having the role itself.
+    if (role() == AccessibilityRole::ComboBox)
+        return true;
+
     switch (ariaRoleAttribute()) {
     case AccessibilityRole::ComboBox:
     case AccessibilityRole::Group:
@@ -4850,10 +4933,47 @@ bool AccessibilityObject::shouldFocusActiveDescendant() const
     }
 }
 
+static bool isInteractiveContent(const Element& element)
+{
+    if (RefPtr input = dynamicDowncast<HTMLInputElement>(element))
+        return !input->isInputTypeHidden();
+    if (is<HTMLButtonElement>(element) || is<HTMLSelectElement>(element) || is<HTMLTextAreaElement>(element))
+        return true;
+    if (is<HTMLAnchorElement>(element) && element.hasAttributeWithoutSynchronization(hrefAttr))
+        return true;
+    auto tabIndex = element.tabIndexSetExplicitly();
+    return tabIndex && *tabIndex >= 0;
+}
+
+bool AccessibilityObject::exposesInteractiveDescendants() const
+{
+    auto role = this->role();
+    bool canExposeInteractiveDescendants = role == AccessibilityRole::ListBoxOption;
+#if PLATFORM(IOS_FAMILY)
+    // On iOS a button is otherwise a leaf, so its focusable content would be unreachable.
+    canExposeInteractiveDescendants = canExposeInteractiveDescendants || role == AccessibilityRole::Button || role == AccessibilityRole::ToggleButton;
+#endif
+    if (!canExposeInteractiveDescendants)
+        return false;
+
+    RefPtr element = this->element();
+    if (!element || is<HTMLOptionElement>(*element))
+        return false;
+
+    for (Ref descendant : descendantsOfType<Element>(*element)) {
+        if (isInteractiveContent(descendant))
+            return true;
+    }
+    return false;
+}
+
 bool AccessibilityObject::ariaRoleHasPresentationalChildren() const
 {
     switch (ariaRoleAttribute()) {
     case AccessibilityRole::Button:
+#if PLATFORM(IOS_FAMILY)
+        return !exposesInteractiveDescendants();
+#endif
     case AccessibilityRole::Slider:
     case AccessibilityRole::Image:
     case AccessibilityRole::ProgressIndicator:

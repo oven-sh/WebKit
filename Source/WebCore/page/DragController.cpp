@@ -67,7 +67,6 @@
 #include "EditorClient.h"
 #include "ElementAncestorIteratorInlines.h"
 #include "EventHandler.h"
-#include "EventLoop.h"
 #include "File.h"
 #include "FloatRect.h"
 #include "FocusController.h"
@@ -111,6 +110,7 @@
 #include "ShadowRoot.h"
 #include "SimpleRange.h"
 #include "StyleComputedStyle+GettersInlines.h"
+#include "TaskSource.h"
 #include "Text.h"
 #include "TextEvent.h"
 #include "TypedElementDescendantIteratorInlines.h"
@@ -280,7 +280,8 @@ DragEventTargetData DragController::performDragOperation(DragData&& dragData, Lo
         shouldOpenExternalURLsPolicy = document->shouldOpenExternalURLsPolicyToPropagate();
 
     if (RefPtr remoteFrame = dynamicDowncast<RemoteFrame>(EventHandler::subframeForTargetNode(protect(hitTestResult.targetNode()).get()))) {
-        if (auto remoteEventData = frame.eventHandler().userInputEventDataForRemoteFrame(remoteFrame.get(), hitTestResult.roundedPointInInnerNodeFrame()))
+        auto pointInFrame = protect(frame.view())->windowToContents(dragData.clientPosition());
+        if (auto remoteEventData = frame.eventHandler().userInputEventDataForRemoteFrame(remoteFrame.get(), pointInFrame))
             return *remoteEventData;
         return { DragEventHandled::No };
     }
@@ -316,7 +317,7 @@ DragEventTargetData DragController::performDragOperation(DragData&& dragData, Lo
         return { DragEventHandled::No };
 
     auto urlString = dragData.asURL();
-    if (urlString.isEmpty() || URL { urlString }.protocolIsJavaScript())
+    if (urlString.isEmpty() || URL { urlString.impl() }.protocolIsJavaScript())
         return { DragEventHandled::No };
 
     client().willPerformDragDestinationAction(DragDestinationAction::Load, dragData);
@@ -350,8 +351,7 @@ Variant<std::optional<DragOperation>, RemoteUserInputEventData> DragController::
     }
 
     if (RefPtr remoteSubframe = dynamicDowncast<RemoteFrame>(frame.eventHandler().subframeForTargetNode(protect(hitTestResult.targetNode())))) {
-        auto pointInFrame = hitTestResult.roundedPointInInnerNodeFrame();
-        if (auto remoteEventData = frame.eventHandler().userInputEventDataForRemoteFrame(remoteSubframe.get(), pointInFrame))
+        if (auto remoteEventData = frame.eventHandler().userInputEventDataForRemoteFrame(remoteSubframe.get(), point))
             return *remoteEventData;
         return std::nullopt;
     }
@@ -1029,6 +1029,13 @@ bool DragController::startDrag(LocalFrame& src, const DragState& state, OptionSe
     m_draggingImageURL = URL();
     m_sourceDragOperationMask = sourceOperationMask;
 
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+    // The client lifts touch drags, so text and links get a text indicator and images aren't dimmed.
+    bool isTouchDrag = dragEvent.inputSource() == MouseEventInputSource::Touch;
+#else
+    bool isTouchDrag = false;
+#endif
+
     DragImage dragImage;
     RefPtr<TextIndicator> dragImageTextIndicator;
     std::optional<Path> dragImageVisiblePath;
@@ -1114,6 +1121,10 @@ bool DragController::startDrag(LocalFrame& src, const DragState& state, OptionSe
             dragImage.dissolveToFraction(DragImageAlpha);
             if (textIndicator && textIndicator->contentImage())
                 dragImageTextIndicator = textIndicator;
+#if HAVE(APPKIT_DRAG_LIFT_PLATTER)
+            if (isTouchDrag)
+                dragImageTextIndicator = textIndicatorForLiftedSelection(src);
+#endif
             dragLoc = dragLocForSelectionDrag(src);
             m_dragOffset = IntPoint(dragOrigin.x() - dragLoc.x(), dragOrigin.y() - dragLoc.y());
         }
@@ -1167,7 +1178,7 @@ bool DragController::startDrag(LocalFrame& src, const DragState& state, OptionSe
         client().willPerformDragSourceAction(DragSourceAction::Image, dragOrigin, dataTransfer);
 
         if (!dragImage)
-            doImageDrag(*renderImage, *cachedImage, dragOrigin, hitTestResult->imageRect(), src, m_dragOffset, state, WTF::move(attachmentInfo));
+            doImageDrag(*renderImage, *cachedImage, dragOrigin, hitTestResult->imageRect(), src, m_dragOffset, state, WTF::move(attachmentInfo), isTouchDrag);
         else {
             // DHTML defined drag image
             doSystemDrag(WTF::move(dragImage), WTF::move(dragImageTextIndicator), WTF::move(dragImageVisiblePath), dragLoc, dragOrigin, src, state, WTF::move(attachmentInfo), rootFrameID);
@@ -1224,6 +1235,10 @@ bool DragController::startDrag(LocalFrame& src, const DragState& state, OptionSe
                 dragImage.adjustForDeviceScaleFactor(m_page->deviceScaleFactor());
                 if (textIndicator && textIndicator->contentImage())
                     dragImageTextIndicator = textIndicator;
+#if HAVE(APPKIT_DRAG_LIFT_PLATTER)
+                if (isTouchDrag)
+                    dragImageTextIndicator = textIndicatorForLink(element);
+#endif
             }
         }
 
@@ -1356,7 +1371,7 @@ DragImage DragController::createDragImageForElementImage(RenderImage& renderImag
     return DragImage::create(*nativeImage, &page.chrome(), 1);
 }
 
-void DragController::doImageDrag(RenderImage& renderImage, CachedImage& cachedImage, const IntPoint& dragOrigin, const IntRect& layoutRect, LocalFrame& frame, IntPoint& dragImageOffset, const DragState& state, PromisedAttachmentInfo&& attachmentInfo)
+void DragController::doImageDrag(RenderImage& renderImage, CachedImage& cachedImage, const IntPoint& dragOrigin, const IntRect& layoutRect, LocalFrame& frame, IntPoint& dragImageOffset, const DragState& state, PromisedAttachmentInfo&& attachmentInfo, bool isTouchDrag)
 {
     IntPoint mouseDownPoint = dragOrigin;
     IntPoint scaledOrigin;
@@ -1369,7 +1384,8 @@ void DragController::doImageDrag(RenderImage& renderImage, CachedImage& cachedIm
         auto fittedSize = dragImage.size();
 
         dragImage.adjustForDeviceScaleFactor(deviceScaleFactor);
-        dragImage.dissolveToFraction(DragImageAlpha);
+        if (!isTouchDrag)
+            dragImage.dissolveToFraction(DragImageAlpha);
 
         // Properly orient the drag image and orient it differently if it's smaller than the original.
         float scale = fittedSize.width() / (float)layoutRect.width();
@@ -1526,7 +1542,7 @@ bool DragController::tryToUpdateDroppedImagePlaceholders(const DragData& dragDat
         Borrow borrowedImageElements = imageElements;
         Borrow borrowedPlaceholders = m_droppedImagePlaceholders;
         auto& imageElement = borrowedImageElements[i];
-        auto& placeholder = borrowedPlaceholders[i];
+        Ref placeholder = borrowedPlaceholders[i];
         placeholder->setAttributeWithoutSynchronization(HTMLNames::srcAttr, imageElement->attributeWithoutSynchronization(HTMLNames::srcAttr));
 #if ENABLE(ATTACHMENT_ELEMENT)
         if (RefPtr attachment = imageElement->attachmentElement())
@@ -1616,7 +1632,7 @@ void DragController::insertDroppedImagePlaceholdersAtCaret(const Vector<IntSize>
 
 void DragController::finalizeDroppedImagePlaceholder(HTMLImageElement& placeholder, CompletionHandler<void()>&& completion)
 {
-    protect(protect(placeholder.document())->eventLoop())->queueTask(TaskSource::InternalAsyncTask, [completion = WTF::move(completion), placeholder = Ref { placeholder }] () mutable {
+    protect(placeholder.document())->queueTask(TaskSource::InternalAsyncTask, [completion = WTF::move(completion), placeholder = Ref { placeholder }] mutable {
         if (placeholder->isDroppedImagePlaceholder()) {
             placeholder->removeAttribute(HTMLNames::heightAttr);
             placeholder->removeInlineStyleProperty(CSSPropertyID::BackgroundColor);

@@ -36,6 +36,7 @@
 #include "RenderGrid.h"
 #include "RenderObjectInlines.h"
 #include "RenderStyleConstants.h"
+#include "StyleContentAlignmentData.h"
 #include "StyleGridPositionsResolver.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "StylePrimitiveNumericTypes+EvaluationMinimum.h"
@@ -77,7 +78,7 @@ public:
         , m_gridItem(gridItem)
         , m_direction(direction)
     {
-        GridLayoutFunctions::setOverridingContentSizeForGridItem(m_grid, m_gridItem, size, m_direction);
+        GridLayoutFunctions::setOverridingContentSizeForGridItem(protect(m_grid), protect(m_gridItem), size, m_direction);
     }
     ~ScopedOverridingContentSizeForGridItem()
     {
@@ -527,8 +528,8 @@ void GridTrackSizingAlgorithm::increaseSizesToAccommodateSpanningItems(GridItems
         growBeyondGrowthLimitsTracks.shrink(0);
         LayoutUnit spanningTracksSize;
         for (auto trackPosition : itemSpan) {
-            GridTrack& track = allTracks[trackPosition];
-            const auto& trackSize = track.cachedTrackSize();
+            auto& track = allTracks[trackPosition];
+            const auto& trackSize = track->cachedTrackSize();
             spanningTracksSize += trackSizeForTrackSizeComputationPhase(phase, track, TrackSizeRestriction::ForbidInfinity);
             if (variant == TrackSizeComputationVariant::CrossingFlexibleTracks && !trackSize.value.maxTrackBreadth().isFlex())
                 continue;
@@ -851,7 +852,7 @@ std::optional<LayoutUnit> GridTrackSizingAlgorithm::estimatedGridAreaBreadthForG
     return gridAreaSize;
 }
 
-NODELETE static LayoutUnit computeGridSpanSize(const Vector<UniqueRef<GridTrack>>& tracks, const GridSpan& gridSpan, const std::optional<LayoutUnit> gridItemOffset, const LayoutUnit totalGuttersSize)
+static LayoutUnit computeGridSpanSize(const Vector<UniqueRef<GridTrack>>& tracks, const GridSpan& gridSpan, const std::optional<LayoutUnit> gridItemOffset, const LayoutUnit totalGuttersSize)
 {
     auto tracksToSum = tracks.subspan(gridSpan.startLine(), gridSpan.integerSpan());
     auto totalTracksSize = std::accumulate(tracksToSum.begin(), tracksToSum.end(), 0_lu, [](LayoutUnit size, auto& track) {
@@ -1256,7 +1257,7 @@ LayoutUnit GridTrackSizingAlgorithmStrategy::minContributionForGridItem(RenderBo
             return { };
 
         auto minSize = minContentContributionForGridItem(gridItem, gridLayoutState);
-        const GridSpan& span = m_algorithm.m_renderGrid->gridSpanForGridItem(gridItem, direction());
+        const GridSpan& span = protect(m_algorithm.m_renderGrid)->gridSpanForGridItem(gridItem, direction());
 
         LayoutUnit maxBreadth;
         const auto& allTracks = m_algorithm.tracks(direction());
@@ -1754,15 +1755,15 @@ void GridTrackSizingAlgorithm::initializeTrackSizes()
     LayoutUnit maxSize = std::max(0_lu, availableSpace().value_or(0_lu));
     // 1. Initialize per Grid track variables.
     for (unsigned i = 0; i < allTracks.size(); ++i) {
-        GridTrack& track = allTracks[i];
+        auto& track = allTracks[i];
         const auto& trackSize = calculateGridTrackSize(m_direction, i);
-        track.setCachedTrackSize(trackSize);
-        track.setBaseSize(initialBaseSize(trackSize));
-        track.setGrowthLimit(initialGrowthLimit(trackSize, track.baseSize()));
-        track.setInfinitelyGrowable(false);
+        track->setCachedTrackSize(trackSize);
+        track->setBaseSize(initialBaseSize(trackSize));
+        track->setGrowthLimit(initialGrowthLimit(trackSize, track->baseSize()));
+        track->setInfinitelyGrowable(false);
 
         if (trackSize.value.isFitContent())
-            track.setGrowthLimitCap(Style::evaluate<LayoutUnit>(trackSize.value.fitContentTrackLength(), maxSize, trackSize.zoom));
+            track->setGrowthLimitCap(Style::evaluate<LayoutUnit>(trackSize.value.fitContentTrackLength(), maxSize, trackSize.zoom));
         if (trackSize.value.isContentSized())
             m_contentSizedTracksIndex.append(i);
         if (trackSize.value.maxTrackBreadth().isFlex())

@@ -34,12 +34,12 @@
 #endif
 #include "AudioTrackPrivateWebM.h"
 #include "CMUtilities.h"
-#include "ContentType.h"
 #include "ExceptionOr.h"
 #include "H264UtilitiesCocoa.h"
 #include "InbandTextTrackPrivate.h"
 #include "LibWebRTCMacros.h"
 #include "Logging.h"
+#include "MIMEType.h"
 #include "MediaDescription.h"
 #include "MediaSampleAVFObjC.h"
 #include "NotImplemented.h"
@@ -285,7 +285,7 @@ public:
                 advanceToNextSegment();
                 continue;
             }
-            currentSegment->copyTo(outputBuffer, m_positionWithinSegment);
+            protect(currentSegment)->copyTo(outputBuffer, m_positionWithinSegment);
             size_t lastRead = std::min(outputBuffer.size(), currentSegment->size() - m_positionWithinSegment);
             m_position += lastRead;
             *numActuallyRead += lastRead;
@@ -1098,6 +1098,11 @@ WebMParser::ConsumeFrameDataResult WebMParser::VideoTrackData::consumeFrameData(
             return Skip(&reader, bytesRemaining);
 
         if (m_headerParser.key()) {
+            // FIXME: Support 12-bit, which libvpx decodes but libwebrtc's VP9 decoder doesn't output. 4:4:0 can't be described by vpcC.
+            if (m_headerParser.bit_depth() > 10 || (!m_headerParser.subsampling_x() && m_headerParser.subsampling_y())) {
+                PARSER_LOG_ERROR_IF_POSSIBLE("Unsupported VP9 bitstream: bit depth ", m_headerParser.bit_depth(), ", subsampling ", m_headerParser.subsampling_x(), ", ", m_headerParser.subsampling_y());
+                return Status(Status::Code(ErrorCode::UnsupportedVideoCodec));
+            }
             isKey = true;
             setFormatDescription(createVideoInfoFromVP9HeaderParser(m_headerParser, track().video.value()));
         }
@@ -1478,15 +1483,15 @@ SourceBufferParserWebM::~SourceBufferParserWebM()
     ALWAYS_LOG_IF_POSSIBLE(LOGIDENTIFIER);
 }
 
-MediaPlayerEnums::SupportsType SourceBufferParserWebM::isContentTypeSupported(const ContentType& type, bool supportsLimitedMatroska)
+MediaPlayerEnums::SupportsType SourceBufferParserWebM::isMIMETypeSupported(const MIMEType& mimeType, bool supportsLimitedMatroska)
 {
 #if ENABLE(VP9) || ENABLE(VORBIS) || ENABLE(OPUS)
     if (!isWebmParserAvailable())
         return MediaPlayerEnums::SupportsType::IsNotSupported;
 
-    auto containerType = type.containerType();
-    bool isAudioContainerType = equalLettersIgnoringASCIICase(containerType, "audio/webm"_s);
-    bool isVideoContainerType = equalLettersIgnoringASCIICase(containerType, "video/webm"_s);
+    auto& containerType = mimeType.essence();
+    bool isAudioContainerType = containerType == "audio/webm"_s;
+    bool isVideoContainerType = containerType == "video/webm"_s;
     if (!isAudioContainerType && !isVideoContainerType)
         return MediaPlayerEnums::SupportsType::IsNotSupported;
 
@@ -1510,7 +1515,7 @@ MediaPlayerEnums::SupportsType SourceBufferParserWebM::isContentTypeSupported(co
     if (!isAnyCodecAvailable)
         return MediaPlayerEnums::SupportsType::IsNotSupported;
 
-    auto codecs = type.codecs();
+    auto codecs = mimeType.codecs();
     if (codecs.isEmpty())
         return MediaPlayerEnums::SupportsType::MayBeSupported;
 
@@ -1568,7 +1573,7 @@ MediaPlayerEnums::SupportsType SourceBufferParserWebM::isContentTypeSupported(co
     return MediaPlayerEnums::SupportsType::IsSupported;
 
 #else
-    UNUSED_PARAM(type);
+    UNUSED_PARAM(mimeType);
 
     return MediaPlayerEnums::SupportsType::IsNotSupported;
 #endif // ENABLE(VP9) || ENABLE(VORBIS) || ENABLE(OPUS)

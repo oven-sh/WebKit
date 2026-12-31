@@ -104,9 +104,6 @@ class DisplayWgpu : public DisplayImpl, public ThreadSafeDisplayWgpu
                                const gl::Context *shareContext,
                                const egl::AttributeMap &attribs) override;
 
-    StreamProducerImpl *createStreamProducerD3DTexture(egl::Stream::ConsumerType consumerType,
-                                                       const egl::AttributeMap &attribs) override;
-
     ShareGroupImpl *createShareGroup(const egl::ShareGroupState &state) override;
 
     void populateFeatureList(angle::FeatureList *features) override;
@@ -121,6 +118,9 @@ class DisplayWgpu : public DisplayImpl, public ThreadSafeDisplayWgpu
     webgpu::InstanceHandle getInstance() { return mInstance; }
 
     const WGPULimits &getLimitsWgpu() const { return mLimitsWgpu; }
+
+    // Whether the device has one of the optional WebGPU features that the backend can use.
+    bool hasWgpuFeature(WGPUFeatureName feature) const;
 
     const gl::Caps &getGLCaps() const { return mGLCaps; }
     const gl::TextureCapsMap &getGLTextureCaps() const { return mGLTextureCaps; }

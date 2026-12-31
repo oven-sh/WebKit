@@ -34,6 +34,7 @@
 #import "ResourceRequestCFNet.h"
 #import <Foundation/Foundation.h>
 #import <Foundation/NSURLRequest.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CFNetworkSPI.h>
 #import <wtf/FileSystem.h>
 #import <wtf/RuntimeApplicationChecks.h>
@@ -202,7 +203,7 @@ void ResourceRequest::doUpdateResourceRequest()
     }
 
     if (m_nsRequest) {
-        RetainPtr cachePartition = dynamic_objc_cast<NSString>([NSURLProtocol propertyForKey:bridge_cast(_kCFURLCachePartitionKey) inRequest:m_nsRequest.get()]);
+        RetainPtr cachePartition = dynamic_objc_cast<NSString>([NSURLProtocol propertyForKey:bridge_cast(PAL::_kCFURLCachePartitionKey) inRequest:m_nsRequest.get()]);
         m_shouldBlockThirdPartyStorage = !![cachePartition length];
     }
 }
@@ -285,7 +286,7 @@ void ResourceRequest::doUpdatePlatformRequest()
     }
 
     [nsRequest setCachePolicy:toPlatformRequestCachePolicy(cachePolicy())];
-    _CFURLRequestSetProtocolProperty([nsRequest _CFURLRequest], kCFURLRequestAllowAllPOSTCaching, kCFBooleanTrue);
+    _CFURLRequestSetProtocolProperty([nsRequest _CFURLRequest], PAL::kCFURLRequestAllowAllPOSTCaching, kCFBooleanTrue);
 
     if (double newTimeoutInterval = timeoutInterval())
         [nsRequest setTimeoutInterval:newTimeoutInterval];
@@ -315,13 +316,13 @@ void ResourceRequest::doUpdatePlatformRequest()
 
     String partition = cachePartition();
     if (!partition.isEmpty())
-        [NSURLProtocol setProperty:partition.createNSString() forKey:bridge_cast(_kCFURLCachePartitionKey) inRequest:nsRequest.get()];
+        [NSURLProtocol setProperty:partition.createNSString() forKey:bridge_cast(PAL::_kCFURLCachePartitionKey) inRequest:nsRequest.get()];
 
 #if PLATFORM(MAC)
     if (m_requestData.m_url.protocolIsFile()) {
-        auto filePath = m_requestData.m_url.fileSystemPath();
+        String filePath = m_requestData.m_url.fileSystemPath();
         if (!filePath.isNull()) {
-            auto fileDevice = FileSystem::getFileDeviceId(filePath);
+            auto fileDevice = FileSystem::getFileDeviceId(filePath.impl());
             if (fileDevice && fileDevice.value())
                 [nsRequest _setProperty:[NSNumber numberWithInteger:fileDevice.value()] forKey:@"NSURLRequestFileProtocolExpectedDevice"];
         }

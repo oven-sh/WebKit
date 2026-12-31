@@ -29,7 +29,8 @@
 #include "RemoteSnapshot.h"
 
 #include "DisplayListData.h"
-#include "WebImage.h"
+#include "ImageBufferShareableBitmapBackend.h"
+#include <WebCore/ImageBuffer.h>
 #include <wtf/Borrow.h>
 #include <wtf/RunLoop.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -142,7 +143,7 @@ void RemoteSnapshot::abandonUnresolvedFrames()
     Vector<FrameIdentifier> frames;
     {
         Locker locker(m_lock);
-        for (auto& [frameIdentifier, frame] : m_frames) {
+        for (auto& [frameIdentifier, frame] : borrow(m_frames)) {
             if (!frame.isResolved())
                 frames.append(frameIdentifier);
         }
@@ -223,8 +224,9 @@ bool RemoteSnapshot::applyFrame(FrameIdentifier frameIdentifier, GraphicsContext
     RefPtr<const DisplayList::DisplayList> displayList;
     {
         Locker locker(m_lock);
-        auto iterator = m_frames.find(frameIdentifier);
-        if (iterator == m_frames.end())
+        Borrow frames { m_frames };
+        auto iterator = frames->find(frameIdentifier);
+        if (iterator == frames->end())
             return false;
         if (iterator->value.isAbandoned)
             return true;
@@ -272,8 +274,9 @@ std::optional<DisplayListData> RemoteSnapshot::createDisplayListData(FrameIdenti
     RefPtr<const DisplayList::DisplayList> displayList;
     {
         Locker locker(m_lock);
-        auto iterator = m_frames.find(rootFrameIdentifier);
-        if (iterator != m_frames.end() && iterator->value.displayList)
+        Borrow frames { m_frames };
+        auto iterator = frames->find(rootFrameIdentifier);
+        if (iterator != frames->end() && iterator->value.displayList)
             displayList = iterator->value.displayList->displayList();
     }
     if (!displayList)
@@ -284,15 +287,24 @@ std::optional<DisplayListData> RemoteSnapshot::createDisplayListData(FrameIdenti
 std::optional<ShareableBitmap::Handle> RemoteSnapshot::drawToBitmap(const FloatSize& size, FrameIdentifier rootFrameIdentifier)
 {
     ASSERT(isComplete());
-    Ref image = WebImage::create(size, ImageOption::Shareable, ColorSpace::SRGB());
-    auto* context = image->context();
-    if (!context)
+    RefPtr buffer = ImageBuffer::create<ImageBufferShareableBitmapBackend>(size, 1, ColorSpace::SRGB(), ImageBufferFormat { PixelFormat::BGRA8 }, RenderingPurpose::ShareableSnapshot, { });
+    if (!buffer)
         return std::nullopt;
 
-    if (!applyFrame(rootFrameIdentifier, *context))
+    if (!applyFrame(rootFrameIdentifier, buffer->context()))
         return std::nullopt;
 
-    return image->createHandle(SharedMemory::Protection::ReadOnly);
+    buffer->flushDrawingContext();
+
+    auto* sharing = dynamicDowncast<ImageBufferBackendHandleSharing>(buffer->toBackendSharing());
+    if (!sharing)
+        return std::nullopt;
+
+    auto handle = sharing->createBackendHandle(SharedMemory::Protection::ReadOnly);
+    if (!handle || !std::holds_alternative<ShareableBitmap::Handle>(*handle))
+        return std::nullopt;
+
+    return std::get<ShareableBitmap::Handle>(WTF::move(*handle));
 }
 
 #if HAVE(IOSURFACE)

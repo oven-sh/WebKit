@@ -78,9 +78,9 @@ struct MatchResultCache::Entry : CanMakeCheckedPtr<MatchResultCache::Entry> {
     Entry(UnadjustedStyle&& unadjustedStyle, const StyledElement& element)
         : unadjustedStyle(WTF::move(unadjustedStyle))
         , inlineStyle(element.inlineStyle())
-        , originalInlineProperties(originalPropertiesIfMutable(inlineStyle.get()))
+        , originalInlineProperties(originalPropertiesIfMutable(protect(inlineStyle).get()))
         , presentationalHintStyle(element.presentationalHintStyle())
-        , originalPresentationalHintProperties(originalPropertiesIfMutable(presentationalHintStyle.get()))
+        , originalPresentationalHintProperties(originalPropertiesIfMutable(protect(presentationalHintStyle).get()))
         , additionalPresentationalHintStyle(element.additionalPresentationalHintStyle())
     {
     }
@@ -94,7 +94,7 @@ MatchResultCache::~MatchResultCache() = default;
 
 inline UnadjustedStyle copy(const UnadjustedStyle& other)
 {
-    // Relations hold raw Element pointers valid only for a single style resolution. They should not be cached.
+    // Relations hold raw node pointers valid only for a single style resolution. They should not be cached.
     return {
         .style = ComputedStyle::clonePtr(protect(*other.style)),
         .relations = { },
@@ -193,8 +193,8 @@ const std::optional<CachedMatchResult> MatchResultCache::resultWithCurrentDeclar
         // without a full style invalidation, so there is no attempt to update the entry for it.
         if (entry->additionalPresentationalHintStyle != styledElement->additionalPresentationalHintStyle())
             return false;
-        return isUsableAfterChange(entry->inlineStyle.get(), entry->originalInlineProperties, protect(styledElement->inlineStyle()).get())
-            && isUsableAfterChange(entry->presentationalHintStyle.get(), entry->originalPresentationalHintProperties, protect(styledElement->presentationalHintStyle()).get());
+        return isUsableAfterChange(protect(entry->inlineStyle).get(), entry->originalInlineProperties, protect(styledElement->inlineStyle()).get())
+            && isUsableAfterChange(protect(entry->presentationalHintStyle).get(), entry->originalPresentationalHintProperties, protect(styledElement->presentationalHintStyle()).get());
     }();
 
     if (!isUsable) {
@@ -202,8 +202,8 @@ const std::optional<CachedMatchResult> MatchResultCache::resultWithCurrentDeclar
         return { };
     }
 
-    auto changedProperties = computeAndUpdateChangedProperties(entry->originalInlineProperties, entry->inlineStyle.get(), ValueComparison::Identity);
-    auto changedHintProperties = computeAndUpdateChangedProperties(entry->originalPresentationalHintProperties, entry->presentationalHintStyle.get(), ValueComparison::Equality);
+    auto changedProperties = computeAndUpdateChangedProperties(entry->originalInlineProperties, protect(entry->inlineStyle).get(), ValueComparison::Identity);
+    auto changedHintProperties = computeAndUpdateChangedProperties(entry->originalPresentationalHintProperties, protect(entry->presentationalHintStyle).get(), ValueComparison::Equality);
 
     if (changedProperties.types || changedHintProperties.types)
         changedProperties = PropertyCascade::normalProperties();
@@ -231,7 +231,7 @@ void MatchResultCache::updateForFastPathInherit(const Element& element, const St
     CheckedPtr entry = m_entries.get(element);
     if (!entry)
         return;
-    entry->unadjustedStyle.style->fastPathInheritFrom(parentStyle);
+    protect(*entry->unadjustedStyle.style)->fastPathInheritFrom(parentStyle);
 }
 
 void MatchResultCache::set(const Element& element, const UnadjustedStyle& unadjustedStyle)

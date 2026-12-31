@@ -37,6 +37,7 @@
 #import <algorithm>
 #import <mach/task.h>
 #import <objc/runtime.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #import <pal/spi/cocoa/NSKeyedUnarchiverSPI.h>
 #import <pal/spi/cocoa/NotifySPI.h>
@@ -74,7 +75,7 @@
 #if ENABLE(LOGD_BLOCKING_IN_WEBCONTENT)
 #import "LaunchLogHook.h"
 #import "LogClient.h"
-#import "LogStream.h"
+#import "LogStreamLimits.h"
 #import "StreamClientConnection.h"
 #import <WebCore/PublicSuffixStore.h>
 #import <wtf/BlockPtr.h>
@@ -243,7 +244,7 @@ void AuxiliaryProcess::platformInitialize(const AuxiliaryProcessInitializationPa
 
     [[NSFileManager defaultManager] changeCurrentDirectoryPath:retainPtr([[NSBundle mainBundle] bundlePath]).get()];
 
-    setApplicationBundleIdentifier(parameters.clientBundleIdentifier);
+    setApplicationBundleIdentifier(parameters.clientBundleIdentifier.impl());
 
 #if USE(SOURCE_APPLICATION_AUDIT_DATA)
     if (OSObjectPtr<xpc_connection_t> connection = parameters.connectionIdentifier.xpcConnection) {
@@ -409,7 +410,7 @@ void AuxiliaryProcess::handleAXPreferenceChange(const String& domain, const Stri
         return;
 #endif
 
-    if (domain == String(kAXSAccessibilityPreferenceDomain)) {
+    if (domain == String(PAL::kAXSAccessibilityPreferenceDomain)) {
 #if HAVE(UPDATE_WEB_ACCESSIBILITY_SETTINGS) && ENABLE(CFPREFS_DIRECT_MODE)
         if (WebKit::canLoad_libAccessibility__AXSUpdateWebAccessibilitySettings())
             WebKit::softLink_libAccessibility__AXSUpdateWebAccessibilitySettings();

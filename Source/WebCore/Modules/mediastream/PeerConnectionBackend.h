@@ -147,8 +147,6 @@ public:
         String currentRemoteDescriptionSdp;
         std::optional<RTCSdpType> pendingRemoteDescriptionSdpType;
         String pendingRemoteDescriptionSdp;
-
-        DescriptionStates isolatedCopy() &&;
     };
     struct TransceiverState {
         String mid;
@@ -168,7 +166,7 @@ public:
     virtual void applyRotationForOutgoingVideoSources() { }
 
 #if !RELEASE_LOG_DISABLED
-    const Logger& logger() const final { return m_logger.get(); }
+    const Logger& logger() const LIFETIME_BOUND final { return m_logger.get(); }
     uint64_t logIdentifier() const final { return m_logIdentifier; }
     ASCIILiteral logClassName() const override { return "PeerConnectionBackend"_s; }
     NODELETE WTFLogChannel& logChannel() const final;
@@ -293,20 +291,6 @@ private:
 #endif
 };
 
-inline PeerConnectionBackend::DescriptionStates PeerConnectionBackend::DescriptionStates::isolatedCopy() &&
-{
-    return DescriptionStates {
-        signalingState,
-        currentLocalDescriptionSdpType,
-        WTF::move(currentLocalDescriptionSdp).isolatedCopy(),
-        pendingLocalDescriptionSdpType,
-        WTF::move(pendingLocalDescriptionSdp).isolatedCopy(),
-        currentRemoteDescriptionSdpType,
-        WTF::move(currentRemoteDescriptionSdp).isolatedCopy(),
-        pendingRemoteDescriptionSdpType,
-        WTF::move(pendingRemoteDescriptionSdp).isolatedCopy()
-    };
-}
 } // namespace WebCore
 
 namespace WTF {
@@ -316,14 +300,16 @@ struct LogArgument;
 
 template <>
 struct LogArgument<WebCore::PeerConnectionBackend::TransceiverState> {
-    static String toString(const WebCore::PeerConnectionBackend::TransceiverState&);
+    static RefPtr<StringImpl> toString(const WebCore::PeerConnectionBackend::TransceiverState&);
 };
 
 template <>
 struct LogArgument<WebCore::PeerConnectionBackend::TransceiverStates> {
-    static String toString(const WebCore::PeerConnectionBackend::TransceiverStates&);
+    static RefPtr<StringImpl> toString(const WebCore::PeerConnectionBackend::TransceiverStates&);
 };
 
 }
+
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebCore::PeerConnectionBackend::DescriptionStates> = true;
 
 #endif // ENABLE(WEB_RTC)

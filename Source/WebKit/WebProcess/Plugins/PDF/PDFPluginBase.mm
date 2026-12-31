@@ -1157,8 +1157,8 @@ void PDFPluginBase::destroyScrollbar(ScrollbarOrientation orientation)
     if (!scrollbar)
         return;
 
-    willRemoveScrollbar(*scrollbar, orientation);
-    scrollbar->removeFromParent();
+    willRemoveScrollbar(*protect(scrollbar), orientation);
+    protect(scrollbar)->removeFromParent();
     scrollbar = nullptr;
 }
 
@@ -1230,8 +1230,9 @@ SUPPRESS_NODELETE NSString *PDFPluginBase::rtfPasteboardType()
 #endif
 }
 
-void PDFPluginBase::writeItemsToGeneralPasteboard(Vector<PasteboardItem>&& pasteboardItems) const
+void PDFPluginBase::writeItemsToGeneralPasteboard(Vector<PasteboardItem>&& pasteboardItemsMoveIn) const
 {
+    const auto pasteboardItems = WTF::move(pasteboardItemsMoveIn);
     auto originIdentifier = [frame = m_frame] -> String {
         if (!frame || !frame->coreLocalFrame())
             return { };
@@ -1262,7 +1263,7 @@ void PDFPluginBase::writeItemsToGeneralPasteboard(Vector<PasteboardItem>&& paste
         return content;
     };
 
-    for (auto&& [data, type] : borrow(pasteboardItems)) {
+    for (auto&& [data, type] : pasteboardItems) {
         if (![data length]) {
             ASSERT_NOT_REACHED();
             continue;
@@ -1538,14 +1539,14 @@ static void verboseLog(PDFIncrementalLoader* incrementalLoader, std::optional<ui
         stream << " not";
     stream << " complete";
 
-    LOG(IncrementalPDFVerbose, "%s", makeUTF8CString(stream.release()));
+    LOG(IncrementalPDFVerbose, "%s", stream.release());
 }
 #endif
 
 void PDFPluginBase::incrementalLoaderLog(const String& message)
 {
 #if HAVE(INCREMENTAL_PDF_APIS)
-    ensureOnMainRunLoop([this, protectedThis = Ref { *this }, message = message.isolatedCopy(), byteCount = streamedBytesForDebugLogging()] mutable {
+    ensureOnMainRunLoop([this, protectedThis = Ref { *this }, message, byteCount = streamedBytesForDebugLogging()] mutable {
         // If we failed to acquire the data lock, try again post main thread hop.
         byteCount = byteCount.or_else([&protectedThis] {
             return protectedThis->streamedBytesForDebugLogging();

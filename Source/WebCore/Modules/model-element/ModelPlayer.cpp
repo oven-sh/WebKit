@@ -204,11 +204,32 @@ void ModelPlayer::setHasPortal(bool)
 
 #if ENABLE(SPATIAL_PORTAL)
 
+void ModelPlayer::configurePortalSelectionLayers(GraphicsLayer*, GraphicsLayer*)
+{
+}
+
+void ModelPlayer::setSelectedPortalPromotedChild(std::optional<NodeIdentifier>)
+{
+}
+
+void ModelPlayer::setPortalHostedLayerSelections(Vector<PortalHostedLayerSelection>&&)
+{
+}
+
 void ModelPlayer::setPortalTransform(const UsedPortalTransform&)
 {
 }
 
 void ModelPlayer::setPortalAction(PortalActionKind)
+{
+}
+
+std::optional<FloatPoint> ModelPlayer::portalOrbitRotation() const
+{
+    return std::nullopt;
+}
+
+void ModelPlayer::setPortalOrbitRotation(FloatPoint)
 {
 }
 
@@ -223,12 +244,6 @@ void ModelPlayer::setPortalPromotedChildren(const Vector<PortalPromotedChild>&)
 void ModelPlayer::portalPromotedChildDidPaint()
 {
 }
-
-#if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
-void ModelPlayer::portalPromotedChildEventRegionDidChange()
-{
-}
-#endif
 
 bool ModelPlayer::hostsPortalPromotedChild(NodeIdentifier) const
 {
@@ -328,6 +343,11 @@ std::optional<double> ModelPlayer::getEffectiveDynamicRangeLimitValue() const
 
 #if ENABLE(MODEL_PROCESS)
 void ModelPlayer::sceneGraphAsTextForTesting(std::optional<NodeIdentifier>, Vector<std::pair<NodeIdentifier, String>>&&, const ModelSceneGraphAsTextOptions&, CompletionHandler<void(String&&)>&& completionHandler)
+{
+    completionHandler({ });
+}
+
+void ModelPlayer::layerTreeAsTextForTesting(uint64_t, CompletionHandler<void(String&&)>&& completionHandler)
 {
     completionHandler({ });
 }

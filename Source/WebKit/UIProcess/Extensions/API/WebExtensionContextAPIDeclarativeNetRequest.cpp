@@ -88,19 +88,19 @@ void WebExtensionContext::updateDeclarativeNetRequestRulesInStorage(RefPtr<WebEx
     if (storage) {
         storage->createSavepoint([this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler), storage, storageType, apiName, rulesToAdd, ruleIDsToRemove](Markable<WTF::UUID> savepointIdentifier, const String& errorMessage) mutable {
             if (!savepointIdentifier || !errorMessage.isEmpty()) {
-                RELEASE_LOG_ERROR(Extensions, "Unable to create %s rules savepoint for extension %s. Error: %s", makeUTF8CString(storageType), makeUTF8CString(uniqueIdentifier()), makeUTF8CString(errorMessage));
+                RELEASE_LOG_ERROR(Extensions, "Unable to create %s rules savepoint for extension %s. Error: %s", storageType, uniqueIdentifier(), errorMessage);
                 completionHandler(toWebExtensionError(apiName, nullString(), errorMessage));
                 return;
             }
 
             storage->updateRulesByRemovingIDs(ruleIDsToRemove, rulesToAdd, [this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler), storage, storageType, apiName, savepointIdentifier = WTF::move(savepointIdentifier)](const String& errorMessage) mutable {
                 if (!errorMessage.isEmpty()) {
-                    RELEASE_LOG_ERROR(Extensions, "Unable to update %s rules for extension %s. Error: %s", makeUTF8CString(storageType), makeUTF8CString(uniqueIdentifier()), makeUTF8CString(errorMessage));
+                    RELEASE_LOG_ERROR(Extensions, "Unable to update %s rules for extension %s. Error: %s", storageType, uniqueIdentifier(), errorMessage);
 
                     // Update was unsucessful, rollback the changes to the database.
                     storage->rollbackToSavepoint(savepointIdentifier.value(), [protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler), storageType, apiName, errorMessage](const String& savepointErrorMessage) mutable {
                         if (!savepointErrorMessage.isEmpty())
-                            RELEASE_LOG_ERROR(Extensions, "Unable to rollback to %s rules savepoint for extension %s. Error: %s", makeUTF8CString(storageType), makeUTF8CString(protectedThis->uniqueIdentifier()), makeUTF8CString(savepointErrorMessage));
+                            RELEASE_LOG_ERROR(Extensions, "Unable to rollback to %s rules savepoint for extension %s. Error: %s", storageType, protectedThis->uniqueIdentifier(), savepointErrorMessage);
 
                         completionHandler(toWebExtensionError(apiName, nullString(), errorMessage));
                     });
@@ -114,7 +114,7 @@ void WebExtensionContext::updateDeclarativeNetRequestRulesInStorage(RefPtr<WebEx
                         // Load was unsucessful, rollback the changes to the database.
                         storage->rollbackToSavepoint(savepointIdentifier.value(), [this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler), storageType, apiName, errorMessage](const String& savepointErrorMessage) mutable {
                             if (!savepointErrorMessage.isEmpty())
-                                RELEASE_LOG_ERROR(Extensions, "Unable to rollback to %s rules savepoint for extension %s. Error: %s", makeUTF8CString(storageType), makeUTF8CString(uniqueIdentifier()), makeUTF8CString(savepointErrorMessage));
+                                RELEASE_LOG_ERROR(Extensions, "Unable to rollback to %s rules savepoint for extension %s. Error: %s", storageType, uniqueIdentifier(), savepointErrorMessage);
 
                             // Load the declarativeNetRequest rules again after rolling back the dynamic update.
                             loadDeclarativeNetRequestRules([completionHandler = WTF::move(completionHandler), apiName](bool success) mutable {
@@ -133,7 +133,7 @@ void WebExtensionContext::updateDeclarativeNetRequestRulesInStorage(RefPtr<WebEx
                     // Load was successful, commit the changes to the database.
                     storage->commitSavepoint(savepointIdentifier.value(), [protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler), storageType](const String& savepointErrorMessage) mutable {
                         if (!savepointErrorMessage.isEmpty())
-                            RELEASE_LOG_ERROR(Extensions, "Unable to commit %s rules savepoint for extension %s. Error: %s", makeUTF8CString(storageType), makeUTF8CString(protectedThis->uniqueIdentifier()), makeUTF8CString(savepointErrorMessage));
+                            RELEASE_LOG_ERROR(Extensions, "Unable to commit %s rules savepoint for extension %s. Error: %s", storageType, protectedThis->uniqueIdentifier(), savepointErrorMessage);
 
                         completionHandler({ });
                     });
@@ -162,12 +162,21 @@ void WebExtensionContext::declarativeNetRequestGetDynamicRules(Vector<double>&& 
     });
 }
 
-void WebExtensionContext::declarativeNetRequestUpdateDynamicRules(String&& rulesToAddJSON, Vector<double>&& ruleIDsToDeleteVector, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&& completionHandler)
+void WebExtensionContext::declarativeNetRequestGetDynamicRuleIDs(CompletionHandler<void(Vector<double>&&)>&& completionHandler)
 {
+    auto ruleIDs = copyToVector(m_dynamicRulesIDs);
+    std::ranges::sort(ruleIDs);
+
+    completionHandler(WTF::move(ruleIDs));
+}
+
+void WebExtensionContext::declarativeNetRequestUpdateDynamicRules(String&& rulesToAddJSON, Vector<double>&& ruleIDsToDeleteVectorMoveIn, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&& completionHandler)
+{
+    const auto ruleIDsToDeleteVector = WTF::move(ruleIDsToDeleteVectorMoveIn);
     static constexpr auto apiName = "declarativeNetRequest.updateDynamicRules()"_s;
 
     HashSet<double> ruleIDsToDelete;
-    for (auto ruleID : borrow(ruleIDsToDeleteVector)) {
+    for (auto ruleID : ruleIDsToDeleteVector) {
         if (m_dynamicRulesIDs.contains(ruleID))
             ruleIDsToDelete.add(ruleID);
     }
@@ -213,12 +222,21 @@ void WebExtensionContext::declarativeNetRequestGetSessionRules(Vector<double>&& 
     });
 }
 
-void WebExtensionContext::declarativeNetRequestUpdateSessionRules(String&& rulesToAddJSON, Vector<double>&& ruleIDsToDeleteVector, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&& completionHandler)
+void WebExtensionContext::declarativeNetRequestGetSessionRuleIDs(CompletionHandler<void(Vector<double>&&)>&& completionHandler)
 {
+    auto ruleIDs = copyToVector(m_sessionRulesIDs);
+    std::ranges::sort(ruleIDs);
+
+    completionHandler(WTF::move(ruleIDs));
+}
+
+void WebExtensionContext::declarativeNetRequestUpdateSessionRules(String&& rulesToAddJSON, Vector<double>&& ruleIDsToDeleteVectorMoveIn, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&& completionHandler)
+{
+    const auto ruleIDsToDeleteVector = WTF::move(ruleIDsToDeleteVectorMoveIn);
     static constexpr auto apiName = "declarativeNetRequest.updateSessionRules()"_s;
 
     HashSet<double> ruleIDsToDelete;
-    for (auto ruleID : borrow(ruleIDsToDeleteVector)) {
+    for (auto ruleID : ruleIDsToDeleteVector) {
         if (m_sessionRulesIDs.contains(ruleID))
             ruleIDsToDelete.add(ruleID);
     }

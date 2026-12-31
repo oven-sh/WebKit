@@ -39,9 +39,6 @@
 #include "EventTarget.h"
 #include "FormData.h"
 #include "Frame.h"
-#include "GPUComputePipeline.h"
-#include "GPUDevice.h"
-#include "GPURenderPipeline.h"
 #include "HitTestResult.h"
 #include "InspectorInstrumentationPublic.h"
 #include "InstrumentingAgents.h"
@@ -70,7 +67,14 @@
 #include "WebGLRenderingContextBase.h"
 #endif
 
+#if ENABLE(WEBGPU)
+#include "GPUComputePipeline.h"
+#include "GPUDevice.h"
+#include "GPURenderPipeline.h"
+#endif
+
 namespace Inspector {
+
 class ConsoleMessage;
 class ScriptArguments;
 class ScriptCallStack;
@@ -78,6 +82,7 @@ class ScriptCallStack;
 
 namespace WebCore {
 
+class CSSStyleSheet;
 class CachedResource;
 class CharacterData;
 class LocalDOMWindow;
@@ -126,11 +131,19 @@ using WebSocketChannelIdentifier = AtomicObjectIdentifier<WebSocketChannel>;
 enum class StorageType : uint8_t;
 
 struct ComputedEffectTiming;
+struct RemoteMessageCallFrame;
 struct WebSocketFrame;
+
+enum class StyleSheetMutation : uint8_t {
+    DeclarationOrMedia,
+    RuleAppend,
+    Other,
+};
 
 class InspectorInstrumentation {
 public:
     static void didClearWindowObjectInWorld(LocalFrame&, DOMWrapperWorld&);
+    static void willDestroyJSWindowProxy(LocalFrame&, JSC::JSGlobalObject&);
     static bool isDebuggerPaused(LocalFrame*);
 
     static int identifierForNode(Node&);
@@ -154,6 +167,7 @@ public:
     static void fontDataChanged(Document&);
     static void mediaQueryResultChanged(Document&);
     static void activeStyleSheetsUpdated(Document&);
+    static void didMutateStyleSheet(CSSStyleSheet&, StyleSheetMutation);
     static void didPushShadowRoot(Element& host, ShadowRoot&);
     static void willPopShadowRoot(Element& host, ShadowRoot&);
     static void didChangeAssignedSlot(Node&);
@@ -176,6 +190,8 @@ public:
 
     static int willPostMessage(LocalFrame&);
     static void didPostMessage(LocalFrame&, int postTimerIdentifier, JSC::JSGlobalObject&);
+    static void didPostMessageFromRemoteFrame(LocalFrame&, int postTimerIdentifier, const Vector<Vector<RemoteMessageCallFrame>>& senderStackTrace);
+    static void captureRemotePostMessageStackTrace(LocalFrame&, JSC::JSGlobalObject&, Vector<Vector<RemoteMessageCallFrame>>& senderStackTrace);
     static void didFailPostMessage(LocalFrame&, int postTimerIdentifier);
     static void willDispatchPostMessage(LocalFrame&, int postTimerIdentifier);
     static void didDispatchPostMessage(LocalFrame&, int postTimerIdentifier);
@@ -203,6 +219,7 @@ public:
     static void willLayout(LocalFrame&);
     static void didLayout(LocalFrame&, const RenderElement&, const Vector<FloatQuad>&);
     static void didScroll(Page&);
+    static void didScroll(LocalFrame&);
     static void willComposite(LocalFrame&);
     static void didComposite(LocalFrame&);
     static void willPaint(RenderObject&);
@@ -223,6 +240,7 @@ public:
     static void didReceiveData(LocalFrame*, ResourceLoaderIdentifier, const SharedBuffer*, int encodedDataLength);
     static void didFinishLoading(LocalFrame*, DocumentLoader*, ResourceLoaderIdentifier, const NetworkLoadMetrics&, ResourceLoader*);
     static void didFailLoading(LocalFrame*, DocumentLoader*, ResourceLoaderIdentifier, const ResourceError&, LoadWillContinueInAnotherProcess = LoadWillContinueInAnotherProcess::No);
+    static void didReceiveMainResourceError(LocalFrame&);
 
     static void willSendRequest(ServiceWorkerGlobalScope&, ResourceLoaderIdentifier, ResourceRequest&);
     static void didReceiveResourceResponse(ServiceWorkerGlobalScope&, ResourceLoaderIdentifier, const ResourceResponse&);
@@ -245,7 +263,9 @@ public:
     static void didReceiveScriptResponse(ScriptExecutionContext&, ResourceLoaderIdentifier);
     static void domContentLoadedEventFired(LocalFrame&);
     static void loadEventFired(LocalFrame*);
+    static void frameAttached(LocalFrame&);
     static void frameDetachedFromParent(LocalFrame&);
+    static void didNavigateWithinPage(LocalFrame&);
     static void didCommitLoad(LocalFrame&, DocumentLoader*);
     static void frameOwnerContentFrameChanged(Document&, HTMLFrameOwnerElement&);
     static void frameDocumentUpdated(LocalFrame&);
@@ -288,9 +308,11 @@ public:
     static void stopProfiling(LocalFrame&, const String& title);
     static void stopProfiling(WorkerOrWorkletGlobalScope&, const String& title);
     static void consoleStartRecordingCanvas(CanvasRenderingContext&, JSC::JSGlobalObject&, JSC::JSObject* options);
-    static void consoleStartRecordingCanvas(GPUDevice&, JSC::JSGlobalObject&, JSC::JSObject* options);
     static void consoleStopRecordingCanvas(CanvasRenderingContext&);
+#if ENABLE(WEBGPU)
+    static void consoleStartRecordingCanvas(GPUDevice&, JSC::JSGlobalObject&, JSC::JSObject* options);
     static void consoleStopRecordingCanvas(GPUDevice&);
+#endif
 
     static void performanceMark(ScriptExecutionContext&, const String&, std::optional<MonotonicTime>);
     static void performanceMeasure(ScriptExecutionContext&, PerformanceMeasure&, MonotonicTime startTime, MonotonicTime endTime, JSC::JSGlobalObject&);
@@ -338,6 +360,7 @@ public:
     static bool isWebGLProgramDisabled(WebGLRenderingContextBase&, WebGLProgram&);
     static bool isWebGLProgramHighlighted(WebGLRenderingContextBase&, WebGLProgram&);
 #endif
+#if ENABLE(WEBGPU)
     static void didCreateWebGPUDevice(GPUDevice&);
     static void willDestroyWebGPUDevice(GPUDevice&);
     static void didChangeWebGPUDeviceLabel(GPUDevice&);
@@ -351,6 +374,7 @@ public:
     static void willDestroyWebGPURenderPipeline(GPURenderPipeline&);
     static bool isWebGPURenderPipelineDisabled(GPURenderPipeline&);
     static RefPtr<::WebGPU::RenderPipeline> renderPipelineForWebGPUHighlighting(GPURenderPipeline&, unsigned canvasColorAttachmentMask);
+#endif
 
     static void willApplyKeyframeEffect(const Styleable&, KeyframeEffect&, const ComputedEffectTiming&);
     static void didChangeStyleOriginatedAnimationPhase(StyleOriginatedAnimation&, AnimationEffectPhase previousPhase, AnimationEffectPhase);
@@ -383,6 +407,7 @@ public:
 
 private:
     static void didClearWindowObjectInWorldImpl(InstrumentingAgents&, LocalFrame&, DOMWrapperWorld&);
+    static void willDestroyJSWindowProxyImpl(InstrumentingAgents&, LocalFrame&, JSC::JSGlobalObject&);
     static bool isDebuggerPausedImpl(InstrumentingAgents&);
 
     static int identifierForNodeImpl(InstrumentingAgents&, Node&);
@@ -402,10 +427,11 @@ private:
     static void willInvalidateStyleAttrImpl(InstrumentingAgents&, Element&);
     static void didInvalidateStyleAttrImpl(InstrumentingAgents&, Element&);
     static void documentDetachedImpl(InstrumentingAgents&, Document&);
-    static void frameWindowDiscardedImpl(InstrumentingAgents&, LocalDOMWindow*);
+    static void frameWindowDiscardedImpl(InstrumentingAgents&, LocalFrame&, LocalDOMWindow*);
     static void fontDataChangedImpl(InstrumentingAgents&, Document&);
     static void mediaQueryResultChangedImpl(InstrumentingAgents&, Document&);
     static void activeStyleSheetsUpdatedImpl(InstrumentingAgents&, Document&);
+    static void didMutateStyleSheetImpl(CSSStyleSheet&, StyleSheetMutation);
     static void didPushShadowRootImpl(InstrumentingAgents&, Element& host, ShadowRoot&);
     static void willPopShadowRootImpl(InstrumentingAgents&, Element& host, ShadowRoot&);
     static void didChangeAssignedSlotImpl(InstrumentingAgents&, Node&);
@@ -428,6 +454,8 @@ private:
 
     static int willPostMessageImpl(InstrumentingAgents&);
     static void didPostMessageImpl(InstrumentingAgents&, int postMessageIdentifier, JSC::JSGlobalObject&);
+    static void didPostMessageFromRemoteFrameImpl(InstrumentingAgents&, int postMessageIdentifier, const Vector<Vector<RemoteMessageCallFrame>>& senderStackTrace);
+    static void captureRemotePostMessageStackTraceImpl(InstrumentingAgents&, JSC::JSGlobalObject&, Vector<Vector<RemoteMessageCallFrame>>& senderStackTrace);
     static void didFailPostMessageImpl(InstrumentingAgents&, int postMessageIdentifier);
     static void willDispatchPostMessageImpl(InstrumentingAgents&, int postMessageIdentifier);
     static void didDispatchPostMessageImpl(InstrumentingAgents&, int postMessageIdentifier);
@@ -475,6 +503,7 @@ private:
     static void didReceiveDataImpl(InstrumentingAgents&, ResourceLoaderIdentifier, const SharedBuffer*, int encodedDataLength);
     static void didFinishLoadingImpl(InstrumentingAgents&, ResourceLoaderIdentifier, DocumentLoader*, const NetworkLoadMetrics&, ResourceLoader*);
     static void didFailLoadingImpl(InstrumentingAgents&, ResourceLoaderIdentifier, DocumentLoader*, const ResourceError&, LoadWillContinueInAnotherProcess);
+    static void didReceiveMainResourceErrorImpl(InstrumentingAgents&, LocalFrame&);
     static void willLoadXHRSynchronouslyImpl(InstrumentingAgents&);
     static void didLoadXHRSynchronouslyImpl(InstrumentingAgents&);
     static void scriptImportedImpl(InstrumentingAgents&, ResourceLoaderIdentifier, const String& sourceString);
@@ -482,7 +511,9 @@ private:
     static void didReceiveScriptResponseImpl(InstrumentingAgents&, ResourceLoaderIdentifier);
     static void domContentLoadedEventFiredImpl(InstrumentingAgents&, LocalFrame&);
     static void loadEventFiredImpl(InstrumentingAgents&, LocalFrame*);
+    static void frameAttachedImpl(InstrumentingAgents&, LocalFrame&);
     static void frameDetachedFromParentImpl(InstrumentingAgents&, LocalFrame&);
+    static void didNavigateWithinPageImpl(InstrumentingAgents&, LocalFrame&);
     static void didCommitLoadImpl(InstrumentingAgents&, LocalFrame&, DocumentLoader*);
     static void frameOwnerContentFrameChangedImpl(InstrumentingAgents&, HTMLFrameOwnerElement&);
     static void frameDocumentUpdatedImpl(InstrumentingAgents&, LocalFrame&);
@@ -514,9 +545,11 @@ private:
     static void startProfilingImpl(InstrumentingAgents&, const String& title);
     static void stopProfilingImpl(InstrumentingAgents&, const String& title);
     static void consoleStartRecordingCanvasImpl(InstrumentingAgents&, CanvasRenderingContext&, JSC::JSGlobalObject&, JSC::JSObject* options);
-    static void consoleStartRecordingCanvasImpl(InstrumentingAgents&, GPUDevice&, JSC::JSGlobalObject&, JSC::JSObject* options);
     static void consoleStopRecordingCanvasImpl(InstrumentingAgents&, CanvasRenderingContext&);
+#if ENABLE(WEBGPU)
+    static void consoleStartRecordingCanvasImpl(InstrumentingAgents&, GPUDevice&, JSC::JSGlobalObject&, JSC::JSObject* options);
     static void consoleStopRecordingCanvasImpl(InstrumentingAgents&, GPUDevice&);
+#endif
 
     static void performanceMarkImpl(InstrumentingAgents&, const String& label, std::optional<MonotonicTime>);
     static void performanceMeasureImpl(InstrumentingAgents&, PerformanceMeasure&, MonotonicTime startTime, MonotonicTime endTime, JSC::JSGlobalObject&);
@@ -563,6 +596,7 @@ private:
     static bool isWebGLProgramDisabledImpl(InstrumentingAgents&, WebGLProgram&);
     static bool isWebGLProgramHighlightedImpl(InstrumentingAgents&, WebGLProgram&);
 #endif
+#if ENABLE(WEBGPU)
     static void didCreateWebGPUDeviceImpl(InstrumentingAgents&, GPUDevice&);
     static void willDestroyWebGPUDeviceImpl(InstrumentingAgents&, GPUDevice&);
     static void didChangeWebGPUDeviceLabelImpl(InstrumentingAgents&, GPUDevice&);
@@ -576,6 +610,7 @@ private:
     static void didChangeWebGPURenderPipelineLabelImpl(InstrumentingAgents&, GPURenderPipeline&);
     static bool isWebGPURenderPipelineDisabledImpl(InstrumentingAgents&, GPURenderPipeline&);
     static RefPtr<::WebGPU::RenderPipeline> renderPipelineForWebGPUHighlightingImpl(InstrumentingAgents&, GPURenderPipeline&, unsigned canvasColorAttachmentMask);
+#endif
 
     static void willApplyKeyframeEffectImpl(InstrumentingAgents&, const Styleable&, KeyframeEffect&, const ComputedEffectTiming&);
     static void didChangeStyleOriginatedAnimationPhaseImpl(InstrumentingAgents&, StyleOriginatedAnimation&, AnimationEffectPhase previousPhase, AnimationEffectPhase);
@@ -604,12 +639,19 @@ private:
     static InstrumentingAgents* instrumentingAgents(Document*);
     static InstrumentingAgents* instrumentingAgents(WorkerOrWorkletGlobalScope*);
     static InstrumentingAgents* instrumentingAgentsForWebSocket(Document*);
+    static InstrumentingAgents* instrumentingAgentsForAnimationOf(KeyframeEffect&);
 };
 
 inline void InspectorInstrumentation::didClearWindowObjectInWorld(LocalFrame& frame, DOMWrapperWorld& world)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
     didClearWindowObjectInWorldImpl(protect(instrumentingAgents(frame)), frame, world);
+}
+
+inline void InspectorInstrumentation::willDestroyJSWindowProxy(LocalFrame& frame, JSC::JSGlobalObject& globalObject)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    willDestroyJSWindowProxyImpl(protect(instrumentingAgents(frame)), frame, globalObject);
 }
 
 inline bool InspectorInstrumentation::isDebuggerPaused(LocalFrame* frame)
@@ -733,7 +775,7 @@ inline void InspectorInstrumentation::documentDetached(Document& document)
 
 inline void InspectorInstrumentation::frameWindowDiscarded(LocalFrame& frame, LocalDOMWindow* domWindow)
 {
-    frameWindowDiscardedImpl(protect(instrumentingAgents(frame)), domWindow);
+    frameWindowDiscardedImpl(protect(instrumentingAgents(frame)), frame, domWindow);
 }
 
 inline void InspectorInstrumentation::fontDataChanged(Document& document)
@@ -755,6 +797,12 @@ inline void InspectorInstrumentation::activeStyleSheetsUpdated(Document& documen
     FAST_RETURN_IF_NO_FRONTENDS(void());
     if (RefPtr agents = instrumentingAgents(document))
         activeStyleSheetsUpdatedImpl(*agents, document);
+}
+
+inline void InspectorInstrumentation::didMutateStyleSheet(CSSStyleSheet& styleSheet, StyleSheetMutation mutation)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    didMutateStyleSheetImpl(styleSheet, mutation);
 }
 
 inline void InspectorInstrumentation::didPushShadowRoot(Element& host, ShadowRoot& root)
@@ -913,6 +961,18 @@ inline void InspectorInstrumentation::didPostMessage(LocalFrame& frame, int post
     didPostMessageImpl(protect(instrumentingAgents(frame)), postMessageIdentifier, state);
 }
 
+inline void InspectorInstrumentation::didPostMessageFromRemoteFrame(LocalFrame& frame, int postMessageIdentifier, const Vector<Vector<RemoteMessageCallFrame>>& senderStackTrace)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    didPostMessageFromRemoteFrameImpl(protect(instrumentingAgents(frame)), postMessageIdentifier, senderStackTrace);
+}
+
+inline void InspectorInstrumentation::captureRemotePostMessageStackTrace(LocalFrame& frame, JSC::JSGlobalObject& state, Vector<Vector<RemoteMessageCallFrame>>& senderStackTrace)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    captureRemotePostMessageStackTraceImpl(protect(instrumentingAgents(frame)), state, senderStackTrace);
+}
+
 inline void InspectorInstrumentation::didFailPostMessage(LocalFrame& frame, int postMessageIdentifier)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
@@ -1067,6 +1127,12 @@ inline void InspectorInstrumentation::didScroll(Page& page)
     didScrollImpl(protect(instrumentingAgents(page)));
 }
 
+inline void InspectorInstrumentation::didScroll(LocalFrame& frame)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    didScrollImpl(protect(instrumentingAgents(frame)));
+}
+
 inline void InspectorInstrumentation::willComposite(LocalFrame& frame)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
@@ -1211,6 +1277,12 @@ inline void InspectorInstrumentation::didFailLoading(LocalFrame* frame, Document
         didFailLoadingImpl(*agents, identifier, loader, error, loadWillContinueInAnotherProcess);
 }
 
+inline void InspectorInstrumentation::didReceiveMainResourceError(LocalFrame& frame)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    didReceiveMainResourceErrorImpl(protect(instrumentingAgents(frame)), frame);
+}
+
 inline void InspectorInstrumentation::didFailLoading(ServiceWorkerGlobalScope& globalScope, ResourceLoaderIdentifier identifier, const ResourceError& error)
 {
     didFailLoadingImpl(protect(instrumentingAgents(globalScope)), identifier, nullptr, error, LoadWillContinueInAnotherProcess::No);
@@ -1282,10 +1354,22 @@ inline void InspectorInstrumentation::loadEventFired(LocalFrame* frame)
         loadEventFiredImpl(*agents, frame);
 }
 
+inline void InspectorInstrumentation::frameAttached(LocalFrame& frame)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    frameAttachedImpl(protect(instrumentingAgents(frame)), frame);
+}
+
 inline void InspectorInstrumentation::frameDetachedFromParent(LocalFrame& frame)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
     frameDetachedFromParentImpl(protect(instrumentingAgents(frame)), frame);
+}
+
+inline void InspectorInstrumentation::didNavigateWithinPage(LocalFrame& frame)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    didNavigateWithinPageImpl(protect(instrumentingAgents(frame)), frame);
 }
 
 inline void InspectorInstrumentation::didCommitLoad(LocalFrame& frame, DocumentLoader* loader)
@@ -1552,6 +1636,7 @@ inline bool InspectorInstrumentation::isWebGLProgramHighlighted(WebGLRenderingCo
 }
 #endif
 
+#if ENABLE(WEBGPU)
 inline void InspectorInstrumentation::didCreateWebGPUDevice(GPUDevice& device)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
@@ -1656,11 +1741,12 @@ inline RefPtr<::WebGPU::RenderPipeline> InspectorInstrumentation::renderPipeline
     }
     return nullptr;
 }
+#endif // ENABLE(WEBGPU)
 
 inline void InspectorInstrumentation::willApplyKeyframeEffect(const Styleable& target, KeyframeEffect& effect, const ComputedEffectTiming& computedTiming)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(target.element->document()))
+    if (RefPtr agents = instrumentingAgentsForAnimationOf(effect))
         willApplyKeyframeEffectImpl(*agents, target, effect, computedTiming);
 }
 
@@ -1835,11 +1921,13 @@ inline void InspectorInstrumentation::consoleStartRecordingCanvas(CanvasRenderin
         consoleStartRecordingCanvasImpl(*agents, context, exec, options);
 }
 
+#if ENABLE(WEBGPU)
 inline void InspectorInstrumentation::consoleStartRecordingCanvas(GPUDevice& device, JSC::JSGlobalObject& exec, JSC::JSObject* options)
 {
     if (RefPtr agents = instrumentingAgents(protect(device.scriptExecutionContext())))
         consoleStartRecordingCanvasImpl(*agents, device, exec, options);
 }
+#endif
 
 inline void InspectorInstrumentation::consoleStopRecordingCanvas(CanvasRenderingContext& context)
 {
@@ -1847,11 +1935,13 @@ inline void InspectorInstrumentation::consoleStopRecordingCanvas(CanvasRendering
         consoleStopRecordingCanvasImpl(*agents, context);
 }
 
+#if ENABLE(WEBGPU)
 inline void InspectorInstrumentation::consoleStopRecordingCanvas(GPUDevice& device)
 {
     if (RefPtr agents = instrumentingAgents(protect(device.scriptExecutionContext())))
         consoleStopRecordingCanvasImpl(*agents, device);
 }
+#endif
 
 inline void InspectorInstrumentation::performanceMark(ScriptExecutionContext& context, const String& label, std::optional<MonotonicTime> startTime)
 {

@@ -182,7 +182,16 @@ void WebGPUIntegrationImpl::copyExternalImageToTexture(WebGPU::Queue& queue, con
         backingSource.premultipliedAlpha = true;
     } else
 #endif
-    {
+    if (!source.pixelData.empty()) {
+        if (!source.pixelDataFormat || !source.pixelDataSize.width || !source.pixelDataSize.height || !source.pixelDataBytesPerRow)
+            return;
+        backingSource.pixelData = source.pixelData;
+        backingSource.pixelDataBytesPerRow = source.pixelDataBytesPerRow;
+        backingSource.sourceFormat = source.pixelDataFormat;
+        backingSource.sourceSize = source.pixelDataSize;
+        backingSource.hasAlpha = source.pixelDataHasAlpha;
+        backingSource.colorSpace = source.pixelDataColorSpace;
+    } else {
         RefPtr sourceImageBuffer = source.imageBuffer;
         if (!sourceImageBuffer)
             return;
@@ -215,7 +224,7 @@ void WebGPUIntegrationImpl::copyExternalImageToTexture(WebGPU::Queue& queue, con
         .aspect = destination.aspect,
         .colorSpace = convertToWebGPU(destination.colorSpace),
         .premultipliedAlpha = destination.premultipliedAlpha,
-        .linearHeadroom = destination.linearHeadroom,
+        .linearHDRHeadroom = destination.linearHDRHeadroom,
     }, copySize);
 }
 
@@ -236,7 +245,7 @@ RefPtr<WebGPU::ExternalTexture> WebGPUIntegrationImpl::importExternalTexture(Web
             .width = static_cast<uint32_t>(std::max(0, descriptor.visibleSize.width())),
             .height = static_cast<uint32_t>(std::max(0, descriptor.visibleSize.height())),
         },
-        .linearHeadroom = descriptor.linearHeadroom,
+        .linearHDRHeadroom = descriptor.linearHDRHeadroom,
     });
 }
 

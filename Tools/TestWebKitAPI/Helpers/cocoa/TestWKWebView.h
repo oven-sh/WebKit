@@ -29,6 +29,7 @@
 #import <wtf/Forward.h>
 #import <wtf/IterationStatus.h>
 #import <wtf/RetainPtr.h>
+#import <wtf/Seconds.h>
 #import <wtf/text/WTFString.h>
 #endif
 
@@ -53,6 +54,26 @@
 @protocol BETextInput;
 @protocol BEExtendedTextInputTraits;
 #endif
+
+#if ENABLE(WRITING_TOOLS)
+@class _WKTextPreview;
+@protocol WKIntelligenceTextEffectCoordinating;
+
+@protocol WKIntelligenceTextEffectCoordinatorDelegate <NSObject>
+
+#if PLATFORM(IOS_FAMILY)
+- (void)intelligenceTextEffectCoordinator:(id<WKIntelligenceTextEffectCoordinating>)coordinator textPreviewsForRange:(NSRange)range completion:(void (^)(UITargetedPreview *))completion;
+#else
+- (void)intelligenceTextEffectCoordinator:(id<WKIntelligenceTextEffectCoordinating>)coordinator textPreviewsForRange:(NSRange)range completion:(void (^)(NSArray<_WKTextPreview *> *))completion;
+#endif
+
+- (void)intelligenceTextEffectCoordinator:(id<WKIntelligenceTextEffectCoordinating>)coordinator rectsForProofreadingSuggestionsInRange:(NSRange)range completion:(void (^)(NSArray<NSValue *> *))completion;
+- (void)intelligenceTextEffectCoordinator:(id<WKIntelligenceTextEffectCoordinating>)coordinator updateTextVisibilityForRange:(NSRange)range visible:(BOOL)visible identifier:(NSUUID *)identifier completion:(void (^)(void))completion;
+- (void)intelligenceTextEffectCoordinator:(id<WKIntelligenceTextEffectCoordinating>)coordinator decorateReplacementsForRange:(NSRange)range completion:(void (^)(void))completion;
+- (void)intelligenceTextEffectCoordinator:(id<WKIntelligenceTextEffectCoordinating>)coordinator setSelectionForRange:(NSRange)range completion:(void (^)(void))completion;
+
+@end
+#endif // ENABLE(WRITING_TOOLS)
 
 NS_HEADER_AUDIT_BEGIN(nullability, sendability)
 
@@ -81,6 +102,8 @@ struct AutocorrectionContext {
     String markedText;
     NSRange selectedRangeInMarkedText;
 };
+
+RetainPtr<NSString> webProcessTerminationReasonAfterMemoryPressureEvent(WKProcessPool *, pid_t, Seconds timeout = 10_s);
 
 } // namespace TestWebKitAPI
 
@@ -247,6 +270,7 @@ NS_SWIFT_UI_ACTOR
 @property (nonatomic, readonly) NSArray<NSValue *> *selectionViewRectsInContentCoordinates;
 @property (nonatomic, readonly, nullable) NSString *textForSpeakSelection NS_SWIFT_UNAVAILABLE("Spins the run loop");
 #if HAVE(UI_TEXT_SELECTION_DISPLAY_INTERACTION)
+@property (nonatomic, readonly, nullable) UITextSelectionDisplayInteraction *textSelectionDisplayInteraction;
 @property (nonatomic, readonly, nullable) UIView *selectionHighlightView;
 #endif
 - (nullable _WKActivatedElementInfo *)activatedElementAtPosition:(CGPoint)position NS_SWIFT_UNAVAILABLE("Spins the run loop");

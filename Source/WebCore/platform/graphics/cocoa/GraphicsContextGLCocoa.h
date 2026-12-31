@@ -132,6 +132,7 @@ protected:
     NODELETE IOSurfacePbuffer& displayBuffer();
     NODELETE IOSurfacePbuffer& copyBuffer();
     NODELETE IOSurfacePbuffer& surfaceBuffer(SurfaceBuffer);
+    void releaseDrawingBuffer();
     bool bindNextDrawingBuffer();
     IOSurfacePbuffer createDrawingBuffer();
     IOSurfacePbuffer createPbuffer(std::unique_ptr<IOSurface>&&);
@@ -150,7 +151,6 @@ protected:
     RetainPtr<IOSurfaceRef> copySurfaceBuffer(SurfaceBuffer);
 
     ProcessIdentity m_resourceOwner;
-    ColorSpace m_drawingBufferColorSpace;
 #if ENABLE(VIDEO)
     // The source of the latest copyTextureFromVideoFrame() per texture, so that repeated uploads of
     // an unchanged frame can be skipped.

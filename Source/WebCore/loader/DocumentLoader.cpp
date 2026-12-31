@@ -64,7 +64,7 @@
 #include "FrameTree.h"
 #include "HTMLFormElement.h"
 #include "HTMLFrameOwnerElement.h"
-#include "HTMLObjectElement.h"
+#include "HTMLPlugInElement.h"
 #include "HTTPHeaderNames.h"
 #include "HTTPParsers.h"
 #include "HTTPStatusCodes.h"
@@ -349,9 +349,11 @@ void DocumentLoader::stopLoading()
             frame->loader().stopLoading(UnloadEventPolicy::None);
     }
 
-    for (auto& callback : m_iconLoaders.values())
-        callback(nullptr);
-    m_iconLoaders.clear();
+    {
+        auto iconLoaders = std::exchange(m_iconLoaders, { });
+        for (auto& callback : borrow(iconLoaders).values())
+            callback(nullptr);
+    }
     m_iconsPendingLoadDecision.clear();
     
 #if ENABLE(APPLICATION_MANIFEST)
@@ -705,9 +707,9 @@ void DocumentLoader::willSendRequest(ResourceRequest&& newRequest, const Resourc
         if (frame && Document::isNavigationBlockedByThirdPartyIFrameRedirectBlocking(*requester, *frame, newRequest.url())) {
             if (RefPtr document = frame->document()) {
                 auto message = makeString("Unsafe JavaScript attempt to initiate navigation for frame with URL '"_s
-                    , document->url().string()
+                    , protect(document->url().string())
                     , "' from frame with URL '"_s
-                    , requester->url.string()
+                    , protect(requester->url.string())
                     , "'. The frame attempting navigation of the top-level window is cross-origin or untrusted and the user has never interacted with the frame."_s);
                 document->addConsoleMessage(MessageSource::Security, MessageLevel::Error, message);
             }
@@ -933,7 +935,7 @@ void DocumentLoader::stopLoadingAfterXFrameOptionsOrContentSecurityPolicyDenied(
 
 static URL microsoftTeamsRedirectURL()
 {
-    return URL { "https://www.microsoft.com/en-us/microsoft-365/microsoft-teams/"_str };
+    return URL { "https://www.microsoft.com/en-us/microsoft-365/microsoft-teams/"_s };
 }
 
 bool DocumentLoader::shouldClearContentSecurityPolicyForResponse(const ResourceResponse& response) const
@@ -951,7 +953,7 @@ void DocumentLoader::responseReceived(const CachedResource& resource, const Reso
     // set a flag to suppress committing it. The retry will be
     // scheduled in finishedLoading via the NavigationScheduler.
     if (m_mainResource
-        && m_mainResource->options().cachingPolicy == CachingPolicy::AllowCachingMainResourcePrefetch
+        && m_mainResource->type() == CachedResource::Type::MainResourcePrefetch
         && response.httpStatusCode() > 0
         && frame && !frame->loader().documentPrefetcher().canServeNavigations(response))
         m_prefetchResponseFailed = true;
@@ -1182,7 +1184,7 @@ void DocumentLoader::continueAfterContentPolicy(PolicyAction policy, CompletionH
 
     RefPtr frame = m_frame.get();
     if (!frame) {
-        DOCUMENTLOADER_RELEASE_LOG("continueAfterContentPolicy: policyAction=%" PUBLIC_LOG_STRING " received by DocumentLoader with null frame", toString(policy).characters());
+        DOCUMENTLOADER_RELEASE_LOG("continueAfterContentPolicy: policyAction=%" PUBLIC_LOG_STRING " received by DocumentLoader with null frame", toString(policy));
         return;
     }
 
@@ -1248,8 +1250,7 @@ void DocumentLoader::continueAfterContentPolicy(PolicyAction policy, CompletionH
         int status = m_response.httpStatusCode(); // Status may be zero when loading substitute data, in particular from a WebArchive.
         if (status) {
             if (!isHttpOkStatus(status)) {
-                if (RefPtr owner = dynamicDowncast<HTMLObjectElement>(frame->ownerElement())) {
-                    owner->renderFallbackContent();
+                if (frame->renderFallbackContentInOwnerElement()) {
                     // object elements are no longer rendered after we fallback, so don't
                     // keep trying to process data from their load
                     cancelMainResourceLoad(protect(frameLoader())->cancelledError(m_request));
@@ -1414,7 +1415,7 @@ void DocumentLoader::commitData(const SharedBuffer& data)
                     if (shouldUseActiveServiceWorkerFromParent(document, *parent))
                         document->setActiveServiceWorker(parent->activeServiceWorker());
                 }
-            } else if (m_resultingClientId) {
+            } else if (m_hasReservedServiceWorkerClient) {
                 // In case document has an opaque origin, say due to sandboxing, we should have created a new context, let's create a new identifier instead.
                 if (document->securityOrigin().isOpaque())
                     document->createNewIdentifier();
@@ -1423,12 +1424,13 @@ void DocumentLoader::commitData(const SharedBuffer& data)
             if (m_frame->document()->activeServiceWorker() || document->url().protocolIsInHTTPFamily() || LegacySchemeRegistry::shouldTreatURLSchemeAsAllowingServiceWorkerClients(document->url().protocol()) || (document->page() && document->page()->isServiceWorkerPage()) || (document->parentDocument() && shouldUseActiveServiceWorkerFromParent(document, *protect(document->parentDocument()))))
                 document->setServiceWorkerConnection(ServiceWorkerProvider::singleton().serviceWorkerConnection());
 
-            if (m_resultingClientId) {
-                if (*m_resultingClientId != document->identifier())
-                    unregisterReservedServiceWorkerClient();
-                scriptExecutionContextIdentifierToLoaderMap().remove(*m_resultingClientId);
-                m_resultingClientId = std::nullopt;
-            }
+            if (m_resultingClientId && *m_resultingClientId != document->identifier())
+                unregisterReservedServiceWorkerClient();
+        }
+        if (m_resultingClientId) {
+            scriptExecutionContextIdentifierToLoaderMap().remove(*m_resultingClientId);
+            m_resultingClientId = std::nullopt;
+            m_hasReservedServiceWorkerClient = false;
         }
         // Call receivedFirstData() exactly once per load. We should only reach this point multiple times
         // for multipart loads, and FrameLoader::isMultipartReplacing() will be true after the first time.
@@ -1484,9 +1486,9 @@ void DocumentLoader::commitData(const SharedBuffer& data)
 #if ENABLE(CONTENT_EXTENSIONS)
     if (!m_pendingNamedContentExtensionStyleSheets.isEmpty() || !m_pendingContentExtensionDisplayNoneSelectors.isEmpty()) {
         CheckedRef extensionStyleSheets = protect(m_frame->document())->extensionStyleSheets();
-        for (auto& pendingStyleSheet : m_pendingNamedContentExtensionStyleSheets)
+        for (auto& pendingStyleSheet : borrow(m_pendingNamedContentExtensionStyleSheets))
             extensionStyleSheets->maybeAddContentExtensionSheet(pendingStyleSheet.key, Ref { pendingStyleSheet.value });
-        for (auto& pendingSelectorEntry : m_pendingContentExtensionDisplayNoneSelectors) {
+        for (auto& pendingSelectorEntry : borrow(m_pendingContentExtensionDisplayNoneSelectors)) {
             for (const auto& pendingSelector : borrow(pendingSelectorEntry.value))
                 extensionStyleSheets->addDisplayNoneSelector(pendingSelectorEntry.key, pendingSelector.first, pendingSelector.second);
         }
@@ -1539,6 +1541,7 @@ void DocumentLoader::setupForMultipartReplace()
     if (m_resultingClientId) {
         scriptExecutionContextIdentifierToLoaderMap().remove(*m_resultingClientId);
         m_resultingClientId = std::nullopt;
+        m_hasReservedServiceWorkerClient = false;
     }
 
     stopLoadingSubresources();
@@ -1651,6 +1654,18 @@ void DocumentLoader::detachFromFrame(LoadWillContinueInAnotherProcess loadWillCo
 void DocumentLoader::setNavigationID(NavigationIdentifier navigationID)
 {
     m_navigationID = navigationID;
+}
+
+void DocumentLoader::setLastNavigationWasAppInitiated(bool lastNavigationWasAppInitiated)
+{
+    m_lastNavigationWasAppInitiated = lastNavigationWasAppInitiated;
+
+    RefPtr frame = m_frame;
+    if (!frame || !frame->isMainFrame() || frame->loader().documentLoader() != this)
+        return;
+
+    if (RefPtr page = frame->page())
+        page->setTopDocumentLastNavigationWasAppInitiated(lastNavigationWasAppInitiated);
 }
 
 void DocumentLoader::clearMainResourceLoader()
@@ -1801,8 +1816,9 @@ bool DocumentLoader::maybeCreateArchive()
 
 #if ENABLE(WEB_ARCHIVE) || ENABLE(MHTML)
 
-void DocumentLoader::setArchive(Ref<Archive>&& archive)
+void DocumentLoader::setArchive(Ref<Archive>&& archiveMoveIn)
 {
+    const Ref archive = WTF::move(archiveMoveIn);
     m_archive = archive.copyRef();
     addAllArchiveResources(archive);
 }
@@ -1871,7 +1887,7 @@ RefPtr<ArchiveResource> DocumentLoader::subresource(const URL& url) const
     if (!resource || !resource->isLoaded())
         return archiveResourceForURL(resourceURL);
 
-    if (resource->type() == CachedResource::Type::MainResource)
+    if (resource->type() == CachedResource::Type::MainResource || resource->type() == CachedResource::Type::MainResourcePrefetch)
         return nullptr;
 
     RefPtr data = resource->resourceBuffer();
@@ -1917,7 +1933,7 @@ void DocumentLoader::substituteResourceDeliveryTimerFired()
         return;
 
     auto pendingSubstituteResources = WTF::move(m_pendingSubstituteResources);
-    for (auto& pendingSubstituteResource : pendingSubstituteResources) {
+    for (auto& pendingSubstituteResource : borrow(pendingSubstituteResources)) {
         auto& loader = pendingSubstituteResource.key;
         if (auto& resource = pendingSubstituteResource.value)
             resource->deliver(loader);
@@ -2079,7 +2095,7 @@ void DocumentLoader::stopLoadingSubresources()
     for (auto& loader : copyToVector(m_subresourceLoaders)) {
         if (RefPtr cachedResource = loader->cachedResource()) {
             // Don't cancel loaders for prefetch resources, as they need to survive navigation.
-            if (cachedResource->options().cachingPolicy == CachingPolicy::AllowCachingMainResourcePrefetch) {
+            if (cachedResource->type() == CachedResource::Type::MainResourcePrefetch) {
                 m_subresourceLoaders.remove(loader);
                 continue;
             }
@@ -2145,7 +2161,7 @@ void DocumentLoader::removePlugInStreamLoader(ResourceLoader& loader)
     ASSERT(m_plugInStreamLoaders.contains(&loader));
     m_plugInStreamLoaders.remove(&loader);
     if (m_frame && m_frame->document()) {
-        protect(protect(m_frame->document())->eventLoop())->queueTask(TaskSource::Networking, [protectedThis = Ref { *this }]() {
+        protect(m_frame->document())->queueTask(TaskSource::Networking, [protectedThis = Ref { *this }] {
             protectedThis->checkLoadComplete();
         });
     }
@@ -2325,7 +2341,7 @@ void DocumentLoader::startLoadingMainResource()
 
 void DocumentLoader::unregisterReservedServiceWorkerClient()
 {
-    if (!m_resultingClientId)
+    if (!m_resultingClientId || !m_hasReservedServiceWorkerClient)
         return;
 
     if (RefPtr serviceWorkerConnection = ServiceWorkerProvider::singleton().existingServiceWorkerConnection())
@@ -2353,20 +2369,19 @@ void DocumentLoader::loadMainResource(ResourceRequest&& request)
     };
 
     RefPtr frame = m_frame.get();
-    if (!m_canUseServiceWorkers || !isSandboxingAllowingServiceWorkerFetchHandling(frame->effectiveSandboxFlags()))
-        mainResourceLoadOptions.serviceWorkersMode = ServiceWorkersMode::None;
-    else {
-        // The main navigation load will trigger the registration of the client.
-        if (m_resultingClientId) {
-            scriptExecutionContextIdentifierToLoaderMap().remove(*m_resultingClientId);
-            unregisterReservedServiceWorkerClient();
-        }
-
-        m_resultingClientId = ScriptExecutionContextIdentifier::generate();
-        ASSERT(!scriptExecutionContextIdentifierToLoaderMap().contains(*m_resultingClientId));
-        scriptExecutionContextIdentifierToLoaderMap().add(*m_resultingClientId, *this);
-        mainResourceLoadOptions.resultingClientIdentifier = m_resultingClientId->object();
+    if (m_resultingClientId) {
+        scriptExecutionContextIdentifierToLoaderMap().remove(*m_resultingClientId);
+        unregisterReservedServiceWorkerClient();
     }
+
+    m_resultingClientId = ScriptExecutionContextIdentifier::generate();
+    ASSERT(!scriptExecutionContextIdentifierToLoaderMap().contains(*m_resultingClientId));
+    scriptExecutionContextIdentifierToLoaderMap().add(*m_resultingClientId, *this);
+    mainResourceLoadOptions.resultingClientIdentifier = m_resultingClientId->object();
+
+    m_hasReservedServiceWorkerClient = m_canUseServiceWorkers && isSandboxingAllowingServiceWorkerFetchHandling(frame->effectiveSandboxFlags());
+    if (!m_hasReservedServiceWorkerClient)
+        mainResourceLoadOptions.serviceWorkersMode = ServiceWorkersMode::None;
 
     CachedResourceRequest mainResourceRequest(WTF::move(request), mainResourceLoadOptions);
     if (!frame->isMainFrame() && frame->document())
@@ -2430,7 +2445,11 @@ void DocumentLoader::loadMainResource(ResourceRequest&& request)
     if (!mainResourceLoader()) {
         m_identifierForLoadWithoutResourceLoader = ResourceLoaderIdentifier::generate();
         frameLoader()->notifier().assignIdentifierToInitialRequest(*m_identifierForLoadWithoutResourceLoader, this, mainResourceRequest.resourceRequest());
-        frameLoader()->notifier().dispatchWillSendRequest(this, *m_identifierForLoadWithoutResourceLoader, mainResourceRequest.resourceRequest(), ResourceResponse(), nullptr);
+        // The main resource may come from the memory cache, which is a real load. Otherwise this is a document made from substitute data.
+        std::optional<NetworkRequestDetails> details;
+        if (CachedResourceHandle mainResource = m_mainResource)
+            details = NetworkRequestDetails { mainResource->options().destination, mainResource->initiatorType() };
+        frameLoader()->notifier().dispatchWillSendRequest(this, *m_identifierForLoadWithoutResourceLoader, mainResourceRequest.resourceRequest(), ResourceResponse(), nullptr, nullptr, details);
     }
 
     becomeMainResourceClient();
@@ -2440,7 +2459,7 @@ void DocumentLoader::loadMainResource(ResourceRequest&& request)
     // If there was a fragment identifier on m_request, the cache will have stripped it. m_request should include
     // the fragment identifier, so add that back in.
     // Otherwise, if the main resource was loaded from a prefetch, we need to conserve the redirect URL here
-    if (equalIgnoringFragmentIdentifier(m_request.url(), updatedRequest.url()) || (m_mainResource && m_mainResource->options().cachingPolicy == CachingPolicy::AllowCachingMainResourcePrefetch))
+    if (equalIgnoringFragmentIdentifier(m_request.url(), updatedRequest.url()) || (m_mainResource && m_mainResource->type() == CachedResource::Type::MainResourcePrefetch))
         updatedRequest.setURL(URL { m_request.url() }, m_request.didFilterLinkDecoration());
     setRequest(WTF::move(updatedRequest));
 }
@@ -2474,7 +2493,7 @@ void DocumentLoader::cancelMainResourceLoad(const ResourceError& resourceError, 
     cancelPolicyCheckIfNeeded();
 
     // Don't cancel loaders for prefetch resources, as they need to survive navigation.
-    if (m_mainResource && m_mainResource->options().cachingPolicy == CachingPolicy::AllowCachingMainResourcePrefetch)
+    if (m_mainResource && m_mainResource->type() == CachedResource::Type::MainResourcePrefetch)
         return;
 
     if (RefPtr loader = mainResourceLoader())
@@ -2555,8 +2574,9 @@ void DocumentLoader::startIconLoading()
         return;
 
     auto iconDecisions = WTF::map(m_linkIcons, [&](auto& icon) -> std::pair<WebCore::LinkIcon&, uint64_t> {
-        auto result = m_iconsPendingLoadDecision.add(nextIconCallbackID++, icon);
-        return { icon, result.iterator->key };
+        auto iconCallbackID = nextIconCallbackID++;
+        m_iconsPendingLoadDecision.add(iconCallbackID, icon);
+        return { icon, iconCallbackID };
     });
     protect(m_frame->loader().client())->getLoadDecisionForIcons(WTF::move(iconDecisions));
 }
@@ -2759,7 +2779,7 @@ ResourceError DocumentLoader::handleContentFilterDidBlock(ContentFilterUnblockHa
 {
     unblockHandler.setUnreachableURL(documentURL());
     if (!unblockRequestDeniedScript.isEmpty() && frame()) {
-        unblockHandler.wrapWithDecisionHandler([scriptController = WeakPtr { frame()->script() }, script = WTF::move(unblockRequestDeniedScript).isolatedCopy()](bool unblocked) {
+        unblockHandler.wrapWithDecisionHandler([scriptController = WeakPtr { frame()->script() }, script = WTF::move(unblockRequestDeniedScript)](bool unblocked) {
             if (!unblocked && scriptController) {
                 // FIXME: This probably needs to figure out if the origin is considered tainted.
                 protect(scriptController)->executeScriptIgnoringException(script, JSC::SourceTaintedOrigin::Untainted);
@@ -2799,7 +2819,7 @@ void DocumentLoader::setActiveContentRuleListActionPatterns(const HashMap<String
 {
     MemoryCompactRobinHoodHashMap<String, Vector<UserContentURLPattern>> parsedPatternMap;
 
-    for (auto& pair : patterns) {
+    for (auto& pair : borrow(patterns)) {
         auto patternVector = WTF::compactMap(pair.value, [](auto& patternString) -> std::optional<UserContentURLPattern> {
             UserContentURLPattern parsedPattern(patternString);
             if (parsedPattern.isValid())
@@ -2824,6 +2844,7 @@ bool DocumentLoader::allowsActiveContentRuleListActionsForURL(const String& cont
 void DocumentLoader::copyContentRuleListPoliciesFrom(const DocumentLoader& other)
 {
     m_contentExtensionEnablement = other.m_contentExtensionEnablement;
+    m_contentExtensionsDisabledByReload = other.m_contentExtensionsDisabledByReload;
     m_activeContentRuleListActionPatterns = other.m_activeContentRuleListActionPatterns;
 }
 

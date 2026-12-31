@@ -79,6 +79,7 @@ public:
         bool wasProducing = m_source->isProducingData();
         if (wasProducing)
             m_source->stop();
+        m_source->requestToEnd(*this);
 
         if (RefPtr manager = mediaSessionManager()) {
             if (wasProducing)
@@ -199,7 +200,7 @@ private:
     }
 
     // AudioCaptureSource
-    bool isCapturingAudio() const final { return m_source->isProducingData() && !m_source->muted(); }
+    bool needsActiveAudioSession() const final { return m_source->isProducingData() && !m_source->muted(); }
     bool wantsToCaptureAudio() const final { return m_source->isProducingData() && !m_source->muted(); }
 
     // CheckedPtr interface

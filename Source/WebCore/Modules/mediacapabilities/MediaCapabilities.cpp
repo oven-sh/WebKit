@@ -26,14 +26,13 @@
 #include "config.h"
 #include "MediaCapabilities.h"
 
-#include "ContentType.h"
 #include "DocumentPage.h"
-#include "EventLoop.h"
 #include "JSDOMConvertDictionary.h"
 #include "JSDOMPromiseDeferred.h"
 #include "JSMediaCapabilitiesDecodingInfo.h"
 #include "JSMediaCapabilitiesEncodingInfo.h"
 #include "Logging.h"
+#include "MIMEType.h"
 #include "MediaCapabilitiesDecodingInfo.h"
 #include "MediaCapabilitiesEncodingInfo.h"
 #include "MediaDecodingConfiguration.h"
@@ -42,6 +41,7 @@
 #include "PlatformMediaCapabilitiesLogging.h"
 #include "PlatformMediaEngineConfigurationFactory.h"
 #include "Settings.h"
+#include "TaskSource.h"
 #include "WebRTCProvider.h"
 #include <JavaScriptCore/HeapCellInlines.h>
 #include <wtf/Logger.h>
@@ -59,7 +59,7 @@ NavigatorBase* MediaCapabilities::navigator()
     return m_navigator.get();
 }
 
-static bool isValidMediaMIMEType(const ContentType& contentType)
+static bool isValidMediaMIMEType(const std::optional<MIMEType>& mimeType)
 {
     // A "bucket" MIME types is one whose container type does not uniquely specify a codec.
     // See: https://tools.ietf.org/html/rfc6381
@@ -86,44 +86,44 @@ static bool isValidMediaMIMEType(const ContentType& contentType)
     // A valid media MIME type is a string that is a valid MIME type per [mimesniff]. If the MIME type does
     // not imply a codec, the string MUST also have one and only one parameter that is named codecs with a
     // value describing a single media codec. Otherwise, it MUST contain no parameters.
-    if (contentType.isEmpty())
+    if (!mimeType)
         return false;
 
-    auto codecs = contentType.codecs();
+    auto codecs = mimeType->codecs();
 
     // FIXME: The spec requires that the "codecs" parameter is the only parameter present.
-    if (bucketMIMETypes.contains(contentType.containerType()))
+    if (bucketMIMETypes.contains(mimeType->essence()))
         return codecs.size() == 1;
     return !codecs.size();
 }
 
-static bool isValidVideoMIMEType(const ContentType& contentType)
+static bool isValidVideoMIMEType(const std::optional<MIMEType>& mimeType)
 {
     // 2.1.4 MIME Types
     // https://wicg.github.io/media-capabilities/#valid-video-mime-type
     // A valid video MIME type is a string that is a valid media MIME type and for which the type per [RFC7231]
     // is either video or application.
-    if (!isValidMediaMIMEType(contentType))
+    if (!isValidMediaMIMEType(mimeType))
         return false;
 
-    auto containerType = contentType.containerType();
-    if (!startsWithLettersIgnoringASCIICase(containerType, "video/"_s) && !startsWithLettersIgnoringASCIICase(containerType, "application/"_s))
+    auto& containerType = mimeType->essence();
+    if (!containerType.startsWith("video/"_s) && !containerType.startsWith("application/"_s))
         return false;
 
     return true;
 }
 
-static bool isValidAudioMIMEType(const ContentType& contentType)
+static bool isValidAudioMIMEType(const std::optional<MIMEType>& mimeType)
 {
     // 2.1.4 MIME Types
     // https://wicg.github.io/media-capabilities/#valid-audio-mime-type
     // A valid audio MIME type is a string that is a valid media MIME type and for which the type per [RFC7231]
     // is either audio or application.
-    if (!isValidMediaMIMEType(contentType))
+    if (!isValidMediaMIMEType(mimeType))
         return false;
 
-    auto containerType = contentType.containerType();
-    if (!startsWithLettersIgnoringASCIICase(containerType, "audio/"_s) && !startsWithLettersIgnoringASCIICase(containerType, "application/"_s))
+    auto& containerType = mimeType->essence();
+    if (!containerType.startsWith("audio/"_s) && !containerType.startsWith("application/"_s))
         return false;
 
     return true;
@@ -134,7 +134,7 @@ static bool isValidVideoConfiguration(const VideoConfiguration& configuration)
     // 2.1.5. VideoConfiguration
     // https://wicg.github.io/media-capabilities/#valid-video-configuration
     // 1. If configuration’s contentType is not a valid video MIME type, return false and abort these steps.
-    if (!isValidVideoMIMEType(ContentType(configuration.contentType)))
+    if (!isValidVideoMIMEType(MIMEType::parse(configuration.contentType)))
         return false;
 
     // 2. If none of the following is true, return false and abort these steps:
@@ -152,7 +152,7 @@ static bool isValidAudioConfiguration(const AudioConfiguration& configuration)
     // 2.1.6. AudioConfiguration
     // https://wicg.github.io/media-capabilities/#audioconfiguration
     // 1. If configuration’s contentType is not a valid audio MIME type, return false and abort these steps.
-    if (!isValidAudioMIMEType(ContentType(configuration.contentType)))
+    if (!isValidAudioMIMEType(MIMEType::parse(configuration.contentType)))
         return false;
 
     // 2. Return true.
@@ -228,8 +228,9 @@ static void gatherEncodingInfo(Document& document, PlatformMediaEncodingConfigur
     PlatformMediaEngineConfigurationFactory::createEncodingConfiguration(WTF::move(configuration), WTF::move(encodingCallback));
 }
 
-void MediaCapabilities::decodingInfo(ScriptExecutionContext& context, MediaDecodingConfiguration&& configuration, Ref<DeferredPromise>&& promise)
+void MediaCapabilities::decodingInfo(ScriptExecutionContext& context, MediaDecodingConfiguration&& configuration, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     // 2.4 Media Capabilities Interface
     // https://wicg.github.io/media-capabilities/#media-capabilities-interface
 
@@ -259,7 +260,7 @@ void MediaCapabilities::decodingInfo(ScriptExecutionContext& context, MediaDecod
     // 6. Return p.
 
     PlatformMediaEngineConfigurationFactory::DecodingConfigurationCallback callback = [promise = WTF::move(promise), context = protect(context)](PlatformMediaCapabilitiesDecodingInfo&& info) mutable {
-        protect(context->eventLoop())->queueTask(TaskSource::MediaElement, [promise = WTF::move(promise), info = WTF::move(info)] mutable {
+        context->queueTask(TaskSource::MediaElement, [promise = WTF::move(promise), info = WTF::move(info)] mutable {
             promise->resolve<IDLDictionary<MediaCapabilitiesDecodingInfo>>(fromPlatform(WTF::move(info)));
         });
     };
@@ -270,9 +271,9 @@ void MediaCapabilities::decodingInfo(ScriptExecutionContext& context, MediaDecod
     }
 
     m_decodingTasks.add(++m_nextTaskIdentifier, WTF::move(callback));
-    context.postTaskToResponsibleDocument([configuration = WTF::move(configuration).isolatedCopy(), contextIdentifier = context.identifier(), weakThis = WeakPtr { this }, taskIdentifier = m_nextTaskIdentifier](auto& document) mutable {
+    context.postTaskToResponsibleDocument([configuration = WTF::move(configuration), contextIdentifier = context.identifier(), weakThis = WeakPtr { this }, taskIdentifier = m_nextTaskIdentifier](auto& document) mutable {
         gatherDecodingInfo(document, toPlatform(WTF::move(configuration)), [contextIdentifier, weakThis = WTF::move(weakThis), taskIdentifier](auto&& result) mutable {
-            ScriptExecutionContext::postTaskTo(contextIdentifier, [weakThis = WTF::move(weakThis), taskIdentifier, result = WTF::move(result).isolatedCopy()](auto&) mutable {
+            ScriptExecutionContext::postTaskTo(contextIdentifier, [weakThis = WTF::move(weakThis), taskIdentifier, result = WTF::move(result)](auto&) mutable {
                 if (!weakThis)
                     return;
                 if (auto callback = weakThis->m_decodingTasks.take(taskIdentifier))
@@ -282,8 +283,9 @@ void MediaCapabilities::decodingInfo(ScriptExecutionContext& context, MediaDecod
     });
 }
 
-void MediaCapabilities::encodingInfo(ScriptExecutionContext& context, MediaEncodingConfiguration&& configuration, Ref<DeferredPromise>&& promise)
+void MediaCapabilities::encodingInfo(ScriptExecutionContext& context, MediaEncodingConfiguration&& configuration, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     // 2.4 Media Capabilities Interface
     // https://wicg.github.io/media-capabilities/#media-capabilities-interface
 
@@ -316,7 +318,7 @@ void MediaCapabilities::encodingInfo(ScriptExecutionContext& context, MediaEncod
     // 6. Return p.
 
     PlatformMediaEngineConfigurationFactory::EncodingConfigurationCallback callback = [promise = WTF::move(promise), context = protect(context)](PlatformMediaCapabilitiesEncodingInfo&& info) mutable {
-        protect(context->eventLoop())->queueTask(TaskSource::MediaElement, [promise = WTF::move(promise), info = WTF::move(info)] () mutable {
+        context->queueTask(TaskSource::MediaElement, [promise = WTF::move(promise), info = WTF::move(info)] mutable {
             promise->resolve<IDLDictionary<MediaCapabilitiesEncodingInfo>>(fromPlatform(WTF::move(info)));
         });
     };
@@ -327,9 +329,9 @@ void MediaCapabilities::encodingInfo(ScriptExecutionContext& context, MediaEncod
     }
 
     m_encodingTasks.add(++m_nextTaskIdentifier, WTF::move(callback));
-    context.postTaskToResponsibleDocument([configuration = WTF::move(configuration).isolatedCopy(), contextIdentifier = context.identifier(), weakThis = WeakPtr { this }, taskIdentifier = m_nextTaskIdentifier](auto& document) mutable {
+    context.postTaskToResponsibleDocument([configuration = WTF::move(configuration), contextIdentifier = context.identifier(), weakThis = WeakPtr { this }, taskIdentifier = m_nextTaskIdentifier](auto& document) mutable {
         gatherEncodingInfo(document, toPlatform(WTF::move(configuration)), [contextIdentifier, weakThis = WTF::move(weakThis), taskIdentifier](auto&& result) mutable {
-            ScriptExecutionContext::postTaskTo(contextIdentifier, [weakThis = WTF::move(weakThis), taskIdentifier, result = WTF::move(result).isolatedCopy()](auto&) mutable {
+            ScriptExecutionContext::postTaskTo(contextIdentifier, [weakThis = WTF::move(weakThis), taskIdentifier, result = WTF::move(result)](auto&) mutable {
                 if (!weakThis)
                     return;
                 if (auto callback = weakThis->m_encodingTasks.take(taskIdentifier))

@@ -1154,7 +1154,7 @@ static void printLinkedAccesses(IRPrinter& printer, const LinkTables& tables)
         printer.print(receiver.function);
         printer.out().print(" "_s);
         printer.print(receiver.site);
-        printer.out().println();
+        printer.out().println(receiver.isBuffer ? " buffer"_s : ""_s);
     }
     for (const LinkedReceiverAsMade& read : tables.plainListsRead) {
         printer.out().print("plain-list "_s);
@@ -1257,6 +1257,11 @@ static void printLinkedVariables(IRPrinter& printer, const LinkTables& tables)
         printer.out().print("variable "_s);
         printer.print(VariableID(index));
         printLinkedCell(printer, tables.variables[index]);
+    }
+    for (const LinkedImportOfBuiltin& imported : tables.importsOfBuiltins) {
+        printer.out().print("imported-builtin "_s);
+        printer.print(imported.variable);
+        printer.out().println(" "_s, BuiltinTable::singleton().textOf(imported.member));
     }
     for (auto [variable, function] : tables.functionsTakenOutOfRequiredFiles) {
         printer.out().print("taken-out-of-required-file "_s);
@@ -1926,7 +1931,7 @@ static void printWhyGone(PrintStream& out, const LinkFlow& flow, const String& a
     for (uint32_t node = 0; node < numberOfNodes && !subject; ++node) {
         StringPrintStream described;
         flow.describe(described, FlowNodeID(node));
-        if (described.toString() == asked)
+        if (equal(described.toString().get(), asked.impl()))
             subject = node;
     }
     if (!subject) {

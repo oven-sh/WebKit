@@ -26,12 +26,14 @@
 #include "config.h"
 #include "GPUShaderModule.h"
 
-#include "EventLoop.h"
+#if ENABLE(WEBGPU)
+
 #include "GPUDevice.h"
 #include "JSDOMConvertInterface.h"
 #include "JSDOMPromiseDeferred.h"
 #include "JSGPUCompilationInfo.h"
 #include "ScriptExecutionContext.h"
+#include "TaskSource.h"
 
 namespace WebCore {
 
@@ -70,10 +72,12 @@ void GPUShaderModule::getCompilationInfo(ScriptExecutionContext& scriptExecution
         RefPtr context = weakContext;
         if (!context)
             return;
-        protect(context->eventLoop())->queueTask(TaskSource::WebGPU, [promise = WTF::move(promise), compilationInfo = WTF::move(compilationInfo)] mutable {
+        context->queueTask(TaskSource::WebGPU, [promise = WTF::move(promise), compilationInfo = WTF::move(compilationInfo)] mutable {
             promise.resolve(GPUCompilationInfo::create(WTF::move(compilationInfo)));
         });
     });
 }
 
 }
+
+#endif // ENABLE(WEBGPU)

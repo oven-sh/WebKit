@@ -31,12 +31,14 @@
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderChildIterator.h"
+#include "RenderElementInlines.h"
 #include "RenderFlexibleBox.h"
 #include "RenderObjectInlines.h"
 #include "RenderReplaced.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "StylePrimitiveNumericTypes+EvaluationMinimum.h"
+#include "UsedStyle.h"
 
 namespace WebCore {
 
@@ -260,7 +262,7 @@ OverflowAlignment FlexFormattingUtils::overflowAlignmentForFlexItem(const Render
 
 OverflowAlignment FlexFormattingUtils::overflowAlignmentForFlexItem(const FlexLayoutItem& flexLayoutItem) const
 {
-    return overflowAlignmentForFlexItem(flexLayoutItem.renderer.get());
+    return overflowAlignmentForFlexItem(protect(flexLayoutItem.renderer).get());
 }
 
 bool FlexFormattingUtils::hasAutoMarginsInCrossAxis(const RenderBox& flexItem)
@@ -365,7 +367,7 @@ bool FlexFormattingUtils::flexItemHasAspectRatio(const RenderBox& flexItem)
 
 bool FlexFormattingUtils::flexItemHasAspectRatio(const FlexLayoutItem& flexLayoutItem)
 {
-    return flexItemHasAspectRatio(flexLayoutItem.renderer.get());
+    return flexItemHasAspectRatio(protect(flexLayoutItem.renderer).get());
 }
 
 bool FlexFormattingUtils::canResolveFullyConstrainedLogicalHeight(const RenderFlexibleBox& flexBox)
@@ -681,16 +683,6 @@ bool FlexFormattingUtils::hasDefiniteCrossSizeForFlexItem(const RenderBox& flexI
     return false;
 }
 
-const StyleContentAlignmentData& FlexFormattingUtils::contentAlignmentNormalBehavior()
-{
-    // The justify-content property applies along the main axis, but since
-    // flexing in the main axis is controlled by flex, stretch behaves as
-    // flex-start (ignoring the specified fallback alignment, if any).
-    // https://drafts.csswg.org/css-align/#distribution-flex
-    static const StyleContentAlignmentData normalBehavior = { ContentPosition::Normal, ContentDistribution::Stretch };
-    return normalBehavior;
-}
-
 ContentPosition FlexFormattingUtils::resolveLeftRightAlignment(const StyleContentAlignmentData& justifyContent, const Style::ComputedStyle& style, bool isReversed)
 {
     auto position = justifyContent.position();
@@ -702,9 +694,10 @@ ContentPosition FlexFormattingUtils::resolveLeftRightAlignment(const StyleConten
     return position;
 }
 
-LayoutUnit FlexFormattingUtils::initialJustifyContentOffset(const Style::ComputedStyle& style, LayoutUnit availableFreeSpace, unsigned numberOfFlexItems, bool isReversed)
+LayoutUnit FlexFormattingUtils::initialJustifyContentOffset(const RenderFlexibleBox& flexBox, LayoutUnit availableFreeSpace, unsigned numberOfFlexItems, bool isReversed)
 {
-    auto resolvedJustifyContent = style.justifyContent().resolve(contentAlignmentNormalBehavior());
+    CheckedRef style = flexBox.style();
+    auto resolvedJustifyContent = flexBox.usedStyle().justifyContent();
     auto distribution = resolvedJustifyContent.distribution();
     // The static position of an out-of-flow flex item is computed with no flex items, and space-around and space-evenly center it.
     // FIXME: css-flexbox positions the child as if it were the sole flex item, so these would fall back to safe center when it overflows.
@@ -894,7 +887,7 @@ bool FlexFormattingUtils::participatesInBaselineAlignment(const RenderBox& flexI
 
 bool FlexFormattingUtils::participatesInBaselineAlignment(const FlexLayoutItem& flexLayoutItem) const
 {
-    return participatesInBaselineAlignment(flexLayoutItem.renderer.get());
+    return participatesInBaselineAlignment(protect(flexLayoutItem.renderer).get());
 }
 
 bool FlexFormattingUtils::maximumContentSizeNeedsFlexLines(const FlexLayoutConstraints& constraints, std::span<const CheckedRef<RenderBox>> flexItems)
@@ -915,27 +908,27 @@ bool FlexFormattingUtils::hasAutoMarginsInCrossAxis(const FlexLayoutItem& flexLa
 
 bool FlexFormattingUtils::useContentBasedMinimumSize(const FlexLayoutItem& flexLayoutItem) const
 {
-    return useContentBasedMinimumSize(flexLayoutItem.renderer.get());
+    return useContentBasedMinimumSize(protect(flexLayoutItem.renderer).get());
 }
 
 LayoutUnit FlexFormattingUtils::innerCrossSizeForFlexItem(const FlexLayoutItem& flexLayoutItem) const
 {
-    return innerCrossSizeForFlexItem(flexLayoutItem.renderer.get(), flexLayoutItem.crossAxisMarginExtent());
+    return innerCrossSizeForFlexItem(protect(flexLayoutItem.renderer).get(), flexLayoutItem.crossAxisMarginExtent());
 }
 
 Style::FlexBasis FlexFormattingUtils::flexBasisForFlexItem(const FlexLayoutItem& flexLayoutItem) const
 {
-    return flexBasisForFlexItem(flexLayoutItem.renderer.get());
+    return flexBasisForFlexItem(protect(flexLayoutItem.renderer).get());
 }
 
 ItemPosition FlexFormattingUtils::alignmentForFlexItem(const FlexLayoutItem& flexLayoutItem) const
 {
-    return alignmentForFlexItem(flexLayoutItem.renderer.get());
+    return alignmentForFlexItem(protect(flexLayoutItem.renderer).get());
 }
 
 bool FlexFormattingUtils::hasDefiniteCrossSizeForFlexItem(const FlexLayoutItem& flexLayoutItem) const
 {
-    return hasDefiniteCrossSizeForFlexItem(flexLayoutItem.renderer.get());
+    return hasDefiniteCrossSizeForFlexItem(protect(flexLayoutItem.renderer).get());
 }
 
 } // namespace WebCore

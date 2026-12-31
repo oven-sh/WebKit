@@ -61,7 +61,7 @@ public:
     static Ref<FetchRequest> create(ScriptExecutionContext&, std::optional<FetchBody>&&, Ref<FetchHeaders>&&, ResourceRequest&&, FetchOptions&&, String&& referrer);
 
     const String& method() const LIFETIME_BOUND { return m_request.httpMethod(); }
-    NODELETE const String& urlString() const;
+    NODELETE StringImpl* urlString() const LIFETIME_BOUND;
     FetchHeaders& headers() LIFETIME_BOUND { return m_headers.get(); }
     const FetchHeaders& headers() const LIFETIME_BOUND { return m_headers.get(); }
 
@@ -82,7 +82,11 @@ public:
 
     const FetchOptions& fetchOptions() const LIFETIME_BOUND { return m_options; }
     const ResourceRequest& internalRequest() const LIFETIME_BOUND { return m_request; }
-    const String& internalRequestReferrer() const LIFETIME_BOUND { return m_referrer; }
+    const String& internalRequestReferrer() const LIFETIME_BOUND
+    {
+        ASSERT(!m_referrer.isEmpty());
+        return m_referrer;
+    }
     const URL& url() const LIFETIME_BOUND { return m_request.url(); }
 
     ResourceRequest resourceRequest() const;

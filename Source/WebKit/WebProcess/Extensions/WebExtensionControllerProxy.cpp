@@ -33,13 +33,15 @@
 #include "JSWebExtensionWrapper.h"
 #include "MessageSenderInlines.h"
 #include "WebExtensionAPINamespace.h"
+#include "WebExtensionAPIPort.h"
 #include "WebExtensionAPITest.h"
 #include "WebExtensionAPIWebPageNamespace.h"
 #include "WebExtensionContextProxy.h"
 #include "WebExtensionControllerMessages.h"
 #include "WebExtensionControllerProxyMessages.h"
-#include "WebExtensionFrameIdentifier.h"
+#include "WebExtensionFrameIdentifierWebProcess.h"
 #include "WebExtensionUtilities.h"
+#include "WebExtensionUtilitiesWebProcess.h"
 #include "WebFrame.h"
 #include "WebPage.h"
 #include "WebProcess.h"
@@ -178,6 +180,8 @@ void WebExtensionControllerProxy::globalObjectIsAvailableForFrame(WebPage& page,
         return;
 
     auto context = frame.jsContextForWorld(world);
+    if (!context)
+        return;
     auto globalObject = JSContextGetGlobalObject(context);
 
     RefPtr browserString = toJSString("browser"_s);
@@ -257,6 +261,8 @@ void WebExtensionControllerProxy::serviceWorkerGlobalObjectIsAvailableForFrame(W
 void WebExtensionControllerProxy::addBindingsToWebPageFrameIfNecessary(WebFrame& frame, DOMWrapperWorld& world)
 {
     auto context = frame.jsContextForWorld(world);
+    if (!context)
+        return;
     auto globalObject = JSContextGetGlobalObject(context);
 
     RefPtr browserString = toJSString("browser"_s);
@@ -286,7 +292,7 @@ void WebExtensionControllerProxy::addBindingsToWebPageFrameIfNecessary(WebFrame&
     if (domGlobalObject && !domGlobalObject->hasScriptErrorCallbacks()) {
         for (Ref extensionContext : m_extensionContexts) {
             domGlobalObject->addScriptErrorCallback([extensionContext = extensionContext.copyRef()](const String& message, const String& sourceURL, unsigned lineNumber, unsigned columnNumber) {
-                if (!extensionContext->isURLForThisExtension(URL(URL(), sourceURL)))
+                if (!extensionContext->isURLForThisExtension(URL(URL(), sourceURL.impl())))
                     return;
 
                 extensionContext->didEncounterScriptError(message, sourceURL, lineNumber, columnNumber, WebExtensionContentWorldType::Main);
@@ -370,6 +376,21 @@ void WebExtensionControllerProxy::didFailLoadForFrame(WebPage& page, WebFrame& f
         return;
 
     WebProcess::singleton().send(Messages::WebExtensionController::DidFailLoadForFrame(page.webPageProxyIdentifier(), toFrameParameters(frame, url), WallTime::now()), identifier());
+}
+
+void WebExtensionControllerProxy::willCacheFrame(WebPage& page, WebFrame& frame)
+{
+#if PLATFORM(COCOA)
+    // A root frame caches its whole frame tree. Under Site Isolation a cross-site iframe is a root frame in its own process.
+    // Close its ports so messages are not queued for a document that can't receive them.
+    if (!frame.isRootFrame())
+        return;
+
+    WebExtensionAPIPort::disconnectPortsForPage(page.webPageProxyIdentifier());
+#else
+    UNUSED_PARAM(page);
+    UNUSED_PARAM(frame);
+#endif
 }
 
 } // namespace WebKit

@@ -32,28 +32,6 @@ import wtf
 // RefPtr.get() and friends frequently; this is functionally similar to force
 // unwrapping so that's been retained.
 
-// rdar://164119356 may allow us to automate some of these conformances
-// using SWIFT_CONFORMS_TO_PROTOCOL
-extension WebKit.RefFrameState: CxxRef {
-    typealias Pointee = WebKit.FrameState
-}
-
-extension WebKit.RefWebBackForwardListItem: CxxRef {
-    typealias Pointee = WebKit.WebBackForwardListItem
-}
-
-extension WebKit.VectorRefFrameState: CxxRefVector {
-    typealias Element = WebKit.RefFrameState
-}
-
-extension WebKit.BackForwardListItemVector: CxxRefVector {
-    typealias Element = WebKit.RefWebBackForwardListItem
-}
-
-extension WebKit.VectorBackForwardListItemState: CxxVector {
-    typealias Element = WebKit.BackForwardListItemState
-}
-
 extension WebKit.WebBackForwardListItem {
     #if hasAttribute(diagnose)
     @diagnose(DeprecatedDeclaration, as: ignored, reason: "Uses __urlUnsafe() until Swift 6.5 is required")
@@ -269,7 +247,10 @@ final class WebBackForwardList {
             .log(
                 "(Back/Forward) WebBackForwardList \(String(describing: ObjectIdentifier(self)), privacy: .public) added an item. Current size \(self.entries.count), current index \(unwrappedCurrentIndex), threw away \(removedItems.count) items"
             )
-        page.didChangeBackForwardList(newItem, consuming: WebKit.BackForwardListItemVector(array: removedItems))
+        page.didChangeBackForwardList(
+            newItem,
+            consuming: WebKit.BackForwardListItemVector(removedItems.lazy.map { WebKit.RefWebBackForwardListItem($0) })
+        )
     }
 
     @used
@@ -292,7 +273,7 @@ final class WebBackForwardList {
         guard var targetIndex else {
             WebKit.LogChannel.BackForward().debugLog
                 .log(
-                    "(Back/Forward) WebBackForwardList \(String(describing: ObjectIdentifier(self)), privacy: .public) could not go to item \(item.identifier().toString().description, privacy: .public) \(item.url.description) because it was not found"
+                    "(Back/Forward) WebBackForwardList \(String(describing: ObjectIdentifier(self)), privacy: .public) could not go to item \(String(item.identifier().toString()) ?? "", privacy: .public) \(String(item.url) ?? "") because it was not found"
                 )
             return
         }
@@ -328,9 +309,12 @@ final class WebBackForwardList {
 
         WebKit.LogChannel.BackForward().debugLog
             .log(
-                "(Back/Forward) WebBackForwardList \(String(describing: ObjectIdentifier(self)), privacy: .public) going to item \(item.identifier().toString().description, privacy: .public), is now at index \(targetIndex)"
+                "(Back/Forward) WebBackForwardList \(String(describing: ObjectIdentifier(self)), privacy: .public) going to item \(String(item.identifier().toString()) ?? "", privacy: .public), is now at index \(targetIndex)"
             )
-        page.didChangeBackForwardList(Optional.none, consuming: WebKit.BackForwardListItemVector(array: removedItems))
+        page.didChangeBackForwardList(
+            Optional.none,
+            consuming: WebKit.BackForwardListItemVector(removedItems.lazy.map { WebKit.RefWebBackForwardListItem($0) })
+        )
     }
 
     @used
@@ -686,7 +670,10 @@ final class WebBackForwardList {
 
         let entriesCopy = entries
         entries.removeAll()
-        page.didChangeBackForwardList(Optional.none, consuming: WebKit.BackForwardListItemVector(array: entriesCopy))
+        page.didChangeBackForwardList(
+            Optional.none,
+            consuming: WebKit.BackForwardListItemVector(entriesCopy.lazy.map { WebKit.RefWebBackForwardListItem($0) })
+        )
     }
 
     @used
@@ -731,7 +718,10 @@ final class WebBackForwardList {
         currentIndex = 0
         entries.removeAll()
         entries.append(unwrappedCurrentItem)
-        page.didChangeBackForwardList(nil, consuming: WebKit.BackForwardListItemVector(array: removedItems))
+        page.didChangeBackForwardList(
+            nil,
+            consuming: WebKit.BackForwardListItemVector(removedItems.lazy.map { WebKit.RefWebBackForwardListItem($0) })
+        )
     }
 
     @used
@@ -744,7 +734,7 @@ final class WebBackForwardList {
         }
 
         for (i, entry) in entries.enumerated() {
-            #if compiler(>=6.5) && !SWIFT_WEBKIT_TOOLCHAIN
+            #if compiler(>=6.5)
             let hasFilter = Bool(fromCxx: filter.pointee)
             #else
             let hasFilter = filter.pointee.__convertToBool()
@@ -1019,7 +1009,7 @@ final class WebBackForwardList {
 
         for (i, entry) in entries.enumerated() {
             let prefix = (currentIndex == i) ? " * " : " - "
-            result += prefix + String(entry.loggingString().description)
+            result += prefix + (String(entry.loggingString()) ?? "")
         }
 
         return result
@@ -1043,27 +1033,51 @@ final class WebBackForwardList {
         setFrameStateBackForwardItemIdentifier(frameState, itemID)
     }
 
-    private func completeFrameStateForNavigation(navigatedFrameState: WebKit.FrameState) -> WebKit.FrameState {
+    private func completeFrameStateForNavigation(
+        navigatedFrameState: WebKit.FrameState,
+        process: WebKit.WebProcessProxy,
+        page: WebKit.WebPageProxy
+    ) -> WebKit.FrameState? {
         guard let currentItem = currentEntry() else {
             return navigatedFrameState
         }
         guard let navigatedFrameID = Optional(fromCxx: navigatedFrameState.frameID) else {
             return navigatedFrameState
         }
-        let mainFrameItem = currentItem.mainFrameItem()
-        if let mainFrameID = Optional(fromCxx: mainFrameItem.frameID()) {
-            if contentsMatch(mainFrameID, navigatedFrameID) {
-                return navigatedFrameState
-            }
-        }
-
-        if mainFrameItem.childItemForFrameID(navigatedFrameID) == nil {
+        #if compiler(>=6.4)
+        let hasItemID = Bool(fromCxx: navigatedFrameState.itemID)
+        #else
+        let hasItemID = navigatedFrameState.itemID.__convertToBool()
+        #endif
+        guard hasItemID else {
             return navigatedFrameState
         }
+        let mainFrameItem = currentItem.mainFrameItem()
+        guard let existingFrameItem = mainFrameItem.childItemForFrameID(navigatedFrameID),
+            let existingFrameState = getFrameState(existingFrameItem)
+        else {
+            return navigatedFrameState
+        }
+
+        let isSameDocumentNavigation =
+            navigatedFrameState.documentSequenceNumber != 0
+            && existingFrameState.documentSequenceNumber == navigatedFrameState.documentSequenceNumber
+        if !isSameDocumentNavigation, let mainFrameID = Optional(fromCxx: mainFrameItem.frameID()),
+            contentsMatch(mainFrameID, navigatedFrameID)
+        {
+            return navigatedFrameState
+        }
+
         let frameStateRef = currentItem.copyMainFrameStateWithChildren()
         let frameState = frameStateRef.ptr()
         setBackForwardItemIdentifier(frameState: frameState, itemID: navigatedFrameState.itemID.pointee)
-        frameState.replaceChildFrameState(consuming: WebKit.RefFrameState(navigatedFrameState))
+        if isSameDocumentNavigation {
+            guard mergeFrameStateForSameDocumentNavigation(frameState, navigatedFrameState, process, page) else {
+                return nil
+            }
+        } else {
+            frameState.replaceChildFrameState(consuming: WebKit.RefFrameState(navigatedFrameState))
+        }
         return frameState
     }
 
@@ -1076,8 +1090,8 @@ final class WebBackForwardList {
 
         // 'nil' works around rdar://162310543
         // Safety: it's OK to pass a null pointer to these two functions; in fact it's the default
-        let itemURL = unsafe WTF.URL(frameState.ptr().urlString, nil)
-        let itemOriginalURL = unsafe WTF.URL(frameState.ptr().originalURLString, nil)
+        let itemURL = unsafe WTF.URL(frameState.ptr().urlString.impl(), nil)
+        let itemOriginalURL = unsafe WTF.URL(frameState.ptr().originalURLString.impl(), nil)
 
         #if WTF_PLATFORM_COCOA
         #if WTF_PLATFORM_MAC
@@ -1152,6 +1166,8 @@ final class WebBackForwardList {
 
         try messageCheckItemURLs(frameState: navigatedFrameState, process: process)
 
+        WebKit.WebBackForwardListFrameItem.setHostingSite(navigatedFrameState.ptr(), process.ptr(), browsingContextGroup)
+
         let navigatedFrameID = navigatedFrameState.ptr().frameID
         let targetFrame = WebKit.WebFrameProxy.webFrame(navigatedFrameID)
 
@@ -1187,9 +1203,19 @@ final class WebBackForwardList {
             return
         }
 
+        guard
+            let completedFrameState = completeFrameStateForNavigation(
+                navigatedFrameState: navigatedFrameState.ptr(),
+                process: process.ptr(),
+                page: webPageProxy
+            )
+        else {
+            return
+        }
+
         let item = WebKit.WebBackForwardListItem
             .create(
-                consuming: WebKit.RefFrameState(completeFrameStateForNavigation(navigatedFrameState: navigatedFrameState.ptr())),
+                consuming: WebKit.RefFrameState(completedFrameState),
                 webPageProxy.identifier(),
                 navigatedFrameID,
                 browsingContextGroup
@@ -1238,6 +1264,10 @@ final class WebBackForwardList {
 
         guard let item = currentEntry() else {
             return
+        }
+
+        if let page = page.get() {
+            WebKit.WebBackForwardListFrameItem.setHostingSite(frameState.ptr(), process.ptr(), page.browsingContextGroup())
         }
 
         if let frameItem = WebKit.WebBackForwardListFrameItem.itemForID(item.identifier(), frameItemID) {
@@ -1296,6 +1326,7 @@ final class WebBackForwardList {
             contentsMatch(webPageProxy.identifier(), item.pageID()) && contentsMatch(itemID, item.identifier())
         }
         let oldFrameID = frameItem.frameID()
+        WebKit.WebBackForwardListFrameItem.setHostingSite(frameState.ptr(), process.ptr(), webPageProxy.browsingContextGroup())
         frameItem.updateFrameStatePayload(consuming: frameState)
         let newFrameID = frameItem.frameID()
         if let oldFrameID = Optional(fromCxx: oldFrameID) {
@@ -1403,7 +1434,7 @@ final class WebBackForwardList {
         frameID: WebCore.FrameIdentifier
     ) -> WebKit.VectorRefFrameState {
         guard let webPageProxy = page.get(), frameOnPage(frameID) != nil else {
-            return WebKit.VectorRefFrameState(array: [])
+            return WebKit.VectorRefFrameState()
         }
 
         let process = WebKit.WebProcessProxy.fromConnection(connection)
@@ -1413,7 +1444,7 @@ final class WebBackForwardList {
                 frameStates.append(frameItem.copyFrameStateWithChildrenForProcess(webPageProxy, process.ptr()).ptr())
             }
         }
-        return WebKit.VectorRefFrameState(array: frameStates)
+        return WebKit.VectorRefFrameState(frameStates.lazy.map { WebKit.RefFrameState($0) })
     }
 
     @MainActor

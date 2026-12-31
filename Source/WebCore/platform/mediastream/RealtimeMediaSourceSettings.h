@@ -184,8 +184,6 @@ public:
 
     static String convertFlagsToString(const OptionSet<RealtimeMediaSourceSettings::Flag>);
 
-    RealtimeMediaSourceSettings isolatedCopy() const;
-
 private:
     uint32_t m_width { 0 };
     uint32_t m_height { 0 };
@@ -216,6 +214,8 @@ String convertEnumerationToString(VideoFacingMode);
 
 } // namespace WebCore
 
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebCore::RealtimeMediaSourceSettings> = true;
+
 namespace WTF {
 
 template<typename Type>
@@ -223,17 +223,17 @@ struct LogArgument;
 
 template <>
 struct LogArgument<WebCore::VideoFacingMode> {
-    static String toString(const WebCore::VideoFacingMode mode)
+    static RefPtr<StringImpl> toString(const WebCore::VideoFacingMode mode)
     {
-        return convertEnumerationToString(mode);
+        return convertEnumerationToString(mode).releaseImpl();
     }
 };
 
 template <>
 struct LogArgument<OptionSet<WebCore::RealtimeMediaSourceSettings::Flag>> {
-    static String toString(const OptionSet<WebCore::RealtimeMediaSourceSettings::Flag> flags)
+    static RefPtr<StringImpl> toString(const OptionSet<WebCore::RealtimeMediaSourceSettings::Flag> flags)
     {
-        return WebCore::RealtimeMediaSourceSettings::convertFlagsToString(flags);
+        return WebCore::RealtimeMediaSourceSettings::convertFlagsToString(flags).releaseImpl();
     }
 };
 

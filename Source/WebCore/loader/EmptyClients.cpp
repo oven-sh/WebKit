@@ -769,7 +769,7 @@ bool EmptyFrameLoaderClient::shouldUseCredentialStorage(DocumentLoader*, Resourc
     return false;
 }
 
-void EmptyFrameLoaderClient::dispatchWillSendRequest(DocumentLoader*, ResourceLoaderIdentifier, ResourceRequest&, const ResourceResponse&)
+void EmptyFrameLoaderClient::dispatchWillSendRequest(DocumentLoader*, ResourceLoaderIdentifier, ResourceRequest&, const ResourceResponse&, const std::optional<NetworkRequestDetails>&)
 {
 }
 
@@ -824,7 +824,7 @@ bool EmptyFrameLoaderClient::dispatchDidLoadResourceFromMemoryCache(DocumentLoad
     return false;
 }
 
-void EmptyFrameLoaderClient::dispatchDidDispatchOnloadEvents()
+void EmptyFrameLoaderClient::dispatchDidDispatchOnloadEvents(DocumentWasOpenedByScript)
 {
 }
 
@@ -852,7 +852,7 @@ void EmptyFrameLoaderClient::dispatchDidReplaceStateWithinPage()
 {
 }
 
-void EmptyFrameLoaderClient::dispatchDidPopStateWithinPage()
+void EmptyFrameLoaderClient::dispatchDidPopStateWithinPage(IsNavigationToCurrentFragment)
 {
 }
 
@@ -1072,10 +1072,6 @@ void EmptyFrameLoaderClient::shouldGoToHistoryItemAsync(HistoryItem&, Completion
 }
 
 void EmptyFrameLoaderClient::dispatchGoToBackForwardItemAtIndex(int)
-{
-}
-
-void EmptyFrameLoaderClient::dispatchEnqueueHistoryTraversalDelta(int)
 {
 }
 

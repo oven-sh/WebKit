@@ -151,7 +151,7 @@ public:
 #endif
 
 #if !RELEASE_LOG_DISABLED
-    const Logger& logger() const final { return m_logger.get(); }
+    const Logger& logger() const LIFETIME_BOUND final { return m_logger.get(); }
     ASCIILiteral logClassName() const override { return "MediaPlayerPrivateAVFoundation"_s; }
     uint64_t logIdentifier() const final { return m_logIdentifier; }
     WTFLogChannel& logChannel() const final;
@@ -314,7 +314,7 @@ protected:
     
     NODELETE void invalidateCachedDuration();
 
-    const String& assetURL() const LIFETIME_BOUND { return m_assetURL.string(); }
+    StringImpl* assetURL() const LIFETIME_BOUND { return m_assetURL.string(); }
 
     RefPtr<MediaPlayer> player() const { return m_player.get(); }
 
@@ -383,6 +383,7 @@ protected:
     bool m_needsRenderingModeChanged { false };
     ViewportVisibility m_viewportVisibility { ViewportVisibility::NotVisible };
     bool m_disableTeardownOnVisibilityChange { false };
+    bool m_isInFullscreenOrPictureInPicture { false };
 
 private:
     void seekInternal(const SeekTarget&);

@@ -58,6 +58,7 @@
 #include "SubframeLoader.h"
 #include "UnloadCountIncrementer.h"
 #include <pal/Logging.h>
+#include <wtf/Borrow.h>
 #include <wtf/MemoryPressureHandler.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/Scope.h>
@@ -70,7 +71,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(BackForwardCache);
 
-#define PCLOG(...) LOG(BackForwardCache, "%*s%s", indentLevel*4, "", makeUTF8CString(makeString(__VA_ARGS__)))
+#define PCLOG(...) LOG(BackForwardCache, "%*s%s", indentLevel*4, "", makeString(__VA_ARGS__))
 
 static inline void logBackForwardCacheFailureDiagnosticMessage(DiagnosticLoggingClient& client, const String& reason)
 {
@@ -378,10 +379,10 @@ BackForwardCache::BackForwardCache()
 void BackForwardCache::dump() const
 {
     WTFLogAlways("Back/Forward Cache:");
-    for (auto& item : m_cachedPageMap) {
+    for (auto& item : borrow(m_cachedPageMap)) {
         if (auto* cachedPage = std::get_if<UniqueRef<CachedPage>>(&item.value)) {
             RefPtr document = (*cachedPage)->document();
-            SAFE_WTFLOGALWAYS("  Page %p, document %p %s", protect((*cachedPage)->page()).ptr(), document.get(), document ? makeUTF8CString(document->url().string()) : ""_s);
+            SAFE_WTFLOGALWAYS("  Page %p, document %p %s", protect((*cachedPage)->page()).ptr(), document.get(), document ? protect(document->url().string()) : ""_si);
         }
     }
 }
@@ -428,7 +429,7 @@ unsigned BackForwardCache::frameCount() const
 
 void BackForwardCache::markPagesForDeviceOrPageScaleChanged(Page& page)
 {
-    for (auto& item : m_cachedPageMap) {
+    for (auto& item : borrow(m_cachedPageMap)) {
         auto* cachedPage = std::get_if<UniqueRef<CachedPage>>(&item.value);
         if (!cachedPage) {
             ASSERT(!m_items.contains(item.key));
@@ -441,7 +442,7 @@ void BackForwardCache::markPagesForDeviceOrPageScaleChanged(Page& page)
 
 void BackForwardCache::markPagesForContentsSizeChanged(Page& page)
 {
-    for (auto& item : m_cachedPageMap) {
+    for (auto& item : borrow(m_cachedPageMap)) {
         auto* cachedPage = std::get_if<UniqueRef<CachedPage>>(&item.value);
         if (!cachedPage) {
             ASSERT(!m_items.contains(item.key));
@@ -573,7 +574,7 @@ bool BackForwardCache::addIfCacheable(BackForwardFrameItemIdentifier identifier,
         m_items.add(identifier);
     }
     prune(PruningReason::ReachedMaxSize);
-    RELEASE_LOG(BackForwardCache, "BackForwardCache::addIfCacheable frameItemID: %s, size: %u / %u", makeUTF8CString(identifier.toString()), pageCount(), maxSize());
+    RELEASE_LOG(BackForwardCache, "BackForwardCache::addIfCacheable frameItemID: %s, size: %u / %u", identifier.toString(), pageCount(), maxSize());
     // prune() can evict the entry we just inserted (e.g. if maxSize() == 0 or
     // the new entry is the oldest under the configured policy), so reflect the
     // actual post-prune state.
@@ -629,7 +630,7 @@ std::unique_ptr<CachedPage> BackForwardCache::take(BackForwardFrameItemIdentifie
     m_items.remove(identifier);
     auto cachedPage = std::get<UniqueRef<CachedPage>>(m_cachedPageMap.take(it));
 
-    RELEASE_LOG(BackForwardCache, "BackForwardCache::take frameItemID: %s, size: %u / %u", makeUTF8CString(identifier.toString()), pageCount(), maxSize());
+    RELEASE_LOG(BackForwardCache, "BackForwardCache::take frameItemID: %s, size: %u / %u", identifier.toString(), pageCount(), maxSize());
 
     if (cachedPage->hasExpired() || (page && page->isResourceCachingDisabledByDeveloperTools())) {
         LOG(BackForwardCache, "Not restoring page from back/forward cache because cache entry has expired");
@@ -656,7 +657,7 @@ void BackForwardCache::removeAllItemsForPage(Page& page)
     m_cachedPageMap.removeIf([&](auto& pair) -> bool {
         if (auto* cachedPage = std::get_if<UniqueRef<CachedPage>>(&pair.value)) {
             if (&(*cachedPage)->page() == &page) {
-                RELEASE_LOG(BackForwardCache,  "BackForwardCache::removeAllItemsForPage removing item: %s, size: %u / %u", makeUTF8CString(pair.key.toString()), pageCount() - 1, maxSize());
+                RELEASE_LOG(BackForwardCache,  "BackForwardCache::removeAllItemsForPage removing item: %s, size: %u / %u", pair.key.toString(), pageCount() - 1, maxSize());
                 m_items.remove(pair.key);
                 return true;
             }
@@ -674,7 +675,7 @@ void BackForwardCache::removeAllItemsForMainFrame(LocalFrame& frame)
         auto* cachedPage = std::get_if<UniqueRef<CachedPage>>(&pair.value);
         if (!cachedPage || cachedLocalMainFrame(cachedPage->get()) != &frame)
             return false;
-        RELEASE_LOG(BackForwardCache, "BackForwardCache::removeAllItemsForMainFrame removing item: %s, size: %u / %u", makeUTF8CString(pair.key.toString()), pageCount() - 1, maxSize());
+        RELEASE_LOG(BackForwardCache, "BackForwardCache::removeAllItemsForMainFrame removing item: %s, size: %u / %u", pair.key.toString(), pageCount() - 1, maxSize());
         notifyClientOfEviction(protect(cachedPage->get()));
         m_items.remove(pair.key);
         return true;
@@ -690,7 +691,7 @@ Vector<BackForwardFrameItemIdentifier> BackForwardCache::removeItemsContainingFr
             return false;
         if (CheckedRef page = cachedPage->get(); !page->cachedMainFrame() || !page->cachedMainFrame()->containsFrame(frame))
             return false;
-        RELEASE_LOG(BackForwardCache, "BackForwardCache::removeItemsContainingFrame removing item: %s, size: %u / %u", makeUTF8CString(pair.key.toString()), pageCount() - 1, maxSize());
+        RELEASE_LOG(BackForwardCache, "BackForwardCache::removeItemsContainingFrame removing item: %s, size: %u / %u", pair.key.toString(), pageCount() - 1, maxSize());
         m_items.remove(pair.key);
         removedItems.append(pair.key);
         return true;
@@ -700,8 +701,14 @@ Vector<BackForwardFrameItemIdentifier> BackForwardCache::removeItemsContainingFr
 
 CachedPage* BackForwardCache::get(HistoryItem& item, Page* page)
 {
-    auto it = m_cachedPageMap.find(item.frameItemID());
-    if (it == m_cachedPageMap.end())
+    bool shouldRemove = false;
+    auto removeIfNeeded = makeScopeExit([&] {
+        if (shouldRemove)
+            remove(item);
+    });
+    Borrow cachedPageMap { m_cachedPageMap };
+    auto it = cachedPageMap->find(item.frameItemID());
+    if (it == cachedPageMap->end())
         return nullptr;
 
     return switchOn(it->value, [&](const PruningReason& pruningReason) -> CachedPage* {
@@ -713,15 +720,15 @@ CachedPage* BackForwardCache::get(HistoryItem& item, Page* page)
         if (page && &cachedPage->page() != page)
             return nullptr;
         if (cachedPage->hasExpired() || (page && page->isResourceCachingDisabledByDeveloperTools())) {
-            LOG(BackForwardCache, "Not restoring page for %s from back/forward cache because cache entry has expired", makeUTF8CString(item.url().string()));
+            LOG(BackForwardCache, "Not restoring page for %s from back/forward cache because cache entry has expired", item.url());
             logBackForwardCacheFailureDiagnosticMessage(page, DiagnosticLoggingKeys::expiredKey());
-            remove(item);
+            shouldRemove = true;
             return nullptr;
         }
         // FIXME: Make the cached main frame the page's main frame again to restore the page.
         if (RefPtr localMainFrame = cachedLocalMainFrame(cachedPage.get()); localMainFrame && localMainFrame->existsOnlyForCachedPages()) {
-            RELEASE_LOG(BackForwardCache, "BackForwardCache::get evicting item %s whose main frame is no longer the page's main frame", makeUTF8CString(item.frameItemID().toString()));
-            remove(item);
+            RELEASE_LOG(BackForwardCache, "BackForwardCache::get evicting item %s whose main frame is no longer the page's main frame", item.frameItemID().toString());
+            shouldRemove = true;
             return nullptr;
         }
         return cachedPage.ptr();
@@ -730,8 +737,9 @@ CachedPage* BackForwardCache::get(HistoryItem& item, Page* page)
 
 CachedPage* BackForwardCache::get(BackForwardFrameItemIdentifier identifier)
 {
-    auto it = m_cachedPageMap.find(identifier);
-    if (it == m_cachedPageMap.end())
+    Borrow cachedPageMap { m_cachedPageMap };
+    auto it = cachedPageMap->find(identifier);
+    if (it == cachedPageMap->end())
         return nullptr;
     auto* cachedPage = std::get_if<UniqueRef<CachedPage>>(&it->value);
     if (!cachedPage || (*cachedPage)->hasExpired())
@@ -768,7 +776,7 @@ void BackForwardCache::remove(BackForwardFrameItemIdentifier frameItemID, Should
     m_items.remove(frameItemID);
     m_cachedPageMap.remove(it);
 
-    RELEASE_LOG(BackForwardCache, "BackForwardCache::remove item: %s, size: %u / %u", makeUTF8CString(frameItemID.toString()), pageCount(), maxSize());
+    RELEASE_LOG(BackForwardCache, "BackForwardCache::remove item: %s, size: %u / %u", frameItemID.toString(), pageCount(), maxSize());
 }
 
 void BackForwardCache::remove(HistoryItem& item)
@@ -787,7 +795,7 @@ void BackForwardCache::prune(PruningReason pruningReason)
         if (auto* uniqueRef = std::get_if<UniqueRef<CachedPage>>(&cachedPage))
             notifyClientOfEviction(protect(uniqueRef->get()));
         m_cachedPageMap.set(oldestItem, pruningReason);
-        RELEASE_LOG(BackForwardCache, "BackForwardCache::prune removing item: %s, size: %u / %u", makeUTF8CString(oldestItem.toString()), pageCount(), maxSize());
+        RELEASE_LOG(BackForwardCache, "BackForwardCache::prune removing item: %s, size: %u / %u", oldestItem.toString(), pageCount(), maxSize());
     }
 }
 
@@ -796,7 +804,7 @@ void BackForwardCache::clearEntriesForOrigins(const HashSet<Ref<SecurityOrigin>>
     m_cachedPageMap.removeIf([&](auto& pair) -> bool {
         if (auto* cachedPage = std::get_if<UniqueRef<CachedPage>>(&pair.value)) {
             if (origins.contains(SecurityOrigin::create((*cachedPage)->page().mainFrameURL()))) {
-                RELEASE_LOG(BackForwardCache, "BackForwardCache::clearEntriesForOrigins removing item: %s, size: %u / %u", makeUTF8CString(pair.key.toString()), pageCount() - 1, maxSize());
+                RELEASE_LOG(BackForwardCache, "BackForwardCache::clearEntriesForOrigins removing item: %s, size: %u / %u", pair.key.toString(), pageCount() - 1, maxSize());
                 notifyClientOfEviction(protect(cachedPage->get()));
                 m_items.remove(pair.key);
                 return true;
@@ -814,8 +822,9 @@ bool BackForwardCache::isInBackForwardCache(BackForwardFrameItemIdentifier ident
 
 bool BackForwardCache::hasCachedPageExpired(BackForwardFrameItemIdentifier identifier) const
 {
-    auto it = m_cachedPageMap.find(identifier);
-    if (it == m_cachedPageMap.end())
+    Borrow cachedPageMap { m_cachedPageMap };
+    auto it = cachedPageMap->find(identifier);
+    if (it == cachedPageMap->end())
         return false;
     auto* cachedPage = std::get_if<UniqueRef<CachedPage>>(&it->value);
     if (!cachedPage)

@@ -190,7 +190,6 @@ void BuilderState::updateFont()
     if (!needsUpdate())
         return;
 
-    updateFontForGenericFamilyChange();
     updateFontForTextSizeAdjust();
     updateFontForZoomChange();
     updateFontForOrientationChange();
@@ -235,36 +234,6 @@ void BuilderState::updateFontForZoomChange()
         return;
 
     setFontDescriptionFontSize(m_style->fontDescription().computedSize());
-}
-
-void BuilderState::updateFontForGenericFamilyChange()
-{
-    const auto& childFont = m_style->fontDescription();
-
-    if (childFont.isAbsoluteSize())
-        return;
-
-    const auto& parentFont = parentStyle().fontDescription();
-    if (childFont.useFixedDefaultSize() == parentFont.useFixedDefaultSize())
-        return;
-
-    // We know the parent is monospace or the child is monospace, and that font
-    // size was unspecified. We want to scale our font size as appropriate.
-    // If the font uses a keyword size, then we refetch from the table rather than
-    // multiplying by our scale factor.
-    float size = [&] {
-        if (auto sizeIdentifier = childFont.keywordSizeAsIdentifier(); sizeIdentifier != CSSValueID::Invalid)
-            return Style::fontSizeForKeyword(sizeIdentifier, childFont.useFixedDefaultSize(), protect(document()));
-
-        auto fixedSize =  document().settings().defaultFixedFontSize();
-        auto defaultSize =  document().settings().defaultFontSize();
-        float fixedScaleFactor = (fixedSize && defaultSize) ? static_cast<float>(fixedSize) / defaultSize : 1;
-        return parentFont.useFixedDefaultSize() ? childFont.computedSize() / fixedScaleFactor : childFont.computedSize() * fixedScaleFactor;
-    }();
-
-    auto newFontDescription = childFont;
-    setFontSize(newFontDescription, size);
-    m_style->setFontDescriptionWithoutUpdate(WTF::move(newFontDescription));
 }
 
 void BuilderState::updateFontForOrientationChange()
@@ -319,16 +288,6 @@ void BuilderState::setCurrentPropertyInvalidAtComputedValueTime()
     m_invalidAtComputedValueTimeProperties.set(std::to_underlying(cssPropertyID()));
 }
 
-void BuilderState::setUsesViewportUnits()
-{
-    m_style->setUsesViewportUnits();
-}
-
-void BuilderState::setIsContainerDependent()
-{
-    m_style->setIsContainerDependent();
-}
-
 double BuilderState::lookupCSSRandomBaseValue(const CSSCalc::RandomCachingKey& key, std::optional<CSS::Keyword::ElementScoped> elementScoped) const
 {
     if (elementScoped)
@@ -339,12 +298,12 @@ double BuilderState::lookupCSSRandomBaseValue(const CSSCalc::RandomCachingKey& k
 
 // MARK: - Tree Counting Functions
 
-NODELETE static void markTreeCountingFunctionUsed(const Element& element, ComputedStyle& style)
+void BuilderState::setUsesTreeCountingFunctions()
 {
-    style.setUsesTreeCountingFunctions();
+    m_usesTreeCountingFunctions = true;
 
-    auto* parent = element.parentElement();
-    if (!parent)
+    auto* parent = element()->parentNode();
+    if (!parent || !parent->isElementOrShadowRoot())
         return;
 
     // FIXME: This should mark through Style::Relations.
@@ -368,7 +327,7 @@ unsigned BuilderState::siblingCount()
     if (isLooselyMatchedTreeScopedReference(m_currentProperty))
         return 0;
 
-    markTreeCountingFunctionUsed(*element(), m_style);
+    setUsesTreeCountingFunctions();
 
     unsigned count = 1;
     for (const auto* sibling = ElementTraversal::previousSibling(*element()); sibling; sibling = ElementTraversal::previousSibling(*sibling))
@@ -387,7 +346,7 @@ unsigned BuilderState::siblingIndex()
     if (isLooselyMatchedTreeScopedReference(m_currentProperty))
         return 0;
 
-    markTreeCountingFunctionUsed(*element(), m_style);
+    setUsesTreeCountingFunctions();
 
     unsigned count = 1;
     for (const auto* sibling = ElementTraversal::previousSibling(*element()); sibling; sibling = ElementTraversal::previousSibling(*sibling))

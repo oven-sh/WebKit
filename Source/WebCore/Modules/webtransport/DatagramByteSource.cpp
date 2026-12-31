@@ -85,8 +85,9 @@ void DatagramByteSource::receiveDatagram(std::span<const uint8_t> datagram, bool
     closeStreamIfPossible();
 }
 
-void DatagramByteSource::pull(JSDOMGlobalObject& globalObject, ReadableByteStreamController& controller, Ref<DeferredPromise>&& promise)
+void DatagramByteSource::pull(JSDOMGlobalObject& globalObject, ReadableByteStreamController& controller, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (closeStreamIfNeeded(globalObject, controller, promise.get()))
         return;
 
@@ -99,13 +100,24 @@ void DatagramByteSource::pull(JSDOMGlobalObject& globalObject, ReadableByteStrea
     tryEnqueuing(m_queue.takeFirst().get(), controller, WTF::move(promise), &globalObject);
 }
 
-void DatagramByteSource::cancel(Ref<DeferredPromise>&& promise)
+void DatagramByteSource::cancel(Ref<DeferredPromise>&& promiseMoveIn)
 {
+    const Ref promise = WTF::move(promiseMoveIn);
     m_isCancelled = true;
     m_queue.clear();
     m_promise = nullptr;
     m_controller = nullptr;
     promise->resolve();
+}
+
+void DatagramByteSource::close()
+{
+    if (m_isCancelled || m_isClosed)
+        return;
+    m_isClosed = true;
+    m_queue.clear();
+    m_currentOffset = 0;
+    closeStreamIfPossible();
 }
 
 void DatagramByteSource::closeStreamIfPossible()
@@ -142,8 +154,9 @@ void DatagramByteSource::closeStream(JSDOMGlobalObject& globalObject, ReadableBy
     promise.resolve();
 }
 
-void DatagramByteSource::tryEnqueuing(JSC::ArrayBuffer& buffer, ReadableByteStreamController& controller, Ref<DeferredPromise>&& promise, JSDOMGlobalObject* globalObject)
+void DatagramByteSource::tryEnqueuing(JSC::ArrayBuffer& buffer, ReadableByteStreamController& controller, Ref<DeferredPromise>&& promiseMoveIn, JSDOMGlobalObject* globalObject)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (!globalObject) {
         globalObject = protect(controller.stream())->globalObject();
         if (!globalObject) {

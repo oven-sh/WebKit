@@ -190,6 +190,11 @@ RefPtr<OpaqueJSString> AccessibilityUIElement::attributedStringForElement()
     return nullptr;
 }
 
+RefPtr<OpaqueJSString> AccessibilityUIElement::attributedLabel()
+{
+    return nullptr;
+}
+
 RefPtr<OpaqueJSString> AccessibilityUIElement::attributedStringForRange(unsigned, unsigned)
 {
     return nullptr;
@@ -567,6 +572,11 @@ bool AccessibilityUIElement::hasButtonTrait()
 }
 
 bool AccessibilityUIElement::hasPopupButtonTrait()
+{
+    return false;
+}
+
+bool AccessibilityUIElement::hasReadOnlyTrait()
 {
     return false;
 }
@@ -1142,6 +1152,11 @@ void AccessibilityUIElement::removeSelectionAtIndex(unsigned) const
 }
 
 bool AccessibilityUIElement::replaceTextInRange(OpaqueJSString*, int, int)
+{
+    return false;
+}
+
+bool AccessibilityUIElement::replaceTextInTextMarkerRange(OpaqueJSString*, AccessibilityTextMarkerRange*)
 {
     return false;
 }

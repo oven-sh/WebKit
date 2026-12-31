@@ -51,6 +51,7 @@
 #include "LocalFrameView.h"
 #include "Logging.h"
 #include "Settings.h"
+#include <wtf/Borrow.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/SetForScope.h>
@@ -153,7 +154,7 @@ Ref<AXIsolatedTree> AXIsolatedTree::createEmpty(AXObjectCache& axObjectCache)
 
 void AXIsolatedTree::createEmptyContent(AccessibilityObject& axRoot)
 {
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
     AX_ASSERT(!axRoot.isDetached());
     AX_ASSERT(axRoot.isScrollArea() && !axRoot.parentObject());
 
@@ -235,7 +236,7 @@ RefPtr<AXIsolatedTree> AXIsolatedTree::create(AXObjectCache& axObjectCache)
     };
 
     // relations.keys() gives us all objects that are the origin of a relation.
-    for (auto& relatedObjectID : relations.keys())
+    for (auto& relatedObjectID : borrow(relations).keys())
         addUnconnectedNodeIfNeeded(relatedObjectID);
 
     // relationTargetIDs() gives us all objects that are the target of a relation.
@@ -257,7 +258,7 @@ RefPtr<AXIsolatedTree> AXIsolatedTree::create(AXObjectCache& axObjectCache)
 
 void AXIsolatedTree::storeTree(AXObjectCache& cache, const Ref<AXIsolatedTree>& tree)
 {
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     // Atomically publish any working-buffer writes into m_committedChanges before the tree
     // becomes externally visible.
@@ -343,6 +344,7 @@ void AXIsolatedTree::generateSubtree(AccessibilityObject& axObject)
 
 bool AXIsolatedTree::shouldCreateNodeChange(AccessibilityObject& axObject)
 {
+    assertIsMainThread();
     // We should never create an isolated object from a detached or ignored object, unless we aren't
     // enforcing ignored in the core accessibility tree.
     return !axObject.isDetached()
@@ -353,7 +355,7 @@ bool AXIsolatedTree::shouldCreateNodeChange(AccessibilityObject& axObject)
 
 std::optional<AXIsolatedTree::NodeChange> AXIsolatedTree::nodeChangeForObject(Ref<AccessibilityObject> axObject, std::optional<uint64_t> sequence)
 {
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
     AX_ASSERT(!axObject->isDetached());
 
     if (!shouldCreateNodeChange(axObject.get()))
@@ -362,16 +364,13 @@ std::optional<AXIsolatedTree::NodeChange> AXIsolatedTree::nodeChangeForObject(Re
     AX_ASSERT(axObject->wrapper());
     auto data = createIsolatedObjectData(axObject, *this);
     Markable parentID = data.parentID;
-    auto iterator = m_nodeMap.find(axObject->objectID());
-    if (iterator == m_nodeMap.end())
-        m_nodeMap.set(axObject->objectID(), ParentChildrenIDs { parentID, data.childrenIDs });
-    else {
-        // We don't want to update the childrenIDs for an existing object, as |updateChildren| relies on
-        // knowing what children have changed (which are new, which are old) to decide what objects to create
-        // and destroy. If we were to update childrenIDs here, |updateChildren| would either fail to create
-        // objects for new children, and / or leak old ones. |collectNodeChangesForSubtree| has the same behavior.
-        iterator->value.parentID = parentID;
-    }
+    // We don't want to update the childrenIDs for an existing object, as |updateChildren| relies on
+    // knowing what children have changed (which are new, which are old) to decide what objects to create
+    // and destroy. If we were to update childrenIDs here, |updateChildren| would either fail to create
+    // objects for new children, and / or leak old ones. |collectNodeChangesForSubtree| has the same behavior.
+    m_nodeMap.ensure(axObject->objectID(), [&] {
+        return ParentChildrenIDs { parentID, data.childrenIDs };
+    }).iterator->value.parentID = parentID;
 
     SUPPRESS_FORWARD_DECL_ARG NodeChange nodeChange { WTF::move(data), axObject->wrapper(), sequence.value_or(nextChangeSequence()) };
 
@@ -382,7 +381,7 @@ std::optional<AXIsolatedTree::NodeChange> AXIsolatedTree::nodeChangeForObject(Re
 
 void AXIsolatedTree::queueChange(NodeChange&& nodeChange)
 {
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     AXID objectID = nodeChange.data.axID;
     Markable parentID = nodeChange.data.parentID;
@@ -401,7 +400,7 @@ void AXIsolatedTree::queueChange(NodeChange&& nodeChange)
     // same-cycle dedup in processQueuedNodeUpdates() already assumes), but we limit this to SelectedTextRange
     // for now since other properties may intentionally be pushed as targeted updates. Consider generalizing.
     if (isTextControl) {
-        for (auto& change : pending.propertyChanges) {
+        for (auto& change : borrow(pending.propertyChanges)) {
             if (change.axID == objectID) {
                 change.properties.removeAllMatching([] (const auto& property) {
                     return property.first == AXProperty::SelectedTextRange;
@@ -418,8 +417,8 @@ void AXIsolatedTree::queueChange(NodeChange&& nodeChange)
         pending.childrenUpdates.append({ *parentID, WTF::move(siblingsIDs) });
     }
 
-    ASSERT_WITH_MESSAGE(objectID != parentID, "object ID was the same as its parent ID (%s) when queueing a node change", makeUTF8CString(objectID.loggingString()));
-    ASSERT_WITH_MESSAGE(m_nodeMap.contains(objectID), "node map should've contained objectID: %s", makeUTF8CString(objectID.loggingString()));
+    ASSERT_WITH_MESSAGE(objectID != parentID, "object ID was the same as its parent ID (%s) when queueing a node change", objectID.loggingString());
+    ASSERT_WITH_MESSAGE(m_nodeMap.contains(objectID), "node map should've contained objectID: %s", objectID.loggingString());
     auto childrenIDs = m_nodeMap.get(objectID).childrenIDs;
     pending.childrenUpdates.append({ objectID, WTF::move(childrenIDs) });
 }
@@ -427,7 +426,7 @@ void AXIsolatedTree::queueChange(NodeChange&& nodeChange)
 void AXIsolatedTree::addUnconnectedNode(Ref<AccessibilityObject> axObject)
 {
     AXTRACE("AXIsolatedTree::addUnconnectedNode"_s);
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     auto objectID = axObject->objectID();
     if (m_unconnectedNodes.contains(objectID)) {
@@ -463,7 +462,7 @@ void AXIsolatedTree::addUnconnectedNode(Ref<AccessibilityObject> axObject)
 
 void AXIsolatedTree::queueRemovals(Vector<NodeAndParentID>&& subtreeRemovals)
 {
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     // Bail before touching the working buffer when there's nothing to queue.
     if (subtreeRemovals.isEmpty() && m_protectedFromDeletionIDs.isEmpty())
@@ -476,14 +475,14 @@ void AXIsolatedTree::queueRemovals(Vector<NodeAndParentID>&& subtreeRemovals)
 
 void AXIsolatedTree::queueRemovalsAndUnresolvedChanges()
 {
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     queueAppendsAndRemovals(resolveAppends(), std::exchange(m_subtreesToRemove, { }));
 }
 
 Vector<AXIsolatedTree::NodeChange> AXIsolatedTree::resolveAppends()
 {
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     if (m_unresolvedPendingAppends.isEmpty())
         return { };
@@ -499,7 +498,7 @@ Vector<AXIsolatedTree::NodeChange> AXIsolatedTree::resolveAppends()
     // iterate over an exchanged map instead. Any late-appended IDs will get picked up in the next cycle.
     auto unresolvedPendingAppends = std::exchange(m_unresolvedPendingAppends, { });
     RefPtr replacingTree = m_replacingTree;
-    for (const auto& [axID, sequence] : unresolvedPendingAppends) {
+    for (const auto& [axID, sequence] : borrow(unresolvedPendingAppends)) {
         if (replacingTree) {
             ++counter;
             if (MonotonicTime::now() - lastFeedbackTime > CreationFeedbackInterval) {
@@ -526,14 +525,14 @@ Vector<AXIsolatedTree::NodeChange> AXIsolatedTree::resolveAppends()
 
 void AXIsolatedTree::queueAppendsAndRemovals(Vector<NodeChange>&& appends, Vector<NodeAndParentID>&& subtreeRemovals)
 {
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     auto parentUpdateIDs = std::exchange(m_needsParentUpdate, { });
-    for (auto&& append : appends)
+    for (auto&& append : borrow(appends))
         queueChange(WTF::move(append));
 
     for (const auto& axID : parentUpdateIDs) {
-        ASSERT_WITH_MESSAGE(m_nodeMap.contains(axID), "An object marked as needing a parent update should've had an entry in the node map by now. ID was %s", makeUTF8CString(axID.loggingString()));
+        ASSERT_WITH_MESSAGE(m_nodeMap.contains(axID), "An object marked as needing a parent update should've had an entry in the node map by now. ID was %s", axID.loggingString());
         markDirtyAndGetWorkingChanges().parentUpdates.set(axID, *m_nodeMap.get(axID).parentID);
     }
 
@@ -544,7 +543,7 @@ void AXIsolatedTree::collectNodeChangesForSubtree(AccessibilityObject& axObject)
 {
     AXTRACE("AXIsolatedTree::collectNodeChangesForSubtree"_s);
     AXLOG(axObject);
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     if (axObject.isDetached()) {
         AXLOG("Can't build an isolated tree branch rooted at a detached object.");
@@ -557,12 +556,34 @@ void AXIsolatedTree::collectNodeChangesForSubtree(AccessibilityObject& axObject)
     auto parentID = axParent ? std::optional { axParent->objectID() } : std::nullopt;
     auto axChildrenCopy = axObject.children();
 
-    auto iterator = m_nodeMap.find(axObject.objectID());
-    if (iterator == m_nodeMap.end()) {
+    bool isNewNode;
+    {
+        Borrow nodeMap { m_nodeMap };
+        auto iterator = nodeMap->find(axObject.objectID());
+        isNewNode = iterator == nodeMap->end();
+        if (!isNewNode) {
+            // This object is already in the isolated tree, so there's no need to create full node change for it (doing so is expensive).
+            // Protect this object from being deleted. This is important when |axObject| was a child of some other object,
+            // but no longer is, and thus the other object will try to queue it for removal. But the fact that we're here
+            // indicates this object isn't ready to be removed, just a child of a different parent, so prevent this removal.
+            m_protectedFromDeletionIDs.add(axObject.objectID());
+            // Update the object's parent if it has changed (but only if we aren't going to create a node change for it,
+            // as the act of creating a new node change will correct this as part of creating the new AXIsolatedObject).
+            if (parentID && iterator->value.parentID != *parentID && !m_unresolvedPendingAppends.contains(axObject.objectID()))
+                m_needsParentUpdate.add(axObject.objectID());
+
+            // Only update the parentID so that we have the right one set for when we process m_needsParentUpdate. We explicitly
+            // don't want to update the children IDs in this case, as we need to keep the "old" children around in order for
+            // `AXIsolatedTree::updateChildren` to behave correctly.
+            iterator->value.parentID = parentID;
+        }
+    }
+
+    if (isNewNode) {
         m_unresolvedPendingAppends.set(axObject.objectID(), nextChangeSequence());
 
         Vector<AXID> axChildrenIDs(ReserveCapacityTag { }, axChildrenCopy.size());
-        for (const auto& axChild : axChildrenCopy) {
+        for (const auto& axChild : borrow(axChildrenCopy)) {
             if (axChild.ptr() == &axObject) {
                 AX_ASSERT_NOT_REACHED();
                 continue;
@@ -575,22 +596,7 @@ void AXIsolatedTree::collectNodeChangesForSubtree(AccessibilityObject& axObject)
 
         m_nodeMap.set(axObject.objectID(), ParentChildrenIDs { parentID, WTF::move(axChildrenIDs) });
     } else {
-        // This object is already in the isolated tree, so there's no need to create full node change for it (doing so is expensive).
-        // Protect this object from being deleted. This is important when |axObject| was a child of some other object,
-        // but no longer is, and thus the other object will try to queue it for removal. But the fact that we're here
-        // indicates this object isn't ready to be removed, just a child of a different parent, so prevent this removal.
-        m_protectedFromDeletionIDs.add(axObject.objectID());
-        // Update the object's parent if it has changed (but only if we aren't going to create a node change for it,
-        // as the act of creating a new node change will correct this as part of creating the new AXIsolatedObject).
-        if (parentID && iterator->value.parentID != *parentID && !m_unresolvedPendingAppends.contains(axObject.objectID()))
-            m_needsParentUpdate.add(axObject.objectID());
-
-        // Only update the parentID so that we have the right one set for when we process m_needsParentUpdate. We explicitly
-        // don't want to update the children IDs in this case, as we need to keep the "old" children around in order for
-        // `AXIsolatedTree::updateChildren` to behave correctly.
-        iterator->value.parentID = parentID;
-
-        for (const auto& axChild : axChildrenCopy) {
+        for (const auto& axChild : borrow(axChildrenCopy)) {
             if (axChild.ptr() == &axObject) {
                 AX_ASSERT_NOT_REACHED();
                 continue;
@@ -604,7 +610,7 @@ void AXIsolatedTree::updateNode(AccessibilityObject& axObject)
 {
     AXTRACE("AXIsolatedTree::updateNode"_s);
     AXLOG(&axObject);
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     if (isUpdatingSubtree())
         return;
@@ -675,7 +681,7 @@ void AXIsolatedTree::updateNodeProperties(AccessibilityObject& axObject, const A
 {
     AXTRACE("AXIsolatedTree::updateNodeProperties"_s);
     AXLOG(makeString("Updating properties for objectID "_s, axObject.objectID().loggingString(), ": "_s));
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     if (isUpdatingSubtree())
         return;
@@ -685,22 +691,22 @@ void AXIsolatedTree::updateNodeProperties(AccessibilityObject& axObject, const A
         AXLOG(makeString("Property: "_s, property));
         switch (property) {
         case AXProperty::Abbreviation:
-            properties.append({ AXProperty::Abbreviation, axObject.abbreviation().isolatedCopy() });
+            properties.append({ AXProperty::Abbreviation, axObject.abbreviation() });
             break;
         case AXProperty::AccessKey:
-            properties.append({ AXProperty::AccessKey, axObject.accessKey().isolatedCopy() });
+            properties.append({ AXProperty::AccessKey, axObject.accessKey() });
             break;
         case AXProperty::AccessibilityText: {
             Vector<AccessibilityText> texts;
             axObject.accessibilityText(texts);
             auto axTextValue = texts.map([] (const auto& text) -> AccessibilityText {
-                return { text.text.isolatedCopy(), text.textSource };
+                return { text.text, text.textSource };
             });
             properties.append({ AXProperty::AccessibilityText, WTF::move(axTextValue) });
             break;
         }
         case AXProperty::ARIARoleDescription:
-            properties.append({ AXProperty::ARIARoleDescription, axObject.ariaRoleDescription().isolatedCopy() });
+            properties.append({ AXProperty::ARIARoleDescription, axObject.ariaRoleDescription() });
             break;
         case AXProperty::ARIALevel:
             properties.append({ AXProperty::ARIALevel, axObject.ariaLevel() });
@@ -716,10 +722,10 @@ void AXIsolatedTree::updateNodeProperties(AccessibilityObject& axObject, const A
             properties.append({ AXProperty::AXColumnCount, axObject.axColumnCount() });
             break;
         case AXProperty::BrailleLabel:
-            properties.append({ AXProperty::BrailleLabel, axObject.brailleLabel().isolatedCopy() });
+            properties.append({ AXProperty::BrailleLabel, axObject.brailleLabel() });
             break;
         case AXProperty::BrailleRoleDescription:
-            properties.append({ AXProperty::BrailleRoleDescription, axObject.brailleRoleDescription().isolatedCopy() });
+            properties.append({ AXProperty::BrailleRoleDescription, axObject.brailleRoleDescription() });
             break;
         case AXProperty::AXColumnIndex: {
             if (std::optional<unsigned> columnIndex = axObject.axColumnIndex())
@@ -727,7 +733,7 @@ void AXIsolatedTree::updateNodeProperties(AccessibilityObject& axObject, const A
             break;
         }
         case AXProperty::AXColumnIndexText:
-            properties.append({ AXProperty::AXColumnIndexText, axObject.axColumnIndexText().isolatedCopy() });
+            properties.append({ AXProperty::AXColumnIndexText, axObject.axColumnIndexText() });
             break;
         case AXProperty::CanSetFocusAttribute:
             properties.append({ AXProperty::CanSetFocusAttribute, axObject.canSetFocusAttribute() });
@@ -773,7 +779,7 @@ void AXIsolatedTree::updateNodeProperties(AccessibilityObject& axObject, const A
             properties.append({ AXProperty::CurrentState, static_cast<int>(axObject.currentState()) });
             break;
         case AXProperty::DatetimeAttributeValue:
-            properties.append({ AXProperty::DatetimeAttributeValue, axObject.datetimeAttributeValue().isolatedCopy() });
+            properties.append({ AXProperty::DatetimeAttributeValue, axObject.datetimeAttributeValue() });
             break;
         case AXProperty::DisclosedRows:
             properties.append({ AXProperty::DisclosedRows, axIDs(axObject.disclosedRows()) });
@@ -787,16 +793,16 @@ void AXIsolatedTree::updateNodeProperties(AccessibilityObject& axObject, const A
             break;
         }
         case AXProperty::Description:
-            properties.append({ AXProperty::Description, axObject.description().isolatedCopy() });
+            properties.append({ AXProperty::Description, axObject.description() });
             break;
         case AXProperty::ExtendedDescription:
-            properties.append({ AXProperty::ExtendedDescription, axObject.extendedDescription().isolatedCopy() });
+            properties.append({ AXProperty::ExtendedDescription, axObject.extendedDescription() });
             break;
         case AXProperty::HasClickHandler:
             properties.append({ AXProperty::HasClickHandler, axObject.hasClickHandler() });
             break;
         case AXProperty::IdentifierAttribute:
-            properties.append({ AXProperty::IdentifierAttribute, axObject.identifierAttribute().isolatedCopy() });
+            properties.append({ AXProperty::IdentifierAttribute, axObject.identifierAttribute() });
             break;
         case AXProperty::InputType:
             if (std::optional inputType = axObject.inputType())
@@ -855,7 +861,7 @@ void AXIsolatedTree::updateNodeProperties(AccessibilityObject& axObject, const A
             properties.append({ AXProperty::MinValueForRange, axObject.minValueForRange() });
             break;
         case AXProperty::NameAttribute:
-            properties.append({ AXProperty::NameAttribute, axObject.nameAttribute().isolatedCopy() });
+            properties.append({ AXProperty::NameAttribute, axObject.nameAttribute() });
             break;
         case AXProperty::PosInSet:
             properties.append({ AXProperty::PosInSet, axObject.posInSet() });
@@ -867,7 +873,7 @@ void AXIsolatedTree::updateNodeProperties(AccessibilityObject& axObject, const A
             properties.append({ AXProperty::StitchGroups, axObject.stitchGroups() });
             break;
         case AXProperty::StringValue:
-            properties.append({ AXProperty::StringValue, axObject.stringValue().isolatedCopy() });
+            properties.append({ AXProperty::StringValue, axObject.stringValue() });
             break;
         case AXProperty::HasRemoteFrameChild:
             properties.append({ AXProperty::HasRemoteFrameChild, axObject.hasRemoteFrameChild() });
@@ -884,16 +890,16 @@ void AXIsolatedTree::updateNodeProperties(AccessibilityObject& axObject, const A
             break;
         }
         case AXProperty::AXRowIndexText:
-            properties.append({ AXProperty::AXRowIndexText, axObject.axRowIndexText().isolatedCopy() });
+            properties.append({ AXProperty::AXRowIndexText, axObject.axRowIndexText() });
             break;
         case AXProperty::CellScope:
-            properties.append({ AXProperty::CellScope, axObject.cellScope().isolatedCopy() });
+            properties.append({ AXProperty::CellScope, axObject.cellScope() });
             break;
         case AXProperty::HasCursorPointer:
             properties.append({ AXProperty::HasCursorPointer, axObject.hasCursorPointer() });
             break;
         case AXProperty::InvalidStatus:
-            properties.append({ AXProperty::InvalidStatus, axObject.invalidStatusIncludingInferred().isolatedCopy() });
+            properties.append({ AXProperty::InvalidStatus, axObject.invalidStatusIncludingInferred() });
             break;
         case AXProperty::RadioButtonGroupMembers:
             properties.append({ AXProperty::RadioButtonGroupMembers, axIDs(axObject.radioButtonGroup()) });
@@ -902,7 +908,7 @@ void AXIsolatedTree::updateNodeProperties(AccessibilityObject& axObject, const A
             properties.append({ AXProperty::ScreenRelativePosition, axObject.screenRelativePosition() });
             break;
         case AXProperty::SelectedOptionCheckmark:
-            properties.append({ AXProperty::SelectedOptionCheckmark, axObject.selectedOptionCheckmark().isolatedCopy() });
+            properties.append({ AXProperty::SelectedOptionCheckmark, axObject.selectedOptionCheckmark() });
             break;
         case AXProperty::SelectedTextRange:
             properties.append({ AXProperty::SelectedTextRange, axObject.selectedTextRange() });
@@ -918,7 +924,7 @@ void AXIsolatedTree::updateNodeProperties(AccessibilityObject& axObject, const A
             break;
         case AXProperty::KeyShortcuts:
             properties.append({ AXProperty::SupportsKeyShortcuts, axObject.supportsKeyShortcuts() });
-            properties.append({ AXProperty::KeyShortcuts, axObject.keyShortcuts().isolatedCopy() });
+            properties.append({ AXProperty::KeyShortcuts, axObject.keyShortcuts() });
             break;
         case AXProperty::ShowsCursorOnHover:
             properties.append({ AXProperty::ShowsCursorOnHover, axObject.showsCursorOnHover() });
@@ -977,7 +983,7 @@ void AXIsolatedTree::updateNodeProperties(AccessibilityObject& axObject, const A
             break;
         case AXProperty::RevealableText: {
             if (String text = axObject.revealableText(); !text.isEmpty())
-                properties.append({ AXProperty::RevealableText, WTF::move(text).isolatedCopy() });
+                properties.append({ AXProperty::RevealableText, WTF::move(text) });
             break;
         }
         case AXProperty::TextColor: {
@@ -1005,7 +1011,7 @@ void AXIsolatedTree::updateNodeProperties(AccessibilityObject& axObject, const A
             break;
         }
         case AXProperty::URL:
-            properties.append({ AXProperty::URL, WTF::makeUnique<URL>(axObject.url().isolatedCopy()) });
+            properties.append({ AXProperty::URL, WTF::makeUnique<URL>(axObject.url()) });
             break;
         case AXProperty::ValueForRange:
             properties.append({ AXProperty::ValueForRange, axObject.valueForRange() });
@@ -1023,7 +1029,7 @@ void AXIsolatedTree::updateNodeProperties(AccessibilityObject& axObject, const A
 
 void AXIsolatedTree::overrideNodeProperties(AXID axID, AXPropertyVector&& properties)
 {
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     if (properties.isEmpty())
         return;
@@ -1079,7 +1085,7 @@ void AXIsolatedTree::updateChildren(AccessibilityObject& axObject, ResolveNodeCh
     AXTRACE("AXIsolatedTree::updateChildren"_s);
     AXLOG("For AXObject:");
     AXLOG(&axObject);
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     if (isUpdatingSubtree())
         return;
@@ -1142,7 +1148,7 @@ void AXIsolatedTree::updateChildren(AccessibilityObject& axObject, ResolveNodeCh
             childrenChanged = true;
             AXLOG(makeString("AXID "_s, axAncestor->objectID().loggingString(), " gaining new subtree, starting at ID "_s, newChildren[i]->objectID().loggingString(), ':'));
             AXLOG(newChildren[i]);
-            collectNodeChangesForSubtree(downcast<AccessibilityObject>(newChildren[i].get()));
+            collectNodeChangesForSubtree(protect(downcast<AccessibilityObject>(newChildren[i])));
         }
     }
     m_nodeMap.set(axAncestor->objectID(), ParentChildrenIDs { oldIDs.parentID, WTF::move(newChildrenIDs) });
@@ -1152,7 +1158,7 @@ void AXIsolatedTree::updateChildren(AccessibilityObject& axObject, ResolveNodeCh
 
     // What is left in oldChildrenIDs are the IDs that are no longer children of axAncestor.
     // Thus, remove them from m_nodeMap and queue them to be removed from the tree.
-    for (auto& axID : oldChildrenIDs)
+    for (auto& axID : borrow(oldChildrenIDs))
         removeSubtreeFromNodeMap(axID, axAncestor->objectID());
 
     auto unconditionallyUpdate = [] (AccessibilityRole role) {
@@ -1217,6 +1223,30 @@ OptionSet<ActivityState> AXIsolatedTree::pageActivityState() const
 {
     Locker locker { s_storeLock };
     return m_pageActivityState;
+}
+
+template<typename U>
+static Vector<Ref<AXCoreObject>> objectsForIDsImpl(const AXIsolatedTree& tree, const U& axIDs)
+{
+    AX_ASSERT(!isMainThread());
+
+    Vector<Ref<AXCoreObject>> result(ReserveCapacityTag { }, axIDs.size());
+    for (AXID axID : axIDs) {
+        if (RefPtr object = tree.objectForID(axID))
+            result.append(object.releaseNonNull());
+    }
+    result.shrinkToFit();
+    return result;
+}
+
+Vector<Ref<AXCoreObject>> AXIsolatedTree::objectsForIDs(const Vector<AXID>& axIDs)
+{
+    return objectsForIDsImpl(*this, axIDs);
+}
+
+Vector<Ref<AXCoreObject>> AXIsolatedTree::objectsForIDs(const OrderedHashSet<AXID>& axIDs)
+{
+    return objectsForIDsImpl(*this, axIDs);
 }
 
 AXCoreObject::AccessibilityChildrenVector AXIsolatedTree::sortedLiveRegions()
@@ -1285,7 +1315,7 @@ std::optional<AXID> AXIsolatedTree::pendingRootNodeID()
 {
     // The root the main thread has published or is about to publish, regardless of which buffer
     // currently holds it. This should only be used on the main-thread.
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     if (m_workingChanges.rootNodeID)
         return m_workingChanges.rootNodeID;
@@ -1307,7 +1337,7 @@ RefPtr<AXIsolatedObject> AXIsolatedTree::rootWebArea()
 void AXIsolatedTree::setPendingRootNodeID(AXID axID)
 {
     AXTRACE("AXIsolatedTree::setPendingRootNodeID"_s);
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     markDirtyAndGetWorkingChanges().rootNodeID = axID;
 }
@@ -1316,7 +1346,7 @@ void AXIsolatedTree::setFocusedNodeID(std::optional<AXID> axID)
 {
     AXTRACE("AXIsolatedTree::setFocusedNodeID"_s);
     AXLOG(makeString("axID "_s, axID ? axID->loggingString() : ""_str));
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     markDirtyAndGetWorkingChanges().focusedNodeID = Markable<AXID> { axID };
 }
@@ -1324,7 +1354,7 @@ void AXIsolatedTree::setFocusedNodeID(std::optional<AXID> axID)
 void AXIsolatedTree::updateRelations(HashMap<AXID, AXRelations>&& relations)
 {
     AXTRACE("AXIsolatedTree::updateRelations"_s);
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     m_relationsNeedUpdate = false;
     markDirtyAndGetWorkingChanges().relations = WTF::move(relations);
@@ -1333,7 +1363,7 @@ void AXIsolatedTree::updateRelations(HashMap<AXID, AXRelations>&& relations)
 void AXIsolatedTree::setSelectedTextMarkerRange(AXTextMarkerRange&& range)
 {
     AXTRACE("AXIsolatedTree::setSelectedTextMarkerRange"_s);
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     markDirtyAndGetWorkingChanges().selectedTextMarkerRange = WTF::move(range);
 }
@@ -1341,6 +1371,7 @@ void AXIsolatedTree::setSelectedTextMarkerRange(AXTextMarkerRange&& range)
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
 void AXIsolatedTree::setFrameGeometry(AXFrameGeometry&& geometry, IntPoint viewOriginScrollPosition)
 {
+    assertIsMainThread();
     auto& pending = markDirtyAndGetWorkingChanges();
     pending.frameGeometry = WTF::move(geometry);
     pending.frameViewOriginScrollPosition = viewOriginScrollPosition;
@@ -1379,7 +1410,7 @@ void AXIsolatedTree::setWritingToolsAvailable(bool isAvailable)
 void AXIsolatedTree::updateFrame(AXID axID, IntRect&& newFrame)
 {
     AXTRACE("AXIsolatedTree::updateFrame"_s);
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     if (isUpdatingSubtree())
         return;
@@ -1387,7 +1418,7 @@ void AXIsolatedTree::updateFrame(AXID axID, IntRect&& newFrame)
     AXPropertyVector properties;
     properties.append({ AXProperty::RelativeFrame, WTF::move(newFrame) });
     // We can clear the initially-cached rough frame, since the object's frame has been cached.
-    properties.append({ AXProperty::InitialLocalRect, FloatRect() });
+    properties.append({ AXProperty::InitialRelativeFrame, FloatRect() });
     markDirtyAndGetWorkingChanges().propertyChanges.append({ axID, WTF::move(properties) });
 }
 
@@ -1411,7 +1442,7 @@ void AXIsolatedTree::removeNode(AXID axID, std::optional<AXID> parentID)
 {
     AXTRACE("AXIsolatedTree::removeNode"_s);
     AXLOG(makeString("objectID "_s, axID.loggingString()));
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     m_unresolvedPendingAppends.remove(axID);
     removeSubtreeFromNodeMap(axID, parentID);
@@ -1422,7 +1453,7 @@ void AXIsolatedTree::removeSubtreeFromNodeMap(std::optional<AXID> objectID, std:
 {
     AXTRACE("AXIsolatedTree::removeSubtreeFromNodeMap"_s);
     AXLOG(makeString("Removing subtree for objectID "_s,  objectID ? objectID->loggingString() : ""_str));
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     if (!objectID)
         return;
@@ -1449,11 +1480,8 @@ void AXIsolatedTree::removeSubtreeFromNodeMap(std::optional<AXID> objectID, std:
         if (!axID || m_unresolvedPendingAppends.contains(*axID) || m_protectedFromDeletionIDs.contains(*axID))
             continue;
 
-        auto it = m_nodeMap.find(*axID);
-        if (it != m_nodeMap.end()) {
-            removals.appendVector(it->value.childrenIDs);
-            m_nodeMap.remove(*axID);
-        }
+        if (auto parentChildrenIDs = m_nodeMap.takeOptional(*axID))
+            removals.appendVector(parentChildrenIDs->childrenIDs);
     }
 }
 
@@ -1461,14 +1489,12 @@ std::optional<OrderedHashSet<AXID>> AXIsolatedTree::relatedObjectIDsFor(const AX
 {
     AX_ASSERT(!isMainThread());
 
-    auto relationsIterator = m_relations.find(object.objectID());
-    if (relationsIterator == m_relations.end())
+    Borrow relations { m_relations };
+    auto relationsIterator = relations->find(object.objectID());
+    if (relationsIterator == relations->end())
         return std::nullopt;
 
-    auto targetsIterator = relationsIterator->value.find(static_cast<uint8_t>(relation));
-    if (targetsIterator == relationsIterator->value.end())
-        return std::nullopt;
-    return targetsIterator->value;
+    return relationsIterator->value.getOptional(static_cast<uint8_t>(relation));
 }
 
 void AXIsolatedTree::applyPendingChanges()
@@ -1538,7 +1564,7 @@ void AXIsolatedTree::clearTreeContentsLocked()
     AX_ASSERT(!isMainThread());
     AX_ASSERT(m_changeLogLock.isLocked());
 
-    for (const auto& object : m_readerThreadNodeMap.values())
+    for (Ref object : borrow(m_readerThreadNodeMap).values())
         object->detach(AccessibilityDetachmentType::CacheDestroyed);
 
     // Because each AXIsolatedObject holds a RefPtr to this tree, clear out any member variable
@@ -1629,7 +1655,7 @@ void AXIsolatedTree::removeStaleAppends(const Vector<NodeAndParentID>& removals,
     // NodeAndParentID because AXID isn't default-constructible, so it can't be a HashMap value.
     HashMap<AXID, Markable<AXID>> removedNodeToParentMap;
     HashMap<AXID, uint64_t> removedSequences;
-    for (const auto& removal : removals) {
+    for (const auto& removal : borrow(removals)) {
         removedNodeToParentMap.set(removal.nodeID, removal.parentID);
         removedSequences.set(removal.nodeID, removal.sequence);
     }
@@ -1638,7 +1664,7 @@ void AXIsolatedTree::removeStaleAppends(const Vector<NodeAndParentID>& removals,
     // since later appends override earlier ones in the append loop).
     HashMap<AXID, Markable<AXID>> appendedParentIDs;
     HashMap<AXID, uint64_t> appendedSequences;
-    for (const auto& item : pendingAppends) {
+    for (const auto& item : borrow(pendingAppends)) {
         appendedParentIDs.set(item.data.axID, item.data.parentID);
         appendedSequences.set(item.data.axID, item.sequence);
     }
@@ -1649,16 +1675,15 @@ void AXIsolatedTree::removeStaleAppends(const Vector<NodeAndParentID>& removals,
     HashMap<AXID, std::optional<uint64_t>> invalidatingRemovalSequence;
     HashSet<AXID> idsToRemove;
 
-    for (const auto& appendedID : appendedParentIDs.keys()) {
+    for (const auto& appendedID : borrow(appendedParentIDs).keys()) {
         Vector<AXID> unresolvedAncestors;
         AXID currentID = appendedID;
         bool resolved = false;
         std::optional<uint64_t> invalidatingSequence;
 
         while (!resolved) {
-            auto cachedIterator = invalidatingRemovalSequence.find(currentID);
-            if (cachedIterator != invalidatingRemovalSequence.end()) {
-                invalidatingSequence = cachedIterator->value;
+            if (auto cachedSequence = invalidatingRemovalSequence.getOptional(currentID)) {
+                invalidatingSequence = *cachedSequence;
                 break;
             }
 
@@ -1667,11 +1692,9 @@ void AXIsolatedTree::removeStaleAppends(const Vector<NodeAndParentID>& removals,
             // Check if this node was removed. A removal doesn't invalidate the append when the
             // parents are known and differ, since that's a reparent rather than a deletion.
             // Otherwise it invalidates any append decided before it.
-            auto removedIterator = removedNodeToParentMap.find(currentID);
-            if (removedIterator != removedNodeToParentMap.end()) {
-                auto currentAppendIterator = appendedParentIDs.find(currentID);
-                Markable<AXID> appendedParentID = (currentAppendIterator != appendedParentIDs.end()) ? currentAppendIterator->value : Markable<AXID> { };
-                Markable<AXID> removedParentID = removedIterator->value;
+            if (auto removedEntry = removedNodeToParentMap.getOptional(currentID)) {
+                Markable<AXID> appendedParentID = appendedParentIDs.get(currentID);
+                Markable<AXID> removedParentID = *removedEntry;
                 bool isReparent = appendedParentID && removedParentID && *appendedParentID != *removedParentID;
                 if (!isReparent)
                     invalidatingSequence = removedSequences.get(currentID);
@@ -1681,9 +1704,8 @@ void AXIsolatedTree::removeStaleAppends(const Vector<NodeAndParentID>& removals,
 
             // Find this node's parent, first in pending appends, then in
             // the existing tree.
-            auto appendedIterator = appendedParentIDs.find(currentID);
-            if (appendedIterator != appendedParentIDs.end() && appendedIterator->value) {
-                currentID = *appendedIterator->value;
+            if (auto appendedParentID = appendedParentIDs.get(currentID)) {
+                currentID = *appendedParentID;
                 continue;
             }
 
@@ -1698,7 +1720,7 @@ void AXIsolatedTree::removeStaleAppends(const Vector<NodeAndParentID>& removals,
             resolved = true;
         }
 
-        for (const auto& axID : unresolvedAncestors)
+        for (const auto& axID : borrow(unresolvedAncestors))
             invalidatingRemovalSequence.set(axID, invalidatingSequence);
 
         // The append only survives if it was decided after the removal that would invalidate it.
@@ -1715,23 +1737,23 @@ void AXIsolatedTree::removeStaleAppends(const Vector<NodeAndParentID>& removals,
     }
 }
 
-void AXIsolatedTree::deleteSubtree(Ref<AXCoreObject>&& coreObjectToDelete, const HashSet<AXID>& protectedFromDeletionIDs)
+void AXIsolatedTree::deleteSubtree(Ref<AXCoreObject>&& coreObjectToDeleteMoveIn, const HashSet<AXID>& protectedFromDeletionIDs)
 {
-    auto& objectToDelete = downcast<AXIsolatedObject>(coreObjectToDelete.get());
-    while (objectToDelete.m_children.size()) {
-        Ref child = objectToDelete.m_children.takeLast();
+    const Ref objectToDelete = downcast<AXIsolatedObject>(WTF::move(coreObjectToDeleteMoveIn));
+    while (objectToDelete->m_children.size()) {
+        Ref child = objectToDelete->m_children.takeLast();
         if (!protectedFromDeletionIDs.contains(child->objectID()))
             deleteSubtree(WTF::move(child), protectedFromDeletionIDs);
     }
 
     // There's no need to call the more comprehensive AXCoreObject::detach here since
     // we're deleting the entire subtree of this object and thus don't need to `detachRemoteParts`.
-    objectToDelete.detachWrapper(AccessibilityDetachmentType::ElementDestroyed);
+    objectToDelete->detachWrapper(AccessibilityDetachmentType::ElementDestroyed);
 
-    AXID deleteAXID = objectToDelete.objectID();
+    AXID deleteAXID = objectToDelete->objectID();
     m_readerThreadNodeMap.remove(deleteAXID);
 
-    for (const AXID& childID : objectToDelete.m_unresolvedChildrenIDs) {
+    for (const AXID& childID : objectToDelete->m_unresolvedChildrenIDs) {
         // Ideally, assuming m_children has been initialized, there would be no unresolved children IDs.
         // But sometimes when initializing m_children, AXIsolatedTree::objectForID fails for an unknown
         // reason, and thus we are left with an entry in m_unresolvedChildrenIDs. See the ASSERT in
@@ -1775,7 +1797,7 @@ void AXIsolatedTree::PendingChanges::merge(PendingChanges&& source)
     if (parentUpdates.isEmpty())
         parentUpdates = WTF::move(source.parentUpdates);
     else {
-        for (auto& parentUpdate : source.parentUpdates)
+        for (auto& parentUpdate : borrow(source.parentUpdates))
             parentUpdates.set(parentUpdate.key, parentUpdate.value);
     }
 
@@ -1802,7 +1824,7 @@ void AXIsolatedTree::PendingChanges::merge(PendingChanges&& source)
 
 void AXIsolatedTree::scheduleQueuedNodeUpdateProcessing()
 {
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     m_hasQueuedNodeUpdates = true;
     if (CheckedPtr cache = axObjectCache())
@@ -1811,7 +1833,7 @@ void AXIsolatedTree::scheduleQueuedNodeUpdateProcessing()
 
 void AXIsolatedTree::commitWorkingChangesLocked()
 {
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
     AX_ASSERT(m_changeLogLock.isLocked());
 
     m_committedChanges.merge(std::exchange(m_workingChanges, { }));
@@ -1827,7 +1849,7 @@ void AXIsolatedTree::commitWorkingChangesLocked()
 
 AXIsolatedTree::ShouldEagerlyApply AXIsolatedTree::commitWorkingChanges()
 {
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     // Check before taking the lock, so a clean buffer costs nothing.
     if (!m_workingChangesDirty)
@@ -1914,7 +1936,7 @@ void AXIsolatedTree::applyCommittedChanges(PendingChanges&& committedChanges)
     // node map (e.g. when an in-process FrameHost is replaced with an
     // out-of-process one during site isolation), so deleteSubtree won't
     // encounter it.
-    for (const auto& removal : committedChanges.subtreeRemovals) {
+    for (const auto& removal : borrow(committedChanges.subtreeRemovals)) {
         if (committedChanges.protectedFromDeletionIDs.contains(removal.nodeID))
             continue;
 
@@ -1925,7 +1947,7 @@ void AXIsolatedTree::applyCommittedChanges(PendingChanges&& committedChanges)
     if (!committedChanges.subtreeRemovals.isEmpty())
         removeStaleAppends(committedChanges.subtreeRemovals, committedChanges.appends);
 
-    for (auto& item : committedChanges.appends) {
+    for (auto& item : borrow(committedChanges.appends)) {
         auto axID = item.data.axID;
         AXLOG(makeString("appending axID "_s, axID.loggingString()));
 
@@ -1933,12 +1955,13 @@ void AXIsolatedTree::applyCommittedChanges(PendingChanges&& committedChanges)
         if (!wrapper)
             continue;
 
-        auto addResult = m_readerThreadNodeMap.ensure(axID, [&] {
+        bool isNewEntry = false;
+        Ref object = m_readerThreadNodeMap.ensure(axID, [&] {
+            isNewEntry = true;
             return AXIsolatedObject::create(WTF::move(item.data));
-        });
+        }).iterator->value;
 
-        Ref<AXIsolatedObject>& object = addResult.iterator->value;
-        if (!addResult.isNewEntry)
+        if (!isNewEntry)
             object->updateFromData(WTF::move(item.data));
 
         // If the new object hasn't been attached to a wrapper yet, or if it was detached from
@@ -1959,16 +1982,16 @@ void AXIsolatedTree::applyCommittedChanges(PendingChanges&& committedChanges)
             object->setParent(parentUpdate.value);
     }
 
-    for (auto& update : committedChanges.childrenUpdates) {
+    for (auto& update : borrow(committedChanges.childrenUpdates)) {
         AXLOG(makeString("updating children for axID "_s, update.first.loggingString()));
         if (RefPtr object = objectForID(update.first))
             object->setChildrenIDs(WTF::move(update.second));
     }
 
     bool hasUnignoredChildrenAffectingPropertyChange = false;
-    for (auto& change : committedChanges.propertyChanges) {
+    for (auto& change : borrow(committedChanges.propertyChanges)) {
         if (RefPtr object = objectForID(change.axID)) {
-            for (auto& property : change.properties) {
+            for (auto& property : borrow(change.properties)) {
                 if (!hasTreeStructureChange && !hasUnignoredChildrenAffectingPropertyChange) {
                     switch (property.first) {
                     case AXProperty::IsIgnored:
@@ -2051,14 +2074,14 @@ void AXIsolatedTree::applyCommittedChanges(PendingChanges&& committedChanges)
 
 void AXIsolatedTree::sortedLiveRegionsDidChange(Vector<AXID> liveRegionIDs)
 {
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     markDirtyAndGetWorkingChanges().sortedLiveRegionIDs = WTF::move(liveRegionIDs);
 }
 
 void AXIsolatedTree::sortedNonRootWebAreasDidChange(Vector<AXID> webAreaIDs)
 {
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     // FIXME: PendingChanges::sortedLiveRegionIDs and PendingChanges::sortedNonRootWebAreaIDs
     // should be synced in AXIsolatedTree::processQueuedNodeUpdates(), not ad-hoc whenever the
@@ -2088,12 +2111,12 @@ AXTreePtr findAXTree(NOESCAPE const Function<bool(AXTreePtr)>& match)
     Vector<RefPtr<AXIsolatedTree>> trees;
     {
         Locker locker { AXTreeStore<AXIsolatedTree>::s_storeLock };
-        for (auto& entry : AXTreeStore<AXIsolatedTree>::isolatedTreeMap()) {
+        for (auto& entry : borrow(AXTreeStore<AXIsolatedTree>::isolatedTreeMap())) {
             if (RefPtr tree = entry.value.get())
                 trees.append(WTF::move(tree));
         }
     }
-    for (auto& tree : trees) {
+    for (auto& tree : borrow(trees)) {
         if (match(tree))
             return tree;
     }
@@ -2148,7 +2171,7 @@ void AXIsolatedTree::queueNodeRemoval(const AccessibilityObject& axObject)
 
 void AXIsolatedTree::processQueuedNodeUpdates()
 {
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     // Early-out so a scheduled tick does no work in the common case where nothing has been queued.
     if (!m_hasQueuedNodeUpdates)
@@ -2167,7 +2190,7 @@ void AXIsolatedTree::processQueuedNodeUpdates()
     if (AXObjectCache::isAppleInternalInstall()) [[unlikely]]
         WTFBeginSignpostAlways(this, UpdateAccessibilityIsolatedTree, "updating isolated tree for AXObjectCache: %" PRIVATE_LOG_STRING "", cache ? makeUTF8CString(CheckedPtr { cache }->debugDescription()) : "null"_s);
 
-    for (const auto& nodeIDs : m_needsNodeRemoval)
+    for (const auto& nodeIDs : borrow(m_needsNodeRemoval))
         removeNode(nodeIDs.key, nodeIDs.value);
     m_needsNodeRemoval.clear();
 
@@ -2189,7 +2212,7 @@ void AXIsolatedTree::processQueuedNodeUpdates()
     // m_needsPropertyUpdates. Exchange the map so we iterate a snapshot; any
     // newly-queued updates are picked up in the next timer cycle.
     auto propertyUpdates = std::exchange(m_needsPropertyUpdates, { });
-    for (const auto& propertyUpdate : propertyUpdates) {
+    for (const auto& propertyUpdate : borrow(propertyUpdates)) {
         if (m_unresolvedPendingAppends.contains(propertyUpdate.key))
             continue;
 
@@ -2423,7 +2446,7 @@ IsolatedObjectData createIsolatedObjectData(const Ref<AccessibilityObject>& axOb
         auto elementName = object.elementName();
         if (shouldCacheElementName(elementName))
             setProperty(AXProperty::ElementName, elementName);
-        setProperty(AXProperty::TitleAttribute, object.titleAttribute().isolatedCopy());
+        setProperty(AXProperty::TitleAttribute, object.titleAttribute());
 
         setProperty(AXProperty::TextRuns, WTF::makeUnique<AXTextRuns>(object.textRuns()));
         setProperty(AXProperty::IsReplacedElementForTextEmission, object.isReplacedElementForTextEmission());
@@ -2443,24 +2466,25 @@ IsolatedObjectData createIsolatedObjectData(const Ref<AccessibilityObject>& axOb
             break;
         }
         if (object.role() == AccessibilityRole::ListMarker)
-            setProperty(AXProperty::ListMarkerText, object.listMarkerText().isolatedCopy());
+            setProperty(AXProperty::ListMarkerText, object.listMarkerText());
 
         String language = object.language();
         if (!language.isEmpty())
-            setProperty(AXProperty::Language, WTF::move(language).isolatedCopy());
+            setProperty(AXProperty::Language, WTF::move(language));
         setProperty(AXProperty::IsEnabled, object.isEnabled());
         setProperty(AXProperty::IsHiddenUntilFoundContainer, object.isHiddenUntilFoundContainer());
         // AXCoreObject::hierarchicalLevel() walks the ancestor chain of a tree item looking for
         // authored role="group" containers, and those containers are often ignored, so this has to
         // be cached for ignored objects too.
         setProperty(AXProperty::HasExplicitGroupRole, object.hasExplicitGroupRole());
+        setProperty(AXProperty::IsFieldset, object.isFieldset());
         if (object.isBlockFlow()) {
             setProperty(AXProperty::IsBlockFlow, true);
             setProperty(AXProperty::StitchGroups, object.stitchGroups());
         }
 
         if (AXIsolatedTree::shouldCacheIdentifierAttribute())
-            setProperty(AXProperty::IdentifierAttribute, object.identifierAttribute().isolatedCopy());
+            setProperty(AXProperty::IdentifierAttribute, object.identifierAttribute());
 
         appendBasePlatformProperties(properties, propertyFlags, axObject);
 
@@ -2514,41 +2538,41 @@ IsolatedObjectData createIsolatedObjectData(const Ref<AccessibilityObject>& axOb
         setProperty(AXProperty::IsSelected, object.isSelected());
         setProperty(AXProperty::IsVisited, object.isVisited());
         setProperty(AXProperty::IsValueAutofillAvailable, object.isValueAutofillAvailable());
-        setProperty(AXProperty::ARIARoleDescription, object.ariaRoleDescription().isolatedCopy());
-        setProperty(AXProperty::SubrolePlatformString, object.subrolePlatformString().isolatedCopy());
+        setProperty(AXProperty::ARIARoleDescription, object.ariaRoleDescription());
+        setProperty(AXProperty::SubrolePlatformString, object.subrolePlatformString());
         setProperty(AXProperty::CanSetFocusAttribute, object.canSetFocusAttribute());
         setProperty(AXProperty::CanSetValueAttribute, object.canSetValueAttribute());
         setProperty(AXProperty::CanSetSelectedAttribute, object.canSetSelectedAttribute());
-        setProperty(AXProperty::ValueDescription, object.valueDescription().isolatedCopy());
+        setProperty(AXProperty::ValueDescription, object.valueDescription());
         setProperty(AXProperty::ValueForRange, object.valueForRange());
         setProperty(AXProperty::MaxValueForRange, object.maxValueForRange());
         setProperty(AXProperty::MinValueForRange, object.minValueForRange());
         setProperty(AXProperty::SupportsARIAOwns, object.supportsARIAOwns());
         setProperty(AXProperty::PopupValue, static_cast<int>(object.popupValue()));
-        setProperty(AXProperty::InvalidStatus, object.invalidStatusIncludingInferred().isolatedCopy());
+        setProperty(AXProperty::InvalidStatus, object.invalidStatusIncludingInferred());
         setProperty(AXProperty::SupportsExpanded, object.supportsExpanded());
         setProperty(AXProperty::SortDirection, static_cast<int>(object.sortDirection()));
         // FIXME: We never update AXProperty::SupportsDropping.
         setProperty(AXProperty::SupportsDropping, object.supportsDropping());
         setProperty(AXProperty::SupportsDragging, object.supportsDragging());
         setProperty(AXProperty::IsGrabbed, object.isGrabbed());
-        setProperty(AXProperty::PlaceholderValue, object.placeholderValue().isolatedCopy());
+        setProperty(AXProperty::PlaceholderValue, object.placeholderValue());
         setProperty(AXProperty::ValueAutofillButtonType, static_cast<int>(object.valueAutofillButtonType()));
-        setProperty(AXProperty::URL, WTF::makeUnique<URL>(object.url().isolatedCopy()));
-        setProperty(AXProperty::AccessKey, object.accessKey().isolatedCopy());
-        setProperty(AXProperty::ExplicitAutoCompleteValue, object.explicitAutoCompleteValue().isolatedCopy());
+        setProperty(AXProperty::URL, WTF::makeUnique<URL>(object.url()));
+        setProperty(AXProperty::AccessKey, object.accessKey());
+        setProperty(AXProperty::ExplicitAutoCompleteValue, object.explicitAutoCompleteValue());
         setProperty(AXProperty::ColorValue, object.colorValue());
         if (std::optional orientation = object.explicitOrientation())
             setProperty(AXProperty::ExplicitOrientation, *orientation);
-        setProperty(AXProperty::ExplicitLiveRegionStatus, object.explicitLiveRegionStatus().isolatedCopy());
-        setProperty(AXProperty::ExplicitLiveRegionRelevant, object.explicitLiveRegionRelevant().isolatedCopy());
+        setProperty(AXProperty::ExplicitLiveRegionStatus, object.explicitLiveRegionStatus());
+        setProperty(AXProperty::ExplicitLiveRegionRelevant, object.explicitLiveRegionRelevant());
         setProperty(AXProperty::LiveRegionAtomic, object.liveRegionAtomic());
         setProperty(AXProperty::HasBoldFont, object.hasBoldFont());
         setProperty(AXProperty::HasItalicFont, object.hasItalicFont());
         setProperty(AXProperty::HasPlainText, object.hasPlainText());
         setProperty(AXProperty::IsKeyboardFocusable, object.isKeyboardFocusable());
-        setProperty(AXProperty::BrailleRoleDescription, object.brailleRoleDescription().isolatedCopy());
-        setProperty(AXProperty::BrailleLabel, object.brailleLabel().isolatedCopy());
+        setProperty(AXProperty::BrailleRoleDescription, object.brailleRoleDescription());
+        setProperty(AXProperty::BrailleLabel, object.brailleLabel());
         setProperty(AXProperty::IsNonLayerSVGObject, object.isNonLayerSVGObject());
 
         // Only cache input types on things that are an input.
@@ -2591,7 +2615,7 @@ IsolatedObjectData createIsolatedObjectData(const Ref<AccessibilityObject>& axOb
             // AccessibilityMenuListPopup's elementRect is hardcoded to return an empty rect, so preserve that behavior.
             setProperty(AXProperty::RelativeFrame, IntRect());
         } else
-            setProperty(AXProperty::InitialLocalRect, object.localRect());
+            setProperty(AXProperty::InitialRelativeFrame, object.initialRelativeFrame());
 
         if (isWebArea) {
             setProperty(AXProperty::IsEditableWebArea, object.isEditableWebArea());
@@ -2603,7 +2627,7 @@ IsolatedObjectData createIsolatedObjectData(const Ref<AccessibilityObject>& axOb
 
         if (object.supportsKeyShortcuts()) {
             setProperty(AXProperty::SupportsKeyShortcuts, true);
-            setProperty(AXProperty::KeyShortcuts, object.keyShortcuts().isolatedCopy());
+            setProperty(AXProperty::KeyShortcuts, object.keyShortcuts());
         }
 
         if (object.supportsCurrent()) {
@@ -2622,7 +2646,7 @@ IsolatedObjectData createIsolatedObjectData(const Ref<AccessibilityObject>& axOb
         }
 
         if (object.supportsDatetimeAttribute())
-            setProperty(AXProperty::DatetimeAttributeValue, object.datetimeAttributeValue().isolatedCopy());
+            setProperty(AXProperty::DatetimeAttributeValue, object.datetimeAttributeValue());
 
         if (object.supportsCheckedState()) {
             setProperty(AXProperty::SupportsCheckedState, true);
@@ -2650,12 +2674,12 @@ IsolatedObjectData createIsolatedObjectData(const Ref<AccessibilityObject>& axOb
                 setProperty(AXProperty::AXColumnIndex, *columnIndex);
             if (std::optional rowIndex = object.axRowIndex())
                 setProperty(AXProperty::AXRowIndex, *rowIndex);
-            setProperty(AXProperty::AXColumnIndexText, object.axColumnIndexText().isolatedCopy());
-            setProperty(AXProperty::AXRowIndexText, object.axRowIndexText().isolatedCopy());
+            setProperty(AXProperty::AXColumnIndexText, object.axColumnIndexText());
+            setProperty(AXProperty::AXRowIndexText, object.axRowIndexText());
             setProperty(AXProperty::IsColumnHeader, object.isColumnHeader());
             setProperty(AXProperty::IsRowHeader, object.isRowHeader());
-            setProperty(AXProperty::CellScope, object.cellScope().isolatedCopy());
-            setProperty(AXProperty::Abbreviation, object.abbreviation().isolatedCopy());
+            setProperty(AXProperty::CellScope, object.cellScope());
+            setProperty(AXProperty::Abbreviation, object.abbreviation());
         }
 
         bool isExposedTableRow = object.isExposedTableRow();
@@ -2680,15 +2704,15 @@ IsolatedObjectData createIsolatedObjectData(const Ref<AccessibilityObject>& axOb
 
         setProperty(AXProperty::IsTree, object.isTree());
         if (object.isRadioButton()) {
-            setProperty(AXProperty::NameAttribute, object.nameAttribute().isolatedCopy());
+            setProperty(AXProperty::NameAttribute, object.nameAttribute());
             setObjectVectorProperty(AXProperty::RadioButtonGroupMembers, object.radioButtonGroup());
         }
 
         if (object.isImage())
-            setProperty(AXProperty::EmbeddedImageDescription, object.embeddedImageDescription().isolatedCopy());
+            setProperty(AXProperty::EmbeddedImageDescription, object.embeddedImageDescription());
 
         if (object.isDateTime()) {
-            setProperty(AXProperty::DateTimeValue, object.dateTimeValue().isolatedCopy());
+            setProperty(AXProperty::DateTimeValue, object.dateTimeValue());
             setProperty(AXProperty::DateTimeComponentsType, object.dateTimeComponentsType());
         }
 
@@ -2709,8 +2733,9 @@ IsolatedObjectData createIsolatedObjectData(const Ref<AccessibilityObject>& axOb
             setProperty(AXProperty::IsMathTableCell, object.isMathTableCell());
             setProperty(AXProperty::IsMathMultiscript, object.isMathMultiscript());
             setProperty(AXProperty::IsMathToken, object.isMathToken());
-            setProperty(AXProperty::MathFencedOpenString, object.mathFencedOpenString().isolatedCopy());
-            setProperty(AXProperty::MathFencedCloseString, object.mathFencedCloseString().isolatedCopy());
+            setProperty(AXProperty::MathFencedOpenString, object.mathFencedOpenString());
+            setProperty(AXProperty::MathFencedCloseString, object.mathFencedCloseString());
+            setProperty(AXProperty::MathEncloseNotation, object.mathEncloseNotation());
             setProperty(AXProperty::MathLineThickness, object.mathLineThickness());
             setProperty(AXProperty::IsAnonymousMathOperator, object.isAnonymousMathOperator());
 
@@ -2738,7 +2763,7 @@ IsolatedObjectData createIsolatedObjectData(const Ref<AccessibilityObject>& axOb
         Vector<AccessibilityText> texts;
         object.accessibilityText(texts);
         auto axTextValue = texts.map([] (const auto& text) -> AccessibilityText {
-            return { text.text.isolatedCopy(), text.textSource };
+            return { text.text, text.textSource };
         });
         setProperty(AXProperty::AccessibilityText, axTextValue);
 
@@ -2766,10 +2791,10 @@ IsolatedObjectData createIsolatedObjectData(const Ref<AccessibilityObject>& axOb
         }
 
         if (String description = object.description(); description.length())
-            setProperty(AXProperty::Description, WTF::move(description).isolatedCopy());
+            setProperty(AXProperty::Description, WTF::move(description));
 
         if (String extendedDescription = object.extendedDescription(); extendedDescription.length())
-            setProperty(AXProperty::ExtendedDescription, WTF::move(extendedDescription).isolatedCopy());
+            setProperty(AXProperty::ExtendedDescription, WTF::move(extendedDescription));
 
         if (object.isTextControl()) {
             // FIXME: We don't keep this property up-to-date, and we can probably just compute it using
@@ -2796,10 +2821,10 @@ IsolatedObjectData createIsolatedObjectData(const Ref<AccessibilityObject>& axOb
         if (!object.isWidget())
             setProperty(AXProperty::IsVisible, object.isVisible());
 
-        setProperty(AXProperty::ActionVerb, object.actionVerb().isolatedCopy());
+        setProperty(AXProperty::ActionVerb, object.actionVerb());
         setProperty(AXProperty::IsPressed, object.isPressed());
         setProperty(AXProperty::IsSelectedOptionActive, object.isSelectedOptionActive());
-        setProperty(AXProperty::LocalizedActionVerb, object.localizedActionVerb().isolatedCopy());
+        setProperty(AXProperty::LocalizedActionVerb, object.localizedActionVerb());
 #endif // USE(ATSPI)
         setObjectProperty(AXProperty::InternalLinkElement, object.internalLinkElement());
     }
@@ -2813,7 +2838,7 @@ IsolatedObjectData createIsolatedObjectData(const Ref<AccessibilityObject>& axOb
         if (String text = axObject->revealableText(); !text.isEmpty()) {
             // We only need to cache this for ignored objects, as unignored objects
             // have no need to be revealed.
-            setProperty(AXProperty::RevealableText, WTF::move(text).isolatedCopy());
+            setProperty(AXProperty::RevealableText, WTF::move(text));
         }
     }
 

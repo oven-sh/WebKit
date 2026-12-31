@@ -218,6 +218,10 @@ public:
     PREFERRED_TYPE(bool) unsigned effectiveInert : 1;
     PREFERRED_TYPE(bool) unsigned effectivelyTransparent : 1;
     PREFERRED_TYPE(bool) unsigned effectiveWrapInsideAvoid : 1; // This box or an ancestor has wrap-inside: avoid.
+#if ENABLE(SPATIAL_PORTAL)
+    PREFERRED_TYPE(bool) unsigned isInSpatialPortalScope : 1;
+    PREFERRED_TYPE(bool) unsigned hasSpatialPortalAncestor : 1;
+#endif
     PREFERRED_TYPE(bool) unsigned isInSubtreeWithBlendMode : 1;
     PREFERRED_TYPE(bool) unsigned isForceHiddenByPositionVisibility : 1;
     PREFERRED_TYPE(bool) unsigned isHiddenByVisibilityAdjustment : 1;
@@ -226,10 +230,8 @@ public:
     PREFERRED_TYPE(bool) unsigned insideDefaultButton : 1;
     PREFERRED_TYPE(bool) unsigned insideSubmitButton : 1;
     PREFERRED_TYPE(bool) unsigned inBaseAppearanceSubtree : 1;
-#if ENABLE(SMART_IMAGE_RESIZER)
-    PREFERRED_TYPE(bool) unsigned isAffectedBySmartImageResizer : 1;
-#endif
 #if ENABLE(ADAPTIVE_DARK_MODE)
+    PREFERRED_TYPE(bool) unsigned isAffectedBySmartImageResizer : 1;
     PREFERRED_TYPE(AppleColorFilterOverride) unsigned appleColorFilterOverride : 2;
 #endif
 #if HAVE(CORE_MATERIAL)

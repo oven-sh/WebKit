@@ -9,6 +9,8 @@
 #ifndef LIBANGLE_IMAGE_H_
 #define LIBANGLE_IMAGE_H_
 
+#include <atomic>
+
 #include "common/FastVector.h"
 #include "common/SimpleMutex.h"
 #include "common/angleutils.h"
@@ -16,6 +18,8 @@
 #include "libANGLE/Debug.h"
 #include "libANGLE/Error.h"
 #include "libANGLE/FramebufferAttachment.h"
+#include "libANGLE/HandleAllocator.h"
+#include "libANGLE/ObjectMap.h"
 #include "libANGLE/RefCountObject.h"
 #include "libANGLE/angletypes.h"
 #include "libANGLE/formatutils.h"
@@ -35,6 +39,7 @@ namespace egl
 {
 class Image;
 class Display;
+class ThreadSafeDisplay;
 class ContextMutex;
 
 // Attributes of the image source that siblings might care about.
@@ -92,6 +97,19 @@ class ImageSibling : public gl::FramebufferAttachmentObject
     angle::Result orphanImages(const gl::Context *context,
                                RefCountObjectReleaser<Image> *outReleaseImage);
 
+    // Called before the sibling stops sharing memory with an EGLImage of an external buffer that it
+    // is a target of, or with a pbuffer bound to it, such as when it is bound to another image,
+    // respecified or deleted. With robust resource initialization, initializes the contents that
+    // the sibling would initialize at its next use, such as after an invalidate, as nothing
+    // initializes them afterwards and the memory may be read outside of GL. The initialization is
+    // recorded and not submitted. Does nothing when the context is lost.
+    virtual angle::Result resolveDeferredInitForRelease(const gl::Context *context);
+
+    // True if the sibling is a target of an EGLImage of a GL object, such as a texture or a
+    // renderbuffer, whose source tracks the init state of the memory. Images of external buffers,
+    // such as Metal textures, keep no init state.
+    bool isEGLImageTargetOfGLObject() const;
+
     void notifySiblings(angle::SubjectMessage message);
 
   private:
@@ -120,7 +138,7 @@ class ExternalImageSibling : public ImageSibling
                          const AttributeMap &attribs);
     ~ExternalImageSibling() override;
 
-    void onDestroy(const egl::Display *display);
+    void onDestroy(const egl::ThreadSafeDisplay *display);
 
     Error initialize(const Display *display, const gl::Context *context);
 
@@ -166,7 +184,7 @@ struct ImageState : private angle::NonCopyable
 
     ImageID id;
 
-    EGLLabelKHR label;
+    std::atomic<EGLLabelKHR> label;
     EGLenum target;
     gl::OwnerImageIndex imageIndex;
     ImageSibling *source;
@@ -196,7 +214,7 @@ class Image final : public ThreadSafeRefCountObject, public LabeledObject
           ImageSibling *buffer,
           const AttributeMap &attribs);
 
-    void onDestroy(const Display *display) override;
+    void onDestroy(const ThreadSafeDisplay *display) override;
     ~Image() override;
 
     ImageID id() const { return mState.id; }
@@ -227,6 +245,8 @@ class Image final : public ThreadSafeRefCountObject, public LabeledObject
     rx::ImageImpl *getImplementation() const;
 
     bool orphaned() const;
+    // True if the source is an external buffer, such as a Metal texture, and not a GL object.
+    bool hasExternalSource() const;
     gl::InitState sourceInitState() const;
     void setInitState(gl::InitState initState);
 
@@ -256,6 +276,150 @@ class Image final : public ThreadSafeRefCountObject, public LabeledObject
     bool mIsRenderable = false;
 
     ContextMutex *mContextMutex;  // Reference counted
+};
+
+class [[nodiscard]] ScopedImageRef final
+{
+  public:
+    ScopedImageRef() = default;
+    ScopedImageRef(const ThreadSafeDisplay *display, Image *image)
+        : mDisplay(display), mImage(image)
+    {
+        if (mImage)
+        {
+            ASSERT(mDisplay != nullptr);
+            mImage->addRef();
+        }
+    }
+    ~ScopedImageRef();
+    ScopedImageRef(const ScopedImageRef &other)            = delete;
+    ScopedImageRef &operator=(const ScopedImageRef &other) = delete;
+    // Needed by MSVC to initialize ScopedLabeledObjectRef::mImageRef from a ?: expression.
+    ScopedImageRef(ScopedImageRef &&other) noexcept : mDisplay(other.mDisplay), mImage(other.mImage)
+    {
+        other.mDisplay = nullptr;
+        other.mImage   = nullptr;
+    }
+
+    Image *get() const { return mImage; }
+
+  private:
+    const ThreadSafeDisplay *mDisplay = nullptr;
+    Image *mImage                     = nullptr;
+};
+
+// RAII guard used by eglDestroyImage[KHR]() via RemoveImageIfValid().
+// Unlike ScopedImageRef (which borrows an image by incrementing its refcount), this class takes
+// ownership of the reference previously held by ImageMap upon removal from the map, without adding
+// a new reference. It defers calling releaseImage() until entry-point scope exit so the image
+// remains alive across validation, stub execution, and ANGLE_CAPTURE_EGL.
+class [[nodiscard]] ScopedImageDestroy final : angle::NonCopyable
+{
+  public:
+    ScopedImageDestroy() = default;
+    ScopedImageDestroy(ThreadSafeDisplay *display, Image *image) : mDisplay(display), mImage(image)
+    {}
+    ~ScopedImageDestroy();
+
+    Image *get() const { return mImage; }
+
+  private:
+    ThreadSafeDisplay *mDisplay = nullptr;
+    Image *mImage               = nullptr;
+};
+
+class [[nodiscard]] ScopedImageMap final : angle::NonCopyable
+{
+  public:
+    ScopedImageMap(angle::SimpleMutex &mutex, const angle::HashMap<GLuint, Image *> &imageMap)
+        : mLock(mutex), mImageMap(imageMap)
+    {}
+
+    angle::HashMap<GLuint, Image *>::const_iterator begin() const { return mImageMap.begin(); }
+    angle::HashMap<GLuint, Image *>::const_iterator end() const { return mImageMap.end(); }
+
+    // The image can't be destroyed while the map is locked, since the map holds a reference to it.
+    const Image *find(ImageID handle) const
+    {
+        auto iter = mImageMap.find(handle.value);
+        return iter != mImageMap.end() ? iter->second : nullptr;
+    }
+
+  private:
+    std::unique_lock<angle::SimpleMutex> mLock;
+    const angle::HashMap<GLuint, Image *> &mImageMap;
+};
+
+// ObjectMap is inherited privately, since e.g. its find() and erase() don't take care of the
+// references that the map holds to its images.
+class ImageMap final : private priv::ObjectMap<Image, angle::SimpleMutex>
+{
+  public:
+    ImageMap() : mHandleAllocator(gl::IMPLEMENTATION_MAX_OBJECT_HANDLES) {}
+
+    bool allocateHandle(ImageID *outHandle)
+    {
+        std::lock_guard<angle::SimpleMutex> lock(mMutex);
+        return mHandleAllocator.allocate(&outHandle->value);
+    }
+
+    void releaseHandle(ImageID handle) const
+    {
+        std::lock_guard<angle::SimpleMutex> lock(mMutex);
+        mHandleAllocator.release(handle.value);
+    }
+
+    void insert(ImageID handle, Image *image)
+    {
+        image->addRef();
+
+        // A handle is only recycled after its image has been removed and destroyed, so
+        // handle cannot already exist in the map. If it did, emplace() would fail
+        // and leak the reference added above.
+        std::lock_guard<angle::SimpleMutex> lock(mMutex);
+        const bool inserted = mObjects.emplace(handle.value, image).second;
+        ASSERT(inserted);
+    }
+
+    Image *removeImage(ImageID handle)
+    {
+        std::lock_guard<angle::SimpleMutex> lock(mMutex);
+        auto iter = mObjects.find(handle.value);
+        if (iter == mObjects.end())
+        {
+            return nullptr;
+        }
+
+        Image *image = iter->second;
+        mObjects.erase(iter);
+        return image;
+    }
+
+    void invalidateAll()
+    {
+        std::lock_guard<angle::SimpleMutex> lock(mMutex);
+        mInvalidImages.reserve(mInvalidImages.size() + mObjects.size());
+        for (const auto &pair : mObjects)
+        {
+            mInvalidImages.push_back(pair.second);
+        }
+        mObjects.clear();
+    }
+
+    void destroyAllInvalidImages(ThreadSafeDisplay *display);
+
+    ScopedImageRef getImageRef(const ThreadSafeDisplay *display, ImageID handle) const
+    {
+        std::lock_guard<angle::SimpleMutex> lock(mMutex);
+        auto iter = mObjects.find(handle.value);
+        return ScopedImageRef(display, iter != mObjects.end() ? iter->second : nullptr);
+    }
+
+    ScopedImageMap getImagesForCapture() const { return ScopedImageMap(mMutex, mObjects); }
+
+  private:
+    std::vector<Image *> mInvalidImages;
+    mutable gl::HandleAllocator mHandleAllocator;
 };
 }  // namespace egl
 
