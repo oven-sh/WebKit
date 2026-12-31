@@ -218,16 +218,14 @@ public:
         }
     }
 
+protected:
+    // If other threads can reach the table, this has to be called inside stepOnSharedTable(), which locks and fences.
     ALWAYS_INLINE void materializeIfNeeded(JSGlobalObject* globalObject)
     {
         VM& vm = getVM(globalObject);
         auto scope = DECLARE_THROW_SCOPE(vm);
 
         if (m_storage)
-            return;
-
-        CellLocker threadLocker { this };
-        if (threadsEnabled() && m_storage) [[unlikely]]
             return;
 
 #if ENABLE(AOT)
@@ -245,12 +243,7 @@ public:
         m_storage.set(vm, this, storage);
     }
 
-    ALWAYS_INLINE JSCell* tryGetStorage(JSGlobalObject* globalObject)
-    {
-        materializeIfNeeded(globalObject);
-        return m_storage.get();
-    }
-
+public:
     ALWAYS_INLINE JSCell* storage()
     {
         return m_storage.get();
