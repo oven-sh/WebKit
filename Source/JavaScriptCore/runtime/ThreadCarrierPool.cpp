@@ -1253,7 +1253,7 @@ void ThreadCarrierPool::runMonitor()
         isNeeded |= std::exchange(startedAtLastLook, started) != started || found.numberOfUnstarted || found.numberOfOffers || !m_keepsThreadsApart || isTerminating();
         bool isRootBlocked = m_root.isIdle() && m_root.mayBeToldOfDeadlock();
         // A root that is not blocked hears of a deadlock only after a look that is not busy, and a doze may have none.
-        isNeeded |= sightingOfSwitches.age(numberOfSwitchesOfThreads() + m_root.numberOfSwitches(), now) >= timeBetweenLooksWhileDozing && !isRootBlocked
+        isNeeded |= sightingOfSwitches.age(numberOfSwitchesOfThreads() + m_root.numberOfSwitches(), now) >= timeBetweenLooksWhileDozing && dozes && !isNeeded && !isRootBlocked
             && std::ranges::none_of(carriers(), [](ThreadCarrier* carrier) { return carrier->m_hasVM && (carrier->numberOfOpenWaits || (!carrier->isRoot() && !carrier->isIdle())); })
             && (findDormantThreadWithBlockedJoiner() || m_scheduler.deferredErrors().findThreadWithStuckError());
         if (isNeeded) {
