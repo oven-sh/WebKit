@@ -1,0 +1,19 @@
+# new DecompressionStream("gzip")
+# The class is the host's. The stand-in host's uses IntlCollation for the text "brotli" alone, and neither its constructor nor its prototype object uses it here.
+# RUN(KEPT): features
+# KEPT: by DecompressionStream
+# RUN(GONE): features
+# GONE-NOT: feature IntlCollation by DecompressionStream
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="DecompressionStream" [isFreeName]
+    v2 = Convert v1 declared={type=builtin(DecompressionStream) flags=[IsExpected]}
+    v3 = String string="gzip"
+    v4 = Construct v2, -, v3 calleeName="DecompressionStream"
+    v5 = Undefined
+    Return v5
+}

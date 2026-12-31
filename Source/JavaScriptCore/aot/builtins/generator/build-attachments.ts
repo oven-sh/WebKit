@@ -389,7 +389,13 @@ function inheritFeatureUses(context: AttachmentContext): void {
     if (holdsPrototypeObjectOfConstructor(builtin) || isAccessorReadByName(builtin)) continue;
     const holderUses = findHolderFeatureUses(context.builder, builtin);
     if (holderUses.length === 0 || holdsOnlyBuiltinsThatName(holderUses, builtin)) continue;
-    inherited.push([builtin, withoutConditions(holderUses)]);
+    // Only a call of the constructor has the operand that such a condition asks, and whoever reaches the prototype object reaches the constructor too. For an instance that comes without that call, FeaturesOfProgramFacts::findClassesRootedByMakers lets the condition hold.
+    const isPrototypeOfHolder =
+      builtin.kind === "Prototype" &&
+      builtin.holder?.kind === "Constructor" &&
+      builtin.holder.attachments.featureUses === holderUses;
+    const uses = isPrototypeOfHolder ? holderUses.filter(use => (use.condition?.operand ?? null) === null) : holderUses;
+    if (uses.length > 0) inherited.push([builtin, withoutConditions(uses)]);
   }
   for (const [builtin, featureUses] of inherited) builtin.attachments = { ...builtin.attachments, featureUses };
 }
