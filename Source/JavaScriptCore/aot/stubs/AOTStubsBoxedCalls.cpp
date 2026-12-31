@@ -2314,7 +2314,8 @@ static void emitFirstCallThatFits(StubAssembler& jit, GPRReg scratch, JumpList& 
     }
 
     checkCalleeRealm(jit, scratch, callsHostFunction);
-    bool looksNothingUpOnReceiver = handler.form == BoxedCallForm::RegExpExec && !isCalledByName(jit);
+    // With threads the host function has to see a RegExp that is restricted to one.
+    bool looksNothingUpOnReceiver = handler.form == BoxedCallForm::RegExpExec && !isCalledByName(jit) && !jit.options().usesThreads;
     branchUnlessPasses(jit, looksNothingUpOnReceiver ? ArgumentGuard::IsRegExp : handler.receiver, thisGPR, scratch, callsHostFunction);
     for (const CallWithoutHostFunction* candidate : calls) {
         const CallWithoutHostFunction& call = *candidate;

@@ -125,6 +125,18 @@ load("./resources/optimized.js", "caller relative");
     }
 }
 
+// Nor does it take one to call what finds nothing on the RegExp itself.
+for (const flags of ["", "g"]) {
+    const restricted = new Thread(() => Thread.restrict(new RegExp("a", flags))).join();
+    const flagsOf = Object.getOwnPropertyDescriptor(RegExp.prototype, "flags").get;
+    for (const call of ["RegExp.prototype.exec.call(regExp, 'a')", "RegExp.prototype.test.call(regExp, 'a')", "RegExp.prototype[Symbol.search].call(regExp, 'a')", "flagsOf.call(regExp)"]) {
+        const access = new Function("flagsOf", `return regExp => { ${call}; return currentTier() >= requiredTier; } // ${flags}`)(flagsOf);
+        noInline(access);
+        raceOptimized(10, () => access(new RegExp("a", flags)));
+        shouldThrow(() => access(restricted), ConcurrentAccessError);
+    }
+}
+
 // A literal that is also kept somewhere is the one that is searched with.
 {
     runOptimized(() => {

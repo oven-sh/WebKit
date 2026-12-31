@@ -2077,7 +2077,8 @@ bool CallInWalkBuiltins::chooseForm()
         if (implementation.inlineBuiltin == InlineBuiltin::GetPrototypeOf && !m_walker.isInRepeatedCode() && (m_arguments.isEmpty() || !m_types.at(m_arguments[0].type).isObject()))
             return false;
         bool needsLockOfDate = implementation.inlineBuiltin == InlineBuiltin::DateSetTime && m_walker.accessesSharedState();
-        bool mayRefuseThread = implementation.inlineBuiltin == InlineBuiltin::GetPrototypeOf && m_inlineForm == InlineForm::Whole && m_walker.accessesSharedState() && m_walker.facts().sharing().mayRestrictObjects();
+        bool asksReceiverForThread = implementation.inlineBuiltin == InlineBuiltin::RegExpExec || (implementation.inlineBuiltin == InlineBuiltin::GetPrototypeOf && m_walker.accessesSharedState());
+        bool mayRefuseThread = asksReceiverForThread && m_inlineForm == InlineForm::Whole && m_walker.facts().sharing().mayRestrictObjects();
         if (stubDoesSameWork || pushesSeveralOnce || needsLockOfDate || mayRefuseThread || (m_inlineForm != InlineForm::TwoWay && hostReadsMembersFirstIn(m_table, *m_overload)))
             m_inlineForm = InlineForm::Call;
     }

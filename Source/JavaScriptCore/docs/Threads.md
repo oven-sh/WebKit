@@ -734,7 +734,8 @@ in the same way (`lookUpInSharedObject()`). `Object.assign()` stores in the orde
 A plan stores the extra properties first. Until it has stored the fields too, the target has the structure that does not name them, so their readers wait for the lock.
 The stubs of `Object.freeze()`, `Object.setPrototypeOf()` and stores to and definitions of private names lock. `Thread.restrict` moves every public field to the extra
 properties and restricts those. Its structure then overrides `getPrototype` and does not count as having the prototype of its layout.
-A restricted array keeps its type, so a program that mentions `Thread.restrict` reads the length of a shared array in the general way.
+A restricted array keeps its type, so a program that mentions `Thread.restrict` reads the length of a shared array in the general way,
+and calls the host function for `RegExp.prototype.exec` where that is not looked up on the RegExp.
 
 Why the short ways of those stubs are safe:
 

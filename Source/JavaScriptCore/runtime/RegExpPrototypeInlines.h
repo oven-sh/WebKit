@@ -26,6 +26,7 @@
 #include "RegExpObject.h"
 #include "RegExpPrototype.h"
 #include "StructureCreateInlines.h"
+#include "ThreadRestriction.h"
 
 namespace JSC {
 
@@ -43,7 +44,7 @@ ALWAYS_INLINE bool regExpExecWatchpointIsValid(VM&, JSGlobalObject* globalObject
     if (!thisObject->hasCustomProperties())
         return true;
 
-    return !thisObject->hasDirectProperty(globalObject, Identifiers::execAtom());
+    return !thisObject->hasDirectProperty(globalObject, Identifiers::execAtom()) && !isRestrictedToThread(thisObject);
 }
 
 inline Structure* RegExpPrototype::createStructure(VM& vm, JSGlobalObject* globalObject, JSValue prototype)

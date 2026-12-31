@@ -27,7 +27,8 @@ const kinds = {
     weakMap: () => new WeakMap,
     weakSet: () => new WeakSet,
     date: () => new Date(0),
-    regExp: () => /1/g,
+    regExp: () => /1/,
+    globalRegExp: () => /1/g,
     error: () => withKey(new RangeError("message")),
     arrayBuffer: () => new ArrayBuffer(8),
     dataView: () => new DataView(new ArrayBuffer(8)),
@@ -37,7 +38,7 @@ const kinds = {
 };
 
 // Each of these would call a trap if the object were a Proxy.
-const operations = [
+const operationsOnAll = [
     o => o.key,
     o => o.missing,
     o => o.length,
@@ -124,6 +125,9 @@ const operations = [
     o => new Set([1]).union(o).size,
     o => "1".replace(o, "2"),
     o => "1".split(o),
+    ...["test", "toString", Symbol.match, Symbol.matchAll, Symbol.replace, Symbol.search, Symbol.split]
+        .map(name => Function("name", "return o => RegExp.prototype[name].call(o, '1')")(name)),
+    o => Object.getOwnPropertyDescriptor(RegExp.prototype, "flags").get.call(o),
     o => Atomics.load(o, "key"),
     o => Atomics.add(o, 0, 1),
     ...["at", "concat", "copyWithin", "fill", "flat", "includes", "indexOf", "join", "lastIndexOf", "pop", "push", "reverse", "shift", "slice", "splice", "toReversed", "toSpliced", "toString", "unshift", "with"]
@@ -131,6 +135,15 @@ const operations = [
     ...["filter", "find", "map", "reduce", "sort", "toSorted"]
         .map(name => Function("o", `return Array.prototype.${name}.call(o, () => 1)`)),
     o => Array.prototype.values.call(o).next(),
+];
+
+// These take only a RegExp, and do to it what would call a trap if they took a Proxy.
+const operationsOnRegExps = [
+    o => o.exec("1"),
+    o => o.test("1"),
+    o => RegExp.prototype.exec.call(o, "1"),
+    o => Reflect.apply(RegExp.prototype.exec, o, ["1"]),
+    o => RegExp.prototype.compile.call(o, "2"),
 ];
 
 function outcome(operation, object) {
@@ -142,6 +155,7 @@ function outcome(operation, object) {
 }
 
 function checkKind(kind, create) {
+    const operations = kind.toLowerCase().endsWith("regexp") ? [...operationsOnAll, ...operationsOnRegExps] : operationsOnAll;
     const failures = [];
     // Nothing changes for the owner.
     for (const operation of operations) {

@@ -212,6 +212,15 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoFuncTest, (JSGlobalObject* globalObject, Cal
     return JSValue::encode(jsBoolean(!match.isNull()));
 }
 
+// For what reads or writes a property without the method table. A Proxy would see that.
+static ALWAYS_INLINE bool throwIfRestrictedToAnotherThread(JSGlobalObject* globalObject, ThrowScope& scope, RegExpObject* regExp)
+{
+    if (!isRestrictedToThread(regExp)) [[likely]]
+        return false;
+    regExp->get(globalObject, Identifiers::lastIndexAtom());
+    return !!scope.exception();
+}
+
 JSC_DEFINE_HOST_FUNCTION(regExpProtoFuncExec, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
@@ -225,6 +234,8 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoFuncExec, (JSGlobalObject* globalObject, Cal
     EXCEPTION_ASSERT(!!scope.exception() == !string);
     if (!string)
         return JSValue::encode(jsUndefined());
+    if (throwIfRestrictedToAnotherThread(globalObject, scope, regexp)) [[unlikely]]
+        return { };
     RELEASE_AND_RETURN(scope, JSValue::encode(regexp->exec(globalObject, string)));
 }
 
@@ -391,6 +402,9 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoFuncCompile, (JSGlobalObject* globalObject, 
 
     if (!regExp->isValid())
         return throwVMError(globalObject, scope, regExp->errorToThrow(globalObject));
+
+    if (throwIfRestrictedToAnotherThread(globalObject, scope, thisRegExp)) [[unlikely]]
+        return { };
 
     globalObject->regExpRecompiledWatchpointSet().fireAll(vm, "RegExp is recompiled");
     auto willRecompile = []([[maybe_unused]] VM& vm) {
@@ -636,8 +650,12 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterFlags, (JSGlobalObject* globalObject, 
     if (!thisValue.isObject()) [[unlikely]]
         return throwVMTypeError(globalObject, scope, "The RegExp.prototype.flags getter can only be called on an object"_s);
 
-    if (auto* regExpObject = dynamicDowncast<RegExpObject>(thisValue); regExpObject && regExpFlagsWatchpointIsValid(vm, regExpObject)) [[likely]]
-        return JSValue::encode(jsString(vm, String { Yarr::flagsString(regExpObject->storedRegExp()->flags()).span() }.releaseImpl()));
+    if (auto* regExpObject = dynamicDowncast<RegExpObject>(thisValue)) [[likely]] {
+        if (throwIfRestrictedToAnotherThread(globalObject, scope, regExpObject)) [[unlikely]]
+            return { };
+        if (regExpFlagsWatchpointIsValid(vm, regExpObject)) [[likely]]
+            return JSValue::encode(jsString(vm, String { Yarr::flagsString(regExpObject->storedRegExp()->flags()).span() }.releaseImpl()));
+    }
 
     auto flags = flagsString(globalObject, asObject(thisValue));
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
