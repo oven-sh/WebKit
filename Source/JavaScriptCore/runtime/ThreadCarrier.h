@@ -527,7 +527,6 @@ private:
         ++m_numberOfEntries;
     }
     void ringEventLoop();
-    void willBeInEventLoop();
 
     static inline VMEntryRecord* recordOf(EntryFrame*);
     unsigned numberOfEntriesIntoVM() const;

@@ -149,7 +149,8 @@ extern "C" CodeBlock* SYSV_ABI llint_code_block_of_current_thread(CallFrame* cal
 }
 
 #if ENABLE(JIT)
-// For a VM that waits in its event loop. A task would keep the loop running, and could make a program end twice.
+// For the root while it waits in its event loop. A task would keep the loop running, and could make a program end twice.
+// For a Thread so would a timer: whatever wakes one that only waits for others makes the root wait for it again.
 class CodeInstaller final : public JSRunLoopTimer {
 public:
     explicit CodeInstaller(VM& vm)
@@ -289,11 +290,11 @@ void VMGroup::didConstruct(VM& vm)
             m_noThreadsWatchpointIsValid = Options::useDFGJIT() && !Options::fireNoThreadsWatchpointAtStart() && !Options::forceSharedOptimizedCode() && !Options::validateCellLocks();
             m_noThreadsWatchpointSet = WatchpointSet::create(IsWatched);
             m_constantExportsWatchpointSet = WatchpointSet::create(IsWatched);
+#if ENABLE(JIT)
+            m_codeInstaller = adoptRef(*new CodeInstaller(vm));
+#endif
         }
         vm.groupMember()->retiredSlots = makeUnique<RetiredSlots>();
-#if ENABLE(JIT)
-        vm.groupMember()->codeInstaller = adoptRef(*new CodeInstaller(vm));
-#endif
         AOT::Ownership::didCreateVM(vm);
     }
     vm.groupMember()->m_isConstructed.store(true);
@@ -736,15 +737,14 @@ void VMGroup::askToInstallCode(VM& vm)
     // Whoever starts the first Thread asks for the code from before that.
     if (!m_hasThreads.load())
         return;
-    VMGroupMember& member = *vm.groupMember();
-    member.carrier->requestInstallation();
-    if (!vm.isThreadVM() || member.carrier->isInEventLoop())
-        installCodeInEventLoop(vm);
+    vm.groupMember()->carrier->requestInstallation();
+    if (!vm.isThreadVM())
+        installCodeInEventLoopOfRoot();
 }
 
-void VMGroup::installCodeInEventLoop(VM& vm)
+void VMGroup::installCodeInEventLoopOfRoot()
 {
-    vm.groupMember()->codeInstaller->ask();
+    m_codeInstaller->ask();
 }
 
 // Until then a compilation can keep alive what the thread has let go of: see DFG::Plan::refersWeakly().

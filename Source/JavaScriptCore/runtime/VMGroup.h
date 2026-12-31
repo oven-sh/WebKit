@@ -105,9 +105,6 @@ public:
     // See DFG::tryKeepExitStubWithThreads().
     RefPtr<ExecutableMemoryHandle> rampOfLastExit;
 #endif
-#if ENABLE(JIT)
-    RefPtr<CodeInstaller> codeInstaller;
-#endif
     unsigned numberOfMovableCalls { 0 };
     // Null in the root VM.
     std::unique_ptr<ThreadRealmState> realmState;
@@ -336,8 +333,7 @@ public:
     bool tryInstallCodeWhileIdle(VM&);
     // From a compiler thread that has finished a plan of the VM.
     void askToInstallCode(VM&);
-    // The next time that the VM's event loop runs.
-    static void installCodeInEventLoop(VM&);
+    void installCodeInEventLoopOfRoot();
 #endif
 
     // For Heap.
@@ -481,6 +477,9 @@ private:
 
     VM& m_rootVM;
     const std::unique_ptr<ThreadScheduler> m_scheduler;
+#if ENABLE(JIT)
+    RefPtr<CodeInstaller> m_codeInstaller;
+#endif
     std::atomic<bool> m_hasThreads { false };
     bool m_isBeingDestroyed { false };
 

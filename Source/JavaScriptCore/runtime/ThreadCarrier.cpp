@@ -1895,11 +1895,11 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
         return nullptr;
     }
 #if ENABLE(JIT)
-    // If it cannot yet, it tries again at the next switch, or once it is back in its event loop.
+    // If it cannot yet, it tries again at the next switch, or the root once it is back in its event loop.
     if ((requests & InstallCode) || m_hasCodeToInstall) {
         m_hasCodeToInstall = !m_pool.m_group.tryInstallCodeWhileIdle(*m_vm);
-        if (m_hasCodeToInstall && (isRoot() || isInEventLoop()))
-            VMGroup::installCodeInEventLoop(*m_vm);
+        if (m_hasCodeToInstall && isRoot())
+            m_pool.m_group.installCodeInEventLoopOfRoot();
     }
 #endif
     if (requests & Tidy)
@@ -2999,16 +2999,6 @@ bool ThreadCarrier::takeRequestsToResume()
     return true;
 }
 
-void ThreadCarrier::willBeInEventLoop()
-{
-    m_inbox.fetch_or(isInEventLoopBit);
-#if ENABLE(JIT)
-    // Nobody has set a timer for it, and the loop does not look at requests.
-    if ((m_requests.load() & InstallCode) || m_hasCodeToInstall)
-        m_hasCodeToInstall = !m_pool.m_group.tryInstallCodeWhileIdle(*m_vm);
-#endif
-}
-
 bool ThreadCarrier::waitForEvents(intptr_t descriptor, Seconds timeout)
 {
     VM& vm = *m_vm;
@@ -3036,7 +3026,7 @@ bool ThreadCarrier::waitForEvents(intptr_t descriptor, Seconds timeout)
             ++m_pool.m_numberOfDedicatedCarriers;
             ++m_numberOfLoopUsers;
             m_isDedicated = true;
-            willBeInEventLoop();
+            m_inbox.fetch_or(isInEventLoopBit);
             mailbox.setVMToPostTo(&vm);
         }
         if (m_isDedicated || !isBetweenTurns)
@@ -3132,7 +3122,7 @@ void ThreadCarrier::runEventLoop(JSThread* thread)
     } else {
         ++m_counts.eventLoops;
         m_fiberInEventLoop = &fiber;
-        willBeInEventLoop();
+        m_inbox.fetch_or(isInEventLoopBit);
         if (hasOtherThreads())
             yieldInNativeCode();
         unsigned requestsToResume = m_requestsToResume.exchange(0);

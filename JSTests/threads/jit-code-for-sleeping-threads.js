@@ -29,11 +29,6 @@ const jobs = {
             Atomics.sub(state, "asleep", 1);
         });
     },
-    // The same, but then it waits in its event loop.
-    deferredInLoop(note) {
-        jobs.deferred(note);
-        return new Promise(resolve => setTimeout(resolve, 1000));
-    },
 };
 globalThis.tag = strings => strings;
 function callTwo(functions, count)
@@ -45,28 +40,21 @@ function callTwo(functions, count)
 }
 
 const state = { compiling: 1, asleep: 0, over: 0 }, targets = { }, names = Object.keys(jobs);
-const threads = names.map(name => new Thread(async () => {
-    const timer = jobs[name](target => targets[name] = target);
+const threads = names.map(name => new Thread(() => {
+    jobs[name](target => targets[name] = target);
     Atomics.add(state, "asleep", 1);
-    if (timer)
-        await timer;
-    else
-        Atomics.wait(state, "over", 0);
+    Atomics.wait(state, "over", 0);
 }));
-function letCompilersFinish(numberOfSleepers)
+function letCompilersFinishFor(numberOfSleepers)
 {
     while (Atomics.load(state, "asleep") < numberOfSleepers)
         sleepSeconds(0.001);
-    for (let looks = 0; looks < 10;) {
-        sleepSeconds(0.01);
-        const { JIT } = $vm.helperThreadPoolStatistics();
-        looks = JIT.running || JIT.demand ? 0 : looks + 1;
-    }
+    letCompilersFinish();
 }
-letCompilersFinish(names.length);
+letCompilersFinishFor(names.length);
 Atomics.store(state, "compiling", 0);
 Atomics.notify(state, "compiling");
-letCompilersFinish(names.length);
+letCompilersFinishFor(names.length);
 const references = names.map(name => new WeakRef(targets[name]));
 for (const name of names)
     targets[name] = null;

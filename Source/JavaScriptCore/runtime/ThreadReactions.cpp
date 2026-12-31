@@ -598,6 +598,9 @@ COLD void ThreadCarrierPool::reportIfIdleRootIsInDeadlock(VM& vm)
             if (installation == IsCompiling)
                 return;
             areAllInstalled = installation == IsDone;
+            // A Thread that has just installed its code may have the CodeBlock in a frame, and may go on.
+            if (!isStuck())
+                return;
             JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm);
         }
 #endif
