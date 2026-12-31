@@ -368,14 +368,9 @@ void ThreadMailbox::postTaskForDeliveries(Locker<Lock>& locker, VM& vm) WTF_IGNO
     uint64_t owner = m_ownerOfEventLoop;
     locker.unlockEarly();
     vm.group()->scheduler().client().tryPostToOwner(vm, owner, [&vm, mailbox = Ref { *this }] {
+        // Otherwise the Thread has run them after its event loop, and has ended.
         if (JSThread* thread = vm.groupMember()->thread; thread && thread->mailbox() == mailbox.ptr())
-            return mailbox->m_deliveries.run(vm);
-        // A Thread and its heir are the same owner, and the other one has got the task.
-        Locker locker { mailbox->m_lock };
-        if (!mailbox->m_deliveries.areDue())
-            return;
-        mailbox->m_ownerOfEventLoop = 0;
-        mailbox->didGetTask(locker, &vm);
+            mailbox->m_deliveries.run(vm);
     });
 }
 

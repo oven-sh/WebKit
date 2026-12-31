@@ -296,6 +296,8 @@ public:
     // These go by the low bits of a Thread's ID. The second is called in a pause, and gives null once the Thread has ended.
     void willMakeFinalizationRegistry();
     ThreadMailbox* mailboxForCleanup(uint32_t threadID) { return m_mailboxesForCleanup.get(uint64_t { threadID } + 1); }
+    void listAsOwner();
+    bool tryGiveEventLoopTo(uint64_t threadID);
     // Not even a termination ends it.
     void waitForUnpark();
     // The Thread goes on to use the RegExp statics of another realm.
@@ -426,6 +428,7 @@ private:
     static uintptr_t endJoin(VM&, ThreadWait&);
     void giveUpJoin(JSThread*);
     void runNested(JSThread*);
+    void unlistOwner(JSThread*);
     bool runTurns(ThreadFiber&, JSThread*);
     void runEventLoop(JSThread*);
     void runOwnEventLoop(JSThread*);
@@ -681,6 +684,7 @@ private:
     Vector<Timer> m_timers;
     Vector<Weak<JSGlobalObject>> m_earlierRealms;
     HashMap<uint64_t, ThreadMailbox*> m_mailboxesForCleanup;
+    HashMap<uint64_t, JSThread*> m_listedOwners;
 
     void* m_eventLoop { nullptr };
     ThreadParker* m_firstWaiterForEvents { nullptr };

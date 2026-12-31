@@ -241,6 +241,7 @@ public:
         JS_EXPORT_PRIVATE virtual void performCheckpoint(VM&);
         // What has been started so far is the current Thread's. A client that returns something keeps that apart from what other Threads
         // start, waits only in waitForEvents(), and wakes the Thread with ring(). Otherwise the Threads of a VM have one loop.
+        // After such a loop has run, the Thread ends or claims it again, before any script or other Thread of the VM runs.
         virtual void* claimEventLoop(VM&, ThreadMailbox&) { return nullptr; }
         // Whether the current Thread has something that another might wait for without parking. Its time slice is longer then.
         virtual bool holdsForeignLock(VM&) { return false; }
@@ -299,6 +300,10 @@ public:
     JS_EXPORT_PRIVATE static void callWhenReadable(int descriptor, Function<void()>&&);
     // For what Client::state() does not show.
     JS_EXPORT_PRIVATE static void willUseEventLoop(VM&);
+    // Lets tryGiveEventLoopTo() find the current Thread until it ends, unless it can still move to another VM.
+    JS_EXPORT_PRIVATE static void listAsOwner(VM&);
+    // On its VM. The Thread claims one as soon as it is between turns. False if it is not listed.
+    JS_EXPORT_PRIVATE static bool tryGiveEventLoopTo(VM&, uint64_t threadID);
     // True if another Thread of the VM may have made it in a turn that has not ended. The rejection is tracked again there, after that turn.
     JS_EXPORT_PRIVATE static bool tryLeaveRejectionToMaker(VM&, JSPromise*);
     // The current Thread has something that belongs to the VM, or to its native thread.

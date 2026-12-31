@@ -1419,7 +1419,7 @@ void ThreadCarrier::willUseEventLoop()
     m_eventLoop = mailbox.eventLoop = m_client->claimEventLoop(*m_vm, mailbox);
     if (m_eventLoop) {
         ++m_numberOfOwnLoops;
-        mailbox.setOwnerOfEventLoop(*m_vm, thread->id());
+        mailbox.setOwnerOfEventLoop(*m_vm, m_client->inheritedOwner(*m_vm) ?: thread->id());
         return;
     }
     ++m_numberOfLoopUsers;
@@ -2117,6 +2117,31 @@ void ThreadCarrier::willMakeFinalizationRegistry()
         m_mailboxesForCleanup.set((thread->id() & UINT32_MAX) + 1, &thread->ensureMailbox());
 }
 
+void ThreadCarrier::listAsOwner()
+{
+    JSThread* thread = m_member->thread;
+    if (m_pool.m_movesThreads && !thread->m_staysOnVM)
+        return;
+    thread->m_isListedAsOwner = true;
+    m_listedOwners.add(thread->id(), thread);
+}
+
+NEVER_INLINE void ThreadCarrier::unlistOwner(JSThread* thread)
+{
+    bool wasListedHere = m_listedOwners.remove(thread->id());
+    RELEASE_ASSERT(wasListedHere);
+}
+
+bool ThreadCarrier::tryGiveEventLoopTo(uint64_t threadID)
+{
+    JSThread* thread = m_listedOwners.get(threadID);
+    if (!thread)
+        return false;
+    thread->m_needsEventLoop = true;
+    thread->ensureMailbox().ring();
+    return true;
+}
+
 // Parking.
 
 NEVER_INLINE void ThreadCarrier::switchThreads(ThreadFiber& next)
@@ -2700,6 +2725,8 @@ ALWAYS_INLINE void ThreadCarrier::finish(JSThread* thread)
     if (!m_member->keptWeakRefTargets.isEmpty()) [[unlikely]]
         m_member->keptWeakRefTargets.ofJob(vm.currentWeakRefVersion());
     m_promises.didEndTurn(thread);
+    if (thread->m_isListedAsOwner) [[unlikely]]
+        unlistOwner(thread);
     setCurrentThread(nullptr);
     thread->didFinish(vm, m_pool.isTerminating() ? JSThread::Ending::Terminated : JSThread::Ending::Completed);
     if (m_carrierToWake && MonotonicTime::now() >= m_timeToWake) [[unlikely]]
@@ -3182,12 +3209,15 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
     auto isTerminated = [&] {
         return vm.hasPendingTermination() || vm.executionForbidden() || m_member->isTerminated.load();
     };
+    bool hadOwnEventLoop = false;
     for (;;) {
         m_promises.didEndTurn(thread);
         callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, DeferredErrors::endTurn>(vm);
         lookAtHost();
-        if (m_requestsToResume.load() && m_fibers.size() == 1)
+        if (thread->m_needsEventLoop || (m_requestsToResume.load() && m_fibers.size() == 1)) {
+            thread->m_needsEventLoop = false;
             willUseEventLoop();
+        }
         // terminateThreads() skips an idle carrier, which can still take an unstarted Thread. A late task could keep that one's event loop running for good.
         if (thread->m_usesEventLoop && m_pool.isTerminating() && !isTerminated()) [[unlikely]]
             m_pool.includeInTermination(*this);
@@ -3197,6 +3227,7 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
                 m_pool.terminateThreads();
         }
         if (thread->m_usesEventLoop) {
+            hadOwnEventLoop = m_eventLoop;
             zeroStackForEventLoop();
             runEventLoop(thread);
             continue;
@@ -3204,6 +3235,19 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
         ThreadMailbox* mailbox = thread->mailbox();
         if (!mailbox || isTerminated())
             break;
+        // The client takes it to have ended, and would let another Thread use its objects.
+        if (hadOwnEventLoop) {
+            auto wait = mailbox->prepareToWait(fiber, nullptr);
+            if (wait == ThreadMailbox::Wait::NothingLeft)
+                break;
+            ASSERT(wait == ThreadMailbox::Wait::HasTask);
+            willUseEventLoop();
+            // Deliveries run here, since a loop that is shutting down would leave them due.
+            mailbox->setOwnerOfEventLoop(vm, 0);
+            if (mailbox->runTask(vm))
+                m_client->performCheckpoint(vm);
+            continue;
+        }
         if (mailbox->runTask(vm)) {
             m_client->performCheckpoint(vm);
             continue;

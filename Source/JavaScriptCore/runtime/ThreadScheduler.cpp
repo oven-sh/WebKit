@@ -358,6 +358,16 @@ void ThreadScheduler::willUseEventLoop(VM& vm)
     ThreadCarrier::of(vm).willUseEventLoop();
 }
 
+void ThreadScheduler::listAsOwner(VM& vm)
+{
+    ThreadCarrier::of(vm).listAsOwner();
+}
+
+bool ThreadScheduler::tryGiveEventLoopTo(VM& vm, uint64_t threadID)
+{
+    return ThreadCarrier::of(vm).tryGiveEventLoopTo(threadID);
+}
+
 bool ThreadScheduler::tryLeaveRejectionToMaker(VM& vm, JSPromise* promise)
 {
     return ThreadCarrier::of(vm).tryLeaveRejectionToMaker(promise);

@@ -158,6 +158,7 @@ public:
     ThreadMailbox& ensureMailbox();
     RefPtr<AwaitedImports>& awaitedImports() { return ensureMailbox().m_awaitedImports; }
     bool usesEventLoop() const { return m_usesEventLoop; }
+    bool isListedAsOwner() const { return m_isListedAsOwner; }
     // Its function has returned a promise that is pending.
     bool isStillAwaiting();
     bool hasBlockedJoiner() const { return m_state.load() & ~(isFinishedBit | hasMailboxBit); }
@@ -235,9 +236,12 @@ private:
     std::atomic<uint16_t> m_indexOfQueue { notQueued };
     uint8_t m_numberOfArguments { 0 };
     bool m_isStandIn { false };
-    bool m_didThrow : 1 { false };
+    bool m_didThrow { false };
+    // Only its carrier uses these bits.
     bool m_isOnVMOfJoiner : 1 { false };
-    bool m_staysOnVM { false };
+    bool m_isListedAsOwner : 1 { false };
+    bool m_needsEventLoop : 1 { false };
+    bool m_staysOnVM : 1 { false };
     bool m_usesEventLoop { false };
     Ending m_ending { Ending::Completed };
     std::atomic<bool> m_isRunning { false };
