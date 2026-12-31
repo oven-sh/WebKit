@@ -29,6 +29,7 @@
 #include "AOTStripedTable.h"
 #include "JSCInlines.h"
 #include "VMGroup.h"
+#include <wtf/MonotonicTime.h>
 #include <wtf/Scope.h>
 
 namespace JSC {
@@ -41,8 +42,8 @@ static ALWAYS_INLINE void fenceBehindChangeOfMapOrSet(VM& vm)
 }
 
 // One step on one key: in the stripes, if the table has any and they answer, and otherwise under the lock.
-template<typename InStripes, typename UnderLock>
-static ALWAYS_INLINE auto stepOnSharedTable(VM& vm, JSCell* owner, ThreadLocks::Kind kind, [[maybe_unused]] const InStripes& inStripes, const UnderLock& underLock) -> decltype(underLock())
+template<typename Traits, typename InStripes, typename UnderLock>
+static ALWAYS_INLINE auto stepOnSharedTable(VM& vm, JSOrderedHashTable<Traits>* owner, ThreadLocks::Kind kind, [[maybe_unused]] const InStripes& inStripes, const UnderLock& underLock) -> decltype(underLock())
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
     for (;;) {
@@ -71,6 +72,8 @@ static ALWAYS_INLINE auto stepOnSharedTable(VM& vm, JSCell* owner, ThreadLocks::
         else if (AOT::StripedTable::of(owner))
             continue;
 #endif
+        if (kind == ThreadLocks::Kind::Cell)
+            owner->countChange();
         RELEASE_AND_RETURN(scope, underLock());
     }
 }
@@ -88,6 +91,38 @@ void JSOrderedHashTable<Traits>::visitChildrenImpl(JSCell* cell, Visitor& visito
 
 DEFINE_VISIT_CHILDREN_WITH_MODIFIER(template<typename Traits>, JSOrderedHashTable<Traits>);
 
+// Each lookup takes cache lines from a writer. So a reader that meets one change after another stays away for a moment, and does so
+// again a few changes later if the writers have used the time. One long change, such as a rehash, is one meeting.
+static NEVER_INLINE void makeWayForBusyWriters(JSGlobalObject* globalObject, uint32_t* numberOfChanges)
+{
+    // The debt runs down with time, so a reader whose meetings are further apart than this never pauses.
+    constexpr Seconds debtForMeeting = 4_us;
+    constexpr Seconds largestDebt = 256_us;
+    constexpr Seconds lengthOfPause = 50_us;
+    constexpr uint32_t changesInUsefulPause = 32;
+    static thread_local struct {
+        const uint32_t* counter { nullptr };
+        uint32_t change { 0 };
+        MonotonicTime endOfDebt;
+    } last;
+
+    const uint32_t change = WTF::atomicLoad<MemoryOrder::Relaxed>(numberOfChanges);
+    const bool isSameTable = std::exchange(last.counter, numberOfChanges) == numberOfChanges;
+    if (std::exchange(last.change, change) == change || !isSameTable)
+        return;
+    // Others may be waiting for this thread.
+    if (ThreadLocks::holdsAny() || globalObject->vm().synchronizationState().innermostHold)
+        return;
+    MonotonicTime now = MonotonicTime::now();
+    last.endOfDebt = std::max(last.endOfDebt, now) + debtForMeeting;
+    if (last.endOfDebt - now <= largestDebt)
+        return;
+    for (const MonotonicTime end = now + lengthOfPause; now < end; now = MonotonicTime::now())
+        spinLoopPause(64);
+    const bool wasUseful = WTF::atomicLoad<MemoryOrder::Relaxed>(numberOfChanges) - change >= changesInUsefulPause;
+    last.endOfDebt = wasUseful ? now + largestDebt - 2 * debtForMeeting : now;
+}
+
 // Readers of a table that is written now and then would queue at its lock, so they go ahead whoever has it. An entry that is in a
 // chain is complete and stays there, also in an obsolete storage, and changes only by single stores of a value or of the deleted mark.
 template<typename Traits>
@@ -96,6 +131,9 @@ NEVER_INLINE JSValue* JSOrderedHashTable<Traits>::findKeySlotWithThreads(JSGloba
     auto load = [](Storage& storage, TableIndex index) {
         return JSValue::decode(WTF::atomicLoad<MemoryOrder::Acquire>(std::bit_cast<EncodedJSValue*>(Helper::slot(storage, index))));
     };
+
+    if (ThreadLocks::wordOf(this).load(std::memory_order_relaxed) & ThreadLocks::heldBit) [[unlikely]]
+        makeWayForBusyWriters(globalObject, &m_numberOfChanges);
 
     // A rehash lists the deleted entries of the old storage in place of its capacity and its first buckets. Their numbers are below any link.
     static_assert([] {
@@ -207,6 +245,7 @@ NEVER_INLINE void JSOrderedHashTable<Traits>::clearWithThreads(JSGlobalObject* g
 {
     {
         CellLocker threadLocker { this };
+        countChange();
         clearWithoutLocking(globalObject);
     }
     fenceBehindChangeOfMapOrSet(globalObject->vm());

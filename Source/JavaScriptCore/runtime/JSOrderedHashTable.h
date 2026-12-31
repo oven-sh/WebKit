@@ -271,6 +271,9 @@ public:
         return Helper::transitAndNext(vm, storage, from);
     }
 
+    // With the held bit set. It tells readers how busy the writers are.
+    ALWAYS_INLINE void countChange() { WTF::atomicStore<MemoryOrder::Relaxed>(&m_numberOfChanges, m_numberOfChanges + 1); }
+
     ALWAYS_INLINE Storage& storageRef()
     {
         ASSERT(m_storage && !hasCompactStorage());
@@ -282,6 +285,8 @@ public:
 #if ENABLE(AOT)
     uint32_t m_deletedPrefix { 0 };
 #endif
+    // Only differences mean anything, so machine code need not initialize it.
+    uint32_t m_numberOfChanges { 0 };
 };
 
 class JSOrderedHashMap : public JSOrderedHashTable<MapTraits> {

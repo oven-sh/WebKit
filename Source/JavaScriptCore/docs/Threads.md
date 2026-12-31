@@ -493,7 +493,9 @@ Threads add this:
 
 The lock of a `Map`, `Set`, `WeakMap` or `WeakSet` guards its table, and the obsolete tables that iterators still point to. An
 iterator is locked before its collection. Each step of an iteration shares the lock and writes nothing to the table, so another
-thread's changes look like those of the loop's body. `get()` and `has()` of an ordinary `Map` or `Set` take no lock, and go ahead while another
+thread's changes look like those of the loop's body.
+
+A compiled program has only compact and [striped](#striped-tables) tables. In any other program, `get()` and `has()` of a `Map` or a `Set` take no lock, and go ahead while another
 thread has it (`findKeySlotWithThreads()`). To them each change is one store:
 
 - **An insertion** fills in the key, the value and the link to the rest of the chain, and then stores the bucket (`publishEntry()`). A link never changes, and an entry is not used twice.
@@ -503,6 +505,10 @@ thread has it (`findKeySlotWithThreads()`). To them each change is one store:
 - **`clear()`** stores the pointer to an empty storage, and changes only the two counts of the old one.
 
 A reader that is still in a storage when it is replaced finds what the table had at that moment, which is within its call. `size` and iterators wait for the lock, so they agree with an earlier lookup.
+
+Readers that never wait would make a busy writer several times slower, by taking its cache lines. So one that keeps meeting changes in progress, less than 4 microseconds apart, spins for 50 at every few,
+for as long as a pause sees 32 changes (`makeWayForBusyWriters()`). An owner overwrites a value without the held bit, so nobody makes way for that.
+The price is that one reader in a tight loop, beside a writer that never rests, is two to four times slower than if it queued for the lock.
 
 The lookups of a `WeakMap` or `WeakSet` take no lock either. An entry gets its value before its key, and is not used again once it is deleted. A rehash changes a
 version before and after it moves anything, which a reader compares at each bucket. Until the next pause of the collector the capacity only grows
@@ -828,7 +834,7 @@ The first 92 VMs get a tag. The others lock, and so do all if the system refuses
 ## Striped tables
 
 In a compiled program, a `Map` or a `Set` whose writers keep meeting other threads at its lock moves its entries to a `StripedTable`. Only `get()`, `has()`, `set()`, `add()`,
-`delete()`, `getOrInsert()` and the first 64 compiled reads of `size` know of that. **Whoever else takes the owner's lock *settles* it** (`didLockCell()`): the entries go back into an ordinary table, in
+`delete()`, `getOrInsert()` and the first 64 compiled reads of `size` know of that. **Whoever else takes the owner's lock *settles* it** (`didLockCell()`): the entries go back into a compact table, in
 order, and iterators see a table that has grown. So does whoever gets the lock back after a call to JavaScript or a wait. It is not striped again for twenty times as much work as that took.
 
 A table stays striped after the contention has ended, until something settles it. Until then `get()` and `set()` can take about twice as long (18.5 ns in place of 9.4), also under a `Lock` or on one thread.
@@ -838,8 +844,8 @@ And one that is drained by `delete()` keeps its memory: 182 MB after three milli
   The segments are a list, and the directory is only a hint into it. A table whose directory cannot grow or would get too sparse is settled.
 - A lookup writes nothing but, rarely, that hint. An overwrite is a compare-and-swap of key and value together, and whoever moves or deletes an entry takes its key first.
 - An insertion stamps its entry with the monotonic clock, under the segment's lock. Settling sorts by that. Where the clock is coarse or slow, stamps come from one counter.
-- Settling can neither throw nor collect. So a striped table keeps addresses in the cage, without pages, for an ordinary table with all of its slots (`LargeCellReserve`). If those cannot grow it is settled,
-  and the ordinary table throws. The sort does without its buffers if `malloc` has none. What is still fatal is a `malloc` that has no room for the heap's list of large cells or for the helpers' task.
+- Settling can neither throw nor collect. So a striped table keeps addresses in the cage, without pages, for a compact table with all of its slots (`LargeCellReserve`). If those cannot grow it is settled,
+  and the compact table throws. The sort does without its buffers if `malloc` has none. What is still fatal is a `malloc` that has no room for the heap's list of large cells or for the helpers' task.
 - A table of 2048 segments or more is settled with up to 15 helper threads, which have no VM. Segments are not merged when they empty.
 - A table that has string keys when it is striped keeps 16 bytes beside each key: the characters of a short Latin-1 string, or else the hash. A lookup of a short string then does not touch the stored one.
   For that, a table of 8192 entries or more is also striped without contention, once a thread of another VM than its own has sought two and a half short strings for each entry. That waits for
@@ -904,7 +910,7 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
 - **The copy that `sort()` takes** is made while others may overwrite elements, and is read as the thread's own. So there is a fence that acquires behind it.
 - **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing. One that has become read-only gets its value first, and has a load fence behind the test of the flag.
 - **The `RegExp` of another thread** has its code of the image before it is published, and keeps it. Its atom is stored once, behind a fence, and reached by an address dependency. Its minimum size is zero or right.
-- **An ordinary `Map` or `Set`.** An insertion releases the bucket and a reader acquires it. That covers the older entries of the chain, since their writers had the lock or the tag before. A new storage has a store fence in front
+- **A `Map` or a `Set` outside compiled programs.** An insertion releases the bucket and a reader acquires it. That covers the older entries of the chain, since their writers had the lock or the tag before. A new storage has a store fence in front
   of its pointer and a load fence behind it. What a rehash writes to the old one needs no order: each bucket is one word, and the length never changes. A deletion has a store fence between the marks of the key and the value.
   The held bit is stored in front of all these, so `size` after a lookup that saw one finds the bit or the finished change.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.

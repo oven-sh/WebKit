@@ -1221,6 +1221,7 @@ static ALWAYS_INLINE bool tryAddAsOwner([[maybe_unused]] VM& vm, [[maybe_unused]
         word.store(bits | ThreadLocks::heldBit, std::memory_order_relaxed);
         WTF::storeStoreFence();
         const auto index = Helper::entryDataStartIndex(Helper::dataTableStartIndex(capacity), entry);
+        table->countChange();
         Helper::incrementAliveEntryCount(*storage);
         Helper::set(*storage, index, key);
         if constexpr (std::is_same_v<Collection, JSMap>)

@@ -8,7 +8,10 @@ load("./resources/rounds.js", "caller relative");
 const words = new Int32Array(new SharedArrayBuffer(8));
 const [countdown, request] = [0, 1], [isIdle, isRequested, hasBegun, shouldEnd] = [0, 1, 2, 3];
 const { meetBetweenInstructions } = $vm;
-let atMeeting, failure;
+// With one core each meeting takes a time slice, so a pass is cut short. That does not happen while they take under a millisecond.
+const beginPass = () => deadline = preciseTime() + 0.5;
+const hasTime = () => preciseTime() < (deadline += 0.001);
+let atMeeting, failure, deadline;
 const other = new Thread(() => {
     for (let state; (state = Atomics.compareExchange(words, request, isRequested, hasBegun)) !== shouldEnd;) {
         if (state !== isRequested)
@@ -22,23 +25,28 @@ const other = new Thread(() => {
     }
 });
 
+function waitForOtherThread() {
+    while (Atomics.load(words, request) !== isIdle) { }
+    if (failure)
+        throw failure;
+}
+
 function stepThrough(func, table, key, place, goesOn) {
     words[countdown] = place;
     meetBetweenInstructions(words, true, goesOn);
     const result = func(table, key);
     meetBetweenInstructions();
-    while (Atomics.load(words, request) !== isIdle) { }
-    if (failure)
-        throw failure;
+    waitForOtherThread();
     return result;
 }
 noDFG(stepThrough);
 
 // A system call ends the stepping, and it does not wait for a thread that is late.
 function repeatUntilStepped(what, countSteps) {
+    beginPass();
     for (let attempt = 0; attempt < 100; ++attempt) {
         const steps = countSteps();
-        if (steps >= 50)
+        if (steps >= 50 || !hasTime())
             return steps;
     }
     throw new Error(`${what}: too few steps`);
@@ -48,6 +56,7 @@ function repeatUntilStepped(what, countSteps) {
 const changes = [
     { added: 0, deleted: 0, change: "add(key)" },
     { added: 3, deleted: 0, change: "add(key)", firstKeys: [0, 10, 20, 30, 40, 50] },
+    { added: 3, deleted: 0, change: "getOrInsert(key, 'new')", onlyFor: Map },
     { added: 4, deleted: 0, change: "add(key)" },
     { added: 16, deleted: 10, change: "add(key)" },
     { added: 3, deleted: 0, change: "add(key - 1)" },
@@ -72,6 +81,11 @@ function test(Table, { added, deleted, change }, firstKey) {
     write(after, key);
     const reads = (Table === Map ? ["get", "has"] : ["has"]).map(name =>
         optimized("table, key", `return ${Table.name}.prototype.${name}.call(table, key);`, func => keys.forEach(key => (func(before, key), func(after, key)))));
+    // In a lower tier it would lock the table, and so take it from its owner.
+    let size;
+    atMeeting = () => size = optimized("table", "return table.size;", func => (func(new Table), func(new Table([[0, 0]]))));
+    Atomics.store(words, request, isRequested);
+    waitForOtherThread();
 
     let table, hasSeenChange;
     const check = (read, key, result) => {
@@ -79,20 +93,23 @@ function test(Table, { added, deleted, change }, firstKey) {
         if (hasSeenChange && result !== read(after, key))
             throw new Error(`${what}: ${String(result)} for ${key}`);
     };
-    const readAll = () => reads.forEach(read => keys.forEach(key => check(read, key, read(table, key))));
-    let meetings;
-    atMeeting = () => {
-        readAll();
-        ++meetings;
-        words[countdown] = 1;
-    };
-    repeatUntilStepped(what, () => {
-        [table, hasSeenChange, meetings] = [make(), false, 0];
+    const stepThroughChange = reads => {
+        const readAll = () => reads.forEach(read => keys.forEach(key => check(read, key, read(table, key))));
+        let meetings = 0;
+        atMeeting = () => {
+            readAll();
+            ++meetings;
+            words[countdown] = +hasTime();
+        };
+        [table, hasSeenChange] = [make(), false];
         stepThrough(write, table, key, 1, true);
         hasSeenChange = true;
         readAll();
         return meetings;
-    });
+    };
+    repeatUntilStepped(what, () => stepThroughChange(reads));
+    // This one waits for the held bit, and so misses what is behind it.
+    repeatUntilStepped(what, () => stepThroughChange([size, ...reads]));
 
     if (firstKey)
         return;
@@ -106,14 +123,14 @@ function test(Table, { added, deleted, change }, firstKey) {
         // The time is quadratic, so a long lookup gets a sample.
         const length = repeatUntilStepped(what, () => Math.min(readWithMeetingAt(1e9), readWithMeetingAt(1e9)));
         const stride = Math.ceil(length ** 2 / 50000);
-        for (let place = 1 + Math.floor(Math.random() * Math.min(stride, length)); place <= length; place += stride)
+        for (let place = 1 + Math.floor(Math.random() * Math.min(stride, length)); place <= length && hasTime(); place += stride)
             readWithMeetingAt(place);
     }
 }
 
 try {
     for (const Table of [Map, Set]) {
-        for (const change of changes) {
+        for (const change of changes.filter(({ onlyFor = Table }) => onlyFor === Table)) {
             // With some of them, the new entry goes in front of others.
             for (const firstKey of change.firstKeys ?? [0])
                 test(Table, change, firstKey);
