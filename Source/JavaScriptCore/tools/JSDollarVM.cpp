@@ -384,6 +384,55 @@ public:
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ElementHandleOwner);
 
+// Keeps the thread that sweeps it busy.
+class SleepsWhenDestroyed final : public JSDestructibleObject {
+public:
+    using Base = JSDestructibleObject;
+    template<typename CellType, SubspaceAccess>
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
+    {
+        return &vm.destructibleObjectSpace();
+    }
+
+    static SleepsWhenDestroyed* create(VM& vm, JSGlobalObject* globalObject, Seconds duration)
+    {
+        DollarVMAssertScope assertScope;
+        Structure* structure = createStructure(vm, globalObject, jsNull());
+        auto* object = new (NotNull, allocateCell<SleepsWhenDestroyed>(vm)) SleepsWhenDestroyed(vm, structure, duration);
+        object->finishCreation(vm);
+        return object;
+    }
+
+    static void destroy(JSCell* cell)
+    {
+        DollarVMAssertScope assertScope;
+        ++numberOfSleeping;
+        WTF::sleep(static_cast<SleepsWhenDestroyed*>(cell)->m_duration);
+        --numberOfSleeping;
+    }
+
+    static Structure* createStructure(VM& vm, JSGlobalObject* globalObject, JSValue prototype)
+    {
+        DollarVMAssertScope assertScope;
+        return Structure::create(vm, globalObject, prototype, TypeInfo(ObjectType, StructureFlags), info());
+    }
+
+    DECLARE_INFO;
+
+    static std::atomic<unsigned> numberOfSleeping;
+
+private:
+    SleepsWhenDestroyed(VM& vm, Structure* structure, Seconds duration)
+        : Base(vm, structure)
+        , m_duration(duration)
+    {
+    }
+
+    Seconds m_duration;
+};
+
+std::atomic<unsigned> SleepsWhenDestroyed::numberOfSleeping;
+
 class Root final : public JSDestructibleObject {
 public:
     using Base = JSDestructibleObject;
@@ -1957,6 +2006,7 @@ void JSTestCustomGetterSetter::finishCreation(VM& vm)
 
 const ClassInfo Element::s_info = { "Element"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(Element) };
 const ClassInfo Root::s_info = { "Root"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(Root) };
+const ClassInfo SleepsWhenDestroyed::s_info = { "SleepsWhenDestroyed"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(SleepsWhenDestroyed) };
 const ClassInfo SimpleObject::s_info = { "SimpleObject"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(SimpleObject) };
 const ClassInfo ImpureGetter::s_info = { "ImpureGetter"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(ImpureGetter) };
 const ClassInfo CustomGetter::s_info = { "CustomGetter"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(CustomGetter) };
@@ -3108,6 +3158,24 @@ JSC_DEFINE_HOST_FUNCTION(functionNumberOfThreadVMs, (JSGlobalObject* globalObjec
     DollarVMAssertScope assertScope;
     VMGroup* group = globalObject->vm().group();
     return JSValue::encode(jsNumber(group ? group->vms().size() - 1 : 0));
+}
+
+// Usage: $vm.createObjectThatSleepsWhenDestroyed(milliseconds)
+JSC_DEFINE_HOST_FUNCTION(functionCreateObjectThatSleepsWhenDestroyed, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    double milliseconds = callFrame->argument(0).toNumber(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    return JSValue::encode(SleepsWhenDestroyed::create(vm, globalObject, Seconds::fromMilliseconds(milliseconds)));
+}
+
+// Usage: $vm.numberOfObjectsSleepingInDestructor()
+JSC_DEFINE_HOST_FUNCTION(functionNumberOfObjectsSleepingInDestructor, (JSGlobalObject*, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsNumber(SleepsWhenDestroyed::numberOfSleeping.load()));
 }
 
 // Usage: $vm.isMarking()
@@ -7040,6 +7108,8 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "hasPendingTermination"_s, functionHasPendingTermination, 0);
     addFunction(vm, allowIfNotFuzz, "terminateThreads"_s, functionTerminateThreads, 0);
     addFunction(vm, allowIfNotFuzz, "numberOfThreadVMs"_s, functionNumberOfThreadVMs, 0);
+    addFunction(vm, allowIfNotFuzz, "createObjectThatSleepsWhenDestroyed"_s, functionCreateObjectThatSleepsWhenDestroyed, 1);
+    addFunction(vm, allowIfNotFuzz, "numberOfObjectsSleepingInDestructor"_s, functionNumberOfObjectsSleepingInDestructor, 0);
     addFunction(vm, allowIfNotFuzz, "withOtherThreadsStopped"_s, functionWithOtherThreadsStopped, 1);
     addFunction(vm, allowIfNotFuzz, "withCollectionsDeferred"_s, functionWithCollectionsDeferred, 1);
     addFunction(vm, allowIfNotFuzz, "withModuleClaim"_s, functionWithModuleClaim, 2);

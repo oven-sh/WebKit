@@ -1157,7 +1157,8 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
         if (load(host) != UINT64_MAX)
             host->request(ThreadCarrier::StartOverdue);
     }
-    m_numberOfOverdueStarts = std::min(2 * m_numberOfOverdueStarts, limit);
+    if (mayGrow)
+        m_numberOfOverdueStarts = std::min(2 * m_numberOfOverdueStarts, limit);
 }
 
 bool ThreadCarrierPool::updateWhetherToKeepThreadsApart()
