@@ -32,8 +32,27 @@
 #include "MacroAssemblerCodeRef.h"
 #include <atomic>
 #include <optional>
+#include <wtf/ThreadSafeRefCounted.h>
 
 namespace JSC {
+
+namespace FFI {
+
+// For those that a callback does not know of.
+class LifeOfCallback final : public ThreadSafeRefCounted<LifeOfCallback> {
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(LifeOfCallback);
+public:
+    static Ref<LifeOfCallback> create() { return adoptRef(*new LifeOfCallback); }
+    bool hasEnded() const { return m_hasEnded.load(std::memory_order_relaxed); }
+    void end() { m_hasEnded.store(true, std::memory_order_relaxed); }
+
+private:
+    LifeOfCallback() = default;
+
+    std::atomic<bool> m_hasEnded { false };
+};
+
+} // namespace FFI
 
 class JSFFICallback final : public JSNonFinalObject {
 public:
@@ -110,6 +129,8 @@ private:
     Vector<char, 64> m_returnCString;
     // Of the root. A Thread keeps its own in CallsOfThread.
     HashMap<VM*, Vector<char>> m_returnCStringOfEachThread;
+    // Once it has returned a string on a Thread.
+    RefPtr<FFI::LifeOfCallback> m_life;
     MacroAssemblerCodeRef<JITThunkPtrTag> m_entryCode;
     std::optional<unsigned> m_poolEntry;
     void* m_embedderContext { nullptr }; // opaque, embedder-owned; passed to threadsafe dispatch

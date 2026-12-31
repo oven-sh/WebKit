@@ -66,6 +66,8 @@ JSFFICallback::JSFFICallback(VM& vm, Structure* structure, Ref<FFI::Signature>&&
 
 NEVER_INLINE JSFFICallback::~JSFFICallback()
 {
+    if (m_life)
+        m_life->end();
     releasePoolEntry();
 }
 
@@ -194,8 +196,11 @@ const char* JSFFICallback::setReturnCString(const UTF8CString& string)
         CellLocker threadLocker { this };
         Vector<char> characters(byteCast<char>(string.span()));
         characters.append('\0');
-        if (auto* calls = FFI::CallsOfThread::current())
-            return calls->keepReturnedCString(this, WTF::move(characters));
+        if (auto* calls = FFI::CallsOfThread::current()) {
+            if (!m_life)
+                m_life = FFI::LifeOfCallback::create();
+            return calls->keepReturnedCString(*m_life, WTF::move(characters));
+        }
         return m_returnCStringOfEachThread.set(&vm(), WTF::move(characters)).iterator->value.begin();
     }
     m_returnCString.clear();

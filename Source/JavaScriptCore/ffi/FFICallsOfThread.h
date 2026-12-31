@@ -8,6 +8,7 @@
 #if ENABLE(FFI)
 
 #include "FFIContext.h"
+#include "JSFFICallback.h"
 #include "JSThread.h"
 
 namespace JSC::FFI {
@@ -28,8 +29,20 @@ public:
     ~CallsOfThread() final;
 
     StringArena& arena() { return m_arena; }
-    // What a callback has returned lasts until it returns again on this Thread.
-    const char* keepReturnedCString(const void* callback, Vector<char>&& characters) { return m_returnedCStrings.set(callback, WTF::move(characters)).iterator->value.begin(); }
+    // What a callback has returned lasts until it returns again on this Thread, or at least until the callback has been collected and no native
+    // function runs on this Thread.
+    const char* keepReturnedCString(LifeOfCallback& callback, Vector<char>&& characters)
+    {
+        m_costSincePruning += costOfEntry + characters.size();
+        return m_returnedCStrings.set(callback, WTF::move(characters)).iterator->value.begin();
+    }
+
+    void willCall()
+    {
+        if (!m_callDepth++ && m_costSincePruning >= m_costToPruneAt) [[unlikely]]
+            pruneReturnedCStrings();
+    }
+    void didCall() { --m_callDepth; }
 
     // False if the caller is to make the call. The other Threads of the carrier only run meanwhile if they may change anything.
     bool tryCallOnHelper(WhileBlocked, const ScopedLambda<void()>&);
@@ -37,9 +50,17 @@ public:
     static void callBackOnThread(const ScopedLambda<void()>&);
 
 private:
+    static constexpr size_t minimumCostToPruneAt = 16 * KB;
+    static constexpr size_t costOfEntry = 128;
+
+    void pruneReturnedCStrings();
+
     VM& m_vm;
     StringArena m_arena;
-    HashMap<const void*, Vector<char>> m_returnedCStrings;
+    HashMap<Ref<LifeOfCallback>, Vector<char>> m_returnedCStrings;
+    size_t m_costSincePruning { 0 };
+    size_t m_costToPruneAt { minimumCostToPruneAt };
+    unsigned m_callDepth { 0 };
     RefPtr<Helper> m_helper;
     const bool m_hasReservedCarrier;
 };

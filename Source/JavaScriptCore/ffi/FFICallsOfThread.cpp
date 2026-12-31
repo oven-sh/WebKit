@@ -134,6 +134,14 @@ CallsOfThread::~CallsOfThread()
         ThreadCarrier::of(m_vm).endReservation();
 }
 
+void CallsOfThread::pruneReturnedCStrings()
+{
+    m_returnedCStrings.removeIf([](auto& entry) { return entry.key->hasEnded(); });
+    // By then it has taken longer to make the new ones than it will to look at all of them.
+    m_costToPruneAt = std::max(minimumCostToPruneAt, m_returnedCStrings.size() * costOfEntry);
+    m_costSincePruning = 0;
+}
+
 bool CallsOfThread::tryCallOnHelper(WhileBlocked whileBlocked, const ScopedLambda<void()>& function)
 {
     if (!m_helper && (m_hasReservedCarrier || !(m_helper = Helper::tryCreate(m_vm))))

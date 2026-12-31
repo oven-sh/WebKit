@@ -64,8 +64,16 @@ class CallWithThreads {
 public:
     static inline constinit thread_local CallWithThreads* s_blocked;
 
+    CallWithThreads()
+    {
+        if (m_calls)
+            m_calls->willCall();
+    }
+
     ~CallWithThreads()
     {
+        if (m_calls)
+            m_calls->didCall();
         for (ArrayBuffer* buffer : m_pinnedBuffers)
             buffer->unpin();
     }
