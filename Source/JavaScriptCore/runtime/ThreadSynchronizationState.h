@@ -40,6 +40,10 @@ struct ThreadSynchronizationState {
     uint64_t registrant { 0 };
     CompiledHold* innermostHold { nullptr };
 
+    // The VMGroup's, for compiled code.
+    static constexpr std::atomic<uint64_t> none { 0 };
+    const std::atomic<uint64_t>* untakenDeliveries { &none };
+
     CompiledHold* unusedBuiltinHolds { nullptr };
     Bag<BuiltinHold> builtinHolds;
 

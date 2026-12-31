@@ -145,10 +145,13 @@ public:
     bool add(JSCell*, ThreadTurn*);
     const Deque<JSCell*>& cells() const { return m_cells; }
     bool areDue() const { return m_areDue.load(); }
+    bool hasOneNotAfter(uint32_t number);
 
     void run(VM&, bool performsCheckpoint = true);
     // Ahead of that task.
-    void take(VM&, JSPromise* ifOneIsOf);
+    void take(VM&);
+    // Under the lock. Returns how many there were.
+    size_t drop() { return std::exchange(m_cells, { }).size(); }
 
     // Under the lock, for the checks of failures among the tasks of its mailbox. The second is for when the last task is taken.
     void addPartForTask(ThreadTurn&);
@@ -165,12 +168,11 @@ private:
 
     Lock& m_lock;
     Deque<JSCell*> m_cells;
+    // Of those in m_cells, or a smaller one. They need not be in order.
+    uint64_t m_oldestNumber { 0 };
     // A part in the turns that have sent them.
     ThreadTurns m_parts;
     ThreadTurns m_partsOfTasks;
-    // The promises of the first ones. Only take() adds to it.
-    HashSet<JSPromise*> m_index;
-    unsigned m_numberIndexed { 0 };
     std::atomic<bool> m_areDue { false };
     std::atomic<bool> m_isWaiting { false };
     std::atomic<bool> m_mayHavePartsOfTasks { false };
@@ -407,7 +409,7 @@ public:
     static String describeError(JSGlobalObject*, JSValue, const Vector<StackFrame>& otherFrames, bool hasFrames = true);
     static String describeFailure(VM&, JSThread*);
     // Queues the jobs of the current thread's reactions now, and not in a task.
-    JS_EXPORT_PRIVATE static void takeDeliveries(VM&, JSPromise* ifOneIsOf = nullptr);
+    JS_EXPORT_PRIVATE static void takeDeliveries(VM&);
     static bool hasDueDeliveries(VM&);
     // On the root VM's thread. Those without open handles or a blocked joiner end as if their functions had not returned a promise, which unlike a termination leaves their carriers usable.
     JS_EXPORT_PRIVATE void endDormantThreads();

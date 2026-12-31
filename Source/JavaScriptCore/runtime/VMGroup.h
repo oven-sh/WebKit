@@ -245,6 +245,12 @@ public:
     JS_EXPORT_PRIVATE static VM* currentVM();
     // Each has stopped all threads.
     unsigned numberOfCollections() const { return m_numberOfCollections.load(); }
+
+    // See ThreadReactions.
+    std::atomic<uint64_t> untakenDeliveries { 0 };
+    std::atomic<uint64_t> lastDelivery { 0 };
+    // Held while a promise's reactions are sent to several threads, without a safepoint.
+    Lock lockOfSeveralDeliveries;
     static VM* exchangeCurrentVM(VM*);
     // While a compiler thread works for the VM, JSGlobalObject::vm() and HeapCell::vm() return that there. It is not the current
     // VM: the thread can neither stop nor allocate for it.

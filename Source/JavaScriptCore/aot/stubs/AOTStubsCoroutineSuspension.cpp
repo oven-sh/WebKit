@@ -178,6 +178,21 @@ void LockedStretch::failUnlessReactionsAreOwn(GPRReg scratch)
     m_failures.append(m_jit.branch64(CCallHelpers::NotEqual, scratch, Address(m_cell, JSPromise::offsetOfRegistrant())));
 }
 
+void LockedStretch::failIfDeliveriesAreUntaken(GPRReg scratch)
+{
+    if (m_isShared)
+        m_failures.append(branchIfDeliveriesAreUntaken(m_jit, scratch));
+}
+
+JumpList branchIfDeliveriesAreUntaken(StubAssembler& jit, GPRReg scratch)
+{
+    if (!jit.options().sharesPromises || !jit.options().usesThreads)
+        return { };
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), scratch);
+    jit.loadPtr(Address(scratch, VM::offsetOfSynchronizationState() + OBJECT_OFFSETOF(ThreadSynchronizationState, untakenDeliveries)), scratch);
+    return jit.branchTest64(CCallHelpers::NonZero, Address(scratch));
+}
+
 void LockedStretch::unlock()
 {
     if (m_isShared)

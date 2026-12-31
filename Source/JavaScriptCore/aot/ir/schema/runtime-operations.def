@@ -196,6 +196,7 @@ runtime AsyncIteratorStep : EncodedJSValue (JSCell* iterator, EncodedJSValue sen
 runtime FinishAsyncIteratorStep : EncodedJSValue (JSCell* generator, EncodedJSValue returned, uint32_t consumerMayContinue) ; unknownCode
 runtime PromiseThen : JSCell* (JSCell* promise, EncodedJSValue onFulfilled, EncodedJSValue onRejected, JSCell* derived) ; unknownCode
 runtime PromiseCatch : JSCell* (JSCell* promise, EncodedJSValue onRejected) ; unknownCode
+runtime NoteFulfilledPromise : JSCell* (JSCell* promise) ; reads(PromiseState, RuntimeState) writes(PromiseState)
 runtime NewSettledResult : JSCell* (EncodedJSValue value, uint32_t status) ; RuntimeAllocates
 runtime NewReactionChain : JSCell* (uint32_t description) ; RuntimeAllocates
 runtime StartReactionChain : void (JSCell* promise, JSCell* chain) ; reads(all) writes(PromiseState, ExternalState, AllocatorState, RuntimeState) collects

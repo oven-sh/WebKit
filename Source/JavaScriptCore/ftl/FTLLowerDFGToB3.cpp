@@ -25268,6 +25268,13 @@ IGNORE_CLANG_WARNINGS_END
             LBasicBlock slowCase = m_out.newBlock();
             LBasicBlock continuation = m_out.newBlock();
 
+            LBasicBlock lastNext = nullptr;
+            if (m_graph.usesThreads()) {
+                // See ThreadReactions::noteOwnSettlement().
+                LBasicBlock nothingIsUntaken = m_out.newBlock();
+                m_out.branch(m_out.isZero64(m_out.load64(m_out.absolute(vm().synchronizationState().untakenDeliveries))), usually(nothingIsUntaken), rarely(slowCase));
+                lastNext = m_out.appendTo(nothingIsUntaken, slowCase);
+            }
             LValue structure = weakStructure(m_graph.registerStructure(globalObject->promiseStructure()));
             LValue promise = allocateObject<JSPromise>(structure, m_out.intPtrZero, slowCase);
             static_assert(CompactPointerTuple<JSCell*, uint16_t>::maxNumberOfBitsInPointer == 48, "JSPromise FTL initialization assumes a 48-bit pointer / 16-bit type packing");
@@ -25277,7 +25284,9 @@ IGNORE_CLANG_WARNINGS_END
             ValueFromBlock fastResult = m_out.anchor(promise);
             m_out.jump(continuation);
 
-            LBasicBlock lastNext = m_out.appendTo(slowCase, continuation);
+            LBasicBlock nextOfSlowCase = m_out.appendTo(slowCase, continuation);
+            if (!lastNext)
+                lastNext = nextOfSlowCase;
             ValueFromBlock slowResult = m_out.anchor(vmCall(pointerType(), m_graph.usesThreads() ? operationNewFulfilledPromise : operationNewResolvedPromise, weakPointer(globalObject), argument));
             m_out.jump(continuation);
 

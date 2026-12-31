@@ -159,6 +159,7 @@ public:
     // These unlock on their way to the slow cases.
     JumpList& failures() { return m_isShared ? m_failures : m_slowCases; }
     void failUnlessReactionsAreOwn(GPRReg scratch);
+    void failIfDeliveriesAreUntaken(GPRReg scratch);
     void unlock();
     void emitFailures();
     void end();
@@ -199,6 +200,8 @@ void emitAdvanceReactionChain(StubAssembler&, GPRReg chain);
 void emitResolveReactionChain(StubAssembler&, GPRReg chain, GPRReg value, GPRReg other, const JobRegisters&, JumpList& needsEngine);
 void emitRunSettleReactionChainJob(StubAssembler&, GPRReg head, GPRReg chain, GPRReg value, GPRReg structureID, const JobRegisters&, JumpList& isLeftToJobLoop);
 void emitBranchIfRaceIsSettled(StubAssembler&, GPRReg head, GPRReg promise, GPRReg scratch, JumpList& isSettled, JumpList& isLeftToJobLoop);
+// See ThreadReactions. None in a program whose threads share no promises.
+JumpList branchIfDeliveriesAreUntaken(StubAssembler&, GPRReg scratch);
 void emitNewSettledResult(StubAssembler&, GPRReg head, GPRReg word);
 void emitRunPromiseAllResolveJob(StubAssembler&, const HeadJobRegisters&, const PromiseAllJobRegisters&, GPRReg scratch, JumpList& isLeftToJobLoop, Address element);
 

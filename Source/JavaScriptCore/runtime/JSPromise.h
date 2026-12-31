@@ -330,12 +330,12 @@ private:
     void setInlineHandlerReaction(VM&, InlineReactionKind, JSPromise*, JSValue handler);
     JSPromiseReaction* spillInlineReaction(VM&);
     JSPromiseReaction* reactionHead(VM&);
-    void settleInlineInternalMicrotask(VM&, JSGlobalObject*, Status, JSValue argument, uint16_t flags);
-    void settleInlineHandler(VM&, JSGlobalObject*, Status, JSValue argument, uint16_t flags);
-    void fulfillPromiseImpl(VM&, JSValue);
+    void settleInlineInternalMicrotask(VM&, JSGlobalObject*, Status, JSValue argument, uint16_t flags, uint16_t deliveryFlag);
+    void settleInlineHandler(VM&, JSGlobalObject*, Status, JSValue argument, uint16_t flags, uint16_t deliveryFlag);
+    void fulfillPromiseImpl(VM&, JSValue, uint16_t deliveryFlag = 0);
     void fulfillPromiseWithCell(VM&, JSCell*);
     void fulfillPromiseUnderLock(VM&, JSValue);
-    void rejectPromiseImpl(VM&, JSValue);
+    void rejectPromiseImpl(VM&, JSValue, uint16_t deliveryFlag = 0);
     void performPromiseThenImpl(VM&, JSGlobalObject*, JSValue onFulfilled, JSValue onRejected, JSValue);
 #if USE(BUN_JSC_ADDITIONS)
     void performPromiseThenWithContextImpl(VM&, JSGlobalObject*, JSValue onFulfilled, JSValue onRejected, JSValue, JSValue context);

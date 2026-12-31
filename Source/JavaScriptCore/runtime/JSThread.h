@@ -30,7 +30,8 @@ public:
     void willBeWoken();
     bool isDormant();
     void stopAwaiting();
-    void refuseDeliveries();
+    // Returns how many it still had.
+    size_t refuseDeliveries();
     ThreadDeliveries& deliveries() { return m_deliveries; }
 
     // For its own thread.

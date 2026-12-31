@@ -45,6 +45,7 @@
 #include "MicrotaskCall.h"
 #include "MicrotaskQueueInlines.h"
 #include "OwedOutOfMemoryError.h"
+#include "ThreadReactions.h"
 #include "TopExceptionScope.h"
 #include "VMInlines.h"
 #include <array>
@@ -1149,6 +1150,12 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRejectPromise, void, (Instance* in
     cellArgument<JSPromise>(promise, entry)->reject(vm, JSValue::decode(reason));
 }
 
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNoteFulfilledPromise, JSCell*, (Instance* instance, JSCell* promise))
+{
+    ThreadReactions::noteFulfilledPromise(*instance->vm, uncheckedDowncast<JSPromise>(promise));
+    return promise;
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTResolvePromise, void, (Instance* instance, JSCell* promise, EncodedJSValue value))
 {
     constexpr Entry entry = Entry::operationAOTResolvePromise;
@@ -1199,7 +1206,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTSettleAwaitedPromise, size_t, (uin
     auto& instance = *std::bit_cast<Instance*>(instanceWord);
     JSGlobalObject* globalObject = instance.globalObject;
     instance.coroutines.lastPromiseResolvedWithSettled = nullptr;
-    if (instance.awaitMustSuspend || !globalObject->promiseThenWatchpointSet().isStillValid() || globalObject->promiseSpeciesWatchpointSet().state() != IsWatched)
+    if (instance.awaitMustSuspend || instance.vm->synchronizationState().untakenDeliveries->load(std::memory_order_relaxed) || !globalObject->promiseThenWatchpointSet().isStillValid() || globalObject->promiseSpeciesWatchpointSet().state() != IsWatched)
         return false;
     auto wordOfQueue = [&](ptrdiff_t offset) -> size_t& {
         return *std::bit_cast<size_t*>(std::bit_cast<uint8_t*>(instance.realm.microtaskQueue) + offset);

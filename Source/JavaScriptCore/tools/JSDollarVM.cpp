@@ -2233,6 +2233,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionCancelTermination);
 static JSC_DECLARE_HOST_FUNCTION(functionHasPendingTermination);
 static JSC_DECLARE_HOST_FUNCTION(functionTerminateThreads);
 static JSC_DECLARE_HOST_FUNCTION(functionNumberOfThreadVMs);
+static JSC_DECLARE_HOST_FUNCTION(functionNumberOfUntakenDeliveries);
 static JSC_DECLARE_HOST_FUNCTION(functionWithOtherThreadsStopped);
 static JSC_DECLARE_HOST_FUNCTION(functionWithCollectionsDeferred);
 static JSC_DECLARE_HOST_FUNCTION(functionWithModuleClaim);
@@ -3108,6 +3109,15 @@ JSC_DEFINE_HOST_FUNCTION(functionNumberOfThreadVMs, (JSGlobalObject* globalObjec
     DollarVMAssertScope assertScope;
     VMGroup* group = globalObject->vm().group();
     return JSValue::encode(jsNumber(group ? group->vms().size() - 1 : 0));
+}
+
+// How many lists of promise reactions threads have sent each other and not taken yet.
+// Usage: $vm.numberOfUntakenDeliveries()
+JSC_DEFINE_HOST_FUNCTION(functionNumberOfUntakenDeliveries, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    VMGroup* group = globalObject->vm().group();
+    return JSValue::encode(jsNumber(group ? group->untakenDeliveries.load() : 0));
 }
 
 // Usage: $vm.isMarking()
@@ -7040,6 +7050,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "hasPendingTermination"_s, functionHasPendingTermination, 0);
     addFunction(vm, allowIfNotFuzz, "terminateThreads"_s, functionTerminateThreads, 0);
     addFunction(vm, allowIfNotFuzz, "numberOfThreadVMs"_s, functionNumberOfThreadVMs, 0);
+    addFunction(vm, allowIfNotFuzz, "numberOfUntakenDeliveries"_s, functionNumberOfUntakenDeliveries, 0);
     addFunction(vm, allowIfNotFuzz, "withOtherThreadsStopped"_s, functionWithOtherThreadsStopped, 1);
     addFunction(vm, allowIfNotFuzz, "withCollectionsDeferred"_s, functionWithCollectionsDeferred, 1);
     addFunction(vm, allowIfNotFuzz, "withModuleClaim"_s, functionWithModuleClaim, 2);

@@ -560,8 +560,14 @@ newest reaction. Where the registrant changes, the list has a marker. A thread t
 
 - **Delivery.** Reactions of another thread go to its mailbox, or to the root's list, and it queues their jobs in a task. So a thread that stays in its microtask queue gets none.
   A Thread refuses deliveries under the lock under which it finds that it has nothing left. Then the settler queues the jobs itself, so a frame can still change threads.
-- **Order.** Until its deliveries have been taken, a settled promise has `mayHaveUndeliveredReactionsFlag`, and the word counts them. No shortcut for a fulfilled promise applies then,
-  and a thread that adds a reaction takes its deliveries first. The next reaction after that clears the flag.
+- **Order.** What a thread learns from a promise does not overtake what it was sent before. Deliveries are numbered, and the group counts those that no thread has taken. A promise that is settled while
+  there are any gets `mayHaveUndeliveredReactionsFlag`, and its word the number of the last one and a short form of its settler. No shortcut for a fulfilled promise applies then. A thread that adds a reaction
+  compares the number with its own oldest delivery. If that is not a later one, it sends itself the reaction, which so runs behind it. That is for a promise that another thread has settled:
+  with its own a thread goes on at once, as it would alone. The first reaction that finds no delivery left clears the flag.
+  Reactions for several threads are all counted before the first is sent, and whoever sends or compares meanwhile waits until the last is (`lockOfSeveralDeliveries`).
+  All code that makes a promise fulfilled from the start, inline too, has to look at that count (`noteFulfilledPromise()`). Two kinds of reactions do not wait: those that the loader runs in its synchronous queue,
+  and those of a realm with a microtask queue of its own (`node:vm` with `afterEvaluate`), which nothing might run after the delivery.
+  A thread never takes its deliveries for this in the middle of a turn. If it did, results that keep coming would keep it in its microtask queue.
 - **No job runs early.** The sharing analysis counts on that: a job publishes nothing before the current function has returned, even if that blocks.
   Only the loader's own steps are jobs of the settler, and what `leaveReactionsToSettler()` was called for, which is how an embedder hands work to a thread.
 - **Dormancy.** A Thread that has nothing left but its function's pending promise is *dormant*. Once all are, they stop keeping the root alive, until one is woken or started.

@@ -253,6 +253,7 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(AwaitOperations, SaveFrameAndAwaitCall) \
     v(PromiseOperations, CreatePromise) \
     v(PromiseOperations, NewPromise) \
+    v(PromiseOperations, NoteFulfilledPromise) \
     v(PromiseOperations, PromiseAll) \
     v(PromiseOperations, PromiseCatch) \
     v(PromiseOperations, PromiseThen) \

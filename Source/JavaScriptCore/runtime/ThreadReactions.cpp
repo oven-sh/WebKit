@@ -66,7 +66,7 @@ void ThreadReactions::queueJobs(VM& vm, JSCell* delivery)
 {
     JSPromise* promise = promiseOf(delivery);
     JSPromise::triggerPromiseReactions(vm, promise->realm(), promise->status(), uncheckedDowncast<JSPromiseReaction>(delivery)->next(), promise->settlementValue());
-    --undelivered(promise);
+    --vm.group()->untakenDeliveries;
 }
 
 void ThreadReactions::waitUntilSent(JSPromise* promise)
@@ -75,29 +75,77 @@ void ThreadReactions::waitUntilSent(JSPromise* promise)
         return;
     WTF::loadLoadFence();
     // The settler runs no script until it is done, but it can need a collection or a lock.
-    if ((undelivered(promise).load() & isBeingSent) && !ThreadLocks::holdsAny()) {
+    if ((settlement(promise).load() & isBeingSent) && !ThreadLocks::holdsAny()) {
         BlockingScope::run(WhileBlocked::Collect, [&] {
-            while (undelivered(promise).load() & isBeingSent)
+            while (settlement(promise).load() & isBeingSent)
                 Thread::yield();
         });
     }
 }
 
-void ThreadReactions::queueEarlierReactions(VM& vm, JSPromise* promise)
+void ThreadReactions::noteSettlement(VM& vm, JSPromise* promise)
+{
+    settlement(promise).store(shortened(registrantIfEnlisted(vm)) << bitsOfNumber | static_cast<uint32_t>(vm.group()->lastDelivery.load()));
+}
+
+uint64_t ThreadReactions::numberOf(JSCell* delivery)
+{
+    return static_cast<uint64_t>(uncheckedDowncast<JSSlimPromiseReaction>(delivery)->handlerOrContext().asNumber());
+}
+
+// The first of several threads to get a promise's reactions can settle another promise before the last has got its own.
+static void waitForSeveralDeliveries(VM& vm)
+{
+    if (Lock& lock = vm.group()->lockOfSeveralDeliveries; lock.isHeld()) [[unlikely]] {
+        Locker locker { lock };
+    }
+}
+
+bool ThreadDeliveries::hasOneNotAfter(uint32_t number)
+{
+    if (!areDue())
+        return false;
+    Locker locker { m_lock };
+    return !m_cells.isEmpty() && static_cast<int32_t>(static_cast<uint32_t>(m_oldestNumber) - number) <= 0;
+}
+
+bool ThreadReactions::mustFollowDeliveries(VM& vm, JSPromise* promise)
 {
     waitUntilSent(promise);
-    if (undelivered(promise).load())
-        return ThreadScheduler::takeDeliveries(vm, promise);
-    CellLocker locker { promise };
-    promise->setFlags(promise->flags() & ~JSPromise::mayHaveUndeliveredReactionsFlag);
+    Registrant current = registrantIfEnlisted(vm);
+    uint64_t word = settlement(promise).load();
+    // A thread goes on at once with what it has settled itself, as it would alone. One that is not enlisted has been sent nothing.
+    // A realm with a job queue of its own runs its jobs when it has evaluated something, which can be before the thread takes a delivery.
+    if (current && current != whoeverSettles && word >> bitsOfNumber != shortened(current) && &promise->realm()->microtaskQueue() == &vm.defaultMicrotaskQueue()) {
+        waitForSeveralDeliveries(vm);
+        ThreadDeliveries* deliveries = ThreadDeliveries::ofCurrentThread(vm);
+        if (deliveries && deliveries->hasOneNotAfter(static_cast<uint32_t>(word)))
+            return true;
+    }
+    if (!(word & isBeingSent) && !vm.group()->untakenDeliveries.load()) {
+        CellLocker locker { promise };
+        promise->setFlags(promise->flags() & ~JSPromise::mayHaveUndeliveredReactionsFlag);
+    }
+    return false;
+}
+
+void ThreadReactions::deliverToSelf(VM& vm, JSPromise* promise, JSPromise* holder)
+{
+    send(vm, registrantIfEnlisted(vm), promise, holder->reactionHead(vm));
+}
+
+JSCell* ThreadReactions::newDelivery(VM& vm, JSPromise* promise, JSPromiseReaction* reactions)
+{
+    ++vm.group()->untakenDeliveries;
+    return JSSlimPromiseReaction::create(vm, promise, taskOfMarker, jsNumber(static_cast<double>(++vm.group()->lastDelivery)), reactions);
 }
 
 void ThreadReactions::send(VM& vm, Registrant registrant, JSPromise* promise, JSPromiseReaction* reactions)
 {
     if (registrant == whoeverSettles)
         return JSPromise::triggerPromiseReactions(vm, promise->realm(), promise->status(), reactions, promise->settlementValue());
-    ++undelivered(promise);
-    JSCell* delivery = JSSlimPromiseReaction::create(vm, promise, taskOfMarker, jsUndefined(), reactions);
+    JSCell* delivery = newDelivery(vm, promise, reactions);
+    waitForSeveralDeliveries(vm);
     if (!vm.group()->scheduler().pool().tryDeliver(vm, registrant, delivery))
         queueJobs(vm, delivery);
 }
@@ -120,7 +168,7 @@ bool ThreadReactions::trySettleForOthers(VM& vm, JSPromise* promise, Status stat
     Registrant registrant = promise->registrant() & ~followsOthers;
     JSPromiseReaction* newest = promise->reactionHead(vm);
     JSGlobalObject* realm = promise->realm();
-    undelivered(promise).store(isBeingSent, std::memory_order_relaxed);
+    settlement(promise).store(isBeingSent, std::memory_order_relaxed);
     promise->setSlot(vm, value);
     promise->setPackedCell(vm, promise->flags() | static_cast<uint16_t>(status) | JSPromise::mayHaveUndeliveredReactionsFlag, nullptr);
     if (status == Status::Rejected && !promise->isHandled())
@@ -156,9 +204,30 @@ bool ThreadReactions::trySettleForOthers(VM& vm, JSPromise* promise, Status stat
     MarkedArgumentBuffer keepsAlive;
     for (auto& list : lists)
         keepsAlive.appendWithCrashOnOverflow(list.second);
-    for (size_t i = 0; i < lists.size(); ++i)
-        send(vm, lists[i].first, promise, uncheckedDowncast<JSPromiseReaction>(keepsAlive.at(i)));
-    undelivered(promise) &= ~isBeingSent;
+    if (lists.size() < 2) {
+        for (size_t i = 0; i < lists.size(); ++i)
+            send(vm, lists[i].first, promise, uncheckedDowncast<JSPromiseReaction>(keepsAlive.at(i)));
+    } else {
+        // All are counted before a thread can react to the first.
+        MarkedArgumentBuffer deliveries;
+        for (size_t i = 0; i < lists.size(); ++i)
+            deliveries.appendWithCrashOnOverflow(lists[i].first == whoeverSettles ? jsNull() : JSValue(newDelivery(vm, promise, uncheckedDowncast<JSPromiseReaction>(keepsAlive.at(i)))));
+        Vector<size_t, 4> left;
+        {
+            Locker sending { vm.group()->lockOfSeveralDeliveries };
+            for (size_t i = 0; i < lists.size(); ++i) {
+                if (lists[i].first == whoeverSettles || !vm.group()->scheduler().pool().tryDeliver(vm, lists[i].first, deliveries.at(i).asCell()))
+                    left.append(i);
+            }
+        }
+        for (size_t i : left) {
+            if (lists[i].first == whoeverSettles)
+                send(vm, whoeverSettles, promise, uncheckedDowncast<JSPromiseReaction>(keepsAlive.at(i)));
+            else
+                queueJobs(vm, deliveries.at(i).asCell());
+        }
+    }
+    noteSettlement(vm, promise);
     return true;
 }
 
@@ -180,8 +249,8 @@ void ThreadCarrier::delist(ThreadMailbox& mailbox)
 {
     if (!mailbox.registrant)
         return;
-    // A terminated Thread has not refused them yet.
-    mailbox.refuseDeliveries();
+    // A terminated Thread has not refused them yet, and leaves what it was sent.
+    m_member->group().untakenDeliveries -= mailbox.refuseDeliveries();
     Locker locker { m_registrantsLock };
     m_registrants.remove(mailbox.registrant);
 }
@@ -220,6 +289,8 @@ bool ThreadCarrierPool::tryDeliver(VM& vm, Registrant registrant, JSCell* delive
 
 bool ThreadDeliveries::add(JSCell* delivery, ThreadTurn* turn)
 {
+    uint64_t number = ThreadReactions::numberOf(delivery);
+    m_oldestNumber = m_cells.isEmpty() ? number : std::min(m_oldestNumber, number);
     m_cells.append(delivery);
     bool isFirst = !areDue() && !m_areDue.exchange(true);
     // Either this or willWait() sees the other.
@@ -263,8 +334,6 @@ void ThreadDeliveries::willWait()
 
 void ThreadDeliveries::queueJobs(VM& vm, Locker<Lock>& locker)
 {
-    if (std::exchange(m_numberIndexed, 0))
-        m_index.clear();
     turns.isRootInReaction |= !m_cells.isEmpty() && !vm.isThreadVM();
     while (!m_cells.isEmpty()) {
         JSCell* delivery = m_cells.takeFirst();
@@ -280,14 +349,10 @@ void ThreadDeliveries::queueJobs(VM& vm, Locker<Lock>& locker)
     turns.didTakeDeliveries();
 }
 
-void ThreadDeliveries::take(VM& vm, JSPromise* ifOneIsOf)
+void ThreadDeliveries::take(VM& vm)
 {
     Locker locker { m_lock };
-    for (auto newest = m_cells.rbegin(); m_numberIndexed < m_cells.size(); ++m_numberIndexed, ++newest)
-        m_index.add(promiseOf(*newest));
-    // Otherwise results that keep coming would keep the thread in its microtask queue.
-    if (!ifOneIsOf || m_index.contains(ifOneIsOf))
-        queueJobs(vm, locker);
+    queueJobs(vm, locker);
 }
 
 void ThreadDeliveries::run(VM& vm, bool performsCheckpoint)
@@ -319,10 +384,10 @@ ThreadDeliveries* ThreadDeliveries::ofCurrentThread(VM& vm)
     return thread && thread->mailbox() ? &thread->mailbox()->deliveries() : nullptr;
 }
 
-void ThreadScheduler::takeDeliveries(VM& vm, JSPromise* ifOneIsOf)
+void ThreadScheduler::takeDeliveries(VM& vm)
 {
     if (ThreadDeliveries* deliveries = ThreadDeliveries::ofCurrentThread(vm))
-        deliveries->take(vm, ifOneIsOf);
+        deliveries->take(vm);
 }
 
 bool ThreadScheduler::hasDueDeliveries(VM& vm)
@@ -348,10 +413,11 @@ bool ThreadMailbox::tryDeliver(VM& sender, VM& receiver, JSCell* delivery, Threa
     return true;
 }
 
-void ThreadMailbox::refuseDeliveries()
+size_t ThreadMailbox::refuseDeliveries()
 {
     Locker locker { m_lock };
     m_refusesDeliveries = true;
+    return m_deliveries.drop();
 }
 
 bool ThreadMailbox::tryWakeAtNextDelivery(ThreadWaiter& waiter)

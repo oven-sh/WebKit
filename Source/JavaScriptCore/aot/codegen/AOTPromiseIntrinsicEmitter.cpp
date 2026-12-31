@@ -72,9 +72,26 @@ Condition PromiseIntrinsicEmitter::hasPromiseStructure(CellPointer cell)
 
 void PromiseIntrinsicEmitter::fulfillWithoutBarrier(CellPointer promise, Boxed value, bool mayStoreCell)
 {
-    CodeGenerator::InitializationScope scope(generator(), CodeGenerator::FillsCellOfHeap(mayStoreCell));
-    storeField(promise, m_heaps.JSPromise_slot, value);
-    storeField(promise, m_heaps.JSPromise_packed, integer(static_cast<int64_t>(fulfilledPromiseBits)));
+    {
+        CodeGenerator::InitializationScope scope(generator(), CodeGenerator::FillsCellOfHeap(mayStoreCell));
+        storeField(promise, m_heaps.JSPromise_slot, value);
+        storeField(promise, m_heaps.JSPromise_packed, integer(static_cast<int64_t>(fulfilledPromiseBits)));
+    }
+    if (!m_program.usesThreads || !inputs().stubCatalog.options().sharesPromises)
+        return;
+    // What sends a delivery writes PromiseState too, so no such operation is moved across this one.
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    LBasicBlock mustBeNoted = newBlock();
+    LBasicBlock continuation = newBlock();
+    LValue untakenDeliveries = m_out.loadPtr(m_out.address(m_heaps.entire(AbstractHeap::RuntimeState), vm().value(), VM::offsetOfSynchronizationState() + OBJECT_OFFSETOF(ThreadSynchronizationState, untakenDeliveries)));
+    branchUnless(isZero(Integer(m_out.load64(m_out.address(m_heaps.entire(AbstractHeap::RuntimeState), untakenDeliveries, 0)))), mustBeNoted);
+    m_out.jump(continuation);
+
+    m_out.appendTo(mustBeNoted);
+    callWithoutSite<CellPointer>(RuntimeOperation::NoteFulfilledPromise, { promise });
+    m_out.jump(continuation);
+
+    m_out.appendTo(continuation);
 }
 
 void PromiseIntrinsicEmitter::fulfillAtStore(const ValueContext& store, CellPointer promise, Boxed value, const Type& valueType)

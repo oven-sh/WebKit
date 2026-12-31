@@ -124,7 +124,13 @@ void generateReturnFulfilledPromise(StubAssembler& jit)
     jit.store64(value, Address(promise, JSPromise::offsetOfSlot()));
     jit.store64(scratch, Address(promise, JSPromise::offsetOfPacked()));
     jit.move(promise, value);
+    JumpList mustBeNoted = branchIfDeliveriesAreUntaken(jit, scratch);
     jit.returnToCaller();
+
+    if (!mustBeNoted.empty()) {
+        mustBeNoted.link(&jit);
+        jit.callOperationAndReturn(Entry::operationAOTNoteFulfilledPromise, { .returns = OperationCall::Returns::Value, .checksException = false, .secondArgumentIn = value });
+    }
 
     emitLateRefill(jit, refill, slowCases);
     slowCases.link(&jit);
@@ -371,6 +377,7 @@ static void emitFulfillPromiseWithoutBarrier(StubAssembler& jit, GPRReg promise,
 
     emitBranchIfMayBeThenable(jit, value, word, other, mayBeThenable);
     LockedStretch locked(jit, jit.options().sharesPromises, promise, word, other, needsEngine);
+    locked.failIfDeliveriesAreUntaken(word);
     jit.load64(Address(promise, JSPromise::offsetOfPacked()), word);
     jit.move(TrustedImm64(static_cast<int64_t>(~pendingPromiseWithoutReactionBits)), other);
     Jump hasReaction = jit.branchTest64(CCallHelpers::NonZero, word, other);
@@ -826,6 +833,7 @@ static void emitReturnAsyncResult(StubAssembler& jit, std::optional<RegistersSav
 
     hasPromise.link(&jit);
     LockedStretch locked(jit, jit.options().sharesPromises, promise, scratch, structure, slowCases);
+    locked.failIfDeliveriesAreUntaken(scratch);
     jit.load64(Address(promise, JSPromise::offsetOfPacked()), scratch);
     Jump isTouched = jit.branchTest64(CCallHelpers::NonZero, scratch);
     branchIfMayBeThenable(locked.failures());

@@ -409,6 +409,9 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success, V
     StringImpl::didCreateVMOnThisThread();
 #endif
 
+    if (m_group) [[unlikely]]
+        m_synchronizationState.untakenDeliveries = &m_group->untakenDeliveries;
+
     m_neverExecutedCallSiteData = CallSiteData::createShared(false);
     m_executedOnceCallSiteData = CallSiteData::createShared(true);
     m_notExecutedTailCallSiteData = CallSiteData::createSharedForTailCalls();

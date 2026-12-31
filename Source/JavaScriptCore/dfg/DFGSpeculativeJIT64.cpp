@@ -9295,6 +9295,12 @@ void SpeculativeJIT::compileNewResolvedPromise(Node* node)
 
         JumpList slowCases;
 
+        if (m_graph.usesThreads()) {
+            // See ThreadReactions::noteOwnSettlement().
+            load64(vm().synchronizationState().untakenDeliveries, scratch1GPR);
+            slowCases.append(branchTest64(NonZero, scratch1GPR));
+        }
+
         auto structure = m_graph.registerStructure(globalObject->promiseStructure());
         auto butterfly = TrustedImmPtr(nullptr);
         emitAllocateJSObjectWithKnownSize<JSPromise>(resultGPR, TrustedImmPtr(structure), butterfly, scratch1GPR, scratch2GPR, slowCases, sizeof(JSPromise), SlowAllocationResult::UndefinedBehavior);

@@ -2207,6 +2207,7 @@ static void emitPromiseResolve(StubAssembler& jit, GPRReg scratch, JumpList& cal
         jit.move(TrustedImm64(JSValue::ValueUndefined), scratch);
     emitReturnFulfillmentIfTakenInsteadOfPromise(jit, hasValue ? value : scratch, jit.result(), { made, allocator, word });
 #endif
+    callsHostFunction.append(branchIfDeliveriesAreUntaken(jit, word));
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.inlineAllocations[static_cast<unsigned>(InlineAllocation::Promise)].allocator)), allocator);
     callsHostFunction.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));
     auto refill = allocateCellWithLateRefill(jit, made, allocator, word, callsHostFunction);

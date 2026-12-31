@@ -293,7 +293,7 @@ public:
             cell = promise->payloadCell();
             slot = promise->m_slot.get();
             promise->m_slot.setWithoutWriteBarrier(value);
-            promise->setPackedCell(vm, (flags & ~(JSPromise::inlineReactionKindMask | JSPromise::inlineReactionMicrotaskMask | JSPromise::inlineReactionAsyncContextFlag)) | fulfilled, nullptr);
+            promise->setPackedCell(vm, (flags & ~(JSPromise::inlineReactionKindMask | JSPromise::inlineReactionMicrotaskMask | JSPromise::inlineReactionAsyncContextFlag)) | ThreadReactions::noteOwnSettlement(vm, promise) | fulfilled, nullptr);
             return true;
         });
         if (!isFulfilled)
@@ -356,6 +356,12 @@ static ALWAYS_INLINE JSCell* cellToLockForReaction(JSPromise* promise)
     return nullptr;
 }
 
+template<typename... Arguments>
+static ALWAYS_INLINE bool isDivertedToLoader(VM&, Arguments...) { return false; }
+#if USE(BUN_JSC_ADDITIONS)
+static ALWAYS_INLINE bool isDivertedToLoader(VM& vm, InternalMicrotask task, JSCell*, JSValue context, JSValue) { return runsInSynchronousModuleQueue(vm, task, context); }
+#endif
+
 // A locker in the function itself would cost it its tail calls with the option off.
 template<auto function, typename... Arguments>
 static NEVER_INLINE void addReactionUnderLock(JSPromise* promise, VM& vm, Arguments... arguments)
@@ -363,7 +369,18 @@ static NEVER_INLINE void addReactionUnderLock(JSPromise* promise, VM& vm, Argume
     CellLocker threadLocker { cellToLockForReaction(promise) };
     if (promise->status() != JSPromise::Status::Pending && (promise->flags() & JSPromise::mayHaveUndeliveredReactionsFlag)) [[unlikely]] {
         threadLocker.unlockEarly();
-        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ThreadReactions::queueEarlierReactions>(vm, promise);
+        if (callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ThreadReactions::mustFollowDeliveries>(vm, promise) && !isDivertedToLoader(vm, arguments...)) {
+            // It is sent as if the promise were settled now. Until then another promise holds it.
+            JSPromise* holder = JSPromise::create(vm, promise->realm()->promiseStructure());
+            (holder->*function)(vm, arguments...);
+            if (promise->status() == JSPromise::Status::Rejected) {
+                CellLocker again { promise };
+                if (!promise->isHandled())
+                    promise->realm()->globalObjectMethodTable()->promiseRejectionTracker(promise->realm(), promise, JSPromiseRejectionOperation::Handle);
+                promise->markAsHandled();
+            }
+            return callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ThreadReactions::deliverToSelf>(vm, promise, holder);
+        }
         CellLocker again { cellToLockForReaction(promise) };
         return (promise->*function)(vm, arguments...);
     }
@@ -1126,7 +1143,7 @@ bool isDefinitelyNonThenableSlow([[maybe_unused]] JSObject* object, [[maybe_unus
     return result;
 }
 
-ALWAYS_INLINE void JSPromise::settleInlineInternalMicrotask(VM& vm, JSGlobalObject* globalObject, Status newStatus, JSValue argument, uint16_t flagsSnapshot)
+ALWAYS_INLINE void JSPromise::settleInlineInternalMicrotask(VM& vm, JSGlobalObject* globalObject, Status newStatus, JSValue argument, uint16_t flagsSnapshot, uint16_t deliveryFlag)
 {
     ASSERT((flagsSnapshot & inlineReactionKindMask) == (static_cast<uint16_t>(InlineReactionKind::InternalMicrotask) << inlineReactionKindShift));
     ASSERT(flagsSnapshot & isHandledFlag);
@@ -1140,9 +1157,9 @@ ALWAYS_INLINE void JSPromise::settleInlineInternalMicrotask(VM& vm, JSGlobalObje
         asyncContext = cellValue;
         cellValue = jsUndefined();
     }
-    uint16_t settledFlags = (flagsSnapshot & ~(inlineReactionKindMask | inlineReactionMicrotaskMask | inlineReactionAsyncContextFlag)) | static_cast<uint16_t>(newStatus);
+    uint16_t settledFlags = (flagsSnapshot & ~(inlineReactionKindMask | inlineReactionMicrotaskMask | inlineReactionAsyncContextFlag)) | deliveryFlag | static_cast<uint16_t>(newStatus);
 #else
-    uint16_t settledFlags = (flagsSnapshot & ~(inlineReactionKindMask | inlineReactionMicrotaskMask)) | static_cast<uint16_t>(newStatus);
+    uint16_t settledFlags = (flagsSnapshot & ~(inlineReactionKindMask | inlineReactionMicrotaskMask)) | deliveryFlag | static_cast<uint16_t>(newStatus);
 #endif
     setSlot(vm, argument);
     setPackedCell(vm, settledFlags, nullptr);
@@ -1168,19 +1185,21 @@ std::optional<JSPromise::InlineJob> JSPromise::tryFulfillTakingInlineJob(VM& vm,
     if (cell && !(currentFlags & inlineReactionAsyncContextFlag))
         return std::nullopt;
     InlineJob job { static_cast<InternalMicrotask>((currentFlags & inlineReactionMicrotaskMask) >> inlineReactionMicrotaskShift), m_slot.get(), cell ? JSValue(cell) : jsUndefined() };
+    uint16_t deliveryFlag = 0;
     if (threadsEnabled()) [[unlikely]] {
         if (PromiseWithThreads::mayHaveReactionsOfOthers(this, vm))
             return std::nullopt;
         // As in fulfillPromiseUnderLock().
         WTF::loadStoreFence();
+        deliveryFlag = ThreadReactions::noteOwnSettlement(vm, this);
     }
     setSlot(vm, argument);
-    setPackedCell(vm, (currentFlags & ~(inlineReactionKindMask | inlineReactionMicrotaskMask | inlineReactionAsyncContextFlag)) | isFirstResolvingFunctionCalledFlag | static_cast<uint16_t>(Status::Fulfilled), nullptr);
+    setPackedCell(vm, deliveryFlag | (currentFlags & ~(inlineReactionKindMask | inlineReactionMicrotaskMask | inlineReactionAsyncContextFlag)) | isFirstResolvingFunctionCalledFlag | static_cast<uint16_t>(Status::Fulfilled), nullptr);
     return job;
 }
 #endif
 
-ALWAYS_INLINE void JSPromise::settleInlineHandler(VM& vm, JSGlobalObject* globalObject, Status newStatus, JSValue argument, uint16_t flagsSnapshot)
+ALWAYS_INLINE void JSPromise::settleInlineHandler(VM& vm, JSGlobalObject* globalObject, Status newStatus, JSValue argument, uint16_t flagsSnapshot, uint16_t deliveryFlag)
 {
     ASSERT(flagsSnapshot & isHandledFlag);
     InlineReactionKind kind = static_cast<InlineReactionKind>((flagsSnapshot & inlineReactionKindMask) >> inlineReactionKindShift);
@@ -1189,7 +1208,7 @@ ALWAYS_INLINE void JSPromise::settleInlineHandler(VM& vm, JSGlobalObject* global
     bool handlerIsFulfill = kind == InlineReactionKind::FulfillHandler;
     JSPromise* resultPromise = uncheckedDowncast<JSPromise>(payloadCell());
     JSValue handler = m_slot.get();
-    uint16_t settledFlags = (flagsSnapshot & ~(inlineReactionKindMask | inlineReactionMicrotaskMask)) | static_cast<uint16_t>(newStatus);
+    uint16_t settledFlags = (flagsSnapshot & ~(inlineReactionKindMask | inlineReactionMicrotaskMask)) | deliveryFlag | static_cast<uint16_t>(newStatus);
     setSlot(vm, argument);
     setPackedCell(vm, settledFlags, nullptr);
     if (settledIsFulfilled == handlerIsFulfill)
@@ -1202,7 +1221,7 @@ void PromiseWithThreads::reject(JSPromise* promise, VM& vm, JSValue argument)
 {
     CellLocker threadLocker { promise };
     if (!trySettleForOthers(promise, vm, JSPromise::Status::Rejected, argument, threadLocker))
-        promise->rejectPromiseImpl(vm, argument);
+        promise->rejectPromiseImpl(vm, argument, ThreadReactions::noteOwnSettlement(vm, promise));
 }
 
 void JSPromise::rejectPromise(VM& vm, JSValue argument)
@@ -1212,7 +1231,7 @@ void JSPromise::rejectPromise(VM& vm, JSValue argument)
     rejectPromiseImpl(vm, argument);
 }
 
-void JSPromise::rejectPromiseImpl(VM& vm, JSValue argument)
+void JSPromise::rejectPromiseImpl(VM& vm, JSValue argument, uint16_t deliveryFlag)
 {
     ASSERT(status() == Status::Pending);
     JSGlobalObject* globalObject = realm();
@@ -1220,15 +1239,15 @@ void JSPromise::rejectPromiseImpl(VM& vm, JSValue argument)
     auto kind = static_cast<InlineReactionKind>((currentFlags & inlineReactionKindMask) >> inlineReactionKindShift);
     switch (kind) {
     case InlineReactionKind::InternalMicrotask:
-        return settleInlineInternalMicrotask(vm, globalObject, Status::Rejected, argument, currentFlags);
+        return settleInlineInternalMicrotask(vm, globalObject, Status::Rejected, argument, currentFlags, deliveryFlag);
 
     case InlineReactionKind::FulfillHandler:
     case InlineReactionKind::RejectHandler:
-        return settleInlineHandler(vm, globalObject, Status::Rejected, argument, currentFlags);
+        return settleInlineHandler(vm, globalObject, Status::Rejected, argument, currentFlags, deliveryFlag);
 
     case InlineReactionKind::None: {
         JSPromiseReaction* reactions = uncheckedDowncast<JSPromiseReaction>(payloadCell());
-        uint16_t settledFlags = currentFlags | static_cast<uint16_t>(Status::Rejected);
+        uint16_t settledFlags = currentFlags | deliveryFlag | static_cast<uint16_t>(Status::Rejected);
         setSlot(vm, argument);
         setPackedCell(vm, settledFlags, nullptr);
 
@@ -1268,10 +1287,10 @@ NEVER_INLINE void JSPromise::fulfillPromiseUnderLock(VM& vm, JSValue argument)
 #endif
     CellLocker threadLocker { this };
     if (!PromiseWithThreads::trySettleForOthers(this, vm, Status::Fulfilled, argument, threadLocker)) [[likely]]
-        fulfillPromiseImpl(vm, argument);
+        fulfillPromiseImpl(vm, argument, ThreadReactions::noteOwnSettlement(vm, this));
 }
 
-ALWAYS_INLINE void JSPromise::fulfillPromiseImpl(VM& vm, JSValue argument)
+ALWAYS_INLINE void JSPromise::fulfillPromiseImpl(VM& vm, JSValue argument, uint16_t deliveryFlag)
 {
     ASSERT(status() == Status::Pending);
     JSGlobalObject* globalObject = realm();
@@ -1279,15 +1298,15 @@ ALWAYS_INLINE void JSPromise::fulfillPromiseImpl(VM& vm, JSValue argument)
     auto kind = static_cast<InlineReactionKind>((currentFlags & inlineReactionKindMask) >> inlineReactionKindShift);
     switch (kind) {
     case InlineReactionKind::InternalMicrotask:
-        return settleInlineInternalMicrotask(vm, globalObject, Status::Fulfilled, argument, currentFlags);
+        return settleInlineInternalMicrotask(vm, globalObject, Status::Fulfilled, argument, currentFlags, deliveryFlag);
 
     case InlineReactionKind::FulfillHandler:
     case InlineReactionKind::RejectHandler:
-        return settleInlineHandler(vm, globalObject, Status::Fulfilled, argument, currentFlags);
+        return settleInlineHandler(vm, globalObject, Status::Fulfilled, argument, currentFlags, deliveryFlag);
 
     case InlineReactionKind::None: {
         JSPromiseReaction* reactions = uncheckedDowncast<JSPromiseReaction>(payloadCell());
-        uint16_t settledFlags = currentFlags | static_cast<uint16_t>(Status::Fulfilled);
+        uint16_t settledFlags = currentFlags | deliveryFlag | static_cast<uint16_t>(Status::Fulfilled);
         setSlot(vm, argument);
         setPackedCell(vm, settledFlags, nullptr);
 

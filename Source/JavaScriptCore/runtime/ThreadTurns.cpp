@@ -551,7 +551,7 @@ COLD bool DeferredErrors::tryCallWhenJudged(JSGlobalObject* realm, Function<void
 static void runDueReactions(VM& vm)
 {
     if (ThreadScheduler::hasDueDeliveries(vm)) {
-        ThreadDeliveries::ofCurrentThread(vm)->take(vm, nullptr);
+        ThreadDeliveries::ofCurrentThread(vm)->take(vm);
         vm.group()->scheduler().client().performCheckpoint(vm);
     }
 }
