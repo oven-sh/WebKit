@@ -399,6 +399,7 @@ private:
         uint8_t state = m_member->m_state.load();
         return (state & VMGroup::stoppedForAnyChange) && !(state & (VMGroup::wantedBits | VMGroup::waitsToRun));
     }
+    bool isStoppedForCollection() const { return m_member->m_state.load() & VMGroup::stoppedForCollection; }
     unsigned numberOfFibers() const { return m_numberOfFibers + m_released.size; }
     bool hasReadyFiber() const { return m_firstReady || m_released.numberOfOffers; }
     bool runsJoinedThreads() const { return m_isOpen && !m_numberOfLoopUsers && !m_numberOfReservations; }
@@ -914,6 +915,7 @@ private:
     void letRootEndIfAllAreDormant();
     void keepRootAliveAgain();
     bool canNoThreadGoOn();
+    bool doesSleepingThreadDeferCollections();
     MonotonicTime askRootToLookForDeadlock(MonotonicTime now);
     static void reportIfIdleRootIsInDeadlock(VM&);
 

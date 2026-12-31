@@ -604,14 +604,12 @@ COLD void ThreadCarrierPool::reportIfIdleRootIsInDeadlock(VM& vm)
             JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm);
         }
 #endif
+        unsigned collections = vm.group()->numberOfCollections();
         vm.heap.collectNow(Sync, CollectionScope::Full);
-        bool wasStuck = isStuck();
-        // The collection that cancels a plan still keeps what that inlines: see DFG::Plan::refersWeakly().
-        if (wasStuck && !areAllInstalled) {
-            vm.heap.collectNow(Sync, CollectionScope::Full);
-            wasStuck = isStuck();
-        }
-        return pool.m_wasStuckAtLastLook.store(wasStuck);
+        bool hasCollected = vm.group()->numberOfCollections() != collections || !Options::useGC();
+        // Unless a Thread defers collections, this only takes longer, as where a Thread has got no processor. The next look does it all again.
+        bool isConclusive = (areAllInstalled && hasCollected) || pool.doesSleepingThreadDeferCollections();
+        return pool.m_wasStuckAtLastLook.store(isConclusive && isStuck());
     }
     uint64_t joined = pool.findDormantThreadWithBlockedJoiner();
     uint64_t id = joined ?: scheduler.deferredErrors().findThreadWithStuckError().value_or(0);

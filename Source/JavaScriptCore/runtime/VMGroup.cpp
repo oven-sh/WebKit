@@ -751,7 +751,7 @@ void VMGroup::installCodeInEventLoopOfRoot()
 bool VMGroup::tryInstallCodeWhileIdle(VM& vm)
 {
     SuspendLocksScope suspendLocks;
-    if (!whatMayBeDoneHere(vm, WhileBlocked::Collect))
+    if (!whatMayBeDoneHere(vm, WhileBlocked::Collect) || (vm.isThreadVM() && numberOfCollections() < Options::jsThreadCollectionsBeforeInstalling()))
         return false;
     JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm);
     return true;

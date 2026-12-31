@@ -9,17 +9,20 @@ const isCompiling = () => {
     return JIT.running || JIT.demand;
 };
 globalThis.makeMortal = () => Object.assign(Object.create({}), { a: 4 });
-globalThis.letDie = objects => {
-    objects[3] = makeMortal();
+globalThis.waitForCompilers = () => {
     for (let looks = 0; looks < 3; looks = isCompiling() ? 0 : looks + 1)
         sleepSeconds(0.001);
+};
+globalThis.letDie = objects => {
+    objects[3] = makeMortal();
+    waitForCompilers();
     fullGC();
 };
-for (const name of ["makeMortal", "letDie"])
+for (const name of ["makeMortal", "waitForCompilers", "letDie"])
     noInline(globalThis[name]);
 
 // The loop asks for its entry after about 4600 turns in the DFG.
-for (let turn = 5000; turn < 6500; turn += 100) {
+for (let turn = 5000; turn < 6500; turn += 50) {
     loadString(`
         {
             const { dfgTrue, ftlTrue } = $vm;
@@ -33,8 +36,13 @@ for (let turn = 5000; turn < 6500; turn += 100) {
                     break;
                 }
                 sum = (sum + objects[i & 3].a) | 0;
-                if (dfgTrue() && ++turnsInDFG === ${turn})
-                    letDie(objects);
+                if (dfgTrue()) {
+                    if (++turnsInDFG === ${turn})
+                        letDie(objects);
+                    // The loop has asked long before. A busy machine may take longer to compile than the loop to end.
+                    else if (turnsInDFG === 900000)
+                        waitForCompilers();
+                }
             }
         }`);
     assert(isInFTL, `the loop whose code died at turn ${turn} stays in the DFG`);

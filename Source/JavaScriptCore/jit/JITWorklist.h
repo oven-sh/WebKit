@@ -98,7 +98,7 @@ public:
     // worklist->waitUntilAllPlansForVMAreReady(vm);
     // worklist->completeAllReadyPlansForVM(vm);
     void completeAllPlansForVM(VM&);
-    // If it has run out of patience, either something was being compiled until lately, or a Thread cannot install its code.
+    // If it has run out of patience, either something was being compiled until lately, or a Thread has not installed its code: it was slow, or defers collections.
     enum class Installation : uint8_t { IsDone, IsCompiling, IsBlocked };
     // While no Thread of the group runs: each is woken to install its own. The root's own only become ready.
     Installation waitUntilThreadsHaveInstalledAllPlans(VMGroup&, Seconds patience);

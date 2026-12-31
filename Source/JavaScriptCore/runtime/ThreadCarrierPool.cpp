@@ -1454,6 +1454,18 @@ COLD bool ThreadCarrierPool::areOtherThreadsBlocked(ThreadCarrier& own, bool oth
     return entries && !m_scheduler.deferredErrors().isAny() && entries == look();
 }
 
+// Such a one cannot install finished code either. One that is awake for a moment does not count.
+COLD bool ThreadCarrierPool::doesSleepingThreadDeferCollections()
+{
+    Locker locker { m_lock };
+    return std::ranges::any_of(carriers(), [](ThreadCarrier* carrier) {
+        if (carrier->isRoot() || !carrier->m_hasVM)
+            return false;
+        uint32_t entries = carrier->m_numberOfEntries;
+        return carrier->isIdle() && !carrier->isStoppedForCollection() && carrier->isIdle() && entries == carrier->m_numberOfEntries;
+    });
+}
+
 COLD void ThreadCarrierPool::terminateThreadsForGood()
 {
     {

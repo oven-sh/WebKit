@@ -535,6 +535,11 @@ auto JITWorklist::waitUntilThreadsHaveInstalledAllPlans(VMGroup& group, Seconds 
     auto isUnfinished = [&](VM* vm) {
         return isCompiling(vm) || (vm->isThreadVM() && vm->numberOfActiveJITPlans());
     };
+    // One that could not install its code when it was woken for that has not been asked again.
+    for (VM* vm : vms) {
+        if (vm->isThreadVM() && vm->numberOfReadyJITPlans())
+            group.askToInstallCode(*vm);
+    }
     // What has become ready shortly before the deadline has had no time to be installed.
     bool wasCompiling = std::ranges::any_of(vms, isCompiling);
     while (std::ranges::any_of(vms, isUnfinished)) {

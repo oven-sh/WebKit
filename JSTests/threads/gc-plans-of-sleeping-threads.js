@@ -4,6 +4,8 @@ load("./resources/harness.js", "caller relative");
 // Code that was compiled for a thread, but that it has not installed before it went to sleep, does not keep alive what it refers to weakly.
 // A thread that native code has blocked does nothing at all meanwhile.
 const rounds = 12;
+// A native function leaves parts of its frame as they were, and a collection scans those. So what has used the list lies far below such a frame.
+const callFarBelow = (frames, func) => { frames ? callFarBelow(frames - 1, func) : func(); };
 function countKept(secondsInNativeCode)
 {
     // A collection cancels the compilation of a function only once in each VM. Then only an installation helps, so without one nothing is shared.
@@ -22,7 +24,7 @@ function countKept(secondsInNativeCode)
             })`);
         threads.push(new Thread(() => {
             // A WeakRef that is made here would keep it alive until this job ends.
-            lists[round] = work();
+            callFarBelow(100, () => { lists[round] = work(); });
             Atomics.add(sleep, "asleep", 1);
             if (secondsInNativeCode)
                 return sleepSeconds(secondsInNativeCode);
