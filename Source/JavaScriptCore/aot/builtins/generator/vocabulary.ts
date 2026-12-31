@@ -519,6 +519,8 @@ export interface SignatureColumns {
   resultIsHeld?: boolean;
   /** A program without threads is compiled as if this signature were not written. It stands behind all the others. */
   needsThreads?: boolean;
+  /** In a program with threads the capability is "js". It hands that code nothing that other entries do not say it can get. */
+  runsAnyCodeWithThreads?: boolean;
   range?: { rule: RangeRule; operand?: OperandName };
   substringOf?: OperandName;
   rangeOf?: OperandName;

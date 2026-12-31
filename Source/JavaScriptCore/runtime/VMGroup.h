@@ -10,6 +10,7 @@
 #include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/RecentThreadLocals.h>
 #include <JavaScriptCore/ThreadLocks.h>
+#include <JavaScriptCore/ThreadSynchronizationState.h>
 #include <wtf/Condition.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
@@ -142,6 +143,7 @@ public:
 
     // While it runs no JSThread.
     JSCell* errorSettingsOfTurn { nullptr };
+    RefPtr<AsyncHolds> asyncHolds;
 
     // What this thread has got out of the WeakRefs of other threads. It stays alive until this thread's job ends.
     class KeptWeakRefTargets {

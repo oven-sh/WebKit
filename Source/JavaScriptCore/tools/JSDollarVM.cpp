@@ -93,6 +93,7 @@
 #include "Strong.h"
 #include "StructureCreateInlines.h"
 #include "ThreadScheduler.h"
+#include "ThreadSynchronization.h"
 #include "TopExceptionScope.h"
 #include "TerminationDeadline.h"
 #include "TypeProfiler.h"
@@ -2233,6 +2234,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionCancelTermination);
 static JSC_DECLARE_HOST_FUNCTION(functionHasPendingTermination);
 static JSC_DECLARE_HOST_FUNCTION(functionTerminateThreads);
 static JSC_DECLARE_HOST_FUNCTION(functionNumberOfThreadVMs);
+static JSC_DECLARE_HOST_FUNCTION(functionHoldsAnyLock);
 static JSC_DECLARE_HOST_FUNCTION(functionWithOtherThreadsStopped);
 static JSC_DECLARE_HOST_FUNCTION(functionWithCollectionsDeferred);
 static JSC_DECLARE_HOST_FUNCTION(functionWithModuleClaim);
@@ -3108,6 +3110,13 @@ JSC_DEFINE_HOST_FUNCTION(functionNumberOfThreadVMs, (JSGlobalObject* globalObjec
     DollarVMAssertScope assertScope;
     VMGroup* group = globalObject->vm().group();
     return JSValue::encode(jsNumber(group ? group->vms().size() - 1 : 0));
+}
+
+// Usage: $vm.holdsAnyLock()
+JSC_DEFINE_HOST_FUNCTION(functionHoldsAnyLock, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsBoolean(JSThreadLock::isAnyHeldByCurrentThread(globalObject->vm())));
 }
 
 // Usage: $vm.isMarking()
@@ -7040,6 +7049,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "hasPendingTermination"_s, functionHasPendingTermination, 0);
     addFunction(vm, allowIfNotFuzz, "terminateThreads"_s, functionTerminateThreads, 0);
     addFunction(vm, allowIfNotFuzz, "numberOfThreadVMs"_s, functionNumberOfThreadVMs, 0);
+    addFunction(vm, allowIfNotFuzz, "holdsAnyLock"_s, functionHoldsAnyLock, 0);
     addFunction(vm, allowIfNotFuzz, "withOtherThreadsStopped"_s, functionWithOtherThreadsStopped, 1);
     addFunction(vm, allowIfNotFuzz, "withCollectionsDeferred"_s, functionWithCollectionsDeferred, 1);
     addFunction(vm, allowIfNotFuzz, "withModuleClaim"_s, functionWithModuleClaim, 2);

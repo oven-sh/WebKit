@@ -851,6 +851,7 @@ const signatureColumnKeys = [
   "resultIsDeclaredOnly",
   "resultIsHeld",
   "needsThreads",
+  "runsAnyCodeWithThreads",
   "range",
   "substringOf",
   "rangeOf",

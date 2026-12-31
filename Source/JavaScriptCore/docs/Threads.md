@@ -24,6 +24,9 @@ right by default, and so that the places which do have to know can be found by a
 - **`Lock`.** `asyncHold()` takes the lock in a task of its own thread, never on behalf of a thread that is busy or blocked.
   `asyncHold(fn)` keeps it until what `fn` returns has settled. A waiter that has been losing for a millisecond gets the next turn.
   `hold()` throws while an `asyncHold()` of the same thread has the lock, and only that thread can give it up in a `Condition`.
+  `isAnyHeldByCurrentThread()` lets an embedder put off a call of script, and ask again in a microtask, also after
+  `Client::didEndAsyncHold()`. It needs a task to fall back on: only the thread that ends a hold is told, and one that is never
+  ended counts until its lock is collected.
   A thread that keeps colliding with others stays away for longer each time, up to 16 microseconds (`backOff()`).
 - **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
   the slots of compiled objects), the store is a compare-and-swap. A filled slot in the cell of a compiled object needs no lock at all.
@@ -1306,7 +1309,7 @@ or enter JavaScript outside a pause, whether or not another thread wants anythin
 
 One bit decides, `AdmittedCode::Threads`. The front end sets it if the code that it keeps uses the API. The image records it, the host sets the option from the image, and an image is refused if the two differ. The compiler asks `Program::usesThreads` or `StubOptions::usesThreads`, never `threadsEnabled()`, which speaks of the compiling process.
 
-`aot/builtins/thread.builtins.ts` describes the API, and `buffer.builtins.ts` Atomics on properties. Those entries and overloads are marked `NeedsThreads`, and the table of a build without the bit does not have them. The front end resolves a file before the bit is known, so it emits plain reads of globals for these names. The five globals are `AlwaysLocked`, as `Object` is. The table of the run time has them either way, so `FixedNamesOfBuiltin` asks `threadsEnabled()`. In the table of the front end they are not locked, since it takes a locked name to be there.
+`aot/builtins/thread.builtins.ts` describes the API, and `buffer.builtins.ts` Atomics on properties. Those entries and overloads are marked `NeedsThreads`, and the table of a build without the bit does not have them. An overload of the host that is marked `RunsAnyCodeWithThreads` has the capability `JS` only in the table of a build with the bit. The front end resolves a file before the bit is known, so it emits plain reads of globals for these names. The five globals are `AlwaysLocked`, as `Object` is. The table of the run time has them either way, so `FixedNamesOfBuiltin` asks `threadsEnabled()`. In the table of the front end they are not locked, since it takes a locked name to be there.
 
 To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot-testing=Threads` to Bun.
 

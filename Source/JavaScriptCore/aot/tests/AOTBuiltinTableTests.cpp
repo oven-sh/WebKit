@@ -166,6 +166,11 @@ static void testDispatchIsTotal()
     BitVector isLeaf = leavesOf(table());
     forEachID<BuiltinOverloadID>(table().overloadCount(), [&](BuiltinOverloadID id) {
         AOT_TEST_CHECK(isLeaf.get(id.index()) != table().at(id).flags.contains(BuiltinOverloadFlag::NeedsThreads));
+
+        BuiltinCapability capability = table().at(id).effects.capability;
+        if (table().at(id).flags.contains(BuiltinOverloadFlag::RunsAnyCodeWithThreads))
+            AOT_TEST_CHECK(std::exchange(capability, BuiltinCapability::JS) == BuiltinCapability::Heap);
+        AOT_TEST_CHECK(withThreads.table().at(id).effects.capability == capability);
     });
 }
 

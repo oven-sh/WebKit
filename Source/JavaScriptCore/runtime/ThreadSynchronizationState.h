@@ -7,6 +7,7 @@
 
 #include <wtf/Bag.h>
 #include <wtf/MonotonicTime.h>
+#include <wtf/ThreadSafeRefCounted.h>
 
 namespace JSC {
 
@@ -19,10 +20,13 @@ struct CompiledHold {
     JSThreadLock* lock; // Null until it has been taken.
 };
 
-// The same for the hold() of ThreadOperations.js, which may have no frame.
+// The same for the hold() of ThreadOperations.js, which may have no frame. The native hold() has one without an entry frame, and ends it itself.
 struct BuiltinHold : CompiledHold {
     EntryFrame* entryFrame;
 };
+
+// A thread has one reference, and so has each lock that it holds asynchronously.
+struct AsyncHolds final : ThreadSafeRefCounted<AsyncHolds> { };
 
 struct ThreadSynchronizationState {
     static constexpr uint64_t lockHolderFor(uint64_t threadID) { return threadID * 2 + 2; }
