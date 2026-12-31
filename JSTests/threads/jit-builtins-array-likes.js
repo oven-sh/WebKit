@@ -16,7 +16,8 @@ shouldBe(reoptimizationRetryCount(iterate) + (requiredTier >= 2 && reoptimizatio
 
 // A step reads the length once, also if its getter replaces itself.
 shouldReachTier("the step", () => {
-    for (const [first, second, expected] of [[0, 2, undefined], [2, 0, "a"]]) {
+    const values = [];
+    for (const [first, second] of [[0, 2], [2, 0]]) {
         const object = {
             0: "a",
             get length() {
@@ -24,7 +25,9 @@ shouldReachTier("the step", () => {
                 return first;
             },
         };
-        shouldBe([].values.call(object).next().value, expected);
+        values.push([].values.call(object).next().value);
     }
+    shouldBe(values[0], undefined);
+    shouldBe(values[1], "a");
     return currentTier();
 });
