@@ -504,8 +504,8 @@ Nor do those of a `WeakMap` or `WeakSet`. An entry gets its value before its key
 version before and after it moves anything, which a reader compares at each bucket. Until the next pause of the collector the capacity only grows
 and outgrown buffers stay, so a reader that loads the capacity first stays inside its buffer.
 
-If each of two threads changes one of these tables and then looks in the other's, at least one finds the change. For that a change has a full fence behind it (`fenceBehindChangeOfTable()`).
-The `Map`s and `Set`s of a compiled program need none ("Memory order").
+If each of two threads changes one of these tables and then calls `get()` or `has()` on the other's, at least one finds the change. For that a change has a full fence behind it (`fenceBehindChangeOfTable()`).
+The `Map`s and `Set`s of a compiled program get none ("Memory order"). There both threads can miss if they iterate instead, and on ARMv8.0 if only one of the tables is weak.
 
 Compiled code finds a short substring by its characters, and `map.get(text.slice(a, b))` makes no string. The stub returns the value, since a
 place in the table means nothing once it has let go. A substring cannot count its own hits, so a thread resolves the key of one hit in 127.

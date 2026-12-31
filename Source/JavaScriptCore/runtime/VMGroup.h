@@ -282,7 +282,7 @@ public:
     // For a table whose lookups take no lock. Keeps its change in front of the thread's next lookup in another one.
     void fenceBehindChangeOfTable() const
     {
-        if (m_hasThreads)
+        if (hasThreads())
             WTF::storeLoadFence();
     }
 
