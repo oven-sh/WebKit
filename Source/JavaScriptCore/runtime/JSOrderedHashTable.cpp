@@ -137,9 +137,13 @@ NEVER_INLINE JSValue JSOrderedHashTable<Traits>::findWithThreads(JSGlobalObject*
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    // The second load cannot pass the taking of another table's lock.
-    if (!m_storage && !WTF::atomicLoad<MemoryOrder::SeqCst>(std::bit_cast<JSCell**>(&m_storage)))
-        return { };
+    if (!m_storage) {
+        // The thread may have changed another table as its owner, with plain stores.
+        if (vm.hasCompiledCode())
+            vm.group()->fenceBehindChangeOfTable();
+        if (!WTF::atomicLoad<MemoryOrder::SeqCst>(std::bit_cast<JSCell**>(&m_storage)))
+            return { };
+    }
 
 #if ENABLE(AOT)
     if (hasCompactStorage()) {
