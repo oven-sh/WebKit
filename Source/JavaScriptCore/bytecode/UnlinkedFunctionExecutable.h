@@ -109,6 +109,22 @@ public:
         return m_ecmaOrInferredName.string();
     }
     String nameWithoutGC() const { return m_hasName ? ecmaNameWithoutGC() : String(); }
+    // For a method, a getter or a setter of a class, and for the body of one that is a generator or async: the name
+    // the class expression gives that class. Null for everything else and when the class has no name. Stack traces
+    // put it before the function's name, as V8 does with the receiver's class; a frame does not have the receiver.
+    const Identifier& declaringClassName() const LIFETIME_BOUND
+    {
+        if (m_nameIsDeferred) [[unlikely]]
+            materializeDeferredNameSlow();
+        return m_declaringClassName;
+    }
+    // Like ecmaNameWithoutGC().
+    String declaringClassNameWithoutGC() const
+    {
+        if (m_nameIsDeferred) [[unlikely]]
+            return declaringClassNameWithoutGCSlow();
+        return m_declaringClassName.string();
+    }
     // For threads other than the mutator (compiler-thread dumps): null while the name is still only in the bytecode cache.
     const Identifier* tryGetEcmaNameConcurrently() const
     {
@@ -399,6 +415,7 @@ private:
     void decodeCachedCodeBlocks(VM&);
     JS_EXPORT_PRIVATE void materializeDeferredNameSlow() const;
     JS_EXPORT_PRIVATE String ecmaNameWithoutGCSlow() const;
+    JS_EXPORT_PRIVATE String declaringClassNameWithoutGCSlow() const;
     JS_EXPORT_PRIVATE void materializeDeferredMembersSlow() const;
     JS_EXPORT_PRIVATE void materializeDeferredScalarsSlow() const;
 
@@ -441,7 +458,7 @@ private:
     uint8_t m_isInferredName : 1;
     uint8_t m_isClass : 1;
     // Own bytes, not bits of the group above: the mutator clears these late, while compiler threads read that group.
-    bool m_nameIsDeferred { false }; // m_ecmaOrInferredName is still in the cache record; implies m_membersAreDeferred
+    bool m_nameIsDeferred { false }; // m_ecmaOrInferredName or m_declaringClassName is still in the cache record; implies m_membersAreDeferred
     bool m_membersAreDeferred { false }; // TDZ variables + rare data are still in the cache record; the m_deferredMembers* union members are live
     bool m_scalarsAreDeferred { false }; // the record's cold tail was not read yet (those two members are 0); implies m_membersAreDeferred (that state holds the record)
 
@@ -461,6 +478,7 @@ private:
     };
 
     Identifier m_ecmaOrInferredName;
+    Identifier m_declaringClassName;
 
     // parentScopeTDZVariables and rareData, or, while m_membersAreDeferred, the cache record they still live in.
     class DeferredMembers {

@@ -3912,7 +3912,7 @@ static_assert(sizeof(CachedFunctionExecutableRareData) == sizeof(uint32_t));
 
 // Layout: a header word (what is present, parse mode), then only what is present, 4-byte slots first so they stay aligned:
 //   [mutable metadata 8]   updatable records (the jsc shell's disk cache patches them in place)
-//   [call slot][construct slot][name][TDZ link][rare data]
+//   [call slot][construct slot][name][declaring class name][TDZ link][rare data]
 //   varint tail, hot part (read when the cell is created): flags, lexically scoped features, features, parameter count,
 //     start offset, function start, source length
 //   varint tail, cold part (read on first call / introspection, UnlinkedFunctionExecutable::m_scalarsAreDeferred):
@@ -3936,6 +3936,7 @@ public:
         HasCapturedVariables = 1 << 6,
         IsClass = 1 << 7, // so isClass() never needs the rare data
         IsInferredName = 1 << 8, // the name slot holds an inferred name, so ecmaName() is null and never needs the slot
+        HasDeclaringClassName = 1 << 9,
         ParseModeShift = 16, // 8 bits
     };
 
@@ -3975,6 +3976,7 @@ public:
         const CodeBlockSlot* call { nullptr };
         const CodeBlockSlot* construct { nullptr };
         const CachedIdentifier* name { nullptr };
+        const CachedIdentifier* declaringClassName { nullptr };
         const CachedRefPtr<CachedTDZEnvironmentLink>* tdz { nullptr };
         const CachedPtr<CachedFunctionExecutableRareData>* rareData { nullptr };
         const uint8_t* tail { nullptr };
@@ -4004,7 +4006,7 @@ private:
         size_t bytes = 0;
         if (header & Updatable)
             bytes += sizeof(CachedFunctionExecutableMetadata);
-        for (uint32_t bit : { HasCallSlot, HasConstructSlot, HasName, HasTDZ, HasRareData }) {
+        for (uint32_t bit : { HasCallSlot, HasConstructSlot, HasName, HasDeclaringClassName, HasTDZ, HasRareData }) {
             if (header & bit)
                 bytes += sizeof(uint32_t);
         }
@@ -4704,6 +4706,8 @@ uint32_t CachedFunctionExecutable::headerFor(const UnlinkedFunctionExecutable& e
         header |= HasName;
     if (executable.m_isInferredName)
         header |= IsInferredName;
+    if (!executable.declaringClassName().isNull())
+        header |= HasDeclaringClassName;
     if (executable.m_members.live().parentScopeTDZVariables)
         header |= HasTDZ;
     if (executable.m_members.live().rareData)
@@ -4737,6 +4741,8 @@ auto CachedFunctionExecutable::slotsView() const -> View
         take(v.construct);
     if (v.header & HasName)
         take(v.name);
+    if (v.header & HasDeclaringClassName)
+        take(v.declaringClassName);
     if (v.header & HasTDZ)
         take(v.tdz);
     if (v.header & HasRareData)
@@ -4817,7 +4823,10 @@ void UnlinkedFunctionExecutable::materializeDeferredNameSlow() const
     ASSERT(!isCompilationThread() && !Thread::mayBeGCThread());
     auto* self = const_cast<UnlinkedFunctionExecutable*>(this);
     auto v = m_members.pending().record->slotsView();
-    self->m_ecmaOrInferredName = v.name->decode(*m_members.pending().decoder);
+    if (v.name)
+        self->m_ecmaOrInferredName = v.name->decode(*m_members.pending().decoder);
+    if (v.declaringClassName)
+        self->m_declaringClassName = v.declaringClassName->decode(*m_members.pending().decoder);
     WTF::atomicStore<MemoryOrder::Release>(&self->m_nameIsDeferred, false); // tryGetEcmaNameConcurrently()
     if (!v.tdz && !v.rareData && !m_scalarsAreDeferred)
         materializeDeferredMembersSlow(); // nothing else is in the record, so let go of the Decoder now
@@ -4833,7 +4842,21 @@ String UnlinkedFunctionExecutable::ecmaNameWithoutGCSlow() const
     }
     // ErrorInstance::computeErrorInfo under Heap::runEndPhase (world stopped, not necessarily on the mutator's thread):
     // copy the name out of the record instead of materializing (atomizing) it.
-    return m_members.pending().record->slotsView().name->decodePlainString(*m_members.pending().decoder);
+    auto* name = m_members.pending().record->slotsView().name;
+    return name ? name->decodePlainString(*m_members.pending().decoder) : String();
+}
+
+String UnlinkedFunctionExecutable::declaringClassNameWithoutGCSlow() const
+{
+    ASSERT(m_nameIsDeferred && m_membersAreDeferred);
+    ASSERT(!isCompilationThread());
+    if (!vm().heap.currentThreadIsDoingGCWork()) {
+        materializeDeferredNameSlow();
+        return m_declaringClassName.string();
+    }
+    // As in ecmaNameWithoutGCSlow().
+    auto* name = m_members.pending().record->slotsView().declaringClassName;
+    return name ? name->decodePlainString(*m_members.pending().decoder) : String();
 }
 
 void UnlinkedFunctionExecutable::materializeDeferredScalarsSlow() const
@@ -4884,6 +4907,7 @@ ALWAYS_INLINE void CachedFunctionExecutable::encode(Encoder& encoder, const Unli
     CodeBlockSlot* call = nullptr;
     CodeBlockSlot* construct = nullptr;
     CachedIdentifier* name = nullptr;
+    CachedIdentifier* declaringClassName = nullptr;
     CachedRefPtr<CachedTDZEnvironmentLink>* tdz = nullptr;
     CachedPtr<CachedFunctionExecutableRareData>* rareData = nullptr;
     auto place = [&](auto*& out) {
@@ -4899,6 +4923,8 @@ ALWAYS_INLINE void CachedFunctionExecutable::encode(Encoder& encoder, const Unli
         place(construct);
     if (header & HasName)
         place(name);
+    if (header & HasDeclaringClassName)
+        place(declaringClassName);
     if (header & HasTDZ)
         place(tdz);
     if (header & HasRareData)
@@ -4917,6 +4943,8 @@ ALWAYS_INLINE void CachedFunctionExecutable::encode(Encoder& encoder, const Unli
         rareData->encode(encoder, executable.m_members.live().rareData.get());
     if (name)
         name->encode(encoder, executable.ecmaOrInferredName());
+    if (declaringClassName)
+        declaringClassName->encode(encoder, executable.declaringClassName());
     if (tdz)
         tdz->encode(encoder, executable.m_members.live().parentScopeTDZVariables);
 
@@ -4995,13 +5023,16 @@ ALWAYS_INLINE UnlinkedFunctionExecutable::UnlinkedFunctionExecutable(Decoder& de
     if (defer) {
         m_members.defer(decoder, cachedExecutable);
         m_scalarsAreDeferred = true;
-        m_nameIsDeferred = !!v.name;
+        m_nameIsDeferred = v.name || v.declaringClassName;
         v.name = nullptr;
+        v.declaringClassName = nullptr;
         v.tdz = nullptr;
         v.rareData = nullptr;
     }
     if (v.name)
         m_ecmaOrInferredName = v.name->decode(decoder);
+    if (v.declaringClassName)
+        m_declaringClassName = v.declaringClassName->decode(decoder);
     if (v.tdz)
         m_members.live().parentScopeTDZVariables = v.tdz->decode(decoder);
     if (v.rareData) {
@@ -5349,7 +5380,8 @@ protected:
     // 19: CachedFunctionExecutable::IsInferredName (329740@main): a function executable's name slot may hold a name inferred
     // from the property the function is assigned to, which is not the function's name. Upstream's link-time constant
     // functionProtoToString (329149@main; the numbering of the link-time constants after it).
-    static constexpr uint32_t cachedTypesFormatRevision = 19;
+    // 20: CachedFunctionExecutable::HasDeclaringClassName and its slot.
+    static constexpr uint32_t cachedTypesFormatRevision = 20;
     static uint32_t currentCacheVersion() { return computeJSCBytecodeCacheVersion() ^ (cachedTypesFormatRevision * 0x9E3779B9u); }
 
     GenericCacheEntry(Encoder& encoder, CachedCodeBlockTag tag)

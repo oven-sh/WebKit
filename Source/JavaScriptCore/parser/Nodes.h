@@ -849,6 +849,9 @@ namespace JSC {
 
         NODELETE static bool shouldCreateLexicalScopeForClass(PropertyListNode*);
 
+        // For the elements of a class: see FunctionMetadataNode::declaringClassName().
+        void setDeclaringClassNameOfMethods(UniquedStringImpl*);
+
         RegisterID* emitBytecode(BytecodeGenerator&, RegisterID*, RegisterID*, Vector<UnlinkedFunctionExecutable::ClassElementDefinition>*, Vector<UnlinkedFunctionExecutable::ClassElementDefinition>*);
 
         void emitDeclarePrivateFieldNames(BytecodeGenerator&, RegisterID* scope);
@@ -2276,6 +2279,10 @@ namespace JSC {
         UniquedStringImpl* ecmaName() { return m_ident ? m_ident.get() : m_ecmaName.get(); }
         void setInferredName(UniquedStringImpl* uid) { m_inferredName = uid; }
         UniquedStringImpl* inferredName() { return m_inferredName.get(); }
+        // For a method, a getter or a setter of a class, and for the body of one that is a generator or async: the name
+        // of that class. Only stack traces read it (UnlinkedFunctionExecutable::declaringClassName()).
+        void setDeclaringClassName(UniquedStringImpl* uid) { m_declaringClassName = uid; }
+        UniquedStringImpl* declaringClassName() { return m_declaringClassName.get(); }
 
         void setPrivateBrandRequirement(PrivateBrandRequirement privateBrandRequirement) { m_privateBrandRequirement = static_cast<unsigned>(privateBrandRequirement); }
         PrivateBrandRequirement privateBrandRequirement() { return static_cast<PrivateBrandRequirement>(m_privateBrandRequirement); }
@@ -2325,6 +2332,7 @@ namespace JSC {
         RefPtr<UniquedStringImpl> m_ident;
         RefPtr<UniquedStringImpl> m_ecmaName;
         RefPtr<UniquedStringImpl> m_inferredName;
+        RefPtr<UniquedStringImpl> m_declaringClassName;
         unsigned m_functionStart;
         int m_functionNameStart;
         int m_parametersStart;
@@ -2350,10 +2358,15 @@ namespace JSC {
 
         FunctionMode functionMode() const { return m_functionMode; }
 
+        // See FunctionMetadataNode::declaringClassName(): what the body of this generator or async function inherits.
+        void setDeclaringClassName(UniquedStringImpl* uid) { m_declaringClassName = uid; }
+        UniquedStringImpl* declaringClassName() { return m_declaringClassName.get(); }
+
         static constexpr bool scopeIsFunction = true;
 
     private:
         RefPtr<UniquedStringImpl> m_ident;
+        RefPtr<UniquedStringImpl> m_declaringClassName;
         FunctionMode m_functionMode;
         FunctionParameters* m_parameters;
     };

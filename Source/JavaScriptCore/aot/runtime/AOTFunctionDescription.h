@@ -45,6 +45,7 @@ public:
     FunctionID function() const { return m_function; }
     JS_EXPORT_PRIVATE String name(VM&) const;
     JS_EXPORT_PRIVATE String stackTraceName(VM&) const;
+    JS_EXPORT_PRIVATE String declaringClassNameWithoutGC() const;
     String calculatedDisplayName(VM&) const;
     JS_EXPORT_PRIVATE CodeType codeType() const;
     JS_EXPORT_PRIVATE bool isStrict() const;

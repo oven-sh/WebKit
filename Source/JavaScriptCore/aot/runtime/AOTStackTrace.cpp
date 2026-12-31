@@ -163,6 +163,17 @@ String FunctionDescription::stackTraceName(VM& vm) const
     return name.isEmpty() ? computedNameInFrames(vm, *this) : name;
 }
 
+String FunctionDescription::declaringClassNameWithoutGC() const
+{
+    if (isOfCalledBuiltin() || hasHiddenName())
+        return { };
+    const Image& image = *Image::current();
+    auto name = image.programTables().declaringClassNameOfFunction(m_function.index());
+    if (!name || !image.text().hasText(StringID(*name)))
+        return { };
+    return image.text().createString(StringID(*name));
+}
+
 String FunctionDescription::calculatedDisplayName(VM& vm) const
 {
     if (isOfCalledBuiltin())
