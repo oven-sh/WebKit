@@ -110,6 +110,7 @@ private:
 };
 
 // Decode side of EncoderStringTable: the mmapped serialize() blob and a demand-zero AtomStringImpl* slot per ordinal so each string goes through the atom table once. One per VM; the embedder owns it and returns it from VM::ClientData::decoderStringTable().
+// The atoms that atomFor looks up become immortal, and long ones alias the blob, which must live as long as the process.
 class DecoderStringTable {
     WTF_MAKE_NONCOPYABLE(DecoderStringTable);
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(DecoderStringTable, JS_EXPORT_PRIVATE);

@@ -119,6 +119,16 @@ ALWAYS_INLINE PropertyOffset Structure::getWithoutReadingName(VM& vm, UniquedStr
     return offset;
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+template<typename CharacterType>
+ALWAYS_INLINE AtomStringImpl* Structure::findPropertyName(VM& vm, const WTF::HashTranslatorCharBuffer<CharacterType>& name)
+{
+    ASSERT(!isCompilationThread());
+    PropertyTable* propertyTable = ensurePropertyTableIfNotEmpty(vm);
+    return propertyTable ? propertyTable->findKey(name) : nullptr;
+}
+#endif
+
 inline bool Structure::hasIndexingHeader(const JSCell* cell) const
 {
     if (hasIndexedProperties(indexingType()))

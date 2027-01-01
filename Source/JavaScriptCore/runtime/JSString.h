@@ -380,6 +380,9 @@ private:
     friend JSString* jsOwnedString(VM&, StringImpl*);
     friend JSString* jsOwnedStringKeepingImpl(VM&, StringImpl&);
     friend class DecoderStringTable;
+#if USE(BUN_JSC_ADDITIONS)
+    friend class JSONCache;
+#endif
     friend JSString* jsAtomString(JSGlobalObject*, VM&, JSString*);
     friend JSString* jsAtomString(JSGlobalObject*, VM&, JSString*, JSString*);
     friend JSString* jsAtomString(JSGlobalObject*, VM&, JSString*, JSString*, JSString*);
@@ -840,6 +843,8 @@ private:
     JS_EXPORT_PRIVATE void iterRope(jsstring_iterator*) const;
     NEVER_INLINE void iterRopeSlowCase(jsstring_iterator*) const;
     void iterRopeInternalNoSubstring(jsstring_iterator*) const;
+
+    friend class ConcatKeyAtomStringCache;
 #endif
 
     friend JSString* tryJSSubstringImpl(VM&, JSString*, unsigned, unsigned);

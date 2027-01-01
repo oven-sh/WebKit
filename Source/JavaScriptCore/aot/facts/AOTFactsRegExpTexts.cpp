@@ -1361,7 +1361,7 @@ bool RehearsalOfRegExpTexts::noteTexts(std::span<const JSValue> arguments)
         m_operationsLeftInAll = m_goesThroughStartOfProgram ? std::min(left, operationsBehindTextFoundInStartOfProgram) : left;
         m_operationsSetAside = left - m_operationsLeftInAll;
         m_seen.add({ text, significant });
-        m_found.append(RegExpTextWorkedOut { text.isolatedCopy(), significant, knowsFlags });
+        m_found.append(RegExpTextWorkedOut { text, significant, knowsFlags });
     }
     m_operationsLeft = std::max(m_operationsLeft, operationsFromOneStart);
     return true;

@@ -115,6 +115,9 @@ public:
     std::tuple<PropertyOffset, unsigned> get(const KeyType&);
     // Looks at the address of the key alone, which may have been freed.
     std::tuple<PropertyOffset, unsigned> getWithoutReadingKey(const KeyType&, unsigned hash);
+#if USE(BUN_JSC_ADDITIONS)
+    template<typename CharacterType> AtomStringImpl* findKey(const WTF::HashTranslatorCharBuffer<CharacterType>&) const;
+#endif
     // Add a value to the table
     [[nodiscard]] std::tuple<PropertyOffset, unsigned, bool> add(VM&, const ValueType& entry);
     // Remove a value from the table.
@@ -380,6 +383,25 @@ inline std::tuple<PropertyOffset, unsigned> PropertyTable::getWithoutReadingKey(
     });
     return std::tuple { result.offset, result.attributes };
 }
+
+#if USE(BUN_JSC_ADDITIONS)
+template<typename CharacterType>
+inline AtomStringImpl* PropertyTable::findKey(const WTF::HashTranslatorCharBuffer<CharacterType>& name) const
+{
+    return withIndexVector([&](const auto* vector) -> AtomStringImpl* {
+        const auto* table = tableFromIndexVector(vector);
+        unsigned probeCount = 0;
+        for (unsigned index = name.hash & m_indexMask; vector[index] != EmptyEntryIndex; index = (index + ++probeCount) & m_indexMask) {
+            if (vector[index] == deletedEntryIndex())
+                continue;
+            SUPPRESS_UNCOUNTED_LOCAL auto* key = table[vector[index] - 1].key();
+            if (!key->isSymbol() && key->existingHash() == name.hash && equal(key, name.characters))
+                return static_cast<AtomStringImpl*>(key);
+        }
+        return nullptr;
+    });
+}
+#endif
 
 [[nodiscard]] inline std::tuple<PropertyOffset, unsigned, bool> PropertyTable::add(VM& vm, const ValueType& entry)
 {

@@ -1513,6 +1513,11 @@ public:
 
     const BoyerMooreHorspoolTable<uint8_t>* tryAddStringSearchTable8(const String&);
     const ConcatKeyAtomStringCache* tryAddConcatKeyAtomStringCache(const String&, const String&, ConcatKeyAtomStringCache::Mode);
+#if USE(BUN_JSC_ADDITIONS)
+    // No phase after this may give a MakeAtomString another user.
+    void findKeysOnlyOfReads();
+    const ConcatKeyAtomStringCache* allowRopesInConcatKeyCache(const ConcatKeyAtomStringCache*);
+#endif
 
     bool afterFixup() { return m_planStage >= PlanStage::AfterFixup; }
 
@@ -1659,6 +1664,10 @@ public:
 
     HashSet<Node*> m_slowGetByVal;
     HashSet<Node*> m_slowPutByVal;
+#if USE(BUN_JSC_ADDITIONS)
+    // The MakeAtomString nodes that may produce any string. See ConcatKeyAtomStringCache::makeKey().
+    HashSet<Node*> m_keysOnlyOfReads;
+#endif
 
 private:
     template<typename Visitor> void visitChildrenImpl(Visitor&);

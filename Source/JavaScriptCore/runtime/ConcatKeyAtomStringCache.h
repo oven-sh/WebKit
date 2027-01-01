@@ -86,12 +86,41 @@ public:
 
     size_t size() const { return m_cache.size(); }
 
+#if USE(BUN_JSC_ADDITIONS)
+    // An atom that is made only to be missed enters and leaves the atom table, which all threads share. So a site whose
+    // keys are only read with, and keep being new atoms, makes ropes for a while. The slow path of a read gives its key
+    // to isAbsentKey(), which looks such a rope up by its characters, and resolves it to an atom unless it is absent.
+    void allowRopes() { m_allowsRopes = true; }
+    JSString* makeKey(JSGlobalObject*, VM&, std::same_as<JSString> auto*... fibers);
+    enum class Lookup : bool { PrototypeChain, OwnProperties };
+    static bool isAbsentKey(VM&, JSValue base, JSValue key, Lookup = Lookup::PrototypeChain);
+#endif
+
 private:
+#if USE(BUN_JSC_ADDITIONS)
+    // The score grows while more than three of four keys are new atoms.
+    static constexpr unsigned penaltyOfExistingAtom = 3;
+    static constexpr unsigned scoreForRopes = 1024;
+    static constexpr unsigned ropesInARow = 64 * scoreForRopes;
+    static constexpr unsigned penaltyOfWastedRope = ropesInARow / 32;
+    // A key that is read with more often than this is better off with an atom, which the inline caches work with.
+    static constexpr unsigned maxReadsOfRope = 4;
+
+    static bool isLastRopeKeyAbsent(VM&, JSValue base, Lookup);
+    template<typename CharacterType> static bool isLastRopeKeyAbsent(VM&, JSValue base, Lookup);
+    void didWasteRope() { m_ropesLeft -= std::min(m_ropesLeft, penaltyOfWastedRope); }
+#endif
+
     CodeBlock* m_owner { nullptr };
     std::array<CacheEntry, 2> m_quickCache { };
     HashMap<Ref<AtomStringImpl>, JSString*> m_cache;
     Mode m_mode { Mode::Megamorphic };
     Lock m_lock;
+#if USE(BUN_JSC_ADDITIONS)
+    bool m_allowsRopes { false };
+    unsigned m_score { 0 };
+    unsigned m_ropesLeft { 0 };
+#endif
 };
 
 } // namespace JSC

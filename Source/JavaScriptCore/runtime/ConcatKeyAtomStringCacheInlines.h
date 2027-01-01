@@ -98,4 +98,48 @@ inline JSString* ConcatKeyAtomStringCache::getOrInsert(VM& vm, JSString* s0, JSS
     return nullptr;
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+ALWAYS_INLINE JSString* ConcatKeyAtomStringCache::makeKey(JSGlobalObject* globalObject, VM& vm, std::same_as<JSString> auto*... fibers)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (m_ropesLeft) [[unlikely]] {
+        --m_ropesLeft;
+        JSString* key = jsString(globalObject, fibers...);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        if (!key->isRope() || key->length() > JSString::maxLengthForOnStackResolve)
+            RELEASE_AND_RETURN(scope, jsAtomString(globalObject, vm, key));
+        // Only the last rope is looked up by its characters.
+        if (vm.lastRopeKey.site && !vm.lastRopeKey.readCount)
+            vm.lastRopeKey.site->didWasteRope();
+        vm.lastRopeKey = { key, this, 0 };
+        return key;
+    }
+
+    unsigned missCount = vm.keyAtomStringCache.missCount();
+    JSString* key = jsAtomString(globalObject, vm, fibers...);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    if (m_allowsRopes) {
+        // A string that the cache hands out again and again can be the only owner of its atom too.
+        SUPPRESS_UNCOUNTED_LOCAL auto* atom = key->getValueImpl();
+        bool isFromCache = vm.keyAtomStringCache.missCount() == missCount && atom->length() <= KeyAtomStringCache::maxStringLengthForCache;
+        if (isFromCache || !atom->hasOneRef())
+            m_score -= std::min(m_score, penaltyOfExistingAtom);
+        else if (++m_score >= scoreForRopes) {
+            m_score = 0;
+            m_ropesLeft = ropesInARow;
+        }
+    }
+    return key;
+}
+
+ALWAYS_INLINE bool ConcatKeyAtomStringCache::isAbsentKey(VM& vm, JSValue base, JSValue key, Lookup lookup)
+{
+    ASSERT(key);
+    if (key == JSValue(vm.lastRopeKey.string)) [[unlikely]]
+        return isLastRopeKeyAbsent(vm, base, lookup);
+    return false;
+}
+#endif
+
 } // namespace JSC

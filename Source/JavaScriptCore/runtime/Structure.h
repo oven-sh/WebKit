@@ -701,6 +701,9 @@ public:
     PropertyOffset get(VM&, PropertyName);
     PropertyOffset get(VM&, PropertyName, unsigned& attributes);
     PropertyOffset getWithoutReadingName(VM&, UniquedStringImpl*, unsigned hash, unsigned& attributes);
+#if USE(BUN_JSC_ADDITIONS)
+    template<typename CharacterType> AtomStringImpl* findPropertyName(VM&, const WTF::HashTranslatorCharBuffer<CharacterType>&);
+#endif
     JS_EXPORT_PRIVATE std::optional<PropertyOffset> getWithoutMaterializing(UniquedStringImpl*, unsigned& attributes) const;
 
     inline bool canPerformFastPropertyEnumerationCommon() const; // Defined below

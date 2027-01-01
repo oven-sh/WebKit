@@ -159,6 +159,48 @@ ALWAYS_INLINE AtomStringImpl* JSONCache::existingIdentifier(VM& vm, std::span<co
     return m_atomStrings[index].m_impl.get();
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+// Threads contend for the atom table, and an ID that occurs once would go in and out of it for nothing. So a value
+// becomes an atom only when it occurs again before the next collection. Both occurrences get the same JSString.
+template<typename CharacterType>
+NEVER_INLINE JSString* JSONCache::makeJSStringAtomizingOnRepeat(VM& vm, uint64_t key, std::span<const CharacterType> characters)
+{
+    unsigned hash = StringHasher::computeHashAndMaskTop8Bits(characters);
+    uint64_t entryKey = static_cast<uint64_t>(hash / seenValueEntrySize) << StringEntry::pointerBits;
+    auto& first = m_seenValues[(hash % seenValueEntrySize) & ~1U];
+    auto& second = m_seenValues[(hash % seenValueEntrySize) | 1U];
+    auto matches = [&](const StringEntry& entry) {
+        SUPPRESS_UNCOUNTED_ARG return entry.key() == entryKey && entry.string() && equal(entry.string()->getValueImpl(), characters);
+    };
+
+    if (!matches(first)) {
+        if (!matches(second)) {
+            Ref impl = [&] {
+                if constexpr (sizeof(CharacterType) == 1)
+                    return StringImpl::create(characters);
+                else
+                    return StringImpl::create8BitIfPossible(characters);
+            }();
+            AtomStringImpl::adoptPrecomputedHash(impl.get(), hash);
+            JSString* result = jsShortString(vm, WTF::move(impl));
+            second = std::exchange(first, StringEntry { result, entryKey });
+            m_hasSeenValues = true;
+            return result;
+        }
+        std::swap(first, second);
+    }
+
+    JSString* result = first.string();
+    if (!result->isDefinitelyAtom()) {
+        Ref atom = AtomStringImpl::add(protect(result->valueInternal())).releaseNonNull();
+        if (!result->existingAtomOrNull())
+            result->swapToAtomString(vm, atom.copyRef());
+        m_jsStrings[addAtomString(key, characters, WTF::move(atom))] = result;
+    }
+    return result;
+}
+#endif
+
 template<typename CharacterType>
 NEVER_INLINE JSString* JSONCache::makeJSStringSlow(VM& vm, uint64_t key, std::span<const CharacterType> characters)
 {
@@ -170,6 +212,16 @@ NEVER_INLINE JSString* JSONCache::makeJSStringSlow(VM& vm, uint64_t key, std::sp
         m_jsStrings[index] = result;
         return result;
     }
+
+#if USE(BUN_JSC_ADDITIONS)
+    // A thread that has the table to itself atomizes every value: atoms are compared by pointer, and equal ones share memory.
+    if (StringImpl::haveSeveralThreadsCreatedVM()) [[unlikely]] {
+        if (++m_valuesInBatch == valuesPerBatch) [[unlikely]]
+            didFinishBatchOfValues();
+        if (m_contendedBatchesLeft && characters.size() > 1)
+            return makeJSStringAtomizingOnRepeat(vm, key, characters);
+    }
+#endif
 
     Ref impl = AtomStringImpl::add(characters).releaseNonNull();
     JSString* result = jsString(vm, impl.copyRef());
@@ -528,6 +580,11 @@ ALWAYS_INLINE void JSONCache::addString(std::span<const Latin1Character> source,
 {
     if (textLength > maxNameTextLength || source.size() < maxNameTextLength)
         return;
+#if USE(BUN_JSC_ADDITIONS)
+    // Its next occurrence has to reach makeJSStringAtomizingOnRepeat().
+    if (textLength <= maxAtomizeStringLength + 2 && !string->isDefinitelyAtom())
+        return;
+#endif
     m_strings.insert(stringIndex(source), string, source, textLength, textIsASCII);
 }
 

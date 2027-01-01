@@ -2571,6 +2571,9 @@ void Heap::sweepAndClearCachesInEpilogue()
         vm().stringReplaceCache.clear();
     }
     vm().keyAtomStringCache.clear();
+#if USE(BUN_JSC_ADDITIONS)
+    vm().lastRopeKey = { };
+#endif
     vm().nonLatin1SingleCharacterStringCache.clear();
     if (auto* cache = vm().stringSplitCache())
         cache->clear();

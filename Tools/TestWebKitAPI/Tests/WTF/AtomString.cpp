@@ -556,6 +556,33 @@ TEST(WTF, StaticAtomStringsAreFoundOnEveryThread)
     EXPECT_EQ(failureCount.load(), 0u);
 }
 
+TEST(WTF, ImmortalAtomIsPublishedToThreadThatTakesNoLock)
+{
+    for (unsigned i = 0; i < 2; ++i)
+        Thread::create("CreateVM"_s, [] { StringImpl::didCreateVMOnThisThread(); })->waitForCompletion();
+
+    // The flag is relaxed, so nothing but the cache in front of the table orders the making of the atom before the other
+    // thread's reads of it. ThreadSanitizer reports it if the cache does not.
+    static constexpr auto text = "ImmortalAtomIsPublishedToThreadThatTakesNoLock"_s;
+    BinarySemaphore hasStarted;
+    std::atomic<bool> wasAdded { false };
+    RefPtr<AtomStringImpl> found;
+    Ref otherThread = Thread::create("FindImmortalAtom"_s, [&] {
+        hasStarted.signal();
+        while (!wasAdded.load(std::memory_order_relaxed))
+            Thread::yield();
+        found = AtomStringImpl::add(text.span8());
+    });
+    hasStarted.wait();
+
+    WTF::HashTranslatorCharBuffer<Latin1Character> buffer { text.span8() };
+    // LeakSanitizer finds the atom by this.
+    static NeverDestroyed<Ref<AtomStringImpl>> atom { AtomStringImpl::addImmortalWithoutCopying(buffer) };
+    wasAdded.store(true, std::memory_order_relaxed);
+    otherThread->waitForCompletion();
+    EXPECT_EQ(found.get(), atom.get().ptr());
+}
+
 TEST(WTF, AtomStringHasAtomOfLengthAtLeastSeesEveryShard)
 {
     // A length that no atom of the process has.
@@ -969,6 +996,100 @@ TEST(WTF, ContendedNameBecomesImmortal)
     EXPECT_TRUE(SymbolRegistry::lookUp(*longest.impl()));
 }
 
+// Runs the test on one of several threads with a VM, and gives back what its names have taken from the allowance and the reserve.
+static void testAmongThreadsWithVM(NOESCAPE const Function<void()>& test)
+{
+    auto [fromAllowance, fromReserve] = StringImpl::exchangeSizeOfImmortalNamesForTesting(0, 0);
+    Thread::create("CreateVM"_s, [] { StringImpl::didCreateVMOnThisThread(); })->waitForCompletion();
+    Thread::create("MeetAtNames"_s, [&] {
+        StringImpl::didCreateVMOnThisThread();
+        test();
+    })->waitForCompletion();
+    StringImpl::exchangeSizeOfImmortalNamesForTesting(fromAllowance, fromReserve);
+}
+
+static AtomString makeNewName(unsigned length)
+{
+    static unsigned number;
+    return AtomString { makeString(pad('m', length, ++number)).span8() };
+}
+
+// Does what deref() does when another thread has written the count, so that no two threads have to run at the same time.
+// Returns how many meetings there were.
+static unsigned meetUntilImmortal(StringImpl& name, unsigned limit = 1000000)
+{
+    unsigned meetings = 0;
+    for (; meetings < limit && !name.isStatic(); ++meetings) {
+        name.ref();
+        StringImpl::derefSlowCase(&name);
+    }
+    return meetings;
+}
+
+static constexpr unsigned meetingsPerSample = 13;
+
+TEST(WTF, ContendedLongNameBecomesImmortal)
+{
+    testAmongThreadsWithVM([] {
+        for (unsigned length : { 65, 4096 }) {
+            auto name = makeNewName(length);
+            size_t sizeBefore = StringImpl::sizeOfImmortalNames();
+            meetUntilImmortal(*name.impl());
+            EXPECT_TRUE(name.impl()->isStatic());
+            EXPECT_EQ(StringImpl::sizeOfImmortalNames() - sizeBefore, sizeof(StringImpl) + length);
+
+            Ref<StringImpl> symbol = SymbolRegistry::symbolForKey(*makeNewName(length).impl());
+            meetUntilImmortal(symbol.get());
+            EXPECT_TRUE(symbol->isStatic());
+        }
+
+        // Long names leave the allowance to the short ones.
+        EXPECT_EQ(StringImpl::exchangeSizeOfImmortalNamesForTesting(0, 0).first, 0u);
+    });
+}
+
+TEST(WTF, PriceOfImmortalNameGrowsWithItsSizeAndTheReserveTaken)
+{
+    testAmongThreadsWithVM([] {
+        // The samples that it takes for one to count, of which a name needs two. They are drawn by lot, so this is a mean,
+        // with a standard deviation below 4%.
+        auto priceOf = [](size_t size, size_t fromAllowance, size_t fromReserve) {
+            constexpr unsigned numberOfNames = 400;
+            double meetings = 0;
+            for (unsigned i = 0; i < numberOfNames; ++i) {
+                StringImpl::exchangeSizeOfImmortalNamesForTesting(fromAllowance, fromReserve);
+                meetings += meetUntilImmortal(*makeNewName(size - sizeof(StringImpl)).impl(), 20000);
+            }
+            return meetings / numberOfNames / meetingsPerSample / 2;
+        };
+        constexpr size_t shortName = 2 * sizeof(StringImpl);
+        constexpr size_t longName = 8 * sizeof(StringImpl);
+        constexpr double tolerance = 0.3;
+
+        EXPECT_NEAR(priceOf(shortName, 4 * MB - 1, 0), 1, tolerance);
+        EXPECT_NEAR(priceOf(shortName, 4 * MB, 0), 2, 2 * tolerance);
+        EXPECT_NEAR(priceOf(shortName, 4 * MB, 256 * KB - 1), 2, 2 * tolerance);
+        EXPECT_NEAR(priceOf(shortName, 4 * MB, 256 * KB), 4, 4 * tolerance);
+        EXPECT_NEAR(priceOf(longName, 0, 0), 8, 8 * tolerance);
+        EXPECT_NEAR(priceOf(longName, 0, 512 * KB), 32, 32 * tolerance);
+    });
+}
+
+TEST(WTF, NameThatIsSampledOnceStaysCounted)
+{
+    testAmongThreadsWithVM([] {
+        // So many that the allocator hands out the addresses of earlier ones.
+        unsigned numberOfImmortalNames = 0;
+        for (unsigned i = 0; i < 10000; ++i) {
+            auto name = makeNewName(32);
+            meetUntilImmortal(*name.impl(), meetingsPerSample);
+            numberOfImmortalNames += name.impl()->isStatic();
+        }
+        // About one in 4096 has the hash of the name that was noted in its place.
+        EXPECT_LT(numberOfImmortalNames, 100u);
+    });
+}
+
 TEST(WTF, ImmortalAtomsAreFoundAmongThreads)
 {
     for (unsigned i = 0; i < 2; ++i)
@@ -1013,7 +1134,7 @@ TEST(WTF, ImmortalAtomsAreFoundAmongThreads)
 
 TEST(WTF, OtherContendedStringStaysCounted)
 {
-    AtomString tooLong { Vector<Latin1Character>(FillWith { }, 65, Latin1Character('c')).span() };
+    AtomString tooLong { Vector<Latin1Character>(FillWith { }, 4097, Latin1Character('c')).span() };
     EXPECT_FALSE(becomesImmortal(*tooLong.impl(), 50_ms));
 
     String notAtom = makeString("contended"_s, 1);

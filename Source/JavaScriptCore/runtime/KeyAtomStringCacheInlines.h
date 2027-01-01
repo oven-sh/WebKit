@@ -53,6 +53,9 @@ ALWAYS_INLINE JSString* KeyAtomStringCache::make(VM& vm, Buffer& buffer, NOESCAP
             return slot;
     }
 
+#if USE(BUN_JSC_ADDITIONS)
+    ++m_missCount;
+#endif
     JSString* result = func(vm, buffer);
     if (result) [[likely]]
         slot = result;

@@ -29,6 +29,10 @@
 #include "SlotVisitorInlines.h"
 #include <wtf/TZoneMallocInlines.h>
 
+#if USE(BUN_JSC_ADDITIONS)
+#include "JSCInlines.h"
+#endif
+
 namespace JSC {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ConcatKeyAtomStringCache);
@@ -48,5 +52,54 @@ void ConcatKeyAtomStringCache::visitAggregateImpl(Visitor& visitor)
 }
 
 DEFINE_VISIT_AGGREGATE(ConcatKeyAtomStringCache);
+
+#if USE(BUN_JSC_ADDITIONS)
+template<typename CharacterType>
+bool ConcatKeyAtomStringCache::isLastRopeKeyAbsent(VM& vm, JSValue base, Lookup lookup)
+{
+    auto* key = static_cast<JSRopeString*>(vm.lastRopeKey.string);
+    std::array<CharacterType, JSString::maxLengthForOnStackResolve> buffer;
+    auto characters = std::span { buffer }.first(key->length());
+    key->JSString::resolveToBuffer(characters);
+    WTF::HashTranslatorCharBuffer<CharacterType> name { characters };
+
+    RefPtr<AtomStringImpl> atom;
+    if (base.isObject() && ++vm.lastRopeKey.readCount <= maxReadsOfRope && !parseIndex(name.characters)) {
+        JSObject* object = asObject(base);
+        while (true) {
+            Structure* structure = object->structure();
+            if (structure->typeInfo().overridesGetOwnPropertySlot() || structure->typeInfo().overridesGetPrototype() || structure->hasNonReifiedStaticProperties() || structure->isCompiledStructure())
+                break;
+            atom = structure->findPropertyName(vm, name);
+            if (atom)
+                break;
+            JSValue prototype = structure->storedPrototype(object);
+            if (lookup == Lookup::OwnProperties || !prototype.isObject())
+                return true;
+            object = asObject(prototype);
+        }
+    }
+
+    if (!atom) {
+        vm.lastRopeKey.site->didWasteRope();
+        atom = AtomStringImpl::add(name);
+    }
+    vm.lastRopeKey = { };
+    size_t sizeToReport = atom->hasOneRef() ? atom->cost() : 0;
+    key->convertToNonRope(WTF::move(atom));
+    vm.heap.reportExtraMemoryAllocated(key, sizeToReport);
+    return false;
+}
+
+bool ConcatKeyAtomStringCache::isLastRopeKeyAbsent(VM& vm, JSValue base, Lookup lookup)
+{
+    JSString* key = vm.lastRopeKey.string;
+    if (!key->isRope())
+        return false;
+    // A property table may have to be made, and a collection would clear lastRopeKey.
+    DeferGC deferGC(vm);
+    return key->is8Bit() ? isLastRopeKeyAbsent<Latin1Character>(vm, base, lookup) : isLastRopeKeyAbsent<char16_t>(vm, base, lookup);
+}
+#endif
 
 }

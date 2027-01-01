@@ -123,6 +123,7 @@ class DecoderStringTable;
 class PersistentBytecodePayloads;
 enum class CodeSpecializationKind : uint8_t;
 class CompactTDZEnvironmentMap;
+class ConcatKeyAtomStringCache;
 class ConservativeRoots;
 class ControlFlowProfiler;
 class CrossTaskToken;
@@ -713,6 +714,14 @@ public:
     Ref<StringImpl> lastAtomizedIdentifierStringImpl { *StringImpl::empty() };
     Ref<AtomStringImpl> lastAtomizedIdentifierAtomStringImpl { *static_cast<AtomStringImpl*>(StringImpl::empty()) };
     KeyAtomStringCache keyAtomStringCache;
+#if USE(BUN_JSC_ADDITIONS)
+    // See ConcatKeyAtomStringCache::makeKey(). Cleared at each collection.
+    struct {
+        JSString* string { nullptr };
+        ConcatKeyAtomStringCache* site { nullptr };
+        unsigned readCount { 0 };
+    } lastRopeKey;
+#endif
     NonLatin1SingleCharacterStringCache nonLatin1SingleCharacterStringCache;
     // Bytecode-cache decode: one lazy [class(c0)<<6|class(c1)] -> atom table for the bulk of minified identifiers, shared by every Decoder. The 64 classes are the ASCII identifier characters (Decoder::atomForInlineString).
     static constexpr unsigned cachedBytecodeTwoCharacterAtomsSize = 64 * 64;

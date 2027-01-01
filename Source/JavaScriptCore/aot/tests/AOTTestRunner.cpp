@@ -66,7 +66,7 @@ static Vector<String> collectTestFiles(const TestRunRequest& request)
         if (FileSystem::fileTypeFollowingSymlinks(path.impl()) == FileSystem::FileType::Directory)
             collectDirectoryTestFiles(path, enclosingDirectories, files);
         else
-            files.append(path.isolatedCopy());
+            files.append(path);
     }
 
     if (!request.filter.isEmpty()) {

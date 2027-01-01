@@ -806,7 +806,7 @@ const WTF::Vector<uint32_t>* FormatPatternPlans::planFor(ScratchRealm& realmOfTh
         words = makeUniqueWithoutFastMallocCheck<WTF::Vector<uint32_t>>(FillWith { }, (pattern->size() + sizeof(uint32_t) - 1) / sizeof(uint32_t), 0u);
         memcpySpan(asMutableByteSpan(words->mutableSpan()), pattern->span());
     }
-    return m_plans.add(WTF::move(key).isolatedCopy(), WTF::move(words)).iterator->value.get();
+    return m_plans.add(WTF::move(key), WTF::move(words)).iterator->value.get();
 }
 
 } } } // namespace JSC::AOT::Typed

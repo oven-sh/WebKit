@@ -39,6 +39,8 @@ race:pas_page_sharing_pool_add_at_index
 race:pas_thread_local_cache_stop_local_allocators_if_necessary
 # WTF parallel helpers
 race:WTF::ParallelHelperPool::Thread::poll
+# Bun: an aligned vector load may read past the end of its buffer (SUPPRESS_ASAN in wtf/text/StringCommon.cpp)
+race:WTF::find*AlignedImpl
 # WebCore GC visitors (same parallel GC issue)
 race:WebCore::JSDOMGlobalObject::visitChildren
 race:WebCore::JSDOMWindow::visitChildren

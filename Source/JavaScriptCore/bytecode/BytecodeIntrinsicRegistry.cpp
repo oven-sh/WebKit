@@ -51,6 +51,8 @@
 #include "Microtask.h"
 #include "Nodes.h"
 #include "StrongInlines.h"
+#include <mutex>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace JSC {
@@ -60,9 +62,14 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(BytecodeIntrinsicRegistry);
 #define EMITTER_OF_BYTECODE_INTRINSIC(name) { &Symbols::name##PrivateName, &BytecodeIntrinsicNode::emit_intrinsic_##name },
 #define LINK_TIME_CONSTANT_OF_BYTECODE_INTRINSIC(name, code) { &Symbols::name##PrivateName, LinkTimeConstant::name },
 
+#if USE(BUN_JSC_ADDITIONS)
+// The keys are static symbols and the entries refer to nothing of a VM, so one map serves every VM.
+auto BytecodeIntrinsicRegistry::sharedMap() -> const Map&
+#else
 BytecodeIntrinsicRegistry::BytecodeIntrinsicRegistry(VM& vm)
     : m_vm(vm)
     , m_bytecodeIntrinsicMap()
+#endif
 {
     static const struct {
         SymbolImpl::StaticSymbolImpl* name;
@@ -77,10 +84,30 @@ BytecodeIntrinsicRegistry::BytecodeIntrinsicRegistry(VM& vm)
     } constants[] = {
         JSC_FOREACH_LINK_TIME_CONSTANTS(LINK_TIME_CONSTANT_OF_BYTECODE_INTRINSIC)
     };
+#if USE(BUN_JSC_ADDITIONS)
+    static LazyNeverDestroyed<Map> map;
+    static std::once_flag onceFlag;
+    std::call_once(onceFlag, [] {
+        map.construct();
+        map->reserveInitialCapacity(std::size(emitters) + std::size(constants));
+        for (const auto& [name, emitter] : emitters)
+            map->add(&static_cast<SymbolImpl&>(*name), Entry(emitter));
+        for (const auto& [name, constant] : constants)
+            map->add(&static_cast<SymbolImpl&>(*name), Entry(constant));
+    });
+    return map;
+}
+
+BytecodeIntrinsicRegistry::BytecodeIntrinsicRegistry(VM& vm)
+    : m_vm(vm)
+    , m_bytecodeIntrinsicMap(sharedMap())
+{
+#else
     for (const auto& [name, emitter] : emitters)
         m_bytecodeIntrinsicMap.add(static_cast<UniquedStringImpl*>(&static_cast<SymbolImpl&>(*name)), Entry(emitter));
     for (const auto& [name, constant] : constants)
         m_bytecodeIntrinsicMap.add(static_cast<UniquedStringImpl*>(&static_cast<SymbolImpl&>(*name)), Entry(constant));
+#endif
 
     m_undefined.set(m_vm, jsUndefined());
     m_Infinity.set(m_vm, jsDoubleNumber(std::numeric_limits<double>::infinity()));

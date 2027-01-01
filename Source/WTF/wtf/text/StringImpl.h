@@ -549,12 +549,15 @@ public:
     {
         return (is8Bit ? s_hashFlag8BitBuffer : s_hashZeroValue) | s_hashFlagDidReportCost | s_hashFlagIsInImage | StringNormal | BufferInternal | (hash << s_flagCount);
     }
-    // For a string over characters that live as long as the process, while only its maker has it. From here on it is a
-    // static string: it is never counted and never destroyed.
+    // For an atom whose characters are its own or live as long as the process. The caller holds a reference, and other
+    // threads may. From here on it is a static string: it is never counted and never destroyed.
     void setIsImmortal() { m_state.exchangeOr(State { s_refCountFlagIsStaticString, 0 }.bits()); }
     // Once two threads have called this, an atom or a registered symbol whose count they contend for may become immortal.
     WTF_EXPORT_PRIVATE static void didCreateVMOnThisThread();
     static bool haveSeveralThreadsCreatedVM() { return s_numberOfThreadsThatCreatedVM.load(std::memory_order_relaxed) > 1; }
+    // The bytes of the names that have become immortal that way.
+    WTF_EXPORT_PRIVATE static size_t sizeOfImmortalNames();
+    WTF_EXPORT_PRIVATE static std::pair<size_t, size_t> exchangeSizeOfImmortalNamesForTesting(size_t fromAllowance, size_t fromReserve);
 #endif
 
 private:

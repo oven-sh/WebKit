@@ -57,17 +57,34 @@ static ALWAYS_INLINE AtomStringTable& atomStringTable()
 // one of two slots that its hash names. Only the atoms that the table has answered with get here, and any may be dropped.
 static constinit std::array<std::atomic<AtomStringImpl*>, 8192> immortalAtomCache { };
 
+// Threads that ask for more atoms than the cache holds miss it all the time, and each write takes a line of it away from the
+// others. So only one in so many misses drops an atom: a prime, so that a loop over a few names comes to each of them.
+static constexpr uint8_t immortalAtomEvictionPeriod = 61;
+
+static ALWAYS_INLINE bool shouldEvictImmortalAtom()
+{
+    static constinit thread_local uint8_t missesUntilEviction { 0 };
+    if (missesUntilEviction) {
+        --missesUntilEviction;
+        return false;
+    }
+    missesUntilEviction = immortalAtomEvictionPeriod - 1;
+    return true;
+}
+
 static ALWAYS_INLINE RefPtr<AtomStringImpl> findInImmortalAtomCacheOrTable(unsigned hash, NOESCAPE const auto& isEqual, NOESCAPE const auto& askTable)
 {
     size_t index = hash % immortalAtomCache.size();
+    bool hasEmptySlot = false;
     for (size_t way = 0; way < 2; ++way) {
         SUPPRESS_UNCOUNTED_LOCAL auto* cached = immortalAtomCache[index ^ way].load(std::memory_order_acquire);
         if (cached && cached->existingHash() == hash && isEqual(cached))
             return cached;
+        hasEmptySlot |= !cached;
     }
 
     RefPtr<AtomStringImpl> atom = askTable();
-    if (atom && atom->isStatic()) {
+    if (atom && atom->isStatic() && (hasEmptySlot || shouldEvictImmortalAtom())) {
         SUPPRESS_UNCOUNTED_LOCAL auto* displaced = immortalAtomCache[index].exchange(atom.get(), std::memory_order_acq_rel);
         // An atom that was in its second slot is dropped. One that nobody asks for would go back and forth for good.
         if (displaced && displaced != atom.get() && displaced->existingHash() % immortalAtomCache.size() == index)

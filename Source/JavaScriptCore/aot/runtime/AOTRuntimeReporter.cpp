@@ -110,7 +110,7 @@ bool noteFalseRowOfEffects(const String& said)
     Locker locker { s_falseRowsOfEffectsLock };
     if (falseRowsOfEffects().contains(said))
         return false;
-    falseRowsOfEffects().append(said.isolatedCopy());
+    falseRowsOfEffects().append(said);
     return true;
 }
 

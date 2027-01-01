@@ -432,7 +432,7 @@ DecoderStringTable::DecoderStringTable(std::span<const uint8_t> bytes)
 
 DecoderStringTable::~DecoderStringTable()
 {
-    // One per VM: a Worker that exits must give back the references it took on atoms.
+    // One per VM: a Worker that exits must give back the references it took.
     for (uint32_t i = 0; i < m_count; ++i) {
         if (m_slots[i] && !isCell(m_slots[i]))
             impl(m_slots[i])->deref();
@@ -600,6 +600,16 @@ static ALWAYS_INLINE void decodeWithStringPrefetch(const DecoderStringTable& tab
 }
 #endif
 
+#if USE(BUN_JSC_ADDITIONS)
+// VMs that load the same code all write the counts of its names, thousands of names a few times each: too seldom for
+// StringImpl::didContendForRefCount() to catch. The size of the table bounds what stays.
+static ALWAYS_INLINE void makeNameImmortal(AtomStringImpl& atom)
+{
+    if (!atom.isStatic())
+        atom.setIsImmortal();
+}
+#endif
+
 // A slot holds the one StringImpl this VM uses for that string: an atom once an identifier has asked for it, or the
 // plain StringImpl a string constant made first (which atomFor then promotes or replaces).
 Ref<AtomStringImpl> DecoderStringTable::atomFor(VM& vm, uint32_t ordinal)
@@ -608,9 +618,17 @@ Ref<AtomStringImpl> DecoderStringTable::atomFor(VM& vm, uint32_t ordinal)
     uintptr_t& slot = m_slots[ordinal];
     if (slot) [[likely]] {
         StringImpl* existing = impl(slot);
-        if (existing->isAtom()) [[likely]]
+        if (existing->isAtom()) [[likely]] {
+#if USE(BUN_JSC_ADDITIONS)
+            // The program can have made a string constant an atom, by using it as a key.
+            makeNameImmortal(*static_cast<AtomStringImpl*>(existing));
+#endif
             return *static_cast<AtomStringImpl*>(existing);
+        }
         Ref<AtomStringImpl> atom = AtomStringImpl::add(existing).releaseNonNull(); // makes `existing` the atom unless one already exists
+#if USE(BUN_JSC_ADDITIONS)
+        makeNameImmortal(atom);
+#endif
         if (atom.ptr() != existing) {
             if (isCell(slot))
                 cell(slot)->swapToAtomString(vm, RefPtr<AtomStringImpl> { atom.ptr() });
@@ -626,6 +644,9 @@ Ref<AtomStringImpl> DecoderStringTable::atomFor(VM& vm, uint32_t ordinal)
     Ref<AtomStringImpl> atom = r.is8Bit
         ? atomize(std::span { std::bit_cast<const Latin1Character*>(r.characters), r.length }, r.hash)
         : atomize(std::span { std::bit_cast<const char16_t*>(r.characters), r.length }, r.hash);
+#if USE(BUN_JSC_ADDITIONS)
+    makeNameImmortal(atom);
+#endif
     atom->ref();
     slot = std::bit_cast<uintptr_t>(static_cast<StringImpl*>(atom.ptr()));
     return atom;

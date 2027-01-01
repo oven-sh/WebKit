@@ -18168,6 +18168,14 @@ void SpeculativeJIT::compileMakeAtomString(Node* node)
             variableGPR = opGPRs[0];
         }
 
+#if USE(BUN_JSC_ADDITIONS)
+        if (m_graph.m_keysOnlyOfReads.contains(node)) {
+            if (!cache)
+                variableGPR = opGPRs[0];
+            cache = m_graph.allowRopesInConcatKeyCache(cache);
+        }
+#endif
+
         if (cache) {
             JumpList doneCases;
             move(TrustedImmPtr(cache), cachePtrGPR);
@@ -18204,6 +18212,14 @@ void SpeculativeJIT::compileMakeAtomString(Node* node)
                 variableGPR = opGPRs[0];
             }
         }
+
+#if USE(BUN_JSC_ADDITIONS)
+        if (m_graph.m_keysOnlyOfReads.contains(node)) {
+            if (!cache)
+                variableGPR = opGPRs[0];
+            cache = m_graph.allowRopesInConcatKeyCache(cache);
+        }
+#endif
 
         if (cache) {
             JumpList doneCases;
