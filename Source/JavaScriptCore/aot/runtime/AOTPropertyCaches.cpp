@@ -1014,6 +1014,7 @@ void HashedSlotTable::clear()
 size_t HashedSlotTable::removeDeadEntries(VM& vm, CollectionScope scope)
 {
     m_evictionsSinceCollection = 0;
+    m_evictedEntriesThatReturned = 0;
     size_t numberOfRemovedEntries = 0;
     m_writtenRegions.forEachRegionToSweep(scope, [&](size_t beginOffset, size_t endOffset) {
         RememberedSlotSet::forEachEntryInRegion(allEntries(), beginOffset, endOffset, [&](Entry& entry) {

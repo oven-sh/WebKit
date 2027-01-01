@@ -55,33 +55,79 @@ void growthKeepsTheAddressAndEveryEntry()
     AOT_TEST_CHECK(table.numberOfEntries() == 2 * initialNumberOfEntries && table.entries() == entries);
 }
 
+// More keys of one set than it has ways, in a table that is an eighth full. Every structure in the table survives collections.
+class KeysOfOneSet {
+public:
+    static constexpr unsigned maxNumberOfTurnsUntilGrowth = 64;
+
+    explicit KeysOfOneSet(TableFixture& fixture)
+        : m_table(fixture.hashedTable())
+        , m_uid(fixture.uid(1))
+    {
+        constexpr unsigned maxNumberOfStructures = 16 * initialNumberOfEntries;
+        auto setOf = [&](StructureID structureID, SlotAccess access) {
+            return HashedSlot::offsetOfFirstWay(structureID, m_uid, access, m_table.offsetMask()) / (HashedSlot::ways * sizeof(HashedSlot));
+        };
+        auto createSlot = [&] {
+            m_structures.append(Strong<Structure>(fixture.vm(), fixture.createStructure()));
+            return absentSlot(m_structures.last().get(), 0);
+        };
+        m_slots.append(createSlot());
+        AOT_TEST_CHECK(setOf(m_slots[0].structureID, SlotAccess::Read) != setOf(m_slots[0].structureID, SlotAccess::Store));
+        for (unsigned number = 0; m_slots.size() < numberOfKeysTakingTurns; ++number) {
+            AOT_TEST_CHECK(number < maxNumberOfStructures);
+            Slot slot = createSlot();
+            if (setOf(slot.structureID, SlotAccess::Read) == setOf(m_slots[0].structureID, SlotAccess::Read))
+                m_slots.append(slot);
+            else if (number < initialNumberOfEntries / 8)
+                m_table.set(m_uid, SlotAccess::Read, slot);
+        }
+    }
+
+    void takeTurn()
+    {
+        for (const Slot& slot : m_slots)
+            m_table.set(m_uid, SlotAccess::Read, slot);
+    }
+
+    void takeTurnsUntilTableGrows()
+    {
+        for (unsigned turn = 0; m_table.numberOfEntries() == initialNumberOfEntries; ++turn) {
+            AOT_TEST_CHECK(turn < maxNumberOfTurnsUntilGrowth);
+            takeTurn();
+        }
+    }
+
+private:
+    HashedSlotTable& m_table;
+    UniquedStringImpl* m_uid;
+    Vector<Strong<Structure>> m_structures;
+    Vector<Slot> m_slots;
+};
+
 void keysThatTakeTurnsInOneSetMakeTheTableGrow()
 {
-    constexpr unsigned maxNumberOfStructures = 16 * initialNumberOfEntries;
-    constexpr unsigned maxNumberOfTurns = 64;
     TableFixture fixture;
-    auto& table = fixture.hashedTable();
-    UniquedStringImpl* uid = fixture.uid(1);
-    auto setOf = [&](StructureID structureID, SlotAccess access) {
-        return HashedSlot::offsetOfFirstWay(structureID, uid, access, table.offsetMask()) / (HashedSlot::ways * sizeof(HashedSlot));
-    };
-    Vector<Slot> slots;
-    slots.append(absentSlot(fixture.createStructure(), 0));
-    AOT_TEST_CHECK(setOf(slots[0].structureID, SlotAccess::Read) != setOf(slots[0].structureID, SlotAccess::Store));
-    for (unsigned number = 0; slots.size() < numberOfKeysTakingTurns; ++number) {
-        AOT_TEST_CHECK(number < maxNumberOfStructures);
-        Slot slot = absentSlot(fixture.createStructure(), 0);
-        if (setOf(slot.structureID, SlotAccess::Read) == setOf(slots[0].structureID, SlotAccess::Read))
-            slots.append(slot);
-        else if (number < initialNumberOfEntries / 8)
-            table.set(uid, SlotAccess::Read, slot);
+    KeysOfOneSet keys(fixture);
+    keys.takeTurnsUntilTableGrows();
+    fixture.hashedTable().clear();
+}
+
+void keysThatTakeOneTurnPerCollectionDoNotMakeTheTableGrow()
+{
+    for (CollectionScope scope : { CollectionScope::Eden, CollectionScope::Full }) {
+        TableFixture fixture;
+        auto& table = fixture.hashedTable();
+        KeysOfOneSet keys(fixture);
+        for (unsigned turn = 0; turn < KeysOfOneSet::maxNumberOfTurnsUntilGrowth; ++turn) {
+            keys.takeTurn();
+            AOT_TEST_CHECK(!fixture.sweep(scope));
+        }
+        AOT_TEST_CHECK(table.numberOfEntries() == initialNumberOfEntries);
+
+        keys.takeTurnsUntilTableGrows();
+        table.clear();
     }
-    for (unsigned turn = 0; table.numberOfEntries() == initialNumberOfEntries; ++turn) {
-        AOT_TEST_CHECK(turn < maxNumberOfTurns);
-        for (const Slot& slot : slots)
-            table.set(uid, SlotAccess::Read, slot);
-    }
-    table.clear();
 }
 
 // What HashedSlot::structureMultiplier is chosen for. A size of the cells of Structure that it spreads badly fails here.
@@ -161,6 +207,7 @@ std::span<const NativeTest> hashedSlotTableTests()
     static constexpr NativeTest tests[] = {
         { "hashed-slot-table/growth-keeps-the-address-and-every-entry"_s, growthKeepsTheAddressAndEveryEntry },
         { "hashed-slot-table/keys-that-take-turns-in-one-set-make-the-table-grow"_s, keysThatTakeTurnsInOneSetMakeTheTableGrow },
+        { "hashed-slot-table/keys-that-take-one-turn-per-collection-do-not-make-the-table-grow"_s, keysThatTakeOneTurnPerCollectionDoNotMakeTheTableGrow },
         { "hashed-slot-table/structures-made-in-a-row-fill-half-of-a-table-of-every-size"_s, structuresMadeInRowFillHalfOfTableOfEverySize },
         { "hashed-slot-table/structures-made-in-a-row-take-more-than-half-of-the-places-of-tables-keyed-by-the-id"_s, structuresMadeInRowTakeMoreThanHalfOfThePlacesOfTablesKeyedByTheID },
         { "hashed-slot-table/structures-made-in-a-row-seldom-share-a-place-of-the-walks-remembered"_s, structuresMadeInRowSeldomShareAPlaceOfTheWalksRemembered },
